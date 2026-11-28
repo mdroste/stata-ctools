@@ -1,92 +1,285 @@
-| Stata command | ctools command | Observations | Stata (s) | ctools (s) | Speedup |
-|---|---|---:|---:|---:|---:|
-| `export` | `cexport` | 1,000,000 | 4.257 | 0.072 | 59.12× |
-| `export` | `cexport` | 10,000,000 | 43.024 | 0.540 | 79.67× |
-| `export` | `cexport` | 25,000,000 | 106.139 | 1.394 | 76.14× |
-| `import` | `cimport` | 1,000,000 | 2.739 | 0.127 | 21.57× |
-| `import` | `cimport` | 10,000,000 | 21.325 | 0.947 | 22.52× |
-| `import` | `cimport` | 25,000,000 | 49.906 | 2.390 | 20.88× |
-| `sort` | `csort` | 1,000,000 | 0.107 | 0.060 | 1.78× |
-| `sort` | `csort` | 10,000,000 | 2.205 | 0.624 | 3.53× |
-| `sort` | `csort` | 25,000,000 | 6.242 | 1.506 | 4.14× |
-| `merge` | `cmerge` | 1,000,000 | 0.211 | 0.069 | 3.06× |
-| `merge` | `cmerge` | 10,000,000 | 3.356 | 0.486 | 6.91× |
-| `merge` | `cmerge` | 25,000,000 | 9.621 | 1.289 | 7.46× |
-| `joinby` | `cjoinby` | 1,000,000 | 1.673 | 0.057 | 29.35× |
-| `joinby` | `cjoinby` | 10,000,000 | 29.013 | 0.369 | 78.63× |
-| `joinby` | `cjoinby` | 25,000,000 | 90.335 | 0.907 | 99.60× |
-| `sample` | `csample` | 1,000,000 | 0.318 | 0.054 | 5.89× |
-| `sample` | `csample` | 10,000,000 | 4.017 | 0.464 | 8.66× |
-| `sample` | `csample` | 25,000,000 | 13.193 | 1.327 | 9.94× |
-| `bsample` | `cbsample` | 1,000,000 | 0.348 | 0.111 | 3.14× |
-| `bsample` | `cbsample` | 10,000,000 | 4.423 | 1.162 | 3.81× |
-| `bsample` | `cbsample` | 25,000,000 | 13.189 | 3.703 | 3.56× |
-| `encode` | `cencode` | 1,000,000 | 0.388 | 0.016 | 24.25× |
-| `encode` | `cencode` | 10,000,000 | 5.748 | 0.066 | 87.09× |
-| `encode` | `cencode` | 25,000,000 | 19.719 | 0.184 | 107.17× |
-| `decode` | `cdecode` | 1,000,000 | 0.020 | 0.009 | 2.22× |
-| `decode` | `cdecode` | 10,000,000 | 0.201 | 0.051 | 3.94× |
-| `decode` | `cdecode` | 25,000,000 | 0.557 | 0.113 | 4.93× |
-| `destring` | `cdestring` | 1,000,000 | 1.127 | 0.038 | 29.66× |
-| `destring` | `cdestring` | 10,000,000 | 11.805 | 0.293 | 40.29× |
-| `destring` | `cdestring` | 25,000,000 | 28.728 | 0.741 | 38.77× |
-| `distinct` | `cdistinct` | 1,000,000 | 1.049 | 0.152 | 6.90× |
-| `distinct` | `cdistinct` | 10,000,000 | 16.461 | 0.796 | 20.68× |
-| `distinct` | `cdistinct` | 25,000,000 | 47.057 | 1.969 | 23.90× |
-| `ipolate` | `cinterpolate` | 1,000,000 | 1.425 | 0.025 | 57.00× |
-| `ipolate` | `cinterpolate` | 10,000,000 | 17.155 | 0.217 | 79.06× |
-| `ipolate` | `cinterpolate` | 25,000,000 | 48.366 | 0.575 | 84.11× |
-| `cipolate` | `cinterpolate, cubic` | 1,000,000 | 1.145 | 0.027 | 42.41× |
-| `cipolate` | `cinterpolate, cubic` | 10,000,000 | 14.327 | 0.224 | 63.96× |
-| `cipolate` | `cinterpolate, cubic` | 25,000,000 | 38.848 | 0.659 | 58.95× |
-| `split` | `csplit` | 1,000,000 | 3.147 | 0.022 | 143.05× |
-| `split` | `csplit` | 10,000,000 | 25.305 | 0.149 | 169.83× |
-| `split` | `csplit` | 25,000,000 | 79.286 | 0.389 | 203.82× |
-| `rangejoin` | `crangejoin` | 1,000,000 | 5.319 | 0.296 | 17.97× |
-| `rangejoin` | `crangejoin` | 10,000,000 | 55.783 | 2.735 | 20.40× |
-| `rangejoin` | `crangejoin` | 25,000,000 | 154.562 | 7.056 | 21.91× |
-| `geonear` | `cgeonear` | 1,000,000 | 33.425 | 0.072 | 464.24× |
-| `geonear` | `cgeonear` | 10,000,000 | 318.986 | 0.713 | 447.39× |
-| `geodist` | `cgeonear` | 1,000,000 | 1.596 | 0.028 | 57.00× |
-| `geodist` | `cgeonear` | 10,000,000 | 16.841 | 0.240 | 70.17× |
-| `geodist` | `cgeonear` | 25,000,000 | 40.562 | 0.604 | 67.16× |
-| `qreg` | `cqreg` | 1,000,000 | 7.773 | 0.331 | 23.48× |
-| `qreg` | `cqreg` | 10,000,000 | 104.528 | 2.462 | 42.46× |
-| `winsor2` | `cwinsor` | 1,000,000 | 1.051 | 0.044 | 23.89× |
-| `winsor2` | `cwinsor` | 10,000,000 | 17.585 | 0.393 | 44.75× |
-| `winsor2` | `cwinsor` | 25,000,000 | 63.382 | 1.119 | 56.64× |
-| `gstats winsor` | `cwinsor` | 1,000,000 | 0.178 | 0.046 | 3.87× |
-| `gstats winsor` | `cwinsor` | 10,000,000 | 1.361 | 0.409 | 3.33× |
-| `gstats winsor` | `cwinsor` | 25,000,000 | 2.424 | 0.963 | 2.52× |
-| `rangestat` | `crangestat` | 1,000,000 | 3.341 | 0.055 | 60.75× |
-| `rangestat` | `crangestat` | 10,000,000 | 35.845 | 0.438 | 81.84× |
-| `rangestat` | `crangestat` | 25,000,000 | 91.466 | 1.171 | 78.11× |
-| `psmatch2` | `cpsmatch` | 1,000,000 | 3.781 | 0.593 | 6.38× |
-| `psmatch2` | `cpsmatch` | 10,000,000 | 32.002 | 7.791 | 4.11× |
-| `psmatch2` | `cpsmatch` | 25,000,000 | 77.788 | 18.200 | 4.27× |
-| `binscatter` | `cbinscatter` | 1,000,000 | 1.861 | 0.329 | 5.66× |
-| `binscatter` | `cbinscatter` | 10,000,000 | 9.989 | 0.528 | 18.92× |
-| `binscatter` | `cbinscatter` | 25,000,000 | 26.711 | 0.904 | 29.55× |
-| `binscatter2` | `cbinscatter` | 1,000,000 | 0.806 | 0.320 | 2.52× |
-| `binscatter2` | `cbinscatter` | 10,000,000 | 4.727 | 0.536 | 8.82× |
-| `binscatter2` | `cbinscatter` | 25,000,000 | 10.512 | 0.887 | 11.85× |
-| `binsreg` | `cbinscatter` | 1,000,000 | 0.796 | 0.321 | 2.48× |
-| `binsreg` | `cbinscatter` | 10,000,000 | 7.362 | 0.526 | 14.00× |
-| `binsreg` | `cbinscatter` | 25,000,000 | 18.782 | 0.895 | 20.99× |
-| `reghdfe` | `creghdfe` | 1,000,000 | 2.366 | 0.070 | 33.80× |
-| `reghdfe` | `creghdfe` | 10,000,000 | 19.397 | 0.300 | 64.66× |
-| `reghdfe` | `creghdfe` | 25,000,000 | 48.415 | 0.888 | 54.52× |
-| `fereg` | `creghdfe` | 1,000,000 | 0.107 | 0.062 | 1.73× |
-| `fereg` | `creghdfe` | 10,000,000 | 0.611 | 0.298 | 2.05× |
-| `fereg` | `creghdfe` | 25,000,000 | 1.732 | 0.844 | 2.05× |
-| `ivreghdfe` | `civreghdfe` | 1,000,000 | 3.375 | 0.107 | 31.54× |
-| `ivreghdfe` | `civreghdfe` | 10,000,000 | 29.809 | 0.611 | 48.79× |
-| `ivreghdfe` | `civreghdfe` | 25,000,000 | 87.727 | 1.664 | 52.72× |
-| `ppmlhdfe` | `cppmlhdfe` | 1,000,000 | 9.247 | 0.243 | 38.05× |
-| `ppmlhdfe` | `cppmlhdfe` | 10,000,000 | 92.801 | 1.909 | 48.61× |
-| `feppml` | `cppmlhdfe` | 1,000,000 | 0.539 | 0.235 | 2.29× |
-| `feppml` | `cppmlhdfe` | 10,000,000 | 4.448 | 1.874 | 2.37× |
-| `feppml` | `cppmlhdfe` | 25,000,000 | 11.484 | 4.747 | 2.42× |
-| `hdfe` | `chdfe` | 1,000,000 | 2.531 | 0.086 | 29.43× |
-| `hdfe` | `chdfe` | 10,000,000 | 39.469 | 0.461 | 85.62× |
-| `hdfe` | `chdfe` | 25,000,000 | 107.275 | 1.101 | 97.43× |
+| Stata command | ctools command | Case | Observations | Stata (s) | ctools (s) | Speedup |
+|---|---|---|---:|---:|---:|---:|
+| `export` | `cexport` |  | 1,000,000 | 4.252 | 0.071 | 59.89× |
+| `export` | `cexport` |  | 10,000,000 | 42.939 | 0.485 | 88.53× |
+| `export` | `cexport` |  | 25,000,000 | 106.518 | 1.327 | 80.27× |
+| `import` | `cimport` |  | 1,000,000 | 2.650 | 0.127 | 20.87× |
+| `import` | `cimport` |  | 10,000,000 | 20.047 | 0.960 | 20.88× |
+| `import` | `cimport` |  | 25,000,000 | 53.009 | 2.292 | 23.13× |
+| `export` | `cexport` | excel | 1,000,000 | 94.398 | 0.866 | 109.00× |
+| `export` | `cexport` | spss | 1,000,000 | 2.513 | 0.504 | 4.99× |
+| `export` | `cexport` | spss | 10,000,000 | 24.661 | 4.870 | 5.06× |
+| `export` | `cexport` | sasxport8 | 1,000,000 | 6.325 | 0.840 | 7.53× |
+| `export` | `cexport` | sasxport8 | 10,000,000 | 63.938 | 8.147 | 7.85× |
+| `export` | `cexport` | dbase | 1,000,000 | 9.777 | 7.665 | 1.28× |
+| `export` | `cexport` | dbase | 10,000,000 | 96.338 | 77.596 | 1.24× |
+| `pq save` | `cexport` | pq | 1,000,000 | 0.473 | 0.137 | 3.45× |
+| `pq save` | `cexport` | pq | 10,000,000 | 4.657 | 1.067 | 4.36× |
+| `pq save` | `cexport` | pq | 25,000,000 | 12.567 | 2.643 | 4.75× |
+| `import` | `cimport` | excel | 1,000,000 | 77.016 | 1.177 | 65.43× |
+| `import` | `cimport` | spss | 1,000,000 | 1.912 | 1.288 | 1.48× |
+| `import` | `cimport` | spss | 10,000,000 | 19.302 | 13.169 | 1.47× |
+| `import` | `cimport` | sas | 1,000,000 | 1.586 | 1.032 | 1.54× |
+| `import` | `cimport` | sas | 10,000,000 | 15.103 | 11.472 | 1.32× |
+| `import` | `cimport` | sasxport8 | 1,000,000 | 3.684 | 3.149 | 1.17× |
+| `import` | `cimport` | sasxport8 | 10,000,000 | 35.473 | 30.849 | 1.15× |
+| `import` | `cimport` | dbase | 1,000,000 | 4.498 | 4.283 | 1.05× |
+| `import` | `cimport` | dbase | 10,000,000 | 41.505 | 42.336 | 0.98× |
+| `import` | `cimport` | parquet | 1,000,000 | 0.714 | 0.131 | 5.45× |
+| `import` | `cimport` | parquet | 10,000,000 | 7.152 | 1.090 | 6.56× |
+| `import` | `cimport` | parquet | 25,000,000 | 14.112 | 2.477 | 5.70× |
+| `pq use` | `cimport` | pq | 1,000,000 | 0.128 | 0.127 | 1.01× |
+| `pq use` | `cimport` | pq | 10,000,000 | 1.000 | 0.976 | 1.02× |
+| `pq use` | `cimport` | pq | 25,000,000 | 2.829 | 2.458 | 1.15× |
+| `sort` | `csort` |  | 1,000,000 | 0.115 | 0.057 | 2.02× |
+| `sort` | `csort` |  | 10,000,000 | 2.174 | 0.456 | 4.77× |
+| `sort` | `csort` |  | 25,000,000 | 6.260 | 1.150 | 5.44× |
+| `sort` | `csort` | str | 1,000,000 | 0.257 | 0.084 | 3.06× |
+| `sort` | `csort` | str | 10,000,000 | 5.100 | 0.882 | 5.78× |
+| `sort` | `csort` | str | 25,000,000 | 16.056 | 2.582 | 6.22× |
+| `hashsort` | `csort` |  | 1,000,000 | 0.563 | 0.057 | 9.88× |
+| `hashsort` | `csort` |  | 10,000,000 | 5.590 | 0.436 | 12.82× |
+| `hashsort` | `csort` |  | 25,000,000 | 15.869 | 1.124 | 14.12× |
+| `merge` | `cmerge` |  | 1,000,000 | 0.190 | 0.081 | 2.35× |
+| `merge` | `cmerge` |  | 10,000,000 | 3.376 | 0.475 | 7.11× |
+| `merge` | `cmerge` |  | 25,000,000 | 9.851 | 1.302 | 7.57× |
+| `merge` | `cmerge` | 11 | 1,000,000 | 0.277 | 0.157 | 1.76× |
+| `merge` | `cmerge` | 11 | 10,000,000 | 2.758 | 0.710 | 3.88× |
+| `merge` | `cmerge` | 11 | 25,000,000 | 7.224 | 1.771 | 4.08× |
+| `fmerge` | `cmerge` |  | 1,000,000 | 0.323 | 0.074 | 4.36× |
+| `fmerge` | `cmerge` |  | 10,000,000 | 3.389 | 0.488 | 6.94× |
+| `fmerge` | `cmerge` |  | 25,000,000 | 8.838 | 1.290 | 6.85× |
+| `join` | `cmerge` |  | 1,000,000 | 0.266 | 0.074 | 3.59× |
+| `join` | `cmerge` |  | 10,000,000 | 3.232 | 0.481 | 6.72× |
+| `join` | `cmerge` |  | 25,000,000 | 8.527 | 1.294 | 6.59× |
+| `joinby` | `cjoinby` |  | 1,000,000 | 1.742 | 0.060 | 29.03× |
+| `joinby` | `cjoinby` |  | 10,000,000 | 28.452 | 0.372 | 76.48× |
+| `joinby` | `cjoinby` |  | 25,000,000 | 90.233 | 0.901 | 100.15× |
+| `reshape` | `creshape` | wide | 1,000,000 | 0.483 | 0.031 | 15.58× |
+| `reshape` | `creshape` | wide | 10,000,000 | 5.108 | 0.168 | 30.40× |
+| `reshape` | `creshape` | wide | 25,000,000 | 14.550 | 0.412 | 35.32× |
+| `reshape` | `creshape` | long | 1,000,000 | 0.129 | 0.030 | 4.30× |
+| `reshape` | `creshape` | long | 10,000,000 | 0.743 | 0.116 | 6.41× |
+| `reshape` | `creshape` | long | 25,000,000 | 1.726 | 0.262 | 6.59× |
+| `greshape` | `creshape` | wide | 1,000,000 | 0.309 | 0.029 | 10.66× |
+| `greshape` | `creshape` | wide | 10,000,000 | 2.147 | 0.164 | 13.09× |
+| `greshape` | `creshape` | wide | 25,000,000 | 5.313 | 0.424 | 12.53× |
+| `greshape` | `creshape` | long | 1,000,000 | 0.241 | 0.030 | 8.03× |
+| `greshape` | `creshape` | long | 10,000,000 | 0.891 | 0.114 | 7.82× |
+| `greshape` | `creshape` | long | 25,000,000 | 2.044 | 0.252 | 8.11× |
+| `fastreshape` | `creshape` | wide | 1,000,000 | 8.862 | 0.031 | 285.87× |
+| `fastreshape` | `creshape` | wide | 10,000,000 | 80.823 | 0.166 | 486.89× |
+| `fastreshape` | `creshape` | wide | 25,000,000 | 179.160 | 0.418 | 428.61× |
+| `fastreshape` | `creshape` | long | 1,000,000 | 1.495 | 0.030 | 49.83× |
+| `fastreshape` | `creshape` | long | 10,000,000 | 11.381 | 0.113 | 100.72× |
+| `fastreshape` | `creshape` | long | 25,000,000 | 28.716 | 0.258 | 111.30× |
+| `collapse` | `ccollapse` | mean | 1,000,000 | 0.069 | 0.015 | 4.60× |
+| `collapse` | `ccollapse` | mean | 10,000,000 | 0.677 | 0.085 | 7.96× |
+| `collapse` | `ccollapse` | mean | 25,000,000 | 1.782 | 0.197 | 9.05× |
+| `collapse` | `ccollapse` | stats | 1,000,000 | 0.101 | 0.021 | 4.81× |
+| `collapse` | `ccollapse` | stats | 10,000,000 | 0.913 | 0.133 | 6.86× |
+| `collapse` | `ccollapse` | stats | 25,000,000 | 2.531 | 0.333 | 7.60× |
+| `collapse` | `ccollapse` | str | 1,000,000 | 0.052 | 0.019 | 2.74× |
+| `collapse` | `ccollapse` | str | 10,000,000 | 0.515 | 0.122 | 4.22× |
+| `collapse` | `ccollapse` | str | 25,000,000 | 1.310 | 0.298 | 4.40× |
+| `collapse` | `ccollapse` | w | 1,000,000 | 0.127 | 0.016 | 7.94× |
+| `collapse` | `ccollapse` | w | 10,000,000 | 1.472 | 0.095 | 15.49× |
+| `collapse` | `ccollapse` | w | 25,000,000 | 3.909 | 0.235 | 16.63× |
+| `gcollapse` | `ccollapse` | mean | 1,000,000 | 0.127 | 0.015 | 8.47× |
+| `gcollapse` | `ccollapse` | mean | 10,000,000 | 1.013 | 0.085 | 11.92× |
+| `gcollapse` | `ccollapse` | mean | 25,000,000 | 2.579 | 0.203 | 12.70× |
+| `gcollapse` | `ccollapse` | stats | 1,000,000 | 0.136 | 0.020 | 6.80× |
+| `gcollapse` | `ccollapse` | stats | 10,000,000 | 1.143 | 0.133 | 8.59× |
+| `gcollapse` | `ccollapse` | stats | 25,000,000 | 2.906 | 0.328 | 8.86× |
+| `gcollapse` | `ccollapse` | str | 1,000,000 | 0.145 | 0.017 | 8.53× |
+| `gcollapse` | `ccollapse` | str | 10,000,000 | 1.286 | 0.121 | 10.63× |
+| `gcollapse` | `ccollapse` | str | 25,000,000 | 3.180 | 0.298 | 10.67× |
+| `gcollapse` | `ccollapse` | w | 1,000,000 | 0.149 | 0.016 | 9.31× |
+| `gcollapse` | `ccollapse` | w | 10,000,000 | 1.396 | 0.098 | 14.24× |
+| `gcollapse` | `ccollapse` | w | 25,000,000 | 3.203 | 0.245 | 13.07× |
+| `fcollapse` | `ccollapse` | mean | 1,000,000 | 0.346 | 0.016 | 21.62× |
+| `fcollapse` | `ccollapse` | mean | 10,000,000 | 2.910 | 0.086 | 33.84× |
+| `fcollapse` | `ccollapse` | mean | 25,000,000 | 7.763 | 0.200 | 38.81× |
+| `fcollapse` | `ccollapse` | stats | 1,000,000 | 0.644 | 0.019 | 33.89× |
+| `fcollapse` | `ccollapse` | stats | 10,000,000 | 4.993 | 0.136 | 36.71× |
+| `fcollapse` | `ccollapse` | stats | 25,000,000 | 13.424 | 0.332 | 40.43× |
+| `fcollapse` | `ccollapse` | str | 1,000,000 | 0.927 | 0.018 | 51.50× |
+| `fcollapse` | `ccollapse` | str | 10,000,000 | 9.019 | 0.125 | 72.15× |
+| `fcollapse` | `ccollapse` | str | 25,000,000 | 24.053 | 0.295 | 81.54× |
+| `fcollapse` | `ccollapse` | w | 1,000,000 | 0.336 | 0.015 | 22.40× |
+| `fcollapse` | `ccollapse` | w | 10,000,000 | 3.400 | 0.095 | 35.79× |
+| `fcollapse` | `ccollapse` | w | 25,000,000 | 8.420 | 0.226 | 37.26× |
+| `egen` | `cegen` | mean | 1,000,000 | 0.367 | 0.019 | 19.32× |
+| `egen` | `cegen` | mean | 10,000,000 | 5.341 | 0.106 | 50.39× |
+| `egen` | `cegen` | mean | 25,000,000 | 15.429 | 0.268 | 57.57× |
+| `egen` | `cegen` | tag | 1,000,000 | 0.534 | 0.023 | 23.22× |
+| `egen` | `cegen` | tag | 10,000,000 | 7.020 | 0.159 | 44.15× |
+| `egen` | `cegen` | tag | 25,000,000 | 19.466 | 0.459 | 42.41× |
+| `egen` | `cegen` | group | 1,000,000 | 0.574 | 0.048 | 11.96× |
+| `egen` | `cegen` | group | 10,000,000 | 8.312 | 0.799 | 10.40× |
+| `egen` | `cegen` | group | 25,000,000 | 24.134 | 2.109 | 11.44× |
+| `egen` | `cegen` | median | 1,000,000 | 0.442 | 0.019 | 23.26× |
+| `egen` | `cegen` | median | 10,000,000 | 6.230 | 0.148 | 42.09× |
+| `egen` | `cegen` | median | 25,000,000 | 18.411 | 0.373 | 49.36× |
+| `gegen` | `cegen` | mean | 1,000,000 | 0.111 | 0.016 | 6.94× |
+| `gegen` | `cegen` | mean | 10,000,000 | 0.862 | 0.108 | 7.98× |
+| `gegen` | `cegen` | mean | 25,000,000 | 2.399 | 0.250 | 9.60× |
+| `gegen` | `cegen` | tag | 1,000,000 | 0.107 | 0.022 | 4.86× |
+| `gegen` | `cegen` | tag | 10,000,000 | 0.910 | 0.166 | 5.48× |
+| `gegen` | `cegen` | tag | 25,000,000 | 2.315 | 0.468 | 4.95× |
+| `gegen` | `cegen` | group | 1,000,000 | 0.141 | 0.051 | 2.76× |
+| `gegen` | `cegen` | group | 10,000,000 | 1.262 | 0.825 | 1.53× |
+| `gegen` | `cegen` | group | 25,000,000 | 3.186 | 2.111 | 1.51× |
+| `gegen` | `cegen` | median | 1,000,000 | 0.115 | 0.019 | 6.05× |
+| `gegen` | `cegen` | median | 10,000,000 | 0.978 | 0.150 | 6.52× |
+| `gegen` | `cegen` | median | 25,000,000 | 2.760 | 0.382 | 7.23× |
+| `fegen` | `cegen` | group | 1,000,000 | 0.894 | 0.049 | 18.24× |
+| `fegen` | `cegen` | group | 10,000,000 | 8.510 | 0.791 | 10.76× |
+| `fegen` | `cegen` | group | 25,000,000 | 22.802 | 2.191 | 10.41× |
+| `sample` | `csample` |  | 1,000,000 | 0.336 | 0.052 | 6.46× |
+| `sample` | `csample` |  | 10,000,000 | 4.460 | 0.546 | 8.17× |
+| `sample` | `csample` |  | 25,000,000 | 12.662 | 1.262 | 10.03× |
+| `bsample` | `cbsample` |  | 1,000,000 | 0.339 | 0.121 | 2.80× |
+| `bsample` | `cbsample` |  | 10,000,000 | 4.603 | 1.380 | 3.34× |
+| `bsample` | `cbsample` |  | 25,000,000 | 13.119 | 3.398 | 3.86× |
+| `encode` | `cencode` |  | 1,000,000 | 0.371 | 0.019 | 19.53× |
+| `encode` | `cencode` |  | 10,000,000 | 5.626 | 0.073 | 77.07× |
+| `encode` | `cencode` |  | 25,000,000 | 19.389 | 0.171 | 113.39× |
+| `decode` | `cdecode` |  | 1,000,000 | 0.016 | 0.009 | 1.78× |
+| `decode` | `cdecode` |  | 10,000,000 | 0.232 | 0.052 | 4.46× |
+| `decode` | `cdecode` |  | 25,000,000 | 0.569 | 0.124 | 4.59× |
+| `destring` | `cdestring` |  | 1,000,000 | 1.245 | 0.040 | 31.13× |
+| `destring` | `cdestring` |  | 10,000,000 | 11.888 | 0.309 | 38.47× |
+| `destring` | `cdestring` |  | 25,000,000 | 29.310 | 0.757 | 38.72× |
+| `distinct` | `cdistinct` |  | 1,000,000 | 1.116 | 0.081 | 13.78× |
+| `distinct` | `cdistinct` |  | 10,000,000 | 17.094 | 0.726 | 23.55× |
+| `distinct` | `cdistinct` |  | 25,000,000 | 47.446 | 1.955 | 24.27× |
+| `gdistinct` | `cdistinct` |  | 1,000,000 | 0.259 | 0.082 | 3.16× |
+| `gdistinct` | `cdistinct` |  | 10,000,000 | 2.152 | 0.735 | 2.93× |
+| `gdistinct` | `cdistinct` |  | 25,000,000 | 5.332 | 1.905 | 2.80× |
+| `ineqdeco` | `cineq` |  | 1,000,000 | 4.120 | 0.035 | 117.71× |
+| `ineqdeco` | `cineq` |  | 10,000,000 | 43.276 | 0.158 | 273.90× |
+| `ineqdeco` | `cineq` |  | 25,000,000 | 115.840 | 0.394 | 294.01× |
+| `ineqdec0` | `cineq, nonpositive` |  | 1,000,000 | 1.296 | 0.034 | 38.12× |
+| `ineqdec0` | `cineq, nonpositive` |  | 10,000,000 | 17.099 | 0.155 | 110.32× |
+| `ineqdec0` | `cineq, nonpositive` |  | 25,000,000 | 53.511 | 0.399 | 134.11× |
+| `ipolate` | `cinterpolate` |  | 1,000,000 | 1.608 | 0.028 | 57.43× |
+| `ipolate` | `cinterpolate` |  | 10,000,000 | 17.241 | 0.234 | 73.68× |
+| `ipolate` | `cinterpolate` |  | 25,000,000 | 49.855 | 0.608 | 82.00× |
+| `cipolate` | `cinterpolate, cubic` |  | 1,000,000 | 1.252 | 0.027 | 46.37× |
+| `cipolate` | `cinterpolate, cubic` |  | 10,000,000 | 13.739 | 0.223 | 61.61× |
+| `cipolate` | `cinterpolate, cubic` |  | 25,000,000 | 41.671 | 0.662 | 62.95× |
+| `split` | `csplit` |  | 1,000,000 | 2.726 | 0.023 | 118.52× |
+| `split` | `csplit` |  | 10,000,000 | 24.662 | 0.148 | 166.64× |
+| `split` | `csplit` |  | 25,000,000 | 79.704 | 0.387 | 205.95× |
+| `rangejoin` | `crangejoin` |  | 1,000,000 | 5.355 | 0.295 | 18.15× |
+| `rangejoin` | `crangejoin` |  | 10,000,000 | 54.401 | 2.670 | 20.37× |
+| `rangejoin` | `crangejoin` |  | 25,000,000 | 154.547 | 7.088 | 21.80× |
+| `rangejoin` | `crangejoin` | wide | 1,000,000 | 8.861 | 0.367 | 24.14× |
+| `rangejoin` | `crangejoin` | wide | 10,000,000 | 97.655 | 3.654 | 26.73× |
+| `geonear` | `cgeonear` |  | 1,000,000 | 36.163 | 0.075 | 482.17× |
+| `geonear` | `cgeonear` |  | 10,000,000 | 337.207 | 0.686 | 491.56× |
+| `geodist` | `cgeonear` |  | 1,000,000 | 2.005 | 0.026 | 77.12× |
+| `geodist` | `cgeonear` |  | 10,000,000 | 16.666 | 0.239 | 69.73× |
+| `geodist` | `cgeonear` |  | 25,000,000 | 40.748 | 0.598 | 68.14× |
+| `gstats winsor` | `cwinsor` |  | 1,000,000 | 0.105 | 0.044 | 2.39× |
+| `gstats winsor` | `cwinsor` |  | 10,000,000 | 1.328 | 0.382 | 3.48× |
+| `gstats winsor` | `cwinsor` |  | 25,000,000 | 2.445 | 0.970 | 2.52× |
+| `winsor2` | `cwinsor` |  | 1,000,000 | 1.028 | 0.045 | 22.84× |
+| `winsor2` | `cwinsor` |  | 10,000,000 | 17.086 | 0.415 | 41.17× |
+| `winsor2` | `cwinsor` |  | 25,000,000 | 60.130 | 1.138 | 52.84× |
+| `rangestat` | `crangestat` |  | 1,000,000 | 3.484 | 0.036 | 96.78× |
+| `rangestat` | `crangestat` |  | 10,000,000 | 35.871 | 0.225 | 159.43× |
+| `rangestat` | `crangestat` |  | 25,000,000 | 96.688 | 0.622 | 155.45× |
+| `rangestat` | `crangestat` | stats | 1,000,000 | 7.185 | 0.041 | 175.24× |
+| `rangestat` | `crangestat` | stats | 10,000,000 | 73.588 | 0.310 | 237.38× |
+| `rangestat` | `crangestat` | stats | 25,000,000 | 184.591 | 0.872 | 211.69× |
+| `rangestat` | `crangestat` | x | 1,000,000 | 3.652 | 0.035 | 104.34× |
+| `rangestat` | `crangestat` | x | 10,000,000 | 49.977 | 0.326 | 153.30× |
+| `binscatter` | `cbinscatter` |  | 1,000,000 | 1.933 | 0.330 | 5.86× |
+| `binscatter` | `cbinscatter` |  | 10,000,000 | 9.877 | 0.521 | 18.96× |
+| `binscatter` | `cbinscatter` |  | 25,000,000 | 29.449 | 1.084 | 27.17× |
+| `binscatter` | `cbinscatter` | controls | 1,000,000 | 1.206 | 0.337 | 3.58× |
+| `binscatter` | `cbinscatter` | controls | 10,000,000 | 11.270 | 0.658 | 17.13× |
+| `binscatter` | `cbinscatter` | controls | 25,000,000 | 37.817 | 1.313 | 28.80× |
+| `binscatter2` | `cbinscatter` |  | 1,000,000 | 0.828 | 0.316 | 2.62× |
+| `binscatter2` | `cbinscatter` |  | 10,000,000 | 5.975 | 0.578 | 10.34× |
+| `binscatter2` | `cbinscatter` |  | 25,000,000 | 14.983 | 1.049 | 14.28× |
+| `binsreg` | `cbinscatter` |  | 1,000,000 | 0.885 | 0.324 | 2.73× |
+| `binsreg` | `cbinscatter` |  | 10,000,000 | 8.240 | 0.582 | 14.16× |
+| `binsreg` | `cbinscatter` |  | 25,000,000 | 21.216 | 1.037 | 20.46× |
+| `binsreg` | `cbinscatter` | absorb | 1,000,000 | 8.512 | 0.350 | 24.32× |
+| `binsreg` | `cbinscatter` | absorb | 10,000,000 | 91.499 | 0.802 | 114.09× |
+| `binsreg` | `cbinscatter` | absorb | 25,000,000 | 238.392 | 1.583 | 150.60× |
+| `binsreg` | `cbinscatter` | controls | 1,000,000 | 1.274 | 0.333 | 3.83× |
+| `binsreg` | `cbinscatter` | controls | 10,000,000 | 12.442 | 0.627 | 19.84× |
+| `binsreg` | `cbinscatter` | controls | 25,000,000 | 32.785 | 1.298 | 25.26× |
+| `reghdfe` | `creghdfe` |  | 1,000,000 | 2.192 | 0.065 | 33.72× |
+| `reghdfe` | `creghdfe` |  | 10,000,000 | 18.377 | 0.307 | 59.86× |
+| `reghdfe` | `creghdfe` |  | 25,000,000 | 48.170 | 0.901 | 53.46× |
+| `reghdfe` | `creghdfe` | 1fe | 1,000,000 | 0.419 | 0.046 | 9.11× |
+| `reghdfe` | `creghdfe` | 1fe | 10,000,000 | 3.955 | 0.238 | 16.62× |
+| `reghdfe` | `creghdfe` | 1fe | 25,000,000 | 10.772 | 0.722 | 14.92× |
+| `reghdfe` | `creghdfe` | 3fe | 1,000,000 | 3.077 | 0.057 | 53.98× |
+| `reghdfe` | `creghdfe` | 3fe | 10,000,000 | 31.033 | 0.380 | 81.67× |
+| `reghdfe` | `creghdfe` | 3fe | 25,000,000 | 79.489 | 0.906 | 87.74× |
+| `reghdfe` | `creghdfe` | cluster | 1,000,000 | 1.161 | 0.062 | 18.73× |
+| `reghdfe` | `creghdfe` | cluster | 10,000,000 | 10.426 | 0.421 | 24.76× |
+| `reghdfe` | `creghdfe` | cluster | 25,000,000 | 26.173 | 0.982 | 26.65× |
+| `reghdfe` | `creghdfe` | aw | 1,000,000 | 1.929 | 0.058 | 33.26× |
+| `reghdfe` | `creghdfe` | aw | 10,000,000 | 19.555 | 0.409 | 47.81× |
+| `reghdfe` | `creghdfe` | aw | 25,000,000 | 49.266 | 1.023 | 48.16× |
+| `fereg` | `creghdfe` |  | 1,000,000 | 0.126 | 0.054 | 2.33× |
+| `fereg` | `creghdfe` |  | 10,000,000 | 0.687 | 0.360 | 1.91× |
+| `fereg` | `creghdfe` |  | 25,000,000 | 1.723 | 0.883 | 1.95× |
+| `gregress` | `creghdfe` |  | 1,000,000 | 0.283 | 0.065 | 4.35× |
+| `gregress` | `creghdfe` |  | 10,000,000 | 2.156 | 0.361 | 5.97× |
+| `gregress` | `creghdfe` |  | 25,000,000 | 5.172 | 0.874 | 5.92× |
+| `ivreghdfe` | `civreghdfe` |  | 1,000,000 | 3.718 | 0.118 | 31.51× |
+| `ivreghdfe` | `civreghdfe` |  | 10,000,000 | 36.086 | 0.696 | 51.85× |
+| `ivreghdfe` | `civreghdfe` |  | 25,000,000 | 87.953 | 1.679 | 52.38× |
+| `ivreghdfe` | `civreghdfe` | 3fe | 1,000,000 | 4.578 | 0.106 | 43.19× |
+| `ivreghdfe` | `civreghdfe` | 3fe | 10,000,000 | 47.863 | 0.741 | 64.59× |
+| `ivreghdfe` | `civreghdfe` | 3fe | 25,000,000 | 119.324 | 1.782 | 66.96× |
+| `ivreghdfe` | `civreghdfe` | cluster | 1,000,000 | 5.709 | 0.114 | 50.08× |
+| `ivreghdfe` | `civreghdfe` | cluster | 10,000,000 | 52.552 | 0.745 | 70.54× |
+| `ivreghdfe` | `civreghdfe` | cluster | 25,000,000 | 130.129 | 1.843 | 70.61× |
+| `givregress` | `civreghdfe` |  | 1,000,000 | 0.271 | 0.099 | 2.74× |
+| `givregress` | `civreghdfe` |  | 10,000,000 | 2.575 | 0.588 | 4.38× |
+| `givregress` | `civreghdfe` |  | 25,000,000 | 6.169 | 1.489 | 4.14× |
+| `ppmlhdfe` | `cppmlhdfe` |  | 1,000,000 | 9.360 | 0.244 | 38.36× |
+| `ppmlhdfe` | `cppmlhdfe` |  | 10,000,000 | 93.448 | 1.882 | 49.65× |
+| `ppmlhdfe` | `cppmlhdfe` | 1fe | 1,000,000 | 4.518 | 0.200 | 22.59× |
+| `ppmlhdfe` | `cppmlhdfe` | 1fe | 10,000,000 | 45.280 | 1.683 | 26.90× |
+| `ppmlhdfe` | `cppmlhdfe` | 3fe | 1,000,000 | 11.624 | 0.297 | 39.14× |
+| `ppmlhdfe` | `cppmlhdfe` | 3fe | 10,000,000 | 120.111 | 2.457 | 48.89× |
+| `ppmlhdfe` | `cppmlhdfe` | cluster | 1,000,000 | 8.483 | 0.243 | 34.91× |
+| `ppmlhdfe` | `cppmlhdfe` | cluster | 10,000,000 | 83.872 | 1.940 | 43.23× |
+| `feppml` | `cppmlhdfe` |  | 1,000,000 | 0.620 | 0.234 | 2.65× |
+| `feppml` | `cppmlhdfe` |  | 10,000,000 | 4.339 | 1.867 | 2.32× |
+| `feppml` | `cppmlhdfe` |  | 25,000,000 | 10.893 | 4.504 | 2.42× |
+| `gpoisson` | `cppmlhdfe` |  | 1,000,000 | 1.090 | 0.234 | 4.66× |
+| `gpoisson` | `cppmlhdfe` |  | 10,000,000 | 9.949 | 1.878 | 5.30× |
+| `hdfe` | `chdfe` |  | 1,000,000 | 2.555 | 0.057 | 44.82× |
+| `hdfe` | `chdfe` |  | 10,000,000 | 38.443 | 0.420 | 91.53× |
+| `hdfe` | `chdfe` |  | 25,000,000 | 109.115 | 1.045 | 104.42× |
+| `hdfe` | `chdfe` | 1fe | 1,000,000 | 0.659 | 0.042 | 15.69× |
+| `hdfe` | `chdfe` | 1fe | 10,000,000 | 8.735 | 0.362 | 24.13× |
+| `hdfe` | `chdfe` | 1fe | 25,000,000 | 24.128 | 0.920 | 26.23× |
+| `hdfe` | `chdfe` | 3fe | 1,000,000 | 4.321 | 0.063 | 68.59× |
+| `hdfe` | `chdfe` | 3fe | 10,000,000 | 74.658 | 0.471 | 158.51× |
+| `hdfe` | `chdfe` | 3fe | 25,000,000 | 217.682 | 1.134 | 191.96× |
+| `hdfe` | `chdfe` | many | 1,000,000 | 3.491 | 0.068 | 51.34× |
+| `hdfe` | `chdfe` | many | 10,000,000 | 47.493 | 0.746 | 63.66× |
+| `hdfe` | `chdfe` | many | 25,000,000 | 132.265 | 1.127 | 117.36× |
+| `psmatch2` | `cpsmatch` |  | 1,000,000 | 4.135 | 0.765 | 5.41× |
+| `psmatch2` | `cpsmatch` |  | 10,000,000 | 31.708 | 7.015 | 4.52× |
+| `psmatch2` | `cpsmatch` |  | 25,000,000 | 76.856 | 17.519 | 4.39× |
+| `psmatch2` | `cpsmatch` | nn5 | 1,000,000 | 26.712 | 0.651 | 41.03× |
+| `psmatch2` | `cpsmatch` | nn5 | 10,000,000 | 128.101 | 7.275 | 17.61× |
+| `psmatch2` | `cpsmatch` | probit | 1,000,000 | 2.606 | 0.635 | 4.10× |
+| `psmatch2` | `cpsmatch` | probit | 10,000,000 | 31.173 | 7.092 | 4.40× |
+| `psmatch2` | `cpsmatch` | ate | 1,000,000 | 3.954 | 0.648 | 6.10× |
+| `psmatch2` | `cpsmatch` | ate | 10,000,000 | 46.461 | 7.792 | 5.96× |
+| `qreg` | `cqreg` |  | 1,000,000 | 8.479 | 0.329 | 25.77× |
+| `qreg` | `cqreg` |  | 10,000,000 | 89.420 | 2.376 | 37.63× |

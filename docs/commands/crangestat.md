@@ -1,7 +1,7 @@
 # crangestat
 
-`crangestat` computes statistics over inclusive numeric-key windows, optionally
-within groups. It adds result variables and preserves observation order.
+`crangestat` computes statistics over windows of a numeric key, optionally
+within groups, and stores them in new variables. Window bounds are inclusive.
 
 ```stata
 crangestat (mean) mean_price=price (sd) sd_price=price, ///
@@ -20,15 +20,66 @@ and the percentiles listed in [the help file](../../build/crangestat.sthlp).
 Percentiles, `median` and `iqr` use Stata's `_pctile` definition. `if` and `in`
 restrict the observations that enter windows and receive results, as in
 `rangestat`. The flexible statistics `(cov)`, `(corr)`, `(reg)` and user-written
-Mata functions are computed in Mata with `rangestat`'s output names. `casewise`
-drops, in each window, the observations with a missing value of any variable of
-the same statistic, as `rangestat` does, for every statistic. `describe`,
+Mata functions are computed in Mata with `rangestat`'s output names. With
+`casewise`, observations with a missing value in any variable of a statistic
+are left out of that statistic's windows, as in `rangestat`; this applies to
+every statistic. `describe`,
 `local(name)` and `nocheck` are accepted as in `rangestat`, and `r(newvars)` and
 `r(rangestat_version)` are returned. Variable ranges may have spaces around the
 dash (`x1 - x3`). `excludeself` omits the current
 row from its window; `threads(#)` limits workers and `verbose` reports timings.
 `by()` variables may be strL, with text of any length and binary values.
 
-## Validation and failure behavior
+## Leave-group-out statistics and weights
 
-Output targets must be distinct new variable names, including when a target aliases a source or interval key. Failed or interrupted operations restore the dataset without writing a snapshot to disk (the result variables are dropped again); option `snapshot` uses `preserve` instead and option `fast` undoes nothing. Missing interval keys are excluded from the population used to compute statistics, including unbounded windows and excludeself, on both sides of the parallel execution threshold.
+Two ctools additions:
+
+```stata
+crangestat (mean) peer_wage=wage (sum) peer_employment=employment, ///
+    interval(year 0 0) by(market) excludeby(firm_id)
+crangestat (mean) wpeer_wage=wage [aw=employment], ///
+    interval(year 0 0) by(market) excludeby(firm_id)
+```
+
+`excludeby(varlist)` leaves out of each window the current row and every row
+with the same values of `varlist`. Here each row gets
+the mean wage and total employment of the other firms in its market and year,
+however many rows its own firm has there. Values compare as `by()` groups them
+(each missing code equals only itself); string and strL variables are allowed.
+Left-out rows are treated as `excludeself` treats the current row: `obs` counts
+them, `missing` counts them as missing, and `first`/`last` are missing at a
+left-out endpoint. With a unique variable the results are those of
+`excludeself`. It applies to every statistic, quantiles included, and to
+`(cov)`, `(corr)`, `(reg)` and Mata functions.
+
+`aweight`, `fweight`, `iweight` and `pweight` follow `collapse`:
+
+- `count` is the number of values with aweights and the sum of the weights
+  otherwise.
+- `sum` is `sum(w*x)` (times `n/W` with aweights), and `mean` is `sum(w*x)/W`.
+- `variance` and `sd` use `W-1` (with aweights, `(n/W)` and `n-1`).
+- Percentiles, `median` and `iqr` use `_pctile`'s weighted definition.
+- `skewness` and `kurtosis` use weighted moments, as `summarize, detail` does,
+  and allow only aweights and fweights (error 135).
+- `min`, `max`, `first`, `last`, `firstnm`, `lastnm`, `obs` and `missing` do
+  not use the size of the weight, only whether it is positive (see below).
+
+An observation with a missing or zero weight is treated in every window as if
+its values were missing, but still gets its own results. As in `collapse`,
+`crangestat` exits with error 401 for noninteger fweights, with error 402 for
+negative aweights, fweights or pweights, and with error 135 for `sd` or
+`variance` with pweights. Weights are not allowed with `(cov)`, `(corr)`,
+`(reg)` or Mata functions (error 101). Sums are formed in key order rather than
+observation order, so the last digits can differ from `collapse`. `sd` and
+`variance` come from running sums and agree with `rangestat` to about 8
+significant digits (relative differences up to about 2e-8); counts, sums,
+means and percentiles agree to about 12 digits or better.
+
+## Errors and missing keys
+
+Output names must be new, distinct variable names, so a target cannot reuse the
+name of a source or key variable. If `crangestat` fails or you press Break, the
+new variables are dropped (no copy of the data is written to disk); `snapshot`
+uses `preserve` instead, and `fast` does not restore anything. Observations
+with a missing key are left out of every window, including unbounded windows
+and with `excludeself`.

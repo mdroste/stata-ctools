@@ -86,6 +86,10 @@ def test_csort_recovery_native():
     _run_csort_native("csort_recovery", ("ctools_arena.c", "ctools_platform.c", "ctools_threads.c"))
 
 
+def test_csort_stream_recovery_native():
+    _run_csort_native("csort_stream_recovery", ("ctools_arena.c", "ctools_platform.c", "ctools_threads.c"))
+
+
 def _run_csort_native(case, modules=()):
     source_dir = Path(os.environ.get("CTOOLS_TEST_SOURCE", ROOT / "src"))
     with tempfile.TemporaryDirectory(prefix="ctools-csort-ordered-") as tmp:

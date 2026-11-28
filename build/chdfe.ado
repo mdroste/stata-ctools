@@ -35,13 +35,39 @@ program define chdfe, eclass
         di as error "specify exactly one of generate() and clear"
         exit 198
     }
-    if "`clear'" != "" & "`sample'" != "" exit 198
-    if "`generate'" != "" & "`keepids'`keepvars'" != "" exit 198
-    if !inrange(`threads',0,256) | !inrange(`verbosity',0,5) | `poolsize'<1 | ///
-        `tolerance'<1e-16 | `tolerance'>=1 | missing(`tolerance') exit 198
+    if "`clear'" != "" & "`sample'" != "" {
+        di as error "options clear and sample() may not be combined"
+        exit 198
+    }
+    if "`generate'" != "" & "`keepids'`keepvars'" != "" {
+        di as error "options keepids and keepvars() require clear"
+        exit 198
+    }
+    if !inrange(`threads',0,256) {
+        di as error "threads() must be between 0 and 256"
+        exit 198
+    }
+    if !inrange(`verbosity',0,5) {
+        di as error "verbosity() must be between 0 and 5"
+        exit 198
+    }
+    if `poolsize'<1 {
+        di as error "poolsize() must be at least 1"
+        exit 198
+    }
+    if `tolerance'<1e-16 | `tolerance'>=1 | missing(`tolerance') {
+        di as error "tolerance() must be at least 1e-16 and less than 1"
+        exit 198
+    }
     if missing(`maxiterations') local maxiterations 2147483646
-    if `maxiterations'<1 | `maxiterations'!=floor(`maxiterations') | `maxiterations'>2147483646 exit 198
+    if `maxiterations'<1 | `maxiterations'!=floor(`maxiterations') | `maxiterations'>2147483646 {
+        di as error "maxiterations() must be a whole number from 1 to 2147483646, or ."
+        exit 198
+    }
     if `verbosity' | "`timeit'" != "" local verbose verbose
+    * verbose, verbose(#) and timeit: the timing breakdown (_chdfe_timing)
+    local __timing = "`verbose'" != ""
+    if `__timing' quietly _ctools_clock __ct_start
     * hdfe's transforms and accelerations, with its abbreviations; the
     * experimental random Kaczmarz and hybrid acceleration included. Either
     * option given runs that iteration on the rows, at hdfe's defaults too;
@@ -54,7 +80,10 @@ program define chdfe, eclass
         else if strpos("kaczmarz","`transform'")==1 local trans 1
         else if strpos("cimmino","`transform'")==1 local trans 2
         else if strpos("rand_kaczmarz","`transform'")==1 | strpos("random_kaczmarz","`transform'")==1 local trans 3
-        else exit 198
+        else {
+            di as error "transform() must be symmetric_kaczmarz, kaczmarz, cimmino or random_kaczmarz"
+            exit 198
+        }
     }
     local acceleration = lower("`acceleration'")
     local accel = 1
@@ -64,16 +93,25 @@ program define chdfe, eclass
         else if "`acceleration'"=="sd" | strpos("steepest_descent","`acceleration'")==1 | strpos("steep_descent","`acceleration'")==1 local accel 2
         else if strpos("aitken","`acceleration'")==1 local accel 3
         else if strpos("hybrid","`acceleration'")==1 local accel 4
-        else exit 198
+        else {
+            di as error "acceleration() must be conjugate_gradient, steepest_descent, aitken, hybrid or none"
+            exit 198
+        }
     }
     _ctools_hdfe_dof, `dofadjustments'
     local flags `s(flags)'
     local methods `s(methods)'
-    if "`groupvar'" != "" & !mod(`flags',4) exit 198
+    if "`groupvar'" != "" & !mod(`flags',4) {
+        di as error "groupvar() requires the pairwise or firstpair degrees-of-freedom adjustment"
+        exit 198
+    }
     foreach v in `sample' `groupvar' {
         confirm new variable `v'
     }
-    if "`sample'" != "" & "`sample'" == "`groupvar'" exit 198
+    if "`sample'" != "" & "`sample'" == "`groupvar'" {
+        di as error "sample() and groupvar() may not name the same variable"
+        exit 198
+    }
     * chdfe ends by clearing e(). Released before marksample allocates its
     * marker, the old e(sample) storage is reused (as in creghdfe). Kept
     * when the qualifiers, weights or options can refer to e() or to
@@ -123,7 +161,10 @@ program define chdfe, eclass
     local idvars
     while `"`pending'"' != "" {
         gettoken term pending : pending, bind
-        if strpos(`"`term'"',"=") | strpos(`"`term'"',",") exit 198
+        if strpos(`"`term'"',"=") | strpos(`"`term'"',",") {
+            di as error "absorb(): {bf:`term'} is not allowed; give variables and interactions only"
+            exit 198
+        }
         local items `term'
         if !strpos("`term'","#") & !strpos("`term'",".") unab items : `term'
         while `"`items'"' != "" {
@@ -153,9 +194,18 @@ program define chdfe, eclass
                     local categories `categories' `cv'
                 }
             }
-            if "`categories'"=="" exit 198
-            if `: word count `continuous''>1 & !strpos("`item'","(") exit 198
-            if strpos("`item'","##") & "`continuous'"=="" exit 198
+            if "`categories'"=="" {
+                di as error "absorb(): {bf:`item'} needs a categorical variable"
+                exit 198
+            }
+            if `: word count `continuous''>1 & !strpos("`item'","(") {
+                di as error "absorb(): {bf:`item'}: put several slope variables in parentheses, as in id#c.(x z)"
+                exit 198
+            }
+            if strpos("`item'","##") & "`continuous'"=="" {
+                di as error "absorb(): {bf:`item'}: ## needs a continuous variable"
+                exit 198
+            }
             * Marked out lazily: before any statement that reads the marker
             * (_ctools_group, fvrevar of an operator term), else by the
             * plugin's screen of every variable it loads
@@ -217,7 +267,10 @@ program define chdfe, eclass
             local idvars `idvars' `keptid'
         }
     }
-    if !`g' exit 198
+    if !`g' {
+        di as error "absorb() needs at least one categorical variable"
+        exit 198
+    }
     local clusters
     local clusterkeep
     local nc = 0
@@ -283,8 +336,14 @@ program define chdfe, eclass
             local dest `generate'`name'
             confirm name `dest'
             if "`clear'"=="" confirm new variable `dest'
-            if "`dest'"=="`sample'" | "`dest'"=="`groupvar'" exit 198
-            if `: list dest in destinations' exit 198
+            if "`dest'"=="`sample'" | "`dest'"=="`groupvar'" {
+                di as error "variable {bf:`dest'} is also named by sample() or groupvar()"
+                exit 198
+            }
+            if `: list dest in destinations' {
+                di as error "variable {bf:`dest'} would be created twice"
+                exit 198
+            }
             * The plugin only reads its inputs, so the variable itself is
             * passed; the outputs are created together below
             tempvar result
@@ -333,10 +392,29 @@ program define chdfe, eclass
     if _rc != 0 & _rc != 110 exit 601
     local storeids
     if "`keepids'"!="" local storeids storeids
+    if `__timing' quietly _ctools_clock __ct_call
     capture noisily plugin call ctools_plugin `inputs' `fevars' `slopevars' `clusters' `weightvar' ///
         `outputs' `used' `groupoutput' `touse', ///
         "chdfe `k' `g' `nc' `wt' `keeps' `maxiterations' `flags' `poolsize' `trans' `accel' `hasgroup' `slopecodes' tol=`tolerance' `threadopt' `verbose' `storeids' `prefilled' `rowspace' fillall `__screen'"
     local rc = _rc
+    if `__timing' {
+        quietly _ctools_clock __ct_done
+        * the plugin's phase times (none from a plugin older than this ado)
+        local __phases load columns project store results cleanup total
+        foreach __p of local __phases {
+            local __t_`__p' 0
+        }
+        capture confirm scalar _chdfe_time_total
+        if !_rc {
+            foreach __p of local __phases {
+                local __t_`__p' = scalar(_chdfe_time_`__p')
+                scalar drop _chdfe_time_`__p'
+            }
+            local __threads = scalar(_chdfe_threads_max)
+            local __openmp = scalar(_chdfe_openmp_enabled)
+            scalar drop _chdfe_threads_max _chdfe_openmp_enabled
+        }
+    }
     * a plugin that did not update the marker would report dropped rows as
     * used, and one that did not fill every row would leave the unfilled
     * outputs undefined outside the sample
@@ -426,6 +504,30 @@ program define chdfe, eclass
     ereturn local extended_absvars `extended'
     ereturn local dofmethod `methods'
     ereturn local cmd chdfe
+    if `__timing' {
+        _chdfe_timing `__ct_start' `__ct_call' `__ct_done' `chdfe_N' `k' `chdfe_iterations' ///
+            `__t_load' `__t_columns' `__t_project' `__t_store' `__t_results' `__t_cleanup' ///
+            `__t_total' `__threads' `__openmp'
+    }
+end
+
+* verbose: the timing breakdown (_ctools_timing). The C rows are the plugin's
+* phases; the Stata rows are the rest of the wall clock: the setup before the
+* plugin call, the call beyond the plugin's own time, and the renames and e()
+* after it. Not eclass, so e() stays as chdfe leaves it.
+program define _chdfe_timing
+    version 14.1
+    args start call done N k iterations load columns project store results cleanup ///
+        ctotal threads openmp
+    quietly _ctools_clock now
+    _ctools_timing chdfe, c("Load and prepare" `load' "Column setup" `columns' ///
+        "Project" `project' "Store" `store' "Sample and counts" `results' ///
+        "Memory cleanup" `cleanup') ctotal(`ctotal') ///
+        stata("Pre-plugin setup" `=`call' - `start'' ///
+        "Plugin call overhead" `=`done' - `call' - `ctotal'' ///
+        "Post-plugin cleanup" `=`now' - `done'') wall(`=`now' - `start'') ///
+        info("Observations" `N' "Variables" `k' "Iterations" `iterations') ///
+        threads(`threads') openmp(`openmp')
 end
 
 * verbose(#), the only option left after chdfe's own: the caller's local
@@ -437,6 +539,30 @@ program define _chdfe_verbosity
 end
 
 * ctools-helpers:begin (generated by scripts/sync_release.py from src/ado; edit those files)
+* Private monotonic timestamp in seconds; no public Stata timer IDs.
+program define _ctools_clock
+    version 14.1
+    args target
+    tempname held
+    _return hold `held'
+    capture noisily {
+        * Once registered, this plugin stays loaded for the Stata session.
+        * Resolve its path and check its protocol only on first use (or
+        * after discard), rather than searching the ado-path at every lap.
+        capture plugin call ctools_clock_plugin, "clock"
+        if _rc {
+            _ctools_load
+            capture program ctools_clock_plugin, plugin using("`__ctools_plugin'")
+            if _rc != 0 & _rc != 110 exit _rc
+            plugin call ctools_clock_plugin, "clock"
+        }
+    }
+    local rc = _rc
+    _return restore `held'
+    if `rc' exit `rc'
+    c_local `target' `ctools_clock_value'
+end
+
 * _ctools_group — group identifiers from the ctools plugin, in place of egen group()
 * 
 * Usage:  _ctools_group varlist [if] [in], generate(newvar) [label]
@@ -818,5 +944,115 @@ program define _ctools_strw
         local __sep ","
     }
     c_local __ctools_strw `__strw'
+end
+
+* ctools: the timing breakdown that verbose displays
+* _ctools_timing <title> [, C(rows) CTOTal(#) STata(rows) WALL(#) INFO(rows)
+*     THReads(#) OPENmp(#)]
+* draws the layout every ctools command uses for verbose:
+*
+*     -------------------------------------------------------
+*     <title> timing breakdown:
+*     -------------------------------------------------------
+*       C plugin internals:
+*         Data load:                0.0012 sec
+*       -----------------------------------------------------
+*         C plugin total:           0.0012 sec
+*
+*       Stata overhead:
+*         Pre-plugin setup:         0.0010 sec
+*       -----------------------------------------------------
+*         Stata overhead total:     0.0010 sec
+*     -------------------------------------------------------
+*         Wall clock total:         0.0022 sec
+*     -------------------------------------------------------
+*
+*       Observations:             2000
+*
+*       Thread diagnostics:
+*         OpenMP enabled:                1
+*         Max threads available:        16
+*     -------------------------------------------------------
+*
+* c() and stata() hold "label" seconds pairs; each seconds is one number
+* (empty or missing shows as 0), optionally followed by a note in
+* parentheses shown after it, as in "IRLS loop" 0.31 "(5 iterations)". A
+* label that starts with spaces is part of the row above it: it is indented
+* by those spaces and left out of the section total. ctotal() defaults to the sum of the C rows and wall() to the
+* two totals; give them when the rows do not add up to the measured total.
+* The C section is shown when c() or ctotal() is given, the Stata section
+* when stata() is. info() holds "label" "value" pairs shown below the totals,
+* and threads() (with openmp()) adds the thread diagnostics. Display only:
+* r(), s() and e() are left alone.
+program define _ctools_timing
+    version 14.1
+    syntax anything(name=title) [, C(string asis) CTOTal(string) STata(string asis) ///
+        WALL(string) INFO(string asis) THReads(string) OPENmp(string)]
+    local csum 0
+    local ssum 0
+    di as text ""
+    di as text "{hline 55}"
+    di as text `"`title' timing breakdown:"'
+    di as text "{hline 55}"
+    local hasc = `"`c'"' != "" | "`ctotal'" != ""
+    if `hasc' {
+        di as text "  C plugin internals:"
+        _ctools_timing_rows csum `c'
+        if "`ctotal'" == "" local ctotal `csum'
+        di as text "  {hline 53}"
+        _ctools_timing_rows csum "C plugin total" `ctotal'
+    }
+    if `"`stata'"' != "" {
+        if `hasc' di as text ""
+        di as text "  Stata overhead:"
+        _ctools_timing_rows ssum `stata'
+        di as text "  {hline 53}"
+        _ctools_timing_rows ssum "Stata overhead total" `ssum'
+    }
+    if "`wall'" == "" local wall = `csum' + `ssum'
+    di as text "{hline 55}"
+    _ctools_timing_rows wall "Wall clock total" `wall'
+    di as text "{hline 55}"
+    if `"`info'"' != "" {
+        di as text ""
+        while `"`info'"' != "" {
+            gettoken label info : info
+            gettoken value info : info
+            di as text `"  `label':"' _col(29) as result `"`value'"'
+        }
+    }
+    if "`threads'" != "" {
+        di as text ""
+        di as text "  Thread diagnostics:"
+        if "`openmp'" != "" di as text "    OpenMP enabled:" _col(29) as result %8.0f `openmp'
+        di as text "    Max threads available:" _col(29) as result %8.0f `threads'
+        di as text "{hline 55}"
+    }
+end
+
+* _ctools_timing_rows <total> ["label" seconds ["(note)"] ...] shows the rows
+* of one section and puts the sum of its top-level seconds in the caller's
+* <total>.
+program define _ctools_timing_rows
+    version 14.1
+    gettoken total 0 : 0
+    local sum 0
+    while `"`0'"' != "" {
+        gettoken label 0 : 0
+        gettoken value 0 : 0
+        if "`value'" == "" | "`value'" == "." local value 0
+        local note
+        gettoken next rest : 0
+        if substr(`"`next'"', 1, 1) == "(" {
+            local note `"  `next'"'
+            local 0 `"`rest'"'
+        }
+        local name = strltrim(`"`label'"')
+        local indent = strlen(`"`label'"') - strlen(`"`name'"')
+        if !`indent' local sum = `sum' + `value'
+        di as text _col(`=5 + `indent'') `"`name':"' _col(29) as result %8.4f `value' ///
+            " sec" as text `"`note'"'
+    }
+    c_local `total' `sum'
 end
 * ctools-helpers:end

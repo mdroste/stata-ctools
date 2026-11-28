@@ -769,8 +769,29 @@ capture assert a == b
 if _rc test_fail "match columns threads(1) equals threads(4)" ""
 else test_pass "match columns threads(1) equals threads(4)"
 quietly use `names', clear
-quietly cfuzzyjoin group name, gen(g1) threshold(0.3) verbose
-if !_rc test_pass "group verbose"
+* verbose: the ctools timing breakdown, once, and no one-line plugin report
+tempname vlog vfh
+tempfile vlf
+quietly log using "`vlf'", text name(`vlog') replace
+cfuzzyjoin group name, gen(g1) threshold(0.3) verbose
+quietly log close `vlog'
+local titles 0
+local rows 0
+local oneliner 0
+file open `vfh' using "`vlf'", read text
+file read `vfh' line
+while r(eof) == 0 {
+    if strpos(`"`macval(line)'"', "cfuzzyjoin group timing breakdown:") local ++titles
+    foreach lab in "C plugin total:" "Plugin call overhead:" "Distance computations:" "Max threads available:" {
+        if strpos(`"`macval(line)'"', "`lab'") local ++rows
+    }
+    if strpos(`"`macval(line)'"', "cfuzzyjoin: group:") local ++oneliner
+    file read `vfh' line
+}
+file close `vfh'
+local left : all scalars "_cfuzzyjoin_*"
+if `titles' == 1 & `rows' == 4 & !`oneliner' & "`left'" == "" test_pass "group verbose"
+else test_fail "group verbose" "titles `titles' rows `rows' one-liner `oneliner' scalars `left'"
 capture cfuzzyjoin group name, gen(g9) threshold(0.3) threads(300)
 if _rc == 198 test_pass "threads() out of range refused"
 else test_fail "threads() out of range refused" "r(`=_rc')"

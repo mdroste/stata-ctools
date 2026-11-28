@@ -4,13 +4,13 @@
 
     Plugin calls, in order:
 
-    using <nkeys> <npay> <master_nobs> [verbose]
+    using <nkeys> <npay> <master_nobs>
         Run in the using data. The varlist is the key variables followed by
         the payload variables: the variables new to the master and, under
         update, the ones it shares. Stages every observation and indexes the
         keys (cjoinby_index.c).
 
-    plan <nkeys> <unmatched> <nsort> [verbose]
+    plan <nkeys> <unmatched> <nsort>
         Run in the untouched master. The varlist is the master's key
         variables, in the using call's order, followed by any other variables
         of the master's sort order; local __cj_sortcols holds the nsort
@@ -20,7 +20,7 @@
         (cjoinby_plan.c); nothing has changed if this call fails.
 
     write <nmaster> <nnew> [merge] [mobs] [uobs] [update] [replace] [undo]
-          [fault_store] [verbose]
+          [fault_store]
         Run after the ado added the new variables and observations. The
         varlist is the master variables the plugin moves (nmaster of them, the
         master's own variables in order), the nnew new variables in payload
@@ -42,8 +42,7 @@
         master observations back, then release everything.
 
     Every call saves its counts and timings in scalars named _cjoinby_*, which
-    the ado reads; verbose also prints one line per call (for calls made by
-    hand: the ado prints its own timing table).
+    the ado reads (verbose shows the timings in its breakdown) and drops.
 */
 
 #include <stdlib.h>
@@ -141,7 +140,6 @@ static ST_retcode cj_using(const char *args)
         ctools_parse_next_int(&args, &master_nobs) || nkeys < 1 || npay < 0 || master_nobs < 0 ||
         SF_nvars() != nkeys + npay)
         return cj_fail(198);
-    const int verbose = ctools_parse_bool_option(args, "verbose");
     const size_t nvars = (size_t)(nkeys + npay);
     const size_t nobs = (size_t)SF_nobs();
 
@@ -178,9 +176,6 @@ static ST_retcode cj_using(const char *args)
     src = src ? src : ctools_scal_save("_cjoinby_t_using_index", t2 - t1);
     if (src)
         return cj_fail(src);
-    ctools_verbose(CJ_MODULE, verbose,
-                   "using: %zu obs, %zu key groups, %s lookup; load %.4fs, index %.4fs", nobs,
-                   cj.ix.ngroups, cj.ix.use_direct ? "direct" : "hashed", t1 - t0, t2 - t1);
     return 0;
 }
 
@@ -196,7 +191,6 @@ static ST_retcode cj_plan_call(const char *args)
         nkeys != cj.nkeys || unmatched < 0 || unmatched > 3 || nsort < 0 || SF_nvars() < nkeys ||
         nsort > SF_nvars())
         return cj_fail(198);
-    const int verbose = ctools_parse_bool_option(args, "verbose");
     const size_t nm = (size_t)SF_nobs();
     const int nvars = SF_nvars();
 
@@ -271,11 +265,6 @@ static ST_retcode cj_plan_call(const char *args)
     src = src ? src : ctools_scal_save("_cjoinby_t_match", t2 - t1);
     if (src)
         return cj_fail(src);
-    ctools_verbose(CJ_MODULE, verbose,
-                   "plan: %zu master obs, %zu output obs (%zu matched, %zu master only, "
-                   "%zu using only); load %.4fs, match %.4fs",
-                   nm, cj.plan.nout, cj.plan.n_both, cj.plan.n_master, cj.plan.n_using, t1 - t0,
-                   t2 - t1);
     return 0;
 }
 
@@ -296,7 +285,6 @@ static ST_retcode cj_write_call(const char *args)
     const int replace = ctools_parse_bool_option(args, "replace");
     const int undo = ctools_parse_bool_option(args, "undo");
     const int fault_store = ctools_parse_bool_option(args, "fault_store");
-    const int verbose = ctools_parse_bool_option(args, "verbose");
     const int nkeys = cj.nkeys, npay = cj.npay;
     const size_t nm = cj.plan.nm, nout = cj.plan.nout;
 
@@ -414,9 +402,6 @@ static ST_retcode cj_write_call(const char *args)
     src = src ? src : ctools_scal_save("_cjoinby_openmp_enabled", (double)CTOOLS_OPENMP_ENABLED);
     if (src)
         return cj_fail(src);
-    ctools_verbose(CJ_MODULE, verbose,
-                   "write: staged %zu master obs in %.4fs, wrote %zu obs in %.4fs",
-                   nm > mfirst ? nm - mfirst : 0, t1 - t0, nout, t2 - t1);
     return 0;
 }
 

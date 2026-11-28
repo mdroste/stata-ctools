@@ -8,6 +8,8 @@
  *
  *   V name type format value-label variable-label   (in variable order)
  *   L label-name value text                          (one per entry)
+ *   D data-label
+ *   C owner name text                                (characteristics)
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,7 +36,44 @@ void csql_source_free(csql_source *s)
     }
     free(s->labels);
     free(s->vars);
+    for (size_t i = 0; i < s->nchars; i++) free(s->chars[i].text);
+    free(s->chars);
+    free(s->datalabel);
     free(s);
+}
+
+static void meta_copy(char *dst, size_t cap, const char *src, size_t len);
+
+int csql_source_add_char(csql_source *s, const char *owner, size_t olen, const char *name, size_t nlen,
+                         const char *text, size_t tlen)
+{
+    if ((s->nchars & (s->nchars - 1)) == 0) {
+        size_t cap = s->nchars ? s->nchars * 2 : 8;
+        csql_char *c = realloc(s->chars, cap * sizeof(*c));
+        if (!c) return 920;
+        s->chars = c;
+    }
+    char *t = malloc(tlen + 1);
+    if (!t) return 920;
+    memcpy(t, text, tlen);
+    t[tlen] = '\0';
+    csql_char *c = &s->chars[s->nchars++];
+    meta_copy(c->owner, sizeof(c->owner), owner, olen);
+    meta_copy(c->name, sizeof(c->name), name, nlen);
+    c->text = t;
+    return 0;
+}
+
+int csql_source_set_datalabel(csql_source *s, const char *text, size_t len)
+{
+    free(s->datalabel);
+    s->datalabel = NULL;
+    if (!len) return 0;
+    s->datalabel = malloc(len + 1);
+    if (!s->datalabel) return 920;
+    memcpy(s->datalabel, text, len);
+    s->datalabel[len] = '\0';
+    return 0;
 }
 
 const csql_vlabel *csql_source_label(const csql_source *s, const char *name)
@@ -130,7 +169,7 @@ int csql_meta_read(const char *path, csql_source **out, char *msg, size_t cap)
         p += 2;
         const char *t[5];
         size_t l[5];
-        int nf = kind == 'V' ? 5 : kind == 'L' ? 3 : 0;
+        int nf = kind == 'V' ? 5 : kind == 'L' ? 3 : kind == 'C' ? 3 : kind == 'D' ? 1 : 0;
         if (!nf) {
             rc = 610;
             break;
@@ -138,7 +177,11 @@ int csql_meta_read(const char *path, csql_source **out, char *msg, size_t cap)
         for (int k = 0; k < nf && !rc; k++)
             if (meta_field(&p, end, &t[k], &l[k])) rc = 610;
         if (rc) break;
-        if (kind == 'V') {
+        if (kind == 'D') {
+            rc = csql_source_set_datalabel(s, t[0], l[0]);
+        } else if (kind == 'C') {
+            rc = csql_source_add_char(s, t[0], l[0], t[1], l[1], t[2], l[2]);
+        } else if (kind == 'V') {
             if (s->nvars == vcap) {
                 vcap = vcap ? vcap * 2 : 64;
                 csql_meta_var *v = realloc(s->vars, vcap * sizeof(*v));

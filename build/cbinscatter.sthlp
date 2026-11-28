@@ -24,13 +24,14 @@
 [{cmd:,} {it:options}]
 
 {pstd}
-As in {cmd:binscatter}, several {it:yvar}s may precede {it:xvar}. They share one
-sample (every variable nonmissing), so the bins of {it:xvar} are the same; each
-{it:yvar} gets its own binned means and fit line, and all are drawn in one graph:
-for each by-group one series per {it:yvar}, the legend naming the {it:yvar}
-(and the group). {opt savedata()} then saves every {it:yvar}'s bins with the
-variables {cmd:y_index} and {cmd:depvar}, and the results are stored as
-{cmd:e(bindata_y}{it:#}{cmd:)} and {cmd:e(coefs_y}{it:#}{cmd:)}, with
+As in {cmd:binscatter}, several {it:yvar}s may precede {it:xvar}. The sample is
+the observations where every variable is nonmissing, so every {it:yvar} uses
+the same sample and the same bins of {it:xvar}. Each {it:yvar} gets its own
+binned means and fit line, and all are drawn in one graph, with one series per
+{it:yvar} for each by-group; the legend names the {it:yvar} (and the group).
+{opt savedata()} saves the bins of every {it:yvar}, with the variables
+{cmd:y_index} and {cmd:depvar}. The results are stored in
+{cmd:e(bindata_y}{it:#}{cmd:)} and {cmd:e(coefs_y}{it:#}{cmd:)}, along with
 {cmd:e(num_depvars)} and {cmd:e(graphcmd)}.
 
 {synoptset 28 tabbed}{...}
@@ -119,14 +120,13 @@ bin means, and fitted lines.
 {phang}
 {opt nquantiles(#)} specifies the requested number of quantile bins.
 The default is 20 and the smallest is 2; the bins of all by() groups must fit
-in one matrix ({cmd:c(max_matdim)} rows). {cmd:binscatter} stops with r(198)
-("32,740 invalid name") when it forms more than 100 quantile bins; {cmd:cbinscatter}
-forms them. As with {cmd:binscatter}, when
-the estimation sample has no more than {it:#} distinct values of x (with
-{opt controls()} or {opt absorb()}, of the residualized x plus its mean as
-{cmd:binscatter} stores it, in float precision), x is treated as discrete: each
-by-group gets one bin per value it contains. This applies to the default method
-only.
+in one matrix ({cmd:c(max_matdim)} rows). {cmd:binscatter} exits with error
+198 above 100 quantile bins; {cmd:cbinscatter} allows more. As in
+{cmd:binscatter}, if the estimation sample has no more than {it:#} distinct
+values of x, x is treated as discrete, and each by-group gets one bin per value
+it contains. With {opt controls()} or {opt absorb()}, the values counted are
+those of the residualized x plus its mean, stored as a float as in
+{cmd:binscatter}. This rule applies only to {cmd:method(classic)}.
 
 {phang}
 {opt controls(varlist)} specifies control variables to partial out from both
@@ -189,9 +189,9 @@ match {cmd:binscatter}'s {cmd:e(y1_coefs)}. With {opt method(binsreg)}, the
 polynomial is fit jointly with the controls and absorbed effects and evaluated
 at the controls' means, as {cmd:binsreg}'s {opt polyreg()} does.
 Without controls in the fit, when x has no more distinct values than the
-polynomial's order, a lower power is omitted, as {cmd:regress} omits it in
-{cmd:binscatter}'s fit: with two values, {cmd:linetype(qfit)} keeps x^2 and
-omits x.
+polynomial's order, a lower power is omitted, as {cmd:regress} does in
+{cmd:binscatter}. For example, with two distinct values, {cmd:linetype(qfit)}
+keeps x^2 and omits x.
 
 {dlgtab:Data Options}
 
@@ -199,96 +199,105 @@ omits x.
 {opt discrete} treats x as a discrete variable, creating one bin for each
 unique value of x instead of quantile-based bins. With {opt method(binsreg)},
 the bin means are adjusted for {opt controls()} and {opt absorb()} as with
-quantile bins. As in {cmd:binscatter}, x (the residualized x with
-{opt method(classic)} and {opt controls()} or {opt absorb()}, as {cmd:binscatter}
-stores it in float precision) may have at most
-half as many distinct values as the sample has observations; otherwise the
-command exits with r(134). The bins must also fit in a Stata matrix
-({cmd:c(max_matdim)} rows, over all by-groups), or the command exits with
-r(503).
+quantile bins. As in {cmd:binscatter}, x may have at most half as many
+distinct values as the sample has observations; otherwise, the command exits
+with error 134. With {opt method(classic)} and {opt controls()} or
+{opt absorb()}, this applies to the residualized x, stored as a float as in
+{cmd:binscatter}. The bins of all by-groups together must fit in a Stata matrix
+({cmd:c(max_matdim)} rows); otherwise, the command exits with error 503.
 
 {phang}
 {opt xq(varname)} takes the bins from {it:varname}, which must hold positive
-integers (in every observation, as {cmd:binscatter} checks it): one bin per
-value in the sample, in ascending order of the values, plotted at the mean of
-x (the residualized x with {opt controls()} or {opt absorb()}) and of y within
-it. Observations with {it:varname} missing are excluded. {cmd:e(bindata)} numbers
-the bins by their values. As in {cmd:binscatter}, {opt xq()} cannot be combined
-with {opt discrete}, {opt genxq()} or {opt nquantiles()}, more distinct values
-than half the sample exit with r(134), and with {opt controls()} or
-{opt absorb()} a warning recalls that the bins should be bins of the
-residualized x. Not with {cmd:method(binsreg)}.
+integers in every observation, as in {cmd:binscatter}. Each value in the sample
+is one bin, in ascending order, plotted at the means of x and y within the bin
+(the residualized x with {opt controls()} or {opt absorb()}). Observations with
+{it:varname} missing are excluded, and {cmd:e(bindata)} numbers the bins by
+their values. As in {cmd:binscatter}, {opt xq()} may not be combined with
+{opt discrete}, {opt genxq()}, or {opt nquantiles()}; {it:varname} may have at
+most half as many distinct values as the sample has observations, or the
+command exits with error 134; and with {opt controls()} or {opt absorb()}, a
+warning says that the bins should be bins of the residualized x. {opt xq()} is
+not allowed with {cmd:method(binsreg)}.
 
 {phang}
 {opt genxq(newvar)} stores the quantile bin of each observation in the
 sample, as {cmd:binscatter} numbers it ({cmd:1} + the number of cutpoints
 below the observation's x, so tied cutpoints skip numbers). With {opt by()}
 the bins are those of the pooled x. The variable is a {cmd:byte} (an
-{cmd:int} above 100 bins), missing outside the sample, labeled
-"{it:#} quantiles of {it:xvar}" ({cmd:binscatter} names the temporary
-residual variable there under {opt controls()} or {opt absorb()}). When x has
-no more distinct values than {opt nquantiles()} it is treated as discrete and,
-as in {cmd:binscatter}, a note says {opt genxq()} is ignored and no variable is
-created. Not with {opt xq()} or {opt discrete}. With {cmd:method(binsreg)} it
-holds the bins of that method (each by-group's own quantiles).
+{cmd:int} above 100 bins, a {cmd:long} above 32,740), is missing outside the
+sample, and is labeled
+"{it:#} quantiles of {it:xvar}"; with {opt controls()} or {opt absorb()},
+{cmd:binscatter}'s label shows the name of a temporary variable instead. When
+x has no more distinct values than {opt nquantiles()}, it is treated as
+discrete and, as in {cmd:binscatter}, a note says {opt genxq()} is ignored and
+no variable is created. {opt genxq()} may not be combined with {opt xq()} or
+{opt discrete}. With {cmd:method(binsreg)}, it holds the bins of that method
+(each by-group's own quantiles).
 
 {phang}
-{opt medians} plots the median of x and of y within each bin instead of the
-means, as {cmd:binscatter} does: {cmd:_pctile}'s 50th percentile (the average
-of the two middle values for an even count), weighted with the weights. For
-discrete bins x is the bin's value. The fit lines are unchanged. Not with
+{opt medians} plots the medians of x and y within each bin instead of the
+means, as {cmd:binscatter} does. The median is the 50th percentile from
+{cmd:_pctile}, weighted if weights are specified; with an even count, it is the
+average of the two middle values. With discrete bins, x is the bin's value. The
+fit lines do not change. {opt medians} is not allowed with
 {cmd:method(binsreg)}.
 
 {phang}
-{opt noaddmean} leaves the residualized x and y without their sample means
-when {opt controls()} or {opt absorb()} are given, as in {cmd:binscatter}; the
-bins, points and fit lines are then on the residuals' scale. Not with
-{cmd:method(binsreg)}.
+{opt noaddmean} does not add the sample means back to the residualized x and y
+when {opt controls()} or {opt absorb()} is specified, as in {cmd:binscatter};
+the bins, points and fit lines are then on the residuals' scale.
+{opt noaddmean} is not allowed with {cmd:method(binsreg)}.
 
 {phang}
-{opt rd(numlist)} (ascending) draws a dashed vertical line at each value and
-fits the line separately in each interval: x <= the first value, between
-consecutive values (above the lower, up to the higher), and above the last,
-on the x that is binned (residualized with {opt controls()} or
-{opt absorb()}). Each line runs from the first bin (or the break point) to the
-break point (or the last bin). The bins themselves are not split, as in
-{cmd:binscatter}. An interval without observations has no line (a message says
-so); one with a single observation exits with r(2001), as {cmd:regress} does.
-{cmd:e(coefs)} and {cmd:e(fit_stats)} then have one row per group and interval
-(group by group), and {cmd:e(rdintervals)} holds the intervals' bounds. Not
-with {cmd:method(binsreg)}.
+{opt rd(numlist)} draws a dashed vertical line at each value of {it:numlist},
+which must be in ascending order, and fits the line separately in each
+interval: x <= the first value, x above one value and up to the next, and x
+above the last value. With {opt controls()} or {opt absorb()}, the intervals
+refer to the residualized x. Each line spans its interval, from the first bin
+or a break point to the next break point or the last bin. As in
+{cmd:binscatter}, the bins are not split at the break points. An interval with
+no observations gets no line, and a message says so; an interval with one
+observation causes error 2001, as in {cmd:regress}. {cmd:e(coefs)} and
+{cmd:e(fit_stats)} have one row per group and interval, ordered by group, and
+{cmd:e(rdintervals)} holds the bounds of the intervals. {opt rd()} is not
+allowed with {cmd:method(binsreg)}.
 
 {phang}
-{opt randvar(varname)}, {opt randcut(#)} and {opt randn(#)} take the quantile
-cutpoints from a random subsample, as {cmd:binscatter}'s {cmd:fastxtile} does;
-every observation is then binned on them. With {opt randvar()}, the subsample
-is the observations with {it:varname} <= {opt randcut()} (default 1). Without
-it, {opt randcut()} must be in (0,1), and a uniform draw is made for every
-observation as {cmd:binscatter} makes it ({cmd:runiform()} for the data sorted
-by x after the sample), so the same {help set seed:seed} gives the same
-subsample. {opt randn(#)} sets {opt randcut()} to # divided by the sample size
-({it:#} larger than the sample uses the whole sample, with a note);
-{opt randvar()} must then lie in [0,1]. More bins than the subsample's
-observations plus one exit with r(198). The options do nothing with
-{opt discrete} or {opt xq()}, or when x is treated as discrete (no draw is then
-made, though, unlike {cmd:binscatter}, invalid values are still refused). With weights and ties in x, which tied observations are drawn may
-differ from {cmd:binscatter}. Not with {cmd:method(binsreg)} or
-{opt nofastxtile}.
+{opt randvar(varname)}, {opt randcut(#)}, and {opt randn(#)} compute the
+quantile cutpoints from a random subsample, as {cmd:binscatter}'s
+{cmd:fastxtile} does; all observations are then binned on those cutpoints.
+With {opt randvar()}, the subsample is the observations with
+{it:varname} <= {opt randcut()} (default 1). Without {opt randvar()},
+{opt randcut()} must be strictly between 0 and 1, and each observation gets a
+{cmd:runiform()} draw with the sample sorted by x, as in {cmd:binscatter}, so
+the same {help set seed:seed} gives the same subsample. {opt randn(#)} sets
+{opt randcut()} to {it:#} divided by the sample size; if {it:#} exceeds the
+sample size, the whole sample is used and a note is displayed. With
+{opt randn()}, the values of the {opt randvar()} variable must lie in [0,1]. If
+there are more bins than subsample observations plus one, the command exits
+with error 198. These options have no effect with {opt discrete} or
+{opt xq()}. They also have no effect when x is treated as discrete; no draw is
+then made, but, unlike {cmd:binscatter}, {cmd:cbinscatter} still exits with an
+error for invalid values. With weights and ties in x, the tied observations
+drawn may differ from those of {cmd:binscatter}. These options are not allowed
+with {cmd:method(binsreg)} or {opt nofastxtile}.
 
 {phang}
-{opt savedata(filename)} saves the bin data. Given without an extension (and
-with the default method), it writes {cmd:binscatter}'s two files,
-{it:filename}{cmd:.csv} with the scatter points ({it:xvar} of each by() group,
-then each {it:yvar} for each group, {cmd:binscatter}'s rows and number format)
-and {it:filename}{cmd:.do}, which reads the CSV with {cmd:insheet}, labels the
-variables and redraws the graph with {cmd:binscatter}'s {cmd:twoway} command,
-and also {it:filename}{cmd:.dta} with the bins (by_group, bin_id, x_mean,
-y_mean, n_obs; with several y also y_index and depvar). A file name with an
-extension (for example {cmd:mybins.dta}) is that Stata data file alone, and so
-is any name with {cmd:method(binsreg)}, whose bins are not {cmd:binscatter}'s
-({cmd:binsreg}'s own {opt savedata()} layout is not written). An existing file
-is replaced only with {opt replace}; otherwise the command exits with r(602)
-before computing anything.
+{opt savedata(filename)} saves the bin data. If {it:filename} has no extension
+and the default method is used, three files are written:
+{it:filename}{cmd:.csv} and {it:filename}{cmd:.do}, as in {cmd:binscatter}, and
+{it:filename}{cmd:.dta}. The {cmd:.csv} file holds the scatter points in
+{cmd:binscatter}'s layout and number format: {it:xvar} for each by-group, then
+each {it:yvar} for each group. The {cmd:.do} file reads the {cmd:.csv} file
+with {cmd:insheet}, labels the variables, and redraws the graph with
+{cmd:binscatter}'s {cmd:twoway} command. The {cmd:.dta} file holds the bins
+({cmd:by_group}, {cmd:bin_id}, {cmd:x_mean}, {cmd:y_mean}, {cmd:n_obs}, and,
+with several {it:yvar}s, {cmd:y_index} and {cmd:depvar}). If {it:filename} has
+an extension (for example, {cmd:mybins.dta}), or with {cmd:method(binsreg)},
+only the {cmd:.dta} file is written; {cmd:binsreg}'s own {opt savedata()}
+layout is not available. An existing file is overwritten only with
+{opt replace}; otherwise, the command exits with error 602 before computing
+anything.
 
 {dlgtab:Graph Options}
 
@@ -316,24 +325,23 @@ series (and no {cmd:linetype(connect)}) the first color marks the bins and the
 second draws the line; otherwise the {it:i}th series takes the {it:i}th color.
 
 {phang}
-{opt mcolors(string)} and {opt lcolors(string)} give the marker colors and the
-line colors (of the fit lines and of {cmd:connect}) themselves, the {it:i}th
-for the {it:i}th series, as in {cmd:binscatter}; either defaults to the rule
-above.
+{opt mcolors(string)} and {opt lcolors(string)} set the marker colors and the
+line colors (of fit lines and of {cmd:linetype(connect)}) separately; the
+{it:i}th color applies to the {it:i}th series, as in {cmd:binscatter}. Each
+defaults to the colors of {opt colors()}, as described above.
 
 {phang}
 {opt savegraph(filename)} saves the graph after drawing it, as
 {cmd:binscatter} does: with {cmd:graph save} for a {cmd:.gph} file or a name
 without an extension, otherwise with {cmd:graph export} (the extension gives
-the format). An existing file is replaced only with {opt replace}; otherwise
-the command exits with r(602) before computing anything. Not with
-{opt nograph}.
+the format). An existing file is overwritten only with {opt replace};
+otherwise, the command exits with error 602 before computing anything.
+{opt savegraph()} is not allowed with {opt nograph}.
 
 {phang}
-{opt msymbols(string)} (abbreviation {opt m()}, as in {cmd:binscatter})
-specifies marker symbols for the scatter series.
-The {it:i}th symbol applies to the {it:i}th series, as in {cmd:binscatter}.
-Default is filled circles (O).
+{opt msymbols(string)} (abbreviation {opt m()}) specifies marker symbols for
+the scatter series, the {it:i}th symbol for the {it:i}th series, as in
+{cmd:binscatter}. Default is filled circles (O).
 
 {phang}
 {opt mlabels(string)} specifies marker labels for the scatter series. The
@@ -341,23 +349,27 @@ Default is filled circles (O).
 labels containing spaces. {cmd:binscatter} has no equivalent option.
 
 {phang}
-{it:twoway_options} any other options are passed through to the underlying
-{cmd:twoway} graph command. With {opt nograph} they are still checked, so an
-invalid option is an error, as it is with the graph; {opt name()} and
-{opt saving()} then store and write nothing.
+{it:twoway_options} are any other options; they are passed to {cmd:twoway}.
+With {opt nograph}, they are still checked, so an invalid option causes an
+error; {opt name()} and {opt saving()} then have no effect.
 
 {phang}
 {opt replace} lets {opt savedata()} and {opt savegraph()} overwrite existing
-files, as in {cmd:binscatter}. {opt nofastxtile} is accepted and changes
-nothing (quantiles are always exact), except that, as in {cmd:binscatter}, it
-cannot be combined with {opt randvar()}, {opt randcut()} or {opt randn()}.
-Where {cmd:binscatter} displays an error and stops without an error code (for
-example {opt xq()} with {opt discrete}), {cmd:cbinscatter} exits with r(198).
+files, as in {cmd:binscatter}.
+
+{phang}
+{opt nofastxtile} is accepted for compatibility and has no effect, because
+quantiles are always computed exactly. As in {cmd:binscatter}, it may not be
+combined with {opt randvar()}, {opt randcut()}, or {opt randn()}.
 
 {pstd}
-All of these options also work with several {it:yvar}s (the bins, the random
-subsample and {opt genxq()} are common to all of them), with {opt by()}, and
-with {opt controls()} and {opt absorb()}.
+When {cmd:binscatter} displays an error message but exits without an error
+code (for example, {opt xq()} with {opt discrete}), {cmd:cbinscatter} exits
+with error 198.
+
+{pstd}
+With several {it:yvar}s, all {it:yvar}s share the bins, the random subsample,
+and the {opt genxq()} variable.
 
 {dlgtab:Reporting}
 
@@ -368,7 +380,7 @@ coefficients in {cmd:e(reportreg_b)}. All weight types are allowed; with
 {opt iweight}s, absorbed effects enter these regressions as indicators.
 
 {phang}
-{opt verbose} displays progress and elapsed times.
+{opt verbose} displays a timing breakdown after the results.
 
 {phang}
 {opt threads(#)} sets the maximum number of threads, from 1 to 256.
@@ -378,11 +390,10 @@ The default follows the {help ctools##threads:ctools thread setting}.
 {title:Control and weight handling}
 
 {pstd}
-Weight expressions are evaluated once. Missing weights are excluded, selected
-weights must be positive, and fweights must be integers. Factor-variable
-controls and interactions are expanded before estimation. Collinear control
-variables are omitted. If the adjustment cannot be computed, the command
-returns an error. Fixed effects are removed by iterative projection. {p_end}
+Observations with missing weights are excluded. Weights must be positive, and
+{opt fweight}s must be integers. Factor-variable controls and interactions are
+expanded before estimation, and collinear controls are omitted. Fixed effects
+are removed by iterative projection.{p_end}
 
 
 {marker examples}{...}
@@ -430,38 +441,45 @@ returns an error. Fixed effects are removed by iterative projection. {p_end}
 {dlgtab:Legacy options}
 
 {pstd}
-{cmd:binscatter} 7.02's legacy options work as there, each with
-{cmd:binscatter}'s note: {opt nbins(#)} is {opt nquantiles(#)}, {opt create_xq}
-is {cmd:genxq(q_}{it:xvar}{cmd:)}, {opt x_q(varname)} is {opt xq(varname)},
-{opt symbols()} is {opt msymbols()}, {cmd:linetype(noline)} is
-{cmd:linetype(none)}, and {opt unique()} is ignored. With both an option and its
-legacy form, {cmd:binscatter} shows its message and stops with r(0);
-{cmd:cbinscatter} shows the same message and exits with r(198).
-({cmd:binscatter}'s legacy {opt method()}, which it ignores, is
-{cmd:cbinscatter}'s {opt method()}.)
+The legacy options of {cmd:binscatter} 7.02 work as in {cmd:binscatter} and
+display the same note: {opt nbins(#)} means {opt nquantiles(#)},
+{opt create_xq} means {cmd:genxq(q_}{it:xvar}{cmd:)}, {opt x_q(varname)} means
+{opt xq(varname)}, {opt symbols()} means {opt msymbols()},
+{cmd:linetype(noline)} means {cmd:linetype(none)}, and {opt unique()} is
+ignored. If an option is specified together with its legacy form,
+{cmd:cbinscatter} displays {cmd:binscatter}'s message and exits with error 198
+({cmd:binscatter} stops with return code 0). {cmd:binscatter} ignores its
+legacy {opt method()} option; in {cmd:cbinscatter}, {opt method()} sets the
+residualization method.
 
 {marker binsreg}{...}
 {dlgtab:Differences from binsreg}
 
 {pstd}
 {cmd:method(binsreg)} computes {cmd:binsreg}'s binned means on fixed quantile
-bins of the raw x. {cmd:binsreg} was not available to verify against, so its
-other features are not provided: the IMSE-optimal number of bins and
-{opt binsmethod()}, {opt nbinsrot()}, {opt binspos()}, {opt pselect()} and
-{opt sselect()}; {opt dots(p s)} with p > 0, {opt line()}, {opt ci()}, {opt cb()},
-{opt deriv()}, {opt at()}, {opt vce()}, {opt level()} and {opt nsims()} (no
-confidence intervals, bands or tests); {opt polyreg(p)} above 3 (the fit is at
-most cubic, {cmd:linetype(cubic)}); {opt samebinsby}, {opt bycolors()},
-{opt bysymbols()} and {opt bylpatterns()} (each by() group is binned on its own,
-and the series take {opt colors()}, {opt mcolors()}, {opt lcolors()} and
-{opt msymbols()}); {opt masspoints()}, {opt dfcheck()}, {opt noplot} (use
-{opt nograph}), {opt plotxrange()} and {opt plotyrange()} (use {cmd:xscale()} or
-{cmd:yscale()}), {opt reghdfeopt()} and {cmd:binsreg}'s {opt savedata()} layout.
-{cmd:binsreg}'s positional controls ({cmd:binsreg y x w1 w2}) are given in
-{opt controls(w1 w2)}: with more than two variables, {cmd:cbinscatter} reads them
-as several y variables and one x, as {cmd:binscatter} does. None of
-{cmd:binsreg}'s {cmd:e()} results are stored; see below for those of
-{cmd:cbinscatter}.
+bins of the raw x. These {cmd:binsreg} features are not available:
+
+{phang2}o the IMSE-optimal number of bins, {opt binsmethod()}, {opt nbinsrot()},
+{opt binspos()}, {opt pselect()}, and {opt sselect()};{p_end}
+{phang2}o {opt dots(p s)} with p > 0, {opt line()}, {opt ci()}, {opt cb()},
+{opt deriv()}, {opt at()}, {opt vce()}, {opt level()}, and {opt nsims()} (no
+confidence intervals, bands, or tests);{p_end}
+{phang2}o {opt polyreg(p)} with p > 3 (the fit is at most cubic,
+{cmd:linetype(cubic)});{p_end}
+{phang2}o {opt samebinsby}, {opt bycolors()}, {opt bysymbols()}, and
+{opt bylpatterns()} (each by-group is binned separately; use {opt colors()},
+{opt mcolors()}, {opt lcolors()}, and {opt msymbols()});{p_end}
+{phang2}o {opt masspoints()}, {opt dfcheck()}, and {opt reghdfeopt()};{p_end}
+{phang2}o {opt noplot} (use {opt nograph}), and {opt plotxrange()} and
+{opt plotyrange()} (use {cmd:xscale()} or {cmd:yscale()});{p_end}
+{phang2}o {cmd:binsreg}'s {opt savedata()} layout.{p_end}
+
+{pstd}
+Specify {cmd:binsreg}'s positional controls ({cmd:binsreg y x w1 w2}) in
+{opt controls(w1 w2)}; with more than two variables, {cmd:cbinscatter}, like
+{cmd:binscatter}, reads them as several y variables and one x. {cmd:binsreg}'s
+{cmd:e()} results are not stored; see
+{help cbinscatter##results:Stored results} for those of {cmd:cbinscatter}.
 
 {marker results}{...}
 {title:Stored results}
@@ -559,10 +577,10 @@ distributed August 20, 2026. {cmd:binsreg} is not on SSC.{p_end}
 {p2colreset}{...}
 
 {pstd}
-{cmd:cbinscatter} changes only when ctools is updated to newer versions of
-these commands and tested against them. {cmd:which} shows the version of each
-command installed on your machine. {help ctools##acknowledgments:help ctools}
-lists the pinned versions of all ctools commands.
+{cmd:cbinscatter} follows these versions even if others are installed.
+{cmd:which} shows the version of each command installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the pinned versions of all
+ctools commands.
 
 {pstd}
 Please report bugs and questions about {cmd:cbinscatter} at

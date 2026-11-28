@@ -167,11 +167,8 @@ program define _creshape_impl, rclass
     local dropped 0
     local saved 0
 
-    if `timing' {
-        quietly _ctools_clock __ct_now
-        local __t_parse = `__ct_now' - `__ct_start'
-        local __ct_start = `__ct_now'
-    }
+    * verbose: laps of the wall clock, the plugin calls apart
+    if `timing' quietly _ctools_lap __t_parse __ct_start `__ct_start'
 
     * Break is held from here: between the plan and the store the plugin has
     * the only copy of the observations.
@@ -180,13 +177,9 @@ program define _creshape_impl, rclass
         capture noisily plugin call ctools_plugin `__creshape_vars', ///
             "creshape `threadopt' plan `dir' string=`isstr' report=1 xilist=`xilist' maxvar=`c(maxvar)' verbose=`timing'"
         local rc = _rc
+        if `timing' quietly _ctools_lap __t_plancall __ct_start `__ct_start'
         if !`rc' & "`__creshape_fallback'" != "" local fallback 1
         if `rc' | `fallback' capture plugin call ctools_plugin, "creshape clear"
-        if `timing' {
-            quietly _ctools_clock __ct_now
-            local __t_plan = `__ct_now' - `__ct_start'
-            local __ct_start = `__ct_now'
-        }
 
         if !`rc' & !`fallback' {
             * The description of the result: Stata saves the dataset without
@@ -201,18 +194,17 @@ program define _creshape_impl, rclass
                 if "$CTOOLS_creshape_fault" == "template" error 1
                 quietly save `"`__creshape_template'"', emptyok orphans
                 local saved 1
+                if `timing' quietly _ctools_lap __t_template __ct_start `__ct_start'
                 plugin call ctools_plugin, "creshape schema"
+                if `timing' quietly _ctools_lap __t_schemacall __ct_start `__ct_start'
                 if "`__creshape_rc'" != "0" exit `__creshape_rc'
                 if "$CTOOLS_creshape_fault" == "schema" error 1
                 quietly use `"`__creshape_schema'"', clear
                 if `__creshape_N' quietly set obs `__creshape_N'
                 if "$CTOOLS_creshape_fault" == "store" error 1
-                if `timing' {
-                    quietly _ctools_clock __ct_now
-                    local __t_schema = `__ct_now' - `__ct_start'
-                    local __ct_start = `__ct_now'
-                }
+                if `timing' quietly _ctools_lap __t_use __ct_start `__ct_start'
                 plugin call ctools_plugin *, "creshape `threadopt' store"
+                if `timing' quietly _ctools_lap __t_storecall __ct_start `__ct_start'
                 if "`__creshape_rc'" != "0" exit `__creshape_rc'
             }
             local rc = _rc
@@ -241,8 +233,19 @@ program define _creshape_impl, rclass
     }
     if `fallback' {
         * strL variables, which a plugin cannot write: reshape does it
-        if `timing' di as text "creshape: used reshape (`__creshape_fallback')"
         reshape `dir'
+        if `timing' {
+            quietly _ctools_lap __t_reshape __ct_start `__ct_start'
+            local __threads
+            local __openmp
+            capture local __threads = scalar(_creshape_threads_max)
+            capture local __openmp = scalar(_creshape_openmp_enabled)
+            _ctools_cleanup creshape
+            _ctools_timing creshape, stata("Settings and checks" `__t_parse' ///
+                "Plugin checks" `__t_plancall' "Stata's reshape" `__t_reshape') ///
+                info("Reshaped by" "reshape (`__creshape_fallback')") ///
+                threads(`__threads') openmp(`__openmp')
+        }
         exit
     }
 
@@ -261,33 +264,21 @@ program define _creshape_impl, rclass
     return local cmd "creshape"
 
     if `timing' {
-        quietly _ctools_clock __ct_now
-        local __t_store = `__ct_now' - `__ct_start'
-        local __t_total = `__t_parse' + `__t_plan' + `__t_schema' + `__t_store'
+        quietly _ctools_lap __t_post __ct_start `__ct_start'
         local __t_c = `__time_load' + `__time_plan' + `__time_schema' + `__time_store'
-        di as text ""
-        di as text "{hline 55}"
-        di as text "creshape timing breakdown:"
-        di as text "{hline 55}"
-        di as text "  C plugin:"
-        di as text "    Copy data from Stata:   " as result %8.4f `__time_load' " sec"
-        di as text "    Order and check:        " as result %8.4f `__time_plan' " sec"
+        local __sub
         if "`dir'" == "wide" {
-            di as text "      Values of j:          " as result %8.4f `__time_levels' " sec"
-            di as text "      Order by i and j:     " as result %8.4f `__time_sort' " sec"
-            di as text "      Groups and cells:     " as result %8.4f `__time_groups' " sec"
+            local __sub `""  Values of j" `__time_levels' "  Order by i and j" `__time_sort' "  Groups and cells" `__time_groups'"'
         }
-        di as text "    Describe the result:    " as result %8.4f `__time_schema' " sec"
-        di as text "    Write data to Stata:    " as result %8.4f `__time_store' " sec"
-        di as text "  {hline 53}"
-        di as text "    C plugin total:         " as result %8.4f `__t_c' " sec"
-        di as text "  Stata:"
-        di as text "    Settings and checks:    " as result %8.4f `__t_parse' " sec"
-        di as text "    Template, use, set obs: " as result %8.4f (`__t_total' - `__t_parse' - `__t_c') " sec"
-        di as text "  {hline 53}"
-        di as text "    Wall clock total:       " as result %8.4f `__t_total' " sec"
-        di as text "    Threads:                " as result %8.0f `__threads'
-        di as text "{hline 55}"
+        capture local __openmp = scalar(_creshape_openmp_enabled)
+        if _rc local __openmp
+        _ctools_timing creshape, c("Copy data from Stata" `__time_load' ///
+            "Order and check" `__time_plan' `__sub' "Describe the result" `__time_schema' ///
+            "Write data to Stata" `__time_store') ctotal(`__t_c') ///
+            stata("Settings and checks" `__t_parse' ///
+            "Template, use, set obs" `=`__t_template' + `__t_use'' ///
+            "Plugin call overhead" `=`__t_plancall' + `__t_schemacall' + `__t_storecall' - `__t_c'' ///
+            "Post-plugin cleanup" `__t_post') threads(`__threads') openmp(`__openmp')
     }
     _ctools_cleanup creshape
 end
@@ -347,6 +338,21 @@ program define _ctools_clock
     _return restore `held'
     if `rc' exit `rc'
     c_local `target' `ctools_clock_value'
+end
+
+* ctools: seconds since the previous lap of a caller-local wall clock
+* _ctools_lap <target> <clock> <clock value> stores the elapsed seconds in the
+* caller's local <target> and restarts the clock, a local the caller starts
+* with _ctools_clock <clock> and passes back expanded:
+*     _ctools_clock __ct_lap
+*     ...
+*     _ctools_lap __time_setup __ct_lap `__ct_lap'
+program define _ctools_lap
+    version 14.1
+    args target clock start
+    quietly _ctools_clock now
+    c_local `target' = `now' - `start'
+    c_local `clock' `now'
 end
 
 * Shared plugin loader and identity contract
@@ -488,5 +494,115 @@ program define _ctools_strw
         local __sep ","
     }
     c_local __ctools_strw `__strw'
+end
+
+* ctools: the timing breakdown that verbose displays
+* _ctools_timing <title> [, C(rows) CTOTal(#) STata(rows) WALL(#) INFO(rows)
+*     THReads(#) OPENmp(#)]
+* draws the layout every ctools command uses for verbose:
+*
+*     -------------------------------------------------------
+*     <title> timing breakdown:
+*     -------------------------------------------------------
+*       C plugin internals:
+*         Data load:                0.0012 sec
+*       -----------------------------------------------------
+*         C plugin total:           0.0012 sec
+*
+*       Stata overhead:
+*         Pre-plugin setup:         0.0010 sec
+*       -----------------------------------------------------
+*         Stata overhead total:     0.0010 sec
+*     -------------------------------------------------------
+*         Wall clock total:         0.0022 sec
+*     -------------------------------------------------------
+*
+*       Observations:             2000
+*
+*       Thread diagnostics:
+*         OpenMP enabled:                1
+*         Max threads available:        16
+*     -------------------------------------------------------
+*
+* c() and stata() hold "label" seconds pairs; each seconds is one number
+* (empty or missing shows as 0), optionally followed by a note in
+* parentheses shown after it, as in "IRLS loop" 0.31 "(5 iterations)". A
+* label that starts with spaces is part of the row above it: it is indented
+* by those spaces and left out of the section total. ctotal() defaults to the sum of the C rows and wall() to the
+* two totals; give them when the rows do not add up to the measured total.
+* The C section is shown when c() or ctotal() is given, the Stata section
+* when stata() is. info() holds "label" "value" pairs shown below the totals,
+* and threads() (with openmp()) adds the thread diagnostics. Display only:
+* r(), s() and e() are left alone.
+program define _ctools_timing
+    version 14.1
+    syntax anything(name=title) [, C(string asis) CTOTal(string) STata(string asis) ///
+        WALL(string) INFO(string asis) THReads(string) OPENmp(string)]
+    local csum 0
+    local ssum 0
+    di as text ""
+    di as text "{hline 55}"
+    di as text `"`title' timing breakdown:"'
+    di as text "{hline 55}"
+    local hasc = `"`c'"' != "" | "`ctotal'" != ""
+    if `hasc' {
+        di as text "  C plugin internals:"
+        _ctools_timing_rows csum `c'
+        if "`ctotal'" == "" local ctotal `csum'
+        di as text "  {hline 53}"
+        _ctools_timing_rows csum "C plugin total" `ctotal'
+    }
+    if `"`stata'"' != "" {
+        if `hasc' di as text ""
+        di as text "  Stata overhead:"
+        _ctools_timing_rows ssum `stata'
+        di as text "  {hline 53}"
+        _ctools_timing_rows ssum "Stata overhead total" `ssum'
+    }
+    if "`wall'" == "" local wall = `csum' + `ssum'
+    di as text "{hline 55}"
+    _ctools_timing_rows wall "Wall clock total" `wall'
+    di as text "{hline 55}"
+    if `"`info'"' != "" {
+        di as text ""
+        while `"`info'"' != "" {
+            gettoken label info : info
+            gettoken value info : info
+            di as text `"  `label':"' _col(29) as result `"`value'"'
+        }
+    }
+    if "`threads'" != "" {
+        di as text ""
+        di as text "  Thread diagnostics:"
+        if "`openmp'" != "" di as text "    OpenMP enabled:" _col(29) as result %8.0f `openmp'
+        di as text "    Max threads available:" _col(29) as result %8.0f `threads'
+        di as text "{hline 55}"
+    }
+end
+
+* _ctools_timing_rows <total> ["label" seconds ["(note)"] ...] shows the rows
+* of one section and puts the sum of its top-level seconds in the caller's
+* <total>.
+program define _ctools_timing_rows
+    version 14.1
+    gettoken total 0 : 0
+    local sum 0
+    while `"`0'"' != "" {
+        gettoken label 0 : 0
+        gettoken value 0 : 0
+        if "`value'" == "" | "`value'" == "." local value 0
+        local note
+        gettoken next rest : 0
+        if substr(`"`next'"', 1, 1) == "(" {
+            local note `"  `next'"'
+            local 0 `"`rest'"'
+        }
+        local name = strltrim(`"`label'"')
+        local indent = strlen(`"`label'"') - strlen(`"`name'"')
+        if !`indent' local sum = `sum' + `value'
+        di as text _col(`=5 + `indent'') `"`name':"' _col(29) as result %8.4f `value' ///
+            " sec" as text `"`note'"'
+    }
+    c_local `total' `sum'
 end
 * ctools-helpers:end

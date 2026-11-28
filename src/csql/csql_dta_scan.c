@@ -263,7 +263,14 @@ static int dta_parse_new(dta_file *f, csql_source *s, char *msg, size_t cap)
     p += 11;
     int lbytes = f->release == 117 ? 1 : 2;
     if (p + lbytes > end) return 610;
-    p += lbytes + rd_u(f, p, lbytes);
+    {
+        uint64_t dl = rd_u(f, p, lbytes);
+        if (p + lbytes + dl > end) return 610;
+        size_t n = 0;
+        while (n < dl && p[lbytes + n]) n++;
+        if (csql_source_set_datalabel(s, (const char *)p + lbytes, n)) return 920;
+        p += lbytes + dl;
+    }
     if (p + 19 > end || memcmp(p, "</label><timestamp>", 19)) return 610;
     p += 19;
     if (p + 1 > end) return 610;
@@ -312,6 +319,27 @@ static int dta_parse_new(dta_file *f, csql_source *s, char *msg, size_t cap)
     if (f->data_off + f->width * f->nobs > f->map.size) return 610;
     f->strls_off = map[10] + strlen("<strls>");
     f->strls_end = map[11];
+
+    /* characteristics (notes among them): <ch>, length, owner, name, text */
+    {
+        const unsigned char *c = b + map[8] + strlen("<characteristics>"), *cend = b + map[9];
+        if (cend > end) cend = end;
+        while (c + 4 + 4 <= cend && memcmp(c, "<ch>", 4) == 0) {
+            c += 4;
+            uint64_t len = rd_u(f, c, 4);
+            c += 4;
+            if (len < 2 * namew || c + len > cend) return 610;
+            size_t ol = 0, nl = 0, tl = 0;
+            while (ol < namew && c[ol]) ol++;
+            while (nl < namew && c[namew + nl]) nl++;
+            const unsigned char *t = c + 2 * namew;
+            while (tl < len - 2 * namew && t[tl]) tl++;
+            if (csql_source_add_char(s, (const char *)c, ol, (const char *)c + namew, nl, (const char *)t, tl))
+                return 920;
+            c += len;
+            if (c + 5 <= cend && memcmp(c, "</ch>", 5) == 0) c += 5;
+        }
+    }
 
     /* value labels */
     const unsigned char *q = b + map[11] + strlen("<value_labels>"), *vend = b + map[12];
@@ -379,7 +407,13 @@ static int dta_parse_old(dta_file *f, csql_source *s, char *msg, size_t cap)
         copy_field(v->label, sizeof(v->label), labs + 81 * j, 81);
     }
     f->width = w;
-    /* expansion fields: type (1), length (4), contents; ends with 0, 0 */
+    {
+        size_t n = 0;
+        while (n < 81 && b[10 + n]) n++;
+        if (csql_source_set_datalabel(s, (const char *)b + 10, n)) return 920;
+    }
+    /* expansion fields: type (1), length (4), contents; ends with 0, 0.
+     * Type 1 holds a characteristic: owner (33), name (33), text. */
     p = ext;
     for (;;) {
         if (p + 5 > end) return 610;
@@ -388,6 +422,14 @@ static int dta_parse_old(dta_file *f, csql_source *s, char *msg, size_t cap)
         p += 5;
         if (type == 0 && len == 0) break;
         if (p + len > end) return 610;
+        if (type == 1 && len >= 66) {
+            size_t ol = 0, nl = 0, tl = 0;
+            while (ol < 33 && p[ol]) ol++;
+            while (nl < 33 && p[33 + nl]) nl++;
+            while (tl < len - 66 && p[66 + tl]) tl++;
+            if (csql_source_add_char(s, (const char *)p, ol, (const char *)p + 33, nl, (const char *)p + 66, tl))
+                return 920;
+        }
         p += len;
     }
     f->data_off = (uint64_t)(p - b);
@@ -745,7 +787,7 @@ static void dta_scan_bind(duckdb_bind_info info)
         DK(bind_add_result_column)(info, v->sqlname, t);
         DK(destroy_logical_type)(&t);
     }
-    b->def = (csql_scan_def){ctx, b, (int64_t)f->nobs, f->nvar, b->map, NULL, 1, dta_decode};
+    b->def = (csql_scan_def){ctx, b, (int64_t)f->nobs, f->nvar, b->map, NULL, 1, dta_decode, 0};
     DK(bind_set_cardinality)(info, (idx_t)f->nobs, true);
     DK(bind_set_bind_data)(info, b, dta_bind_free);
     if (!f->meta->used) {

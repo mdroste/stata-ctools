@@ -12,8 +12,11 @@ if "`__workload'" == "profile_readme" {
 * A pair is one Stata command and the ctools command that replaces it, named by
 * the Stata command. A ctools command with several Stata counterparts has one
 * pair for each (cbinscatter: binscatter, binscatter2, binsreg; creghdfe:
-* reghdfe, fereg; cppmlhdfe: ppmlhdfe, feppml; cwinsor: winsor, winsor2), and
-* each pair times the ctools command again.
+* reghdfe, fereg; cppmlhdfe: ppmlhdfe, feppml; cwinsor: winsor, winsor2;
+* cineq: ineqdeco, ineqdec0), and each pair times the ctools command again.
+* A pair named <command>_<case> is another workload for the same two commands
+* (other options, formats or data shapes); it is listed under <command>.
+* Every pair's Stata and ctools names go to pairs.csv in the output folder.
 args outdir sizes threads pairs
 clear all
 set more off
@@ -22,7 +25,7 @@ set graphics off
 if `"`outdir'"' == "" local outdir "docs/benchmarks/readme_profile"
 if `"`sizes'"' == "" local sizes "1000000 10000000 25000000"
 if "`threads'" == "" local threads = c(processors)
-local allpairs "export import sort merge joinby sample bsample encode decode destring distinct ipolate cipolate split rangejoin geonear geodist winsor winsor2 rangestat binscatter binscatter2 binsreg reghdfe fereg ivreghdfe ppmlhdfe feppml hdfe psmatch2 qreg"
+local allpairs "export export_excel export_spss export_sasxport8 export_dbase export_pq import import_excel import_spss import_sas import_sasxport8 import_dbase import_parquet import_pq sort sort_str hashsort merge merge_11 fmerge join joinby reshape_wide reshape_long greshape_wide greshape_long fastreshape_wide fastreshape_long collapse_mean collapse_stats collapse_str collapse_w gcollapse_mean gcollapse_stats gcollapse_str gcollapse_w fcollapse_mean fcollapse_stats fcollapse_str fcollapse_w egen_mean egen_tag egen_group egen_median gegen_mean gegen_tag gegen_group gegen_median fegen_group sample bsample encode decode destring distinct gdistinct ineqdeco ineqdec0 ipolate cipolate split rangejoin rangejoin_wide geonear geodist winsor winsor2 rangestat rangestat_stats rangestat_x binscatter binscatter_controls binscatter2 binsreg binsreg_absorb binsreg_controls reghdfe reghdfe_1fe reghdfe_3fe reghdfe_cluster reghdfe_aw fereg gregress ivreghdfe ivreghdfe_3fe ivreghdfe_cluster givregress ppmlhdfe ppmlhdfe_1fe ppmlhdfe_3fe ppmlhdfe_cluster feppml gpoisson hdfe hdfe_1fe hdfe_3fe hdfe_many psmatch2 psmatch2_nn5 psmatch2_probit psmatch2_ate qreg"
 if `"`pairs'"' == "" local pairs "`allpairs'"
 capture mkdir "`outdir'"
 log using "`outdir'/profile.log", text replace name(profile)
@@ -41,16 +44,112 @@ program define profile_readme
         cdestring cdistinct distinct cinterpolate csplit crangejoin cqreg cwinsor crangestat cpsmatch ///
         cbinscatter creghdfe civreghdfe cppmlhdfe chdfe rangejoin rangestat gstats winsor2 ///
         psmatch2 binscatter binscatter2 binsreg reghdfe fereg ivreghdfe ppmlhdfe feppml hdfe ///
-        cipolate ftools ivreg2 cgeonear geonear geodist {
+        cipolate ftools ivreg2 cgeonear geonear geodist cineq ineqdeco ineqdec0 ///
+        ccollapse cegen creshape hashsort fmerge join fcollapse fegen gcollapse gegen greshape ///
+        fastreshape gdistinct gregress givregress gpoisson pq {
         capture noisily which `cmd'
     }
+    * Keep every program loaded for the whole run. Past adosize, Stata drops
+    * the least recently used ado programs; dropping pq unloads its plugin
+    * while its threads still run, and Stata then crashes.
+    set adosize 10000
+    * gtools' regression commands are in beta and refuse to run without this.
+    global GTOOLS_BETA = "I KNOW WHAT I AM DOING"
     * qreg, ppmlhdfe and geonear take minutes per run at 25M observations, so
     * their pairs are not run above this size. validation/bench_profiles.py (profile_LIMITS)
     * and readme_benchmarks.do repeat these limits.
     local limit_qreg 10000000
     local limit_ppmlhdfe 10000000
+    local limit_ppmlhdfe_1fe 10000000
+    local limit_ppmlhdfe_3fe 10000000
+    local limit_ppmlhdfe_cluster 10000000
+    local limit_gpoisson 10000000
     * geonear takes over ten minutes per run at 25M observations.
     local limit_geonear 10000000
+    * An Excel worksheet holds at most 1,048,576 rows.
+    local limit_export_excel 1000000
+    local limit_import_excel 1000000
+    * The other file formats, the wider joins and the extra matching cases
+    * would add tens of minutes at 25M observations without a different result.
+    local limit_export_spss 10000000
+    local limit_export_sasxport8 10000000
+    local limit_export_dbase 10000000
+    local limit_import_spss 10000000
+    local limit_import_sas 10000000
+    local limit_import_sasxport8 10000000
+    local limit_import_dbase 10000000
+    local limit_rangejoin_wide 10000000
+    local limit_rangestat_x 10000000
+    local limit_psmatch2_nn5 10000000
+    local limit_psmatch2_probit 10000000
+    local limit_psmatch2_ate 10000000
+    * Names of each pair's two commands: the Stata command (as the README chart
+    * labels it) and the ctools command.
+    foreach p of local allpairs {
+        gettoken stem : p, parse("_")
+        local stata_`p' "`stem'"
+        local ctools_`p' "c`stem'"
+    }
+    foreach p in export export_excel export_spss export_sasxport8 export_dbase {
+        local stata_`p' "export"
+        local ctools_`p' "cexport"
+    }
+    foreach p in import import_excel import_spss import_sas import_sasxport8 import_dbase import_parquet {
+        local stata_`p' "import"
+        local ctools_`p' "cimport"
+    }
+    local stata_export_pq "pq save"
+    local ctools_export_pq "cexport"
+    local stata_import_pq "pq use"
+    local ctools_import_pq "cimport"
+    foreach p in sort sort_str hashsort {
+        local ctools_`p' "csort"
+    }
+    foreach p in merge merge_11 fmerge join {
+        local ctools_`p' "cmerge"
+    }
+    foreach p in reshape greshape fastreshape {
+        local ctools_`p'_wide "creshape"
+        local ctools_`p'_long "creshape"
+    }
+    foreach p in collapse gcollapse fcollapse {
+        foreach case in mean stats str w {
+            local ctools_`p'_`case' "ccollapse"
+        }
+    }
+    foreach p in egen gegen fegen {
+        foreach case in mean tag group median {
+            local ctools_`p'_`case' "cegen"
+        }
+    }
+    local ctools_gdistinct "cdistinct"
+    local stata_winsor "gstats winsor"
+    local ctools_winsor2 "cwinsor"
+    local ctools_ipolate "cinterpolate"
+    local ctools_cipolate "cinterpolate, cubic"
+    local ctools_ineqdeco "cineq"
+    local ctools_ineqdec0 "cineq, nonpositive"
+    local ctools_geodist "cgeonear"
+    foreach p in binscatter2 binsreg binsreg_absorb binsreg_controls {
+        local ctools_`p' "cbinscatter"
+    }
+    foreach p in fereg gregress {
+        local ctools_`p' "creghdfe"
+    }
+    local ctools_givregress "civreghdfe"
+    foreach p in feppml gpoisson {
+        local ctools_`p' "cppmlhdfe"
+    }
+    foreach p in psmatch2 psmatch2_nn5 psmatch2_probit psmatch2_ate {
+        local ctools_`p' "cpsmatch"
+    }
+    tempname names
+    file open `names' using "`outdir'/pairs.csv", write text replace
+    file write `names' "pair,stata,ctools" _n
+    foreach p of local allpairs {
+        file write `names' `"`p',`stata_`p'',"`ctools_`p''""' _n
+    }
+    file close `names'
     * Older ctools releases installed a linear cipolate; the reference is SSC's cubic one.
     capture findfile cipolate.ado
     if !_rc & strpos(" `pairs' ", " cipolate ") {
@@ -108,8 +207,33 @@ program define profile_readme
             quietly tabulate group
             local group_count = r(r)
         }
-        tempfile base lookup events offers places inputcsv outputcsv
+        tempfile base lookup events offers places inputcsv outputcsv idfile
         quietly save `base'
+        * Input files for the import pairs, written before timing. Only ctools
+        * writes SAS7BDAT, and Stata has no Parquet writer, so ctools (or pq)
+        * writes the inputs; each import then reads the same file.
+        if strpos(" `pairs' ", " import_excel ") & `N' <= `limit_import_excel' {
+            quietly cexport excel using "`inputcsv'.xlsx", firstrow(variables) replace
+        }
+        if `N' <= 10000000 {
+            if strpos(" `pairs' ", " import_spss ") quietly cexport spss using "`inputcsv'.sav", replace
+            if strpos(" `pairs' ", " import_sas ") quietly cexport sas using "`inputcsv'.sas7bdat", replace
+            if strpos(" `pairs' ", " import_sasxport8 ") quietly cexport sasxport8 using "`inputcsv'.v8xpt", replace
+            if strpos(" `pairs' ", " import_dbase ") quietly cexport dbase using "`inputcsv'.dbf", replace
+        }
+        if strpos(" `pairs' ", " import_parquet ") | strpos(" `pairs' ", " import_pq ") {
+            capture which pq
+            if !_rc quietly pq save using "`inputcsv'.parquet", replace
+            else quietly cexport parquet using "`inputcsv'.parquet", replace
+        }
+        * One row per observation with three other variables, for a 1:1 merge.
+        if strpos(" `pairs' ", " merge_11 ") {
+            preserve
+            keep id x2 x3 noise
+            rename (x2 x3 noise) (id_x2 id_x3 id_noise)
+            quietly save `idfile'
+            restore
+        }
         preserve
         quietly keep if month==0
         keep firm noise region
@@ -179,6 +303,11 @@ program define profile_readme
         local c_geonear `"cgeonear id z noise using "`places'", neighbors(firm place_lat place_lon)"'
         local ref_geodist "geodist z noise x2 x3, gen(result)"
         local c_geodist "cgeonear z noise x2 x3, gen(result)"
+        * income and w are made when the data are loaded for these pairs (below).
+        local ref_ineqdeco "ineqdeco income [aw=w]"
+        local c_ineqdeco "cineq income [aw=w]"
+        local ref_ineqdec0 "ineqdec0 income [aw=w]"
+        local c_ineqdec0 "cineq income [aw=w], nonpositive"
         local ref_qreg "qreg y x1 x2 x3"
         local c_qreg "cqreg y x1 x2 x3"
         local ref_winsor "gstats winsor x1 x2 x3, cuts(1 99) replace"
@@ -209,6 +338,158 @@ program define profile_readme
         local c_feppml "`c_ppmlhdfe'"
         local ref_hdfe "hdfe y x1 x2, absorb(firm group) gen(res_) tol(1e-8)"
         local c_hdfe "chdfe y x1 x2, absorb(firm group) gen(res_) tol(1e-8)"
+
+        * Other formats and readers. File names carry their extension.
+        local ref_export_excel `"export excel using "`outputcsv'.xlsx", firstrow(variables) replace"'
+        local c_export_excel `"cexport excel using "`outputcsv'.xlsx", firstrow(variables) replace"'
+        local ref_export_spss `"export spss using "`outputcsv'.sav", replace"'
+        local c_export_spss `"cexport spss using "`outputcsv'.sav", replace"'
+        local ref_export_sasxport8 `"export sasxport8 using "`outputcsv'.v8xpt", replace"'
+        local c_export_sasxport8 `"cexport sasxport8 using "`outputcsv'.v8xpt", replace"'
+        local ref_export_dbase `"export dbase using "`outputcsv'.dbf", replace"'
+        local c_export_dbase `"cexport dbase using "`outputcsv'.dbf", replace"'
+        local ref_export_pq `"pq save using "`outputcsv'.parquet", replace"'
+        local c_export_pq `"cexport parquet using "`outputcsv'.parquet", replace"'
+        local ref_import_excel `"import excel using "`inputcsv'.xlsx", firstrow clear"'
+        local c_import_excel `"cimport excel using "`inputcsv'.xlsx", firstrow clear"'
+        local ref_import_spss `"import spss using "`inputcsv'.sav", clear"'
+        local c_import_spss `"cimport spss using "`inputcsv'.sav", clear"'
+        local ref_import_sas `"import sas using "`inputcsv'.sas7bdat", clear"'
+        local c_import_sas `"cimport sas using "`inputcsv'.sas7bdat", clear"'
+        local ref_import_sasxport8 `"import sasxport8 using "`inputcsv'.v8xpt", clear"'
+        local c_import_sasxport8 `"cimport sasxport8 using "`inputcsv'.v8xpt", clear"'
+        local ref_import_dbase `"import dbase using "`inputcsv'.dbf", clear"'
+        local c_import_dbase `"cimport dbase using "`inputcsv'.dbf", clear"'
+        local ref_import_parquet `"import parquet using "`inputcsv'.parquet", clear"'
+        local c_import_parquet `"cimport parquet using "`inputcsv'.parquet", clear"'
+        local ref_import_pq `"pq use using "`inputcsv'.parquet", clear"'
+        local c_import_pq `"cimport parquet using "`inputcsv'.parquet", clear"'
+        * Sorting and merging.
+        local ref_sort_str "sort code id, stable"
+        local c_sort_str "csort code id"
+        local ref_hashsort "hashsort x1 id"
+        local c_hashsort "csort x1 id"
+        local ref_merge_11 `"merge 1:1 id using "`idfile'", nogen"'
+        local c_merge_11 `"cmerge 1:1 id using "`idfile'", nogen"'
+        local ref_fmerge `"fmerge m:1 firm using "`lookup'", nogen"'
+        local c_fmerge `"cmerge m:1 firm using "`lookup'", nogen"'
+        local ref_join `"join lookup_value lookup_region, from("`lookup'") by(firm) nogen"'
+        local c_join `"cmerge m:1 firm using "`lookup'", nogen"'
+        * Reshape: firm by 200 months of two variables. The long pairs start
+        * from the wide data, made before timing.
+        local ref_reshape_wide "reshape wide y x1, i(firm) j(month)"
+        local c_reshape_wide "creshape wide y x1, i(firm) j(month)"
+        local ref_reshape_long "reshape long y x1, i(firm) j(month)"
+        local c_reshape_long "creshape long y x1, i(firm) j(month)"
+        local ref_greshape_wide "greshape wide y x1, i(firm) j(month)"
+        local c_greshape_wide "creshape wide y x1, i(firm) j(month)"
+        local ref_greshape_long "greshape long y x1, i(firm) j(month)"
+        local c_greshape_long "creshape long y x1, i(firm) j(month)"
+        local ref_fastreshape_wide "fastreshape wide y x1, i(firm) j(month)"
+        local c_fastreshape_wide "creshape wide y x1, i(firm) j(month)"
+        local ref_fastreshape_long "fastreshape long y x1, i(firm) j(month)"
+        local c_fastreshape_long "creshape long y x1, i(firm) j(month)"
+        * Collapse: many groups, several statistics over few groups, string
+        * keys, and frequency weights.
+        local ref_collapse_mean "collapse (mean) x1 x2 x3, by(firm) fast"
+        local c_collapse_mean "ccollapse (mean) x1 x2 x3, by(firm) fast"
+        local ref_collapse_stats "collapse (mean) y (sd) x1 (p50) x2 (count) yi, by(group) fast"
+        local c_collapse_stats "ccollapse (mean) y (sd) x1 (p50) x2 (count) yi, by(group) fast"
+        local ref_collapse_str "collapse (sum) x1 (max) x2, by(region sector) fast"
+        local c_collapse_str "ccollapse (sum) x1 (max) x2, by(region sector) fast"
+        local ref_collapse_w "collapse (mean) x1 x2 (sum) y [fw=category], by(group) fast"
+        local c_collapse_w "ccollapse (mean) x1 x2 (sum) y [fw=category], by(group) fast"
+        local ref_gcollapse_mean "gcollapse (mean) x1 x2 x3, by(firm) fast"
+        local c_gcollapse_mean "ccollapse (mean) x1 x2 x3, by(firm) fast"
+        local ref_gcollapse_stats "gcollapse (mean) y (sd) x1 (p50) x2 (count) yi, by(group) fast"
+        local c_gcollapse_stats "ccollapse (mean) y (sd) x1 (p50) x2 (count) yi, by(group) fast"
+        local ref_gcollapse_str "gcollapse (sum) x1 (max) x2, by(region sector) fast"
+        local c_gcollapse_str "ccollapse (sum) x1 (max) x2, by(region sector) fast"
+        local ref_gcollapse_w "gcollapse (mean) x1 x2 (sum) y [fw=category], by(group) fast"
+        local c_gcollapse_w "ccollapse (mean) x1 x2 (sum) y [fw=category], by(group) fast"
+        local ref_fcollapse_mean "fcollapse (mean) x1 x2 x3, by(firm) fast"
+        local c_fcollapse_mean "ccollapse (mean) x1 x2 x3, by(firm) fast"
+        local ref_fcollapse_stats "fcollapse (mean) y (sd) x1 (p50) x2 (count) yi, by(group) fast"
+        local c_fcollapse_stats "ccollapse (mean) y (sd) x1 (p50) x2 (count) yi, by(group) fast"
+        local ref_fcollapse_str "fcollapse (sum) x1 (max) x2, by(region sector) fast"
+        local c_fcollapse_str "ccollapse (sum) x1 (max) x2, by(region sector) fast"
+        local ref_fcollapse_w "fcollapse (mean) x1 x2 (sum) y [fw=category], by(group) fast"
+        local c_fcollapse_w "ccollapse (mean) x1 x2 (sum) y [fw=category], by(group) fast"
+        * egen: a by-group mean over many groups, tag, group of two strings and
+        * a by-group median.
+        local ref_egen_mean "egen result = mean(y), by(firm)"
+        local c_egen_mean "cegen result = mean(y), by(firm)"
+        local ref_egen_tag "egen result = tag(firm group)"
+        local c_egen_tag "cegen result = tag(firm group)"
+        local ref_egen_group "egen result = group(region sector)"
+        local c_egen_group "cegen result = group(region sector)"
+        local ref_egen_median "egen result = median(y), by(group)"
+        local c_egen_median "cegen result = median(y), by(group)"
+        local ref_gegen_mean "gegen result = mean(y), by(firm)"
+        local c_gegen_mean "cegen result = mean(y), by(firm)"
+        local ref_gegen_tag "gegen result = tag(firm group)"
+        local c_gegen_tag "cegen result = tag(firm group)"
+        local ref_gegen_group "gegen result = group(region sector)"
+        local c_gegen_group "cegen result = group(region sector)"
+        local ref_gegen_median "gegen result = median(y), by(group)"
+        local c_gegen_median "cegen result = median(y), by(group)"
+        local ref_fegen_group "fegen result = group(region sector)"
+        local c_fegen_group "cegen result = group(region sector)"
+        local ref_gdistinct "gdistinct firm group region sector"
+        local c_gdistinct "cdistinct firm group region sector"
+        * Wider windows and other keys.
+        local ref_rangejoin_wide `"rangejoin month -2.5 2.5 using "`offers'", by(firm) keepusing(x2)"'
+        local c_rangejoin_wide `"crangejoin month -2.5 2.5 using "`offers'", by(firm) keepusing(x2)"'
+        local ref_rangestat_stats "rangestat (mean) y (sd) x1 (count) yi, interval(month -12 0) by(firm)"
+        local c_rangestat_stats "crangestat (mean) y (sd) x1 (count) yi, interval(month -12 0) by(firm)"
+        local ref_rangestat_x "rangestat (mean) y, interval(x1 -.001 .001) by(group)"
+        local c_rangestat_x "crangestat (mean) y, interval(x1 -.001 .001) by(group)"
+        * Binned scatter plots with controls and with two absorbed effects.
+        local ref_binscatter_controls "binscatter y x1, controls(x2 x3) nquantiles(20)"
+        local c_binscatter_controls "cbinscatter y x1, controls(x2 x3) nquantiles(20)"
+        local ref_binsreg_controls "binsreg y x1 x2 x3, nbins(20)"
+        local c_binsreg_controls "cbinscatter y x1, controls(x2 x3) nquantiles(20)"
+        local ref_binsreg_absorb "binsreg y x1, absorb(firm group) nbins(20)"
+        local c_binsreg_absorb "cbinscatter y x1, absorb(firm group) nquantiles(20)"
+        * Fixed-effect models: one and three effects, clustered errors, weights.
+        local ref_reghdfe_1fe "reghdfe y x1 x2, absorb(firm) tolerance(1e-8)"
+        local c_reghdfe_1fe "creghdfe y x1 x2, absorb(firm) tolerance(1e-8)"
+        local ref_reghdfe_3fe "reghdfe y x1 x2, absorb(firm group year) tolerance(1e-8)"
+        local c_reghdfe_3fe "creghdfe y x1 x2, absorb(firm group year) tolerance(1e-8)"
+        local ref_ppmlhdfe_1fe "ppmlhdfe count x1 x2, absorb(firm) tolerance(1e-8)"
+        local c_ppmlhdfe_1fe "cppmlhdfe count x1 x2, absorb(firm) tolerance(1e-8)"
+        local ref_ppmlhdfe_3fe "ppmlhdfe count x1 x2, absorb(firm group year) tolerance(1e-8)"
+        local c_ppmlhdfe_3fe "cppmlhdfe count x1 x2, absorb(firm group year) tolerance(1e-8)"
+        local ref_hdfe_1fe "hdfe y x1 x2, absorb(firm) gen(res_) tol(1e-8)"
+        local c_hdfe_1fe "chdfe y x1 x2, absorb(firm) gen(res_) tol(1e-8)"
+        local ref_hdfe_3fe "hdfe y x1 x2, absorb(firm group year) gen(res_) tol(1e-8)"
+        local c_hdfe_3fe "chdfe y x1 x2, absorb(firm group year) gen(res_) tol(1e-8)"
+        local ref_reghdfe_cluster "reghdfe y x1 x2, absorb(firm group) vce(cluster firm) tolerance(1e-8)"
+        local c_reghdfe_cluster "creghdfe y x1 x2, absorb(firm group) vce(cluster firm) tolerance(1e-8)"
+        local ref_ppmlhdfe_cluster "ppmlhdfe count x1 x2, absorb(firm group) vce(cluster firm) tolerance(1e-8)"
+        local c_ppmlhdfe_cluster "cppmlhdfe count x1 x2, absorb(firm group) vce(cluster firm) tolerance(1e-8)"
+        local ref_reghdfe_aw "reghdfe y x1 x2 [aw=category], absorb(firm group) tolerance(1e-8)"
+        local c_reghdfe_aw "creghdfe y x1 x2 [aw=category], absorb(firm group) tolerance(1e-8)"
+        local ref_hdfe_many "hdfe y x1 x2 x3 z noise, absorb(firm group) gen(res_) tol(1e-8)"
+        local c_hdfe_many "chdfe y x1 x2 x3 z noise, absorb(firm group) gen(res_) tol(1e-8)"
+        local ref_ivreghdfe_3fe "ivreghdfe y x2 (x1=z), absorb(firm group year) tolerance(1e-8)"
+        local c_ivreghdfe_3fe "civreghdfe y x2 (x1=z), absorb(firm group year) tolerance(1e-8)"
+        local ref_ivreghdfe_cluster "ivreghdfe y x2 (x1=z), absorb(firm group) cluster(firm) tolerance(1e-8)"
+        local c_ivreghdfe_cluster "civreghdfe y x2 (x1=z), absorb(firm group) cluster(firm) tolerance(1e-8)"
+        * gtools' estimators use their own default tolerances.
+        local ref_gregress "gregress y x1 x2, absorb(firm group)"
+        local c_gregress "creghdfe y x1 x2, absorb(firm group) tolerance(1e-8)"
+        local ref_givregress "givregress y (x1 = z) x2, absorb(firm group)"
+        local c_givregress "civreghdfe y x2 (x1=z), absorb(firm group) tolerance(1e-8)"
+        local ref_gpoisson "gpoisson count x1 x2, absorb(firm group)"
+        local c_gpoisson "cppmlhdfe count x1 x2, absorb(firm group) tolerance(1e-8)"
+        * Matching: five neighbors, a probit score, and the ATE.
+        local ref_psmatch2_nn5 "psmatch2 treat x1 x2, outcome(y) logit neighbor(5)"
+        local c_psmatch2_nn5 "cpsmatch treat x1 x2, outcome(y) logit neighbor(5)"
+        local ref_psmatch2_probit "psmatch2 treat x1 x2, outcome(y) neighbor(1)"
+        local c_psmatch2_probit "cpsmatch treat x1 x2, outcome(y) neighbor(1)"
+        local ref_psmatch2_ate "psmatch2 treat x1 x2, outcome(y) logit neighbor(1) ate"
+        local c_psmatch2_ate "cpsmatch treat x1 x2, outcome(y) logit neighbor(1) ate"
         timer off 98
         quietly timer list 98
         local setup = r(t98)
@@ -230,6 +511,21 @@ program define profile_readme
                 quietly use `base', clear
                 set seed 95183
                 set sortseed 95183
+                * A positive lognormal income and a positive analytic weight, added
+                * only for the inequality pairs so the other pairs keep the
+                * 20-variable data. Not timed.
+                if inlist("`cmd'","ineqdeco","ineqdec0") {
+                    quietly gen double income = exp(10 + .9*z)
+                    quietly gen float w = .5 + runiform()
+                }
+                * Reshape pairs use firm, month and two variables; the long
+                * pairs start from the wide form.
+                gettoken stem variant : cmd, parse("_")
+                local variant : subinstr local variant "_" ""
+                if inlist("`stem'","reshape","greshape","fastreshape") {
+                    keep firm month y x1
+                    if "`variant'"=="long" quietly creshape wide y x1, i(firm) j(month)
+                }
                 timer off 98
                 quietly timer list 98
                 local load = r(t98)
@@ -244,6 +540,10 @@ program define profile_readme
                     local count_n = r(N)
                     local count_d = r(ndistinct)
                 }
+                if inlist("`cmd'","ineqdeco","ineqdec0") & `rc'==0 {
+                    local ineq_n = r(N)
+                    local ineq_gini_`method' = r(gini)
+                }
                 quietly timer list 99
                 local elapsed = r(t99)
                 timer clear 98
@@ -253,14 +553,28 @@ program define profile_readme
                     local expected = `N'
                     if "`cmd'"=="sample" local expected = `N'/10
                     if "`cmd'"=="joinby" local expected = 400*floor(`N'/400)
+                    if "`variant'"=="wide" & inlist("`stem'","reshape","greshape","fastreshape") {
+                        local expected = `N'/200
+                    }
+                    * Results whose size the data decide: the ctools result has
+                    * as many observations as the Stata one.
+                    if inlist("`stem'","collapse","gcollapse","fcollapse") | "`cmd'"=="rangejoin_wide" {
+                        if "`method'"=="ref" local expected = cond(_N>0, _N, -1)
+                        else local expected = `n_ref'
+                    }
+                    local n_ref = _N
                     capture assert _N==`expected'
                     local checkrc = _rc
-                    if inlist("`cmd'","qreg","reghdfe","fereg","ivreghdfe","ppmlhdfe","feppml") {
+                    if inlist("`stem'","qreg","reghdfe","fereg","ivreghdfe","ppmlhdfe","feppml") {
                         capture assert e(N)==`N'
                         if _rc local checkrc = _rc
                     }
-                    if "`cmd'"=="import" {
+                    if "`stem'"=="import" {
                         capture assert c(k)==20
+                        if _rc local checkrc = _rc
+                    }
+                    if inlist("`stem'","egen","gegen","fegen") {
+                        capture assert !missing(result)
                         if _rc local checkrc = _rc
                     }
                     * Every kept observation is paired with an event of its firm.
@@ -277,8 +591,17 @@ program define profile_readme
                         capture assert c(k)==21 & !missing(result)
                         if _rc local checkrc = _rc
                     }
+                    * Every income is used, and both commands give the same Gini.
+                    if inlist("`cmd'","ineqdeco","ineqdec0") {
+                        capture assert `ineq_n'==`N' & inrange(`ineq_gini_`method'',.01,.99)
+                        if _rc local checkrc = _rc
+                        if "`method'"=="c" & !`checkrc' {
+                            capture assert reldif(`ineq_gini_c',`ineq_gini_ref') < 1e-8
+                            if _rc local checkrc = _rc
+                        }
+                    }
                     * The design has no singletons, so every row is kept.
-                    if "`cmd'"=="hdfe" {
+                    if "`stem'"=="hdfe" {
                         capture assert !missing(res_y, res_x1, res_x2)
                         if _rc local checkrc = _rc
                     }
@@ -327,6 +650,11 @@ program define profile_readme
         erase `places'
         capture erase `inputcsv'
         capture erase `outputcsv'
+        capture erase `idfile'
+        foreach ext in xlsx sav sas7bdat v8xpt dbf parquet {
+            capture erase "`inputcsv'.`ext'"
+            capture erase "`outputcsv'.`ext'"
+        }
     }
     file close `results'
     di "PROFILE_COMPLETE"

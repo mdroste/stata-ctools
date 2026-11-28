@@ -34,19 +34,19 @@
 {synopt:{opt keepsin:gletons}}keep singleton groups{p_end}
 {synopt:{opt dof:adjustments(doftype)}}degrees of freedom adjustment method{p_end}
 {synopt:{opt group:var(newvar)}}save mobility group identifier{p_end}
-{synopt:{opt g:roup(groupvar)}}one regression row per group (a patent), whose variables are constant within it{p_end}
-{synopt:{opt i:ndividual(indvar)}}with {opt group()}: the individuals (inventors) of each group; {it:indvar} in {opt absorb()} absorbs individual fixed effects{p_end}
+{synopt:{opt g:roup(groupvar)}}group identifier; one regression row per group, with model variables constant within groups{p_end}
+{synopt:{opt i:ndividual(indvar)}}individual identifier, with {opt group()}; include {it:indvar} in {opt absorb()} to absorb individual fixed effects{p_end}
 {synopt:{opt ag:gregation(mean|sum)}}how the individual effects add up within a group; default {cmd:mean}{p_end}
 
 {syntab:SE/Robust}
-{synopt:{opt vce(vcetype)}}variance estimator; {opt un:adjusted} (default; also {opt ols} or {opt conventional}), {opt r:obust}, {opt cl:uster} {it:clustvars}, {opt dk:raay} [{it:#}], or {opt boot:strap}[{cmd:,} {it:bootopts}]{p_end}
+{synopt:{opt vce(vcetype)}}variance estimator; {opt un:adjusted} (default; also {opt ols} or {opt conventional}), {opt r:obust}, {opt cl:uster} {it:clustvars}, {opt dk:raay} [{it:#}], {opt conl:ey} {it:#}{cmd:,} {it:conleyopts}, or {opt boot:strap}[{cmd:,} {it:bootopts}]{p_end}
 {synopt:{opt cl:uster(clustvars)}}synonym for {opt vce(cluster} {it:clustvars}{opt )}{p_end}
 {synopt:{opt fevce(bootstrap[, feopts])}}bootstrap standard errors of the {opt savefe} fixed effects{p_end}
 {synopt:{opt wild:bootstrap}[{opt (wildopts)}]}wild (cluster) bootstrap p-values and confidence intervals of the coefficients{p_end}
 
 {syntab:Convergence}
 {synopt:{opt tol:erance(#)}}convergence tolerance; default is {cmd:1e-8}{p_end}
-{synopt:{opt iterate(#)}}maximum iterations; default is {cmd:16000} (below 1000: of {cmd:reghdfe}'s iteration){p_end}
+{synopt:{opt iterate(#)}}maximum iterations; default is {cmd:16000}; values below 1000 run {cmd:reghdfe}'s iteration (MAP){p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads to use{p_end}
 {synopt:{opt nostand:ardize}}do not standardize variables before iteration{p_end}
 {synopt:{opt tra:nsform(str)}}{cmd:sym}metric_kaczmarz (default), {cmd:kac}zmarz or {cmd:cim}mino, as in {cmd:reghdfe}{p_end}
@@ -78,7 +78,7 @@
 {synoptline}
 
 {pstd}
-{it:weight}s are allowed; {opt aweight}s, {opt fweight}s, and {opt pweight}s are supported.
+{opt aweight}s, {opt fweight}s, and {opt pweight}s are allowed; see {help weight}.
 {opt pweight}s imply {opt vce(robust)} unless clustering is specified.
 
 
@@ -94,11 +94,11 @@ Correia and Noah Constantine. See
 
 {pstd}
 {cmd:creghdfe} estimates linear regressions with multiple categorical fixed
-effects. The fixed effects are removed by iterative projection in C. Without
-{opt absorb()}, the command estimates a linear regression with a constant.
-Factor-variable and time-series notation are allowed for the regressors, and,
-as in {cmd:reghdfe}, for the dependent variable when it names one variable
-({cmd:L.y} or the indicator {cmd:1.foreign}; {cmd:i.foreign} is r(9)).
+effects. The fixed effects are absorbed in C. Without {opt absorb()}, the
+command estimates a linear regression with a constant. {it:indepvars} may
+contain factor variables and time-series operators. As in {cmd:reghdfe},
+{it:depvar} may too when it names a single variable, such as {cmd:L.y} or
+{cmd:1.foreign}; {cmd:i.foreign} is not allowed (error 9).
 
 {pstd}
 Observations with missing model variables are excluded. Singleton fixed-effect
@@ -112,10 +112,10 @@ whose partialled sum of squares is at most min(1e-6, {opt tolerance()}/10)
 times its uncentered sum of squares is collinear with the fixed effects (with
 a note). Among the remaining regressors, collinear variables are identified
 using Mata's {cmd:invsym()} applied to the cross-product matrix in the
-specified variable order. A dependent variable that passes the first rule is
-perfectly explained by the fixed effects: as in {cmd:reghdfe} it is set to
-zero, with a warning, so the coefficients and {cmd:e(rss)} are zero and
-{cmd:e(F)} missing. A coefficient with zero estimate and zero variance is
+specified variable order. If the first rule finds the dependent variable
+collinear with the fixed effects, it is set to zero with a warning, as in
+{cmd:reghdfe}; the coefficients and {cmd:e(rss)} are then zero and {cmd:e(F)}
+is missing. A coefficient with zero estimate and zero variance is
 marked omitted.
 
 {pstd}
@@ -128,13 +128,11 @@ deficient.
 {pstd}
 Typing {cmd:creghdfe} without arguments replays the results with the same
 options as estimation. {cmd:creghdfe} accepts {cmd:reghdfe}'s solver and memory
-options (see {it:Convergence} below). It does not run {cmd:reghdfe}'s historical
-versions: {opt version(3)} and {opt version(5)} are r(198) ({opt version()}
-with any other number is r(9), as in {cmd:reghdfe}). Nor does it have
-{cmd:reghdfe}'s programming options {opt nopartialout}, {opt noregress},
-{opt keepmata} and {opt varlist_is_touse} (r(198)): they hand {cmd:reghdfe}'s
-Mata object {cmd:HDFE} to other commands, and creghdfe, a compiled plugin, has
-none.
+options (see {it:Convergence} below). {cmd:reghdfe}'s {opt version(3)} and
+{opt version(5)} are not allowed (error 198); {opt version()} with any other
+number is not allowed (error 9), as in {cmd:reghdfe}. {cmd:reghdfe}'s
+programming options {opt nopartialout}, {opt noregress}, {opt keepmata}, and
+{opt varlist_is_touse} are not allowed (error 198).
 
 
 {marker options}{...}
@@ -152,11 +150,11 @@ heterogeneous slopes: {it:id}{cmd:#c.}{it:x} absorbs a slope on {it:x} for
 each level of {it:id} (without an intercept), {it:id}{cmd:##c.}{it:x} an
 intercept and a slope, and {it:id}{cmd:##c.(}{it:x z}{cmd:)} or
 {it:id}{cmd:##(c.}{it:x} {cmd:c.}{it:z}{cmd:)} an intercept and several slopes.
-When no absorbed effect has an intercept (slopes alone, as in
-{cmd:absorb(}{it:id}{cmd:#c.}{it:x}{cmd:)}), nothing absorbs the constant: as
-in {cmd:reghdfe}, the model is fitted without one, {cmd:_cons} is not
-reported, {cmd:e(tss)} is uncentered and {cmd:e(report_constant)} is 0; such a
-model needs a regressor. Each intercept and each
+When no absorbed effect has an intercept, as in
+{cmd:absorb(}{it:id}{cmd:#c.}{it:x}{cmd:)}, the model has no constant, as in
+{cmd:reghdfe}: {cmd:_cons} is not reported, {cmd:e(tss)} is uncentered, and
+{cmd:e(report_constant)} is 0. Such a model requires at least one regressor.
+Each intercept and each
 slope is one row of the absorbed degrees of freedom table and of
 {cmd:e(extended_absvars)}.
 
@@ -167,12 +165,13 @@ A term may be preceded by {it:newvar}{cmd:=} to save its estimates in
 synonym {opt generate}) saves every effect not so named, in {cmd:__hdfe1__},
 {cmd:__hdfe2__}, etc. (and {cmd:__hdfe1__Slope1}, ... for slopes), numbered by
 term. A saved slope is the coefficient of the level, not its product with the
-slope variable. As in {cmd:reghdfe}, every run first drops the variables
-{cmd:__hdfe*} (so that a rerun, or {helpb bootstrap}, with {opt savefe} works);
-the other output names must be new, except that suboption {opt replace}
-replaces an existing {it:newvar} target ({it:newvar}{cmd:Slope}{it:#} must
-still be new). Suboption {opt noisily} shows the absorbed effects as parsed;
-any other suboption is r(198). Individual fixed effects depend on the normalization used.
+slope variable. As in {cmd:reghdfe}, each run first drops any variables named
+{cmd:__hdfe*}, so reruns and {helpb bootstrap} work with {opt savefe}. Other
+output names must be new; suboption {opt replace} allows an existing
+{it:newvar} target to be replaced, but {it:newvar}{cmd:Slope}{it:#} must still
+be new. Suboption {opt noisily} displays the absorbed effects as parsed; other
+suboptions are not allowed (error 198). Individual fixed effects depend on the
+normalization used.
 They are calculated iteratively, subject to {opt iterate()}, and sum to y - xb -
 residual; with slopes, each effect's intercept and slopes are fitted together
 within each level, as {cmd:reghdfe} does. On a poorly connected graph (low
@@ -197,32 +196,37 @@ marked {cmd:?} in the table and in column {cmd:Inexact?} of
 {cmd:e(dof_table)}.
 
 {phang}
-{opt group(groupvar)}, {opt individual(indvar)} and {opt aggregation(mean|sum)}
+{opt group(groupvar)}, {opt individual(indvar)}, and {opt aggregation(mean|sum)}
 fit {cmd:reghdfe}'s models of group outcomes with individual fixed effects. The
-data have one observation per group and individual (a patent and each of its
-inventors); the dependent variable, the regressors, the cluster variables and
-the weight must be constant within each group (r(498) otherwise), and a group
-and an individual must identify an observation (r(459)). The regression has one
-row per group, {cmd:e(N)} groups. With {opt individual()}, {it:indvar} must be
-one of the absorbed effects; it enters each group's row as the mean of the
-effects of the group's individuals, or with {cmd:aggregation(sum)} their sum.
-Each individual costs one degree of freedom, none counted as redundant (marked
-{cmd:?}), as in {cmd:reghdfe}. As there, a group with an individual found in no
-other group is a singleton. The projection is solved with LSMR, as
-{cmd:reghdfe}'s {cmd:technique(lsmr)}, 100 times more tightly than
-{opt tolerance()}. Not available with {opt individual()}: fweights, heterogeneous
-slopes, saving the effects ({opt savefe}, {it:newvar}{cmd:=}),
-{opt vce(bootstrap)}, {opt fevce()}, {opt wildbootstrap()} and {opt groupvar()}.
-With aweights or pweights the estimates are the weighted least-squares fit (the
-regression on explicit individual-share variables), which {cmd:reghdfe} 6.13.1
-does not reach. {opt group()} alone keeps one row per group and absorbs the other
-effects as usual.
+data have one observation per group and individual, such as a patent and each
+of its inventors. The dependent variable, regressors, cluster variables, and
+weight must be constant within each group (error 498 otherwise), and each pair
+of group and individual must identify one observation (error 459). The
+regression has one row per group; {cmd:e(N)} is the number of groups.
+
+{pmore}
+With {opt individual()}, {it:indvar} must be one of the absorbed effects. It
+enters each group's row as the mean of the group's individual effects, or as
+their sum with {cmd:aggregation(sum)}. As in {cmd:reghdfe}, each individual
+costs one degree of freedom and none is counted as redundant (marked {cmd:?}),
+and a group with an individual found in no other group is a singleton. The
+fixed effects are solved by LSMR, as with {cmd:reghdfe}'s
+{cmd:technique(lsmr)}, to {opt tolerance()}/100. {opt individual()} may not be
+combined with fweights, heterogeneous slopes, {opt savefe} or
+{it:newvar}{cmd:=} targets, {opt vce(bootstrap)}, {opt fevce()},
+{opt wildbootstrap()}, or {opt groupvar()}. With aweights or pweights, the
+estimates are the weighted least-squares fit (the regression on explicit
+individual-share variables), which {cmd:reghdfe} 6.13.1 does not produce.
+
+{pmore}
+{opt group()} without {opt individual()} keeps one row per group and absorbs
+the other effects as usual.
 
 {phang}
 {opt groupvar(newvar)} creates a new variable containing the mobility group
-identifier for each observation. Mobility groups are connected components in the
-network formed by the first two fixed effects that are not nested within the
-cluster variable, as in {cmd:reghdfe}. As there, no variable is created when no
+identifier for each observation. As in {cmd:reghdfe}, mobility groups are
+connected components in the network formed by the first two fixed effects that
+are not nested within the cluster variable, and no variable is created when no
 such pair exists or degrees of freedom are not adjusted for mobility groups
 ({cmd:dofadjustments(none)} or {cmd:clusters} alone). With one effect, all
 retained observations receive 1.
@@ -230,10 +234,12 @@ retained observations receive 1.
 {dlgtab:SE/Robust}
 
 {phang}
-{opt vce()} reads its type as {cmd:reghdfe} does (case matters): any word
-starting with {cmd:r} is {opt robust}, with {cmd:un} or {cmd:ols}
-{opt unadjusted} (as is {cmd:conventional}), with {cmd:cl} {opt cluster} and
-with {cmd:dk} {opt dkraay}; any other type is r(9).
+{opt vce()} parses its type as {cmd:reghdfe} does, and case matters: a word
+starting with {cmd:r} means {opt robust}; one starting with {cmd:un} or
+{cmd:ols}, or {cmd:conventional}, means {opt unadjusted}; one starting with
+{cmd:cl} means {opt cluster}; one starting with {cmd:dk} means
+{opt dkraay}; and one starting with {cmd:conl} means {opt conley}. Any other
+type is not allowed (error 9).
 
 {phang}
 {opt vce(robust)} computes heteroskedasticity-robust standard errors.
@@ -242,17 +248,16 @@ with {cmd:dk} {opt dkraay}; any other type is r(9).
 {opt vce(cluster clustvars)} computes cluster-robust standard errors, clustering
 on the specified variables, each of which may be a string variable, an
 {cmd:i.}{it:var}, or an interaction {it:var1}{cmd:#}{it:var2}. With several
-variables (up to ten), the standard errors are multi-way clustered as in
-{cmd:reghdfe} (Cameron, Gelbach and Miller 2011): the clustered covariances of
-every intersection of the cluster variables are added (an odd number of
-variables) or subtracted (an even number), with one small-sample adjustment
-using the fewest clusters, and negative eigenvalues of the result are set to
-zero (with a warning) while the coefficient block keeps its own correction.
-That combination can leave {cmd:e(V)} indefinite, and {cmd:ereturn post} may
-then set it to zero, as it does for {cmd:reghdfe} with some orders of the
-cluster variables. {cmd:creghdfe} then posts a positive semidefinite
-{cmd:e(V)} with the same coefficient block instead, changing only the
-constant's row and column.
+cluster variables (up to ten), standard errors are multiway clustered as in
+{cmd:reghdfe} (Cameron, Gelbach, and Miller 2011). The clustered covariances
+of each intersection of the cluster variables are added (odd number of
+variables) or subtracted (even number), with one small-sample adjustment based
+on the fewest clusters. Negative eigenvalues of the result are set to zero,
+with a warning, and the coefficient block keeps its own correction. This can
+leave {cmd:e(V)} indefinite, and {cmd:ereturn post} may then set it to zero,
+as happens with {cmd:reghdfe} for some orderings of the cluster variables;
+{cmd:creghdfe} instead posts a positive semidefinite {cmd:e(V)} with the same
+coefficient block, changing only the constant's row and column.
 {cmd:e(df_r)} is the fewest clusters minus one (at most the unclustered
 {cmd:e(df_r)}). An absorbed effect nested in any cluster variable costs no
 degrees of freedom. {opt wildbootstrap} takes one cluster variable.
@@ -269,16 +274,75 @@ of freedom: {cmd:e(df_r)} is at most T - 1, and absorbed effects nested in the
 periods cost none. {cmd:e(dkraay_bw)} is the bandwidth used.
 
 {phang}
+{opt vce(conley} {it:#}{cmd:,} {opt lat:itude(varname)} {opt lon:gitude(varname)} [{it:conleyopts}]{opt )}
+computes Conley (1999) standard errors, robust to heteroskedasticity, to
+spatial correlation between observations up to {it:#} kilometers apart, and
+optionally to serial correlation within each panel unit. This is a
+{cmd:creghdfe} extension; {cmd:reghdfe} has no such option. The coordinates are
+in degrees. The sandwich uses the partialled-out regressors, as
+{cmd:reg2hdfespatial} and {cmd:acreg}'s {opt pfe1()} and {opt pfe2()} do, so the
+slope covariances are those of a regression on the demeaned data. No
+small-sample factor is applied (as in both references), and {cmd:e(df_r)}
+follows {opt vce(robust)}. The cutoff may also be given as
+{opt distcutoff(#)}. {it:conleyopts} are
+
+{p2colset 12 34 36 2}{...}
+{p2col:{opt t:ime(varname)}}time variable, in its own units; spatial correlation is counted within a period. Default: the {helpb tsset}/{helpb xtset} time variable, if any, in periods of its delta (below){p_end}
+{p2col:{opt p:anel(varname)}}panel unit for serial correlation (also {opt id()}). Default: the {helpb xtset} panel variable, if any{p_end}
+{p2col:{opt notime} {opt nopanel}}ignore the {helpb tsset}/{helpb xtset} variables{p_end}
+{p2col:{opt lag:cutoff(#)}}serial correlation within a unit up to {it:#} periods apart (default 0){p_end}
+{p2col:{opt bart:lett}}Bartlett (conical) spatial kernel, 1 - d/{it:#}, instead of the uniform one{p_end}
+{p2col:{opt acr:eg}}{cmd:acreg}'s conventions instead of {cmd:ols_spatial_HAC}'s (below){p_end}
+{p2col:{opt lagdist:cutoff(#)}}with {opt acreg}: spatial pairs up to {it:#} periods apart (default 0){p_end}
+{p2col:{opt hac}}with {opt acreg}: Bartlett weights in time{p_end}
+{p2colreset}{...}
+
+{pmore}
+By default the weights are those of Hsiang's (2010) {cmd:ols_spatial_HAC}
+(version 3, 2018), which {cmd:reg2hdfespatial} calls: two observations of
+the same period within the cutoff get weight 1 (uniform kernel) or
+1 - d/{it:#} ({opt bartlett}), where d is the distance in a plane around
+the first observation, sqrt((111(lat1 - lat2))^2 + (111 cos(lat1) (lon1 - lon2))^2);
+two observations of one panel unit in different periods up to
+{opt lagcutoff()} apart get 1 - |t1 - t2|/({opt lagcutoff()} + 1); and V is
+averaged with its transpose. With {opt acreg} the weights are those of
+{cmd:acreg} (Colella et al. 2019) with {opt spatial}: a unit is placed at its
+first observation; two observations of different units within the cutoff and
+at most {opt lagdistcutoff()} periods apart get weight 1, times 1 - |d/{it:#}|
+with {opt bartlett} and times 1 - |t1 - t2|/({opt lagdistcutoff()} + 1) with
+{opt hac}; two observations of one unit up to {opt lagcutoff()} periods apart
+get weight 1 (with {opt hac}, 1 - |t1 - t2|/({opt lagcutoff()} + 1)), or, with
+{opt lagcutoff(0)}, only those of the same period; and V takes the lower
+triangle of {cmd:acreg}'s product. Without a panel variable each observation
+is its own unit.
+With the {helpb tsset}/{helpb xtset} time variable (no {opt time()}) the
+time values are divided by its delta, so that {opt lagcutoff()} and
+{opt lagdistcutoff()} count periods (weekly dates with {cmd:delta(7)}:
+{cmd:lagcutoff(2)} is two weeks); with {opt time()} they are in the units of
+that variable, as in both references. Longitudes are not wrapped at
+{c +-}180: two points on either side of the date line are as far apart as
+their longitudes say (as in both references). On test data the slope
+covariances matched
+{cmd:ols_spatial_HAC} on two-way demeaned data within 2e-13 and {cmd:acreg}
+with {opt pfe1()} and {opt pfe2()} within 1e-12, relative. {cmd:e(conley_pairs)}
+counts the pairs with nonzero weight (each ordered pair, and each observation
+with itself). Observations with missing coordinates, time or panel are
+excluded. With {cmd:fweight}s the copies of an observation share its location, so they
+are correlated with each other (as in {cmd:acreg}). {opt wildbootstrap()} is not
+available with {opt vce(conley)}.
+
+{phang}
 With {cmd:pweight}s the standard errors are robust unless {opt vce(cluster)} is
-specified; {opt vce(unadjusted)} and {opt vce(ols)} are an error, as in {cmd:reghdfe}.
+specified; {opt vce(unadjusted)} and {opt vce(ols)} are not allowed, as in
+{cmd:reghdfe}.
 
 {phang}
 {opt vce(bootstrap} [{cmd:,} {it:bootopts}]{opt )} computes bootstrap standard
 errors (a pairs bootstrap: observations or clusters are resampled with
-replacement). {cmd:reghdfe} has no such option; the replicates run inside the
-plugin on the data loaded for the fit, much faster than the {helpb bootstrap}
-prefix. The results are those {cmd:vce(bootstrap)} posts after official
-estimation commands, so {helpb bootstrap postestimation:estat bootstrap} reports
+replacement). {cmd:reghdfe} has no such option. It is much faster than the
+{helpb bootstrap} prefix. The results are those {cmd:vce(bootstrap)} posts
+after official estimation commands, so
+{helpb bootstrap postestimation:estat bootstrap} reports
 the normal, percentile and bias-corrected intervals. Inference is z-based;
 {cmd:e(df_r)} is not posted, and the header reports a Wald chi-squared test of
 the regressors. The fit's own (unadjusted) covariance is posted as
@@ -299,9 +363,9 @@ sample's is missing, as with the {cmd:bootstrap} prefix. {it:bootopts} are:
 
 {pmore}
 {opt saving()} writes one observation per replicate and one variable per term
-of {cmd:e(b)}, named, labeled and with the characteristics {helpb bootstrap}
-gives them ({cmd:_b_}{it:name}, or {cmd:_bs_}{it:#}), so that {helpb bstat}
-reads the file. A replicate that failed is missing throughout; omitted terms
+of {cmd:e(b)}, with the names ({cmd:_b_}{it:name} or {cmd:_bs_}{it:#}),
+labels, and characteristics that {helpb bootstrap} uses, so {helpb bstat} can
+read the file. A replicate that failed is missing throughout; omitted terms
 are zero. The values are {cmd:float} unless {opt double} is given (as with
 {cmd:bootstrap}); {cmd:e(V)} is computed from the replicates in double either
 way.
@@ -309,26 +373,24 @@ way.
 {pmore}
 Resampling acts on the estimation sample, after singletons are dropped, as the
 {cmd:bootstrap} prefix resamples {cmd:e(sample)}. Each replicate drops its own
-singletons and judges collinearity again. Random numbers come from Stata's
+singletons and checks collinearity again. Random numbers come from Stata's
 generator: {cmd:set seed}, {opt seed()}, {cmd:set rng} and {cmd:set rngstream}
 apply, {cmd:e(rngstate)} records the state before the first draw, and the
-generator is left past the draws taken. With {cmd:draws(stata)}, the default,
-the draws are exactly those of {helpb bsample}, so {cmd:creghdfe} reproduces
-{cmd:bootstrap _b, reps(}{it:#}{cmd:) seed(}{it:#}{cmd:): reghdfe} {it:...} for the same
-seed. Its uniforms (two per resampled observation or cluster and replicate)
-are drawn in Stata and passed to the plugin in chunks of replicates.
-{cmd:draws(fast)} takes a master seed from Stata's generator and draws in the
-plugin: reproducible from the seed, faster for large observation-level
-bootstraps, but not {cmd:bsample}'s draws. Weights are allowed (official {cmd:vce(bootstrap)}
-refuses them): {cmd:aweight}s and {cmd:pweight}s multiply the resampled rows,
+generator state advances past the draws used. With {cmd:draws(stata)}, the
+default, the draws are exactly those of {helpb bsample}, so {cmd:creghdfe}
+reproduces {cmd:bootstrap _b, reps(}{it:#}{cmd:) seed(}{it:#}{cmd:): reghdfe}
+{it:...} for the same seed. {cmd:draws(fast)} takes a master seed from Stata's
+generator and makes its own draws. Results are reproducible from the seed and
+faster for large observation-level bootstraps, but the draws differ from
+{cmd:bsample}'s. Weights are allowed (official {cmd:vce(bootstrap)} does not
+allow them): {cmd:aweight}s and {cmd:pweight}s multiply the resampled rows,
 and without {opt cluster()} {cmd:fweight}s are resampled as the observations
 they stand for. With {cmd:draws(stata)} these are {cmd:bsample}'s draws on the
 fweight-expanded data, in the order {helpb expand} leaves it, so the results
 are those of the {cmd:bootstrap} prefix after {cmd:expand}. With
-{opt strata()} and observations resampled, {cmd:draws(stata)} also takes the
-uniforms that {cmd:bsample}, as the prefix calls it, takes after its draws
-(one per observation, without changing the sample), so that later replicates
-and the generator's final state match the prefix too. Heterogeneous slopes in
+{opt strata()} and observation resampling, {cmd:draws(stata)} also consumes
+the extra uniforms that {cmd:bsample} draws, so later replicates and the final
+generator state match the {cmd:bootstrap} prefix. Heterogeneous slopes in
 {opt absorb()} are re-estimated in every replicate, as the fit estimates
 them.
 
@@ -339,25 +401,28 @@ pairs bootstrap. It requires {opt savefe}. Each replicate re-estimates the model
 on its resample and recovers the effects of the levels it contains; a level's
 standard error is the standard deviation of its effect over the replicates in
 which it is estimable. The standard error of the {it:g}th effect is saved in
-{cmd:__fese}{it:g}{cmd:__} on the estimation sample (a slope's, saved by
-{opt savefe} in {cmd:__hdfe}{it:g}{cmd:__Slope}{it:h}, in
-{cmd:__fese}{it:g}{cmd:__Slope}{it:h}), missing where fewer than two
+{cmd:__fese}{it:g}{cmd:__} on the estimation sample, and that of slope {it:h}
+(saved by {opt savefe} in {cmd:__hdfe}{it:g}{cmd:__Slope}{it:h}) in
+{cmd:__fese}{it:g}{cmd:__Slope}{it:h}. It is missing where fewer than two
 replicates estimated the level. A slope is estimable in a level where the
 replicate's slope variable varies; where the full fit estimates a level's
 slope but a replicate cannot, that replicate does not estimate the level's
-intercept either. With {opt vce(bootstrap)} the coefficients
-and the fixed effects share one set of replicates; resampling options given to
-both must agree, and may be given to either, and {opt level()}, {opt mse} and
-{opt dots()} are those of {opt vce()} ({opt fevce()} may repeat them). Alone, {opt fevce()} leaves
-{cmd:e(V)} as {opt vce()} computes it. {it:feopts} are {it:bootopts}
-({opt saving()} saves the coefficients' replicates, and with
-{opt vce(bootstrap)} it goes there) and:
+intercept either.
+
+{pmore}
+With {opt vce(bootstrap)}, the coefficients and the fixed effects share one set
+of replicates. Resampling options may be given to either option and must agree
+when given to both; {opt level()}, {opt mse}, and {opt dots()} are taken from
+{opt vce()}, and {opt fevce()} may repeat them. Without {opt vce(bootstrap)},
+{opt fevce()} does not change {cmd:e(V)}. {it:feopts} are the {it:bootopts}
+and the options below. {opt saving()} saves the coefficients' replicates; with
+{opt vce(bootstrap)}, specify it in {opt vce()}, not in {opt fevce()}.
 
 {p2colset 9 32 34 2}{...}
 {p2col:{opt sestub(stub)}}name the standard errors {it:stub}{cmd:1}, {it:stub}{cmd:2}, ...{p_end}
 {p2col:{opt nreps}}also save the number of replicates that estimated each level, in {cmd:__fenrep}{it:g}{cmd:__} (or {it:stub}{it:g}{cmd:_nrep}){p_end}
 {p2col:{opt dse(newvar)}}save the standard error of the summed fixed effects d, the sum over the absorbed effects{p_end}
-{p2col:{opt ci}}also save percentile bounds at {opt level()} in {cmd:__felb}{it:g}{cmd:__} and {cmd:__feub}{it:g}{cmd:__} (or {it:stub}{it:g}{cmd:_lb} and {cmd:_ub}), as {cmd:e(ci_percentile)} is computed; every replicate's effects are kept in memory (4 bytes each), and r(909) is issued when they do not fit{p_end}
+{p2col:{opt ci}}also save percentile bounds at {opt level()} in {cmd:__felb}{it:g}{cmd:__} and {cmd:__feub}{it:g}{cmd:__} (or {it:stub}{it:g}{cmd:_lb} and {cmd:_ub}), as {cmd:e(ci_percentile)} is computed; every replicate's effects are kept in memory (4 bytes each), and {cmd:creghdfe} exits with error 909 when they do not fit{p_end}
 {p2colreset}{...}
 
 {pmore}
@@ -417,13 +482,13 @@ differently, so its results are not reproduced draw for draw.
 
 {pmore}
 Absorbed effects nested in the bootstrap clusters (as with
-{cmd:absorb(firm) vce(cluster firm)}) cost nothing: each replication is a
-few sums over clusters. An effect that crosses the clusters (year effects
-with firm clusters) is partialled out of each replicate's perturbed
+{cmd:absorb(firm) vce(cluster firm)}) add little computing time. An effect
+that crosses the clusters (year effects with firm clusters) is partialled out
+of each replicate's perturbed
 residuals: the bootstrap of the full model, as boottest after
 {cmd:reghdfe} or {cmd:regress} with dummies computes it.
 {cmd:fedgp(partialled)} instead bootstraps the partialled regression, as
-Stata's {cmd:wildbootstrap areg} does, at the cost of the nested case.
+Stata's {cmd:wildbootstrap areg} does, and runs as fast as the nested case.
 {cmd:e(wb_fe_path)} records which ({cmd:nested}, {cmd:projected} or
 {cmd:partialled}).
 
@@ -446,25 +511,20 @@ notes both. {opt wildbootstrap()} may be combined with
 fixed-effect solver. The default is {cmd:1e-8}.
 
 {pmore}
-With two to eight absorbed categorical effects (no slopes, no
-{opt individual()}) creghdfe solves for the coefficients of the effects
-instead of iterating over the observations as {cmd:reghdfe} does. The effect
-with the most levels is eliminated exactly. The others are solved by a direct
-factorization when they have about a thousand levels or fewer in total (year,
-industry, state), and otherwise by conjugate gradients on the distinct
-combinations of levels; for two effects that are poorly connected (workers who
-rarely change firm) the iteration is preconditioned with an approximate
-factorization of their graph. The residuals are those of the same projection,
-to the same {opt tolerance()}; {cmd:e(ic)} is 1 for a direct solve. Every other
-model, and any of the options below that names {cmd:reghdfe}'s iteration, runs
-the method of alternating projections (MAP).
+With two to eight absorbed categorical effects and no slopes or
+{opt individual()}, {cmd:creghdfe} solves for the fixed-effect coefficients
+directly instead of using {cmd:reghdfe}'s iteration. The residuals are those
+of the same projection, to the same {opt tolerance()}, but {cmd:e(ic)} differs
+from {cmd:reghdfe}'s; it is 1 when the effects other than the largest have
+about 1,000 levels or fewer in total. Other models, and the options below that
+name {cmd:reghdfe}'s iteration, use the method of alternating projections
+(MAP).
 
 {phang}
 {opt iterate(#)} specifies a positive maximum number of iterations for the
 solver (and for recovering {opt savefe} effects). The default is
-{cmd:16000}, as in {cmd:reghdfe}. A limit below 1000 is taken as a limit on
-{cmd:reghdfe}'s iteration, whose sweeps it counts, and runs MAP: a direct
-solve has no iterations to limit.
+{cmd:16000}, as in {cmd:reghdfe}. A limit below 1000 runs {cmd:reghdfe}'s
+iteration (MAP) and limits its sweeps.
 
 {phang}
 {opt threads(#)} sets the maximum number of threads, from 1 to 256.
@@ -474,7 +534,7 @@ The default follows the {help ctools##threads:ctools thread setting}.
 {opt nostandardize} specifies that variables should not be standardized
 before the iterative algorithm. This may affect convergence speed.
 By default, regressors are divided by their standard deviations and the
-response by a nearby power of two, preserving its binary precision during scaling.
+response by a nearby power of two.
 
 {phang}
 {opt transform(str)} and {opt acceleration(str)} select the variant of the
@@ -483,9 +543,9 @@ and errors: transforms {cmd:symmetric_kaczmarz} (default), {cmd:kaczmarz} and
 {cmd:cimmino}; accelerations {cmd:conjugate_gradient} ({cmd:cg}, default),
 {cmd:steepest_descent} ({cmd:sd}), {cmd:aitken} and {cmd:none} ({cmd:off}).
 {cmd:kaczmarz} with {cmd:cg} runs, with {cmd:reghdfe}'s warning that it is
-unlikely to converge; {cmd:rand_kaczmarz} is r(3498), as in {cmd:reghdfe}.
-Either option runs MAP, also when it names the default
-({cmd:acceleration(cg)}). The estimates agree with the default's to within
+unlikely to converge; {cmd:rand_kaczmarz} is not allowed (error 3498), as in
+{cmd:reghdfe}. Specifying either option, even at its default such as
+{cmd:acceleration(cg)}, runs MAP. The estimates agree with the default's to within
 the tolerance.
 
 {phang}
@@ -494,27 +554,26 @@ the tolerance.
 the coefficients of the fixed effects. The estimates agree to within
 {opt tolerance()}; {cmd:e(ic)} then counts MAP iterations.
 With {opt individual()}, the default and only supported technique is {cmd:lsmr}.
-{cmd:technique(lsmr)} without {opt individual()} and {cmd:technique(lsqr)} return
-r(198); creghdfe does not substitute a different solver. {cmd:technique(cg)}
-is r(3498), as in {cmd:reghdfe}. {opt preconditioner(str)} is checked and, when
-given, also runs MAP; the individual-effects LSMR uses diagonal preconditioning.
+{cmd:technique(lsmr)} without {opt individual()} and {cmd:technique(lsqr)} are
+not allowed (error 198). {cmd:technique(cg)} is not allowed (error 3498), as
+in {cmd:reghdfe}. {opt preconditioner(str)} is checked and, when given, also
+runs MAP; the individual-effects LSMR uses diagonal preconditioning.
 {opt prune}, {opt poolsize(#)}, {opt compact}, {opt fastregress} and
 {opt parallel(#)} ({cmd:reghdfe}'s memory, speed and worker-process options)
-are accepted and have no effect: creghdfe holds the data in C and runs in
-threads ({opt threads()}).
+are accepted and have no effect; {opt threads()} sets the number of threads.
 
 {phang}
-{cmd:reghdfe}'s undocumented solver properties may be set as there:
-{opt abort(0)} keeps the projection reached after {opt iterate()} iterations
-when it has not converged, with {cmd:e(converged)} = 0 (and, as
-{cmd:reghdfe}'s MAP solver reports it, {cmd:e(ic)} = 0), instead of r(430).
-Numerical breakdown is r(498), with no estimates, even with {opt abort(0)}.
-Check fixed-effect connectivity and scaling if the projection breaks down.
-{opt miniter(#)}, {opt min_ok(#)}, {opt accel_start(#)} and
-{opt accel_freq(#)} are accepted and have no effect (in {cmd:reghdfe},
-{opt miniter()} applies to LSMR and LSQR only, and creghdfe's Aitken
-acceleration already uses {cmd:reghdfe}'s defaults). Any other
-{it:key}{cmd:(}{it:value}{cmd:)} is r(198), as in {cmd:reghdfe}.
+{cmd:reghdfe}'s undocumented solver properties may be set as in
+{cmd:reghdfe}. {opt abort(0)} keeps the unconverged projection after
+{opt iterate()} iterations instead of exiting with error 430;
+{cmd:e(converged)} is then 0 and, as with {cmd:reghdfe}'s MAP solver,
+{cmd:e(ic)} is 0. On numerical breakdown, {cmd:creghdfe} exits with error 498
+and posts no estimates, even with {opt abort(0)}; check fixed-effect
+connectivity and scaling.
+{opt miniter(#)}, {opt min_ok(#)}, {opt accel_start(#)}, and
+{opt accel_freq(#)} are accepted and have no effect. Any other
+{it:key}{cmd:(}{it:value}{cmd:)} is not allowed (error 198), as in
+{cmd:reghdfe}.
 
 {dlgtab:Advanced}
 
@@ -532,7 +591,7 @@ in {cmd:_reghdfe_resid}, replacing that variable when it exists, as in
 {phang}
 {opt residuals(newvar)} (also {opt res(newvar)}, {opt resid(newvar)} and
 {opt resid2(newvar)}) stores the residuals in a new variable. Only one of
-the two forms may be given (r(198)).
+the two forms may be given (error 198 otherwise).
 
 {dlgtab:Data recovery}
 
@@ -619,6 +678,11 @@ must be distinct new variables.
 {phang2}{cmd:. xtset idcode year}{p_end}
 {phang2}{cmd:. creghdfe ln_wage age ttl_exp tenure, absorb(idcode) vce(dkraay 3)}{p_end}
 
+{pstd}Conley standard errors, 500 km and two years of serial correlation (coordinates {cmd:lat} and {cmd:lon} of each county; time and panel from {cmd:xtset}), then with {cmd:acreg}'s conventions:{p_end}
+{phang2}{cmd:. xtset county year}{p_end}
+{phang2}{cmd:. creghdfe y x1 x2, absorb(county year) vce(conley 500, latitude(lat) longitude(lon) lagcutoff(2))}{p_end}
+{phang2}{cmd:. creghdfe y x1 x2, absorb(county year) vce(conley 500, lat(lat) lon(lon) lag(2) bartlett acreg)}{p_end}
+
 {pstd}Individual intercepts and experience slopes, saved as {cmd:fe} and {cmd:feSlope1}:{p_end}
 {phang2}{cmd:. creghdfe ln_wage age tenure, absorb(fe=idcode##c.ttl_exp year)}{p_end}
 
@@ -670,6 +734,12 @@ must be distinct new variables.
 {synopt:{cmd:e(N_clust}{it:#}{cmd:)}}number of clusters of cluster variable {it:#} (if {cmd:vce(cluster)} or {cmd:vce(dkraay)}){p_end}
 {synopt:{cmd:e(N_clustervars)}}number of cluster variables (if {cmd:vce(cluster)} or {cmd:vce(dkraay)}){p_end}
 {synopt:{cmd:e(dkraay_bw)}}Driscoll-Kraay bandwidth (if {cmd:vce(dkraay)}){p_end}
+{synopt:{cmd:e(conley_cutoff)}}Conley distance cutoff in km (if {cmd:vce(conley)}){p_end}
+{synopt:{cmd:e(conley_lag)}}Conley lag cutoff (if {cmd:vce(conley)}){p_end}
+{synopt:{cmd:e(conley_lagdist)}, {cmd:e(conley_hac)}}{opt lagdistcutoff()} and {opt hac} (if {cmd:vce(conley, acreg)}){p_end}
+{synopt:{cmd:e(conley_pairs)}}pairs with nonzero weight, ordered, each observation with itself included (if {cmd:vce(conley)}){p_end}
+{synopt:{cmd:e(conley_periods)}, {cmd:e(conley_units)}}periods and panel units (if {cmd:vce(conley)}){p_end}
+{synopt:{cmd:e(conley_tdelta)}}the delta the {helpb tsset}/{helpb xtset} times were divided by, if not 1 (if {cmd:vce(conley)}){p_end}
 {synopt:{cmd:e(fe_N_reps)}}replicates run for the fixed effects (if {cmd:fevce(bootstrap)}){p_end}
 {synopt:{cmd:e(fe_split_reps)}}replicates in which a connected set of levels split (if {cmd:fevce(bootstrap)}){p_end}
 {synopt:{cmd:e(fe_norm_warning)}}1 with two or more absorbed effects: the normalization caveat applies (if {cmd:fevce(bootstrap)}){p_end}
@@ -689,18 +759,21 @@ must be distinct new variables.
 {synopt:{cmd:e(title)}}{cmd:HDFE Linear regression}{p_end}
 {synopt:{cmd:e(title2)}}number of absorbed effects{p_end}
 {synopt:{cmd:e(dofmethod)}}degrees-of-freedom adjustments applied{p_end}
-{synopt:{cmd:e(vce)}}VCE type: {cmd:ols} (unadjusted), {cmd:robust}, {cmd:cluster}, {cmd:dkraay}, or {cmd:bootstrap}{p_end}
-{synopt:{cmd:e(vcetype)}}{cmd:Robust} (if {cmd:vce(robust)}, {cmd:vce(cluster)} or {cmd:vce(dkraay)}); {cmd:Bootstrap} with {cmd:vce(bootstrap)}, {cmd:Bstrap *} with its {opt mse}{p_end}
+{synopt:{cmd:e(vce)}}VCE type: {cmd:ols} (unadjusted), {cmd:robust}, {cmd:cluster}, {cmd:dkraay}, {cmd:conley}, or {cmd:bootstrap}{p_end}
+{synopt:{cmd:e(vcetype)}}{cmd:Robust} (if {cmd:vce(robust)}, {cmd:vce(cluster)} or {cmd:vce(dkraay)}); {cmd:Conley} with {cmd:vce(conley)}; {cmd:Bootstrap} with {cmd:vce(bootstrap)}, {cmd:Bstrap *} with its {opt mse}{p_end}
 {synopt:{cmd:e(title3)}}{cmd:Statistics robust to heteroskedasticity} (if {cmd:vce(cluster)} or {cmd:vce(dkraay)}){p_end}
-{synopt:{cmd:e(title4)}}{cmd:and autocorrelation (Driscoll-Kraay)} (if {cmd:vce(dkraay)}){p_end}
+{synopt:{cmd:e(title4)}}{cmd:and autocorrelation (Driscoll-Kraay)} (if {cmd:vce(dkraay)}); {cmd:and spatial correlation (Conley)} or {cmd:and spatial and serial correlation (Conley)} (if {cmd:vce(conley)}){p_end}
+{synopt:{cmd:e(conley_lat)}, {cmd:e(conley_lon)}}coordinate variables (if {cmd:vce(conley)}){p_end}
+{synopt:{cmd:e(conley_time)}, {cmd:e(conley_panel)}}time and panel variables used, if any (if {cmd:vce(conley)}){p_end}
+{synopt:{cmd:e(conley_kernel)}, {cmd:e(conley_method)}}{cmd:uniform} or {cmd:bartlett}; {cmd:hsiang} or {cmd:acreg} (if {cmd:vce(conley)}){p_end}
 {synopt:{cmd:e(clustvar)}}names of the cluster variables (if {cmd:vce(cluster)}; the time variable if {cmd:vce(dkraay)}){p_end}
 {synopt:{cmd:e(clustvar}{it:#}{cmd:)}}name of cluster variable {it:#} (if {cmd:vce(cluster)} or {cmd:vce(dkraay)}){p_end}
 {synopt:{cmd:e(resid)}}name of residual variable (if {cmd:resid} or {cmd:resid2()} specified){p_end}
 {synopt:{cmd:e(predict)}}program used to implement {cmd:predict}{p_end}
-{synopt:{cmd:e(estat_cmd)}}{cmd:_creghdfe_estat}: {cmd:estat summarize}, {cmd:vce}, {cmd:ic} (with {cmd:e(df_m)} + 1 degrees of freedom, as {cmd:reghdfe}) and {cmd:bootstrap}{p_end}
+{synopt:{cmd:e(estat_cmd)}}{cmd:_creghdfe_estat}: {cmd:estat summarize}, {cmd:vce}, {cmd:ic} (with {cmd:e(df_m)} + 1 degrees of freedom, as in {cmd:reghdfe}) and {cmd:bootstrap}{p_end}
 {synopt:{cmd:e(footnote)}}{cmd:_creghdfe_footnote}: the absorbed degrees of freedom table, shown by prefix commands{p_end}
 {synopt:{cmd:e(model)}}{cmd:ols}{p_end}
-{synopt:{cmd:e(marginsnotok)}}predictions {cmd:margins} refuses: {cmd:Residuals SCore}{p_end}
+{synopt:{cmd:e(marginsnotok)}}predictions not allowed by {cmd:margins}: {cmd:Residuals SCore}{p_end}
 {synopt:{cmd:e(wtype)}, {cmd:e(wexp)}}weight type and expression (if weighted){p_end}
 {synopt:{cmd:e(fevce)}}{cmd:bootstrap} (if {cmd:fevce(bootstrap)}){p_end}
 {synopt:{cmd:e(wb_method)}}{cmd:wcr} or {cmd:wcu} (if {cmd:wildbootstrap}){p_end}
@@ -722,7 +795,7 @@ must be distinct new variables.
 {synopt:{cmd:e(ci_normal)}, {cmd:e(ci_percentile)}, {cmd:e(ci_bc)}}bootstrap intervals (if {cmd:vce(bootstrap)}){p_end}
 {synopt:{cmd:e(boot_status)}}replicates that were complete, collinear, empty, did not converge, or failed otherwise (if {cmd:vce(bootstrap)}){p_end}
 {synopt:{cmd:e(wb_t)}, {cmd:e(wb_p)}}analytic t statistics and wild bootstrap p-values of the tested coefficients (if {cmd:wildbootstrap}){p_end}
-{synopt:{cmd:e(wb_ci)}, {cmd:e(wb_cistatus)}}confidence intervals (missing bound: open), and per coefficient open lower, open upper, disjoint, empty, and failed (a trial value whose p-value could not be evaluated, treated as not rejected) (unless {cmd:noci}){p_end}
+{synopt:{cmd:e(wb_ci)}, {cmd:e(wb_cistatus)}}confidence intervals (a missing bound means the interval is open) and, per coefficient, indicators for open lower, open upper, disjoint, empty, and failed, where failed means a trial value's p-value could not be evaluated and it was treated as not rejected; not with {cmd:noci}{p_end}
 {synopt:{cmd:e(fe_bs_table)}}per effect: levels, never and always estimable, minimum and median replicates estimating a level (if {cmd:fevce(bootstrap)}){p_end}
 {synopt:{cmd:e(dof_table)}}per absorbed intercept and slope: categories, redundant, coefficients, inexact and nested, named as in {cmd:reghdfe} (rows {cmd:1.}{it:id}, {cmd:1.}{it:a}{cmd:#1.}{it:b}, {cmd:1.}{it:id}{cmd:#c.}{it:x}; columns {cmd:Categories}, {cmd:Redundant}, {cmd:Num Coefs}, {cmd:Inexact?}, {cmd:Nested?}){p_end}
 
@@ -744,9 +817,8 @@ Michael Droste{break}
 
 {pstd}
 {cmd:creghdfe} reimplements {cmd:reghdfe}, written by Sergio Correia and Noah
-Constantine (Board of Governors of the Federal Reserve System). Its syntax,
-options, output, degrees-of-freedom adjustments, and stored results follow
-{cmd:reghdfe}.
+Constantine (Board of Governors of the Federal Reserve System). It follows the
+syntax, degrees-of-freedom adjustments, and results of {cmd:reghdfe}.
 
 {pstd}
 {cmd:creghdfe} is pinned to this version of {cmd:reghdfe}:
@@ -765,10 +837,10 @@ which may have a newer development version.{p_end}
 {p2colreset}{...}
 
 {pstd}
-{cmd:creghdfe} changes only when ctools is updated to a newer version of
-{cmd:reghdfe} and tested against it. {cmd:which reghdfe} shows the version
-installed on your machine. {help ctools##acknowledgments:help ctools} lists
-the pinned versions of all ctools commands.
+{cmd:creghdfe} follows this version even if another version of {cmd:reghdfe}
+is installed. {cmd:which reghdfe} shows the version installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the pinned versions of all
+ctools commands.
 
 {pstd}
 Please report bugs and questions about {cmd:creghdfe} at
@@ -779,7 +851,10 @@ differences between {cmd:creghdfe} and {cmd:reghdfe} are bugs in
 
 {pstd}
 Tests also used these packages: {cmd:ftools} 2.50.0 (January 9, 2026) by
-Sergio Correia; {cmd:boottest} 4.5.5 (October 24, 2026) by David Roodman.
+Sergio Correia; {cmd:boottest} 4.5.5 (October 24, 2026) by David Roodman;
+{cmd:acreg} December 2020 (December 20, 2020) by Fabrizio Colella, Rafael
+Lalive, Seyhun Orcan Sakalli, and Mathias Thoenig; {cmd:ols_spatial_HAC} 3
+(June 2018) by Solomon Hsiang.
 
 {pstd}
 If you use {cmd:creghdfe} in published work, please cite the original command:
@@ -792,6 +867,16 @@ Department of Economics. Revised January 11, 2026.{p_end}
 {phang2}Correia, S. 2016. Linear Models with High-Dimensional Fixed Effects:
 An Efficient and Feasible Estimator. Working paper.
 http://scorreia.com/research/hdfe.pdf{p_end}
+
+{phang2}Conley, T. G. 1999. GMM estimation with cross sectional dependence.
+Journal of Econometrics 92: 1-45.{p_end}
+
+{phang2}Hsiang, S. M. 2010. Temperatures and cyclones strongly associated with
+economic production in the Caribbean and Central America. Proceedings of the
+National Academy of Sciences 107: 15367-15372.{p_end}
+
+{phang2}Colella, F., R. Lalive, S. O. Sakalli, and M. Thoenig. 2019. Inference
+with arbitrary clustering. IZA Discussion Paper 12584.{p_end}
 {* ctools-attribution:end}{...}
 
 

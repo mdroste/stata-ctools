@@ -1,6 +1,10 @@
 #include "ctools_file.h"
 #include "cio_internal.h"
 #include "cimport/cimport_encoding.h"
+#include "ctools_cancel.h"
+#include "vendor/readstat/readstat_iconv.h"
+#include "vendor/readstat/spss/readstat_sav_compress.h"
+#include <stdatomic.h>
 
 int cio_metadata_cb(readstat_metadata_t *m, void *ctx)
 {
@@ -262,6 +266,40 @@ int cio_select_finish(cio_dataset *d)
     return 0;
 }
 
+/* The text cio keeps for a string value */
+static const char *cio_cell_string(const cio_dataset *d, readstat_value_t value,
+                                   readstat_variable_t *v)
+{
+    const char *s = readstat_string_value(value);
+    if (!strcmp(d->kind, "spss") && readstat_value_is_defined_missing(value, v))
+        s = "";
+    return s ? s : "";
+}
+
+/* The number cio keeps for a numeric value */
+static double cio_cell_number(const cio_dataset *d, const cio_column *c, readstat_value_t value,
+                              readstat_variable_t *v)
+{
+    double x = cio_number_value(value);
+    if (!strcmp(d->kind, "spss") && readstat_value_is_defined_missing(value, v))
+        x = SV_missval;
+    /* Native XPORT import collapses SAS special missings. */
+    if (strcmp(d->kind, "sasxport5") && SF_is_missing(x))
+        x = SV_missval;
+    if (!SF_is_missing(x) && c->date_kind)
+    {
+        if (!strcmp(d->kind, "spss"))
+            x = c->date_kind == 3 ? x * 1000 : x * 1000 - 11903760000000.0;
+        else if (!strncmp(d->kind, "sasxport", 8))
+        { /* Native transport values retain their original
+             units. */
+        }
+        else if (c->date_kind >= 2)
+            x *= 1000;
+    }
+    return x;
+}
+
 int cio_value_cb(int row, readstat_variable_t *v, readstat_value_t value, void *ctx)
 {
     cio_dataset *d = ctx;
@@ -294,11 +332,7 @@ int cio_value_cb(int row, readstat_variable_t *v, readstat_value_t value, void *
     cio_column *c = &d->cols[j];
     if (c->is_string)
     {
-        const char *s = readstat_string_value(value);
-        if (!strcmp(d->kind, "spss") && readstat_value_is_defined_missing(value, v))
-            s = "";
-        if (!s)
-            s = "";
+        const char *s = cio_cell_string(d, value, v);
         size_t len = strlen(s);
         if (len > INT_MAX)
         {
@@ -319,27 +353,375 @@ int cio_value_cb(int row, readstat_variable_t *v, readstat_value_t value, void *
             c->width = (int)len;
     }
     else
-    {
-        double x = cio_number_value(value);
-        if (!strcmp(d->kind, "spss") && readstat_value_is_defined_missing(value, v))
-            x = SV_missval;
-        /* Native XPORT import collapses SAS special missings. */
-        if (strcmp(d->kind, "sasxport5") && SF_is_missing(x))
-            x = SV_missval;
-        if (!SF_is_missing(x) && c->date_kind)
-        {
-            if (!strcmp(d->kind, "spss"))
-                x = c->date_kind == 3 ? x * 1000 : x * 1000 - 11903760000000.0;
-            else if (!strncmp(d->kind, "sasxport", 8))
-            { /* Native transport values retain their original
-                 units. */
-            }
-            else if (c->date_kind >= 2)
-                x *= 1000;
-        }
-        c->numbers[row] = x;
-    }
+        c->numbers[row] = cio_cell_number(d, c, value, v);
     return READSTAT_HANDLER_OK;
+}
+
+/* Rows per unit of the parallel row decoder */
+#define CIO_TAKE_ROWS 4096
+
+/* One thread of the parallel row decoder. Rows first..first+count-1 (the
+ * in range) are kept, at index - first. */
+typedef struct
+{
+    cio_dataset *d;
+    size_t first, count;
+    int *width;
+    cio_arena *arena;
+    int failed;
+} cio_taker;
+
+static int cio_take_value(int row, readstat_variable_t *v, readstat_value_t value, void *ctx)
+{
+    cio_taker *t = ctx;
+    cio_dataset *d = t->d;
+    int j = readstat_variable_get_index(v);
+    if (row < 0 || j < 0 || j >= d->nvar)
+        goto failed;
+    if ((size_t)row < t->first || (size_t)row - t->first >= t->count)
+        return READSTAT_HANDLER_OK;
+    size_t i = (size_t)row - t->first;
+    cio_column *c = &d->cols[j];
+    if (c->skip)
+        return READSTAT_HANDLER_OK;
+    if (c->is_string)
+    {
+        const char *s = cio_cell_string(d, value, v);
+        size_t len = strlen(s);
+        if (len > INT_MAX)
+            goto failed;
+        char *p = c->arena ? cio_arena_alloc(&t->arena, len + 1) : malloc(len + 1);
+        if (!p)
+            goto failed;
+        memcpy(p, s, len + 1);
+        if (!c->arena)
+            free(c->strings[i]);
+        c->strings[i] = p;
+        c->lengths[i] = len;
+        if ((int)len > t->width[j])
+            t->width[j] = (int)len;
+    }
+    else
+        c->numbers[i] = cio_cell_number(d, c, value, v);
+    return READSTAT_HANDLER_OK;
+failed:
+    t->failed = 1;
+    return READSTAT_HANDLER_ABORT;
+}
+
+/* Where a row of SPSS's compressed stream starts: the current block of eight
+ * command bytes, the next command in it (8: a new block starts at next) and
+ * the next value stored after a block. */
+typedef struct
+{
+    size_t block, next;
+    int command;
+} cio_sav_at;
+
+/* The high bit of every zero byte of x */
+static inline uint64_t cio_zero_bytes(uint64_t x)
+{
+    const uint64_t low = UINT64_C(0x7F7F7F7F7F7F7F7F);
+    return ~(((x & low) + low) | x | low);
+}
+
+/* Records where every step'th row starts, walking the command bytes only.
+ * Returns 0 when the stream does not hold nrows rows of `elements` values. */
+static int cio_sav_starts(const unsigned char *data, size_t size, size_t start, size_t elements,
+                          size_t nrows, size_t step, cio_sav_at *at)
+{
+    cio_sav_at p = {start, start, 8};
+    for (size_t r = 0; r < nrows; r++)
+    {
+        if (r % step == 0)
+            at[r / step] = p;
+        size_t need = elements;
+        while (need)
+        {
+            if (p.command == 8)
+            {
+                if (p.next > size || size - p.next < 8)
+                    return 0;
+                p.block = p.next;
+                p.next += 8;
+                p.command = 0;
+                uint64_t x;
+                memcpy(&x, data + p.block, 8);
+                /* A whole block that this row takes, without an end mark */
+                size_t used = 8 - (size_t)__builtin_popcountll(cio_zero_bytes(x));
+                if (used <= need && !cio_zero_bytes(x ^ UINT64_C(0xFCFCFCFCFCFCFCFC)))
+                {
+                    need -= used;
+                    p.next += 8 * (size_t)__builtin_popcountll(
+                                      cio_zero_bytes(x ^ UINT64_C(0xFDFDFDFDFDFDFDFD)));
+                    p.command = 8;
+                    if (p.next > size)
+                        return 0;
+                    continue;
+                }
+            }
+            unsigned char code = data[p.block + (size_t)p.command++];
+            if (!code)
+                continue;
+            if (code == 252)
+                return 0;
+            if (code == 253)
+            {
+                if (size - p.next < 8)
+                    return 0;
+                p.next += 8;
+            }
+            need--;
+        }
+    }
+    return 1;
+}
+
+/* Decodes a reader's data rows in parallel. Anything unexpected returns -1,
+ * and cio_scan() reads the file again the ordinary way, which reports it. */
+static int cio_take_rows(const readstat_ctools_rows_t *rows, void *ctx)
+{
+    cio_dataset *d = ctx;
+    const int sas = rows->row_offsets != NULL;
+    const int xport = !strncmp(d->kind, "sasxport", 8);
+    const int packed = !sas && !xport && rows->compression == READSTAT_COMPRESS_ROWS;
+    /* SAS rows were recorded without being read: they cannot be declined */
+    const int declined = sas ? -1 : 0;
+    const size_t length = rows->row_length;
+    if (!d->rows_path || !length || d->nvar < 1)
+        return declined;
+    if (rows->converts && rows->input_encoding &&
+        (strstr(rows->input_encoding, "2022") || strstr(rows->input_encoding, "UTF-7") ||
+         strstr(rows->input_encoding, "HZ")))
+        return declined; /* a converter with state that spans rows */
+    cio_map map;
+    if (d->rows_map)
+        map = *d->rows_map;
+    else if (cio_map_open(&map, d->rows_path))
+        return declined;
+    cio_sav_at *starts = NULL;
+    int taken = declined;
+    size_t nrows, offset = sas ? 0 : (size_t)rows->data_offset;
+    if (offset > map.size)
+        goto done;
+    if (sas)
+        nrows = (size_t)rows->row_count;
+    else if (xport)
+    {
+        /* Rows to the last one that is not all blanks, as ReadStat reads */
+        nrows = (map.size - offset) / length;
+        while (nrows)
+        {
+            const unsigned char *last = map.data + offset + (nrows - 1) * length;
+            size_t i = 0;
+            while (i < length && last[i] == ' ')
+                i++;
+            if (i < length)
+                break;
+            nrows--;
+        }
+    }
+    else
+    {
+        if (rows->row_count <= 0)
+            goto done;
+        nrows = (size_t)rows->row_count;
+        if (!packed && nrows > (map.size - offset) / length)
+            goto done;
+    }
+    if (!nrows || nrows > INT_MAX)
+        goto done;
+    const size_t units = (nrows + CIO_TAKE_ROWS - 1) / CIO_TAKE_ROWS;
+    if (packed)
+    {
+        if ((map.size - offset) % 8 || length % 8)
+            goto done;
+        starts = malloc(units * sizeof(*starts));
+        if (!starts || !cio_sav_starts(map.data, map.size, offset, length / 8, nrows,
+                                       CIO_TAKE_ROWS, starts))
+            goto done;
+    }
+
+    cio_select_resolve(d);
+    const size_t first = d->row_last ? d->row_first - 1 : 0;
+    const size_t last = d->row_last && d->row_last < nrows ? d->row_last : nrows;
+    const size_t count = last > first ? last - first : 0;
+    int kept = 0;
+    for (int j = 0; j < d->nvar; j++)
+        kept |= !d->cols[j].skip;
+    /* Rows SAS decompressed are already in place, in arrays of their own */
+    const int fresh = d->capacity == 0;
+    if (count && kept && fresh)
+    {
+        for (int j = 0; j < d->nvar; j++)
+        {
+            cio_column *c = &d->cols[j];
+            if (c->skip)
+                continue;
+            if (c->is_string)
+            {
+                c->strings = cio_realloc(NULL, count, sizeof(char *));
+                c->lengths = cio_realloc(NULL, count, sizeof(size_t));
+                c->arena = 1;
+            }
+            if (!c->is_string || c->format_numbers)
+                c->numbers = cio_realloc(NULL, count, sizeof(double));
+            if ((c->is_string && (!c->strings || !c->lengths)) ||
+                ((!c->is_string || c->format_numbers) && !c->numbers))
+            {
+                /* nothing was filled: drop the columns' arrays */
+                for (int k = 0; k <= j; k++)
+                {
+                    free(d->cols[k].strings);
+                    free(d->cols[k].lengths);
+                    free(d->cols[k].numbers);
+                    d->cols[k].strings = NULL;
+                    d->cols[k].lengths = NULL;
+                    d->cols[k].numbers = NULL;
+                    d->cols[k].arena = 0;
+                }
+                d->error = 909;
+                taken = -1;
+                goto done;
+            }
+        }
+        d->capacity = count;
+    }
+    else if (count && kept && cio_reserve_rows(d, count))
+    {
+        d->error = 909;
+        taken = -1;
+        goto done;
+    }
+
+    atomic_int failed = 0;
+    ctools_cancel_team team = {0};
+    const int threads = cio_threads(units);
+#pragma omp parallel num_threads(threads) if (threads > 1)
+    {
+        cio_taker t = {d, first, kept ? count : 0, calloc((size_t)d->nvar, sizeof(int)), NULL, 0};
+        void *scratch = malloc(rows->scratch_size ? rows->scratch_size : 1);
+        unsigned char *row_bytes = packed ? malloc(length) : NULL;
+        iconv_t converter = NULL;
+        int ready = t.width && scratch && (!packed || row_bytes);
+        if (ready && rows->converts)
+        {
+            converter = iconv_open(rows->output_encoding, rows->input_encoding);
+            if (converter == (iconv_t)-1)
+            {
+                converter = NULL;
+                ready = 0;
+            }
+        }
+        if (!ready)
+            atomic_store(&failed, 1);
+#pragma omp for schedule(dynamic, 1) nowait
+        for (size_t u = 0; u < units; u++)
+        {
+            if (!ready || atomic_load(&failed) || ctools_cancel_requested())
+                continue;
+            const size_t r0 = u * CIO_TAKE_ROWS;
+            const size_t r1 = r0 + CIO_TAKE_ROWS < nrows ? r0 + CIO_TAKE_ROWS : nrows;
+            if (fresh && t.count)
+            {
+                const size_t i0 = r0 > first ? r0 - first : 0;
+                const size_t i1 = r1 > first ? (r1 - first < count ? r1 - first : count) : 0;
+                for (int j = 0; j < d->nvar; j++)
+                {
+                    cio_column *c = &d->cols[j];
+                    if (c->skip)
+                        continue;
+                    for (size_t i = i0; c->is_string && i < i1; i++)
+                    {
+                        c->strings[i] = NULL;
+                        c->lengths[i] = 0;
+                    }
+                    for (size_t i = i0; c->numbers && i < i1; i++)
+                        c->numbers[i] = SV_missval;
+                }
+            }
+            struct sav_row_stream_s stream;
+            if (packed)
+            {
+                memset(&stream, 0, sizeof(stream));
+                stream.missing_value = rows->missing_value;
+                stream.bias = rows->bias;
+                stream.bswap = rows->bswap;
+                if (starts[u].command < 8)
+                    memcpy(stream.chunk, map.data + starts[u].block, 8);
+                stream.i = 8 - starts[u].command;
+                stream.next_in = map.data + starts[u].next;
+                stream.avail_in = map.size - starts[u].next;
+            }
+            for (size_t r = r0; r < r1; r++)
+            {
+                const unsigned char *raw;
+                if (sas)
+                {
+                    int64_t at = rows->row_offsets[r];
+                    if (at < 0)
+                        continue;
+                    if ((size_t)at > map.size || map.size - (size_t)at < length)
+                    {
+                        atomic_store(&failed, 1);
+                        break;
+                    }
+                    raw = map.data + at;
+                }
+                else if (packed)
+                {
+                    stream.next_out = row_bytes;
+                    stream.avail_out = length;
+                    sav_decompress_row(&stream);
+                    if (stream.status != SAV_ROW_STREAM_FINISHED_ROW)
+                    {
+                        atomic_store(&failed, 1);
+                        break;
+                    }
+                    raw = row_bytes;
+                }
+                else
+                    raw = map.data + offset + r * length;
+                if (rows->decode(rows->reader, raw, (long)r, scratch, converter, cio_take_value,
+                                 &t) != READSTAT_OK ||
+                    t.failed)
+                {
+                    atomic_store(&failed, 1);
+                    break;
+                }
+            }
+        }
+#pragma omp critical(cio_take_merge)
+        {
+            for (int j = 0; t.width && j < d->nvar; j++)
+                if (t.width[j] > d->cols[j].width)
+                    d->cols[j].width = t.width[j];
+            cio_arena_join(d, t.arena);
+        }
+        free(t.width);
+        free(scratch);
+        free(row_bytes);
+        if (converter)
+            iconv_close(converter);
+        ctools_cancel_wait(&team);
+    }
+    /* The columns hold count rows from here on, whatever happened */
+    if (kept && count > d->nobs)
+        d->nobs = count;
+    if (nrows > d->rows_seen)
+        d->rows_seen = nrows;
+    if (ctools_cancel_requested())
+    {
+        d->error = 1;
+        taken = -1;
+    }
+    else
+        taken = atomic_load(&failed) ? -1 : 1;
+done:
+    free(starts);
+    if (!d->rows_map)
+        cio_map_close(&map);
+    return taken;
 }
 
 int cio_label_cb(const char *set, readstat_value_t value, const char *text, void *ctx)
@@ -478,7 +860,21 @@ static int cio_select_locals(cio_dataset *d)
     return d->select ? 0 : 909;
 }
 
-int cio_scan(cio_dataset *dataset, const char *kind)
+/* cio_scan_once() asks for the ordinary read: a fast one met something it
+ * could not take */
+#define CIO_RETRY (-1)
+
+/* The fast attempt says nothing; a message makes cio_scan() read again, so
+ * that it is shown */
+static int cio_quiet_errors;
+static void cio_quiet_error_cb(const char *msg, void *ctx)
+{
+    (void)msg;
+    (void)ctx;
+    cio_quiet_errors = 1;
+}
+
+static int cio_scan_once(cio_dataset *dataset, const char *kind, int fast)
 {
     char path[4096], encoding[128], catalog[4096], xpf[4096], raw_storage[16];
     cio_local_text("__cio_filename", path, sizeof(path));
@@ -532,6 +928,24 @@ int cio_scan(cio_dataset *dataset, const char *kind)
     readstat_set_value_label_handler(p, cio_label_cb);
     readstat_set_error_handler(p, cio_error_cb);
     readstat_set_progress_handler(p, cio_progress_cb);
+    /* Version 5 XPORT reads one member through a view, which the parallel
+     * decoder does not map */
+    fast = fast && strcmp(kind, "sasxport5");
+    cio_map view_map;
+    memset(&view_map, 0, sizeof(view_map));
+    if (fast)
+    {
+        cio_quiet_errors = 0;
+        readstat_set_error_handler(p, cio_quiet_error_cb);
+        readstat_set_ctools_rows_handler(p, cio_take_rows);
+        dataset->rows_path = path;
+        /* SAS pages copied from a mapping, not read one system call each */
+        if (!strcmp(kind, "sas") && !cio_map_open(&view_map, path))
+        {
+            readstat_set_ctools_view(p, view_map.data, view_map.size);
+            dataset->rows_map = &view_map;
+        }
+    }
     /* Java charset names and aliases (latin1, x-MacCyrillic...) as for
        import delimited go to the converter by its own name. */
     if (*encoding)
@@ -548,6 +962,7 @@ int cio_scan(cio_dataset *dataset, const char *kind)
         if (rc)
         {
             readstat_parser_free(p);
+            cio_map_close(&view_map);
             cio_dataset_free(dataset);
             return rc;
         }
@@ -566,6 +981,16 @@ int cio_scan(cio_dataset *dataset, const char *kind)
         err = readstat_parse_sas7bcat(p, catalog, dataset);
     }
     readstat_parser_free(p);
+    dataset->rows_path = NULL;
+    dataset->rows_map = NULL;
+    cio_map_close(&view_map);
+    /* A failed fast read, or one with something to say, is read again (not
+     * after Break) */
+    if (fast && (err != READSTAT_OK || cio_quiet_errors) && dataset->error != 1 && !SF_poll())
+    {
+        cio_dataset_free(dataset);
+        return CIO_RETRY;
+    }
     if (err == READSTAT_OK && (!strcmp(kind, "sas") || !strcmp(kind, "spss")))
     {
         int rc = cio_select_finish(dataset);
@@ -637,6 +1062,12 @@ int cio_scan(cio_dataset *dataset, const char *kind)
             rc = cio_save_number("__cio_size", width * dataset->nobs);
     }
     return rc;
+}
+
+int cio_scan(cio_dataset *dataset, const char *kind)
+{
+    int rc = cio_scan_once(dataset, kind, 1);
+    return rc == CIO_RETRY ? cio_scan_once(dataset, kind, 0) : rc;
 }
 
 ssize_t cio_write_cb(const void *data, size_t len, void *ctx)

@@ -60,6 +60,13 @@ program define cimport, rclass
         MAXQUOTEDrows(string) EMPTYlines(string) ///
         PARSELocale(string) CHARSET(string) FAVORSTRFixed COLLAPSEDelimiters ///
         SNAPshot FAST TEMPDTA]
+    * verbose: wall-clock stamps for the timing breakdown (_cimport_timing)
+    local __timing = "`verbose'" != ""
+    if `__timing' {
+        quietly _ctools_clock __ct_start
+        local __t_full 0
+        local __rowcache
+    }
     if "`snapshot'" != "" & "`fast'" != "" {
         di as error "options snapshot and fast may not be combined"
         exit 198
@@ -362,8 +369,8 @@ program define cimport, rclass
         local threads_code "threads(`threads')"
     }
 
-    * Header and transfer globals of an earlier, interrupted import
-    capture macro drop _cimport_label_* _cimport_blob*
+    * Header, transfer and row-cache globals of an earlier, interrupted import
+    capture macro drop _cimport_label_* _cimport_blob* _cimport_rowcache
     * Timing scalars come only from a load: none may be left by an earlier run
     capture scalar drop _cimport_time_mmap _cimport_time_encoding _cimport_time_parse _cimport_time_infer
     capture scalar drop _cimport_time_cache _cimport_time_store _cimport_time_total
@@ -379,10 +386,18 @@ program define cimport, rclass
     * =========================================================================
 
     local __cimport_filename `"`macval(using)'"'
+    if `__timing' quietly _ctools_clock __ct_scan
     capture noisily plugin call ctools_plugin, ///
         "cimport `threads_code' scan @filename `plugin_delim' `opt_noheader' `opt_headerrow' `opt_verbose' `opt_bindquotes' `opt_asfloat' `opt_asdouble' `opt_decimalsep' `opt_groupsep' `opt_emptylines' `opt_maxquotedrows' `encoding_opt'"
 
     local scan_rc = _rc
+    if `__timing' {
+        quietly _ctools_clock __ct_scanned
+        * how the scan cached the rows, when not all of them in full (the
+        * plugin's _cimport_rowcache is this program's local cimport_rowcache)
+        local __rowcache `"`cimport_rowcache'"'
+        local cimport_rowcache
+    }
     if `scan_rc' {
         di as error "Error scanning CSV file (rc=`scan_rc')"
         capture macro drop _cimport_label_*
@@ -475,14 +490,18 @@ program define cimport, rclass
         plugin call ctools_plugin, "clock"
         local elapsed = `ctools_clock_value' - `__ct_start99'
         di as text "(0 vars, 0 obs)"
+        if "`__cimport_frame'" != "" frame drop `__cimport_frame'
+        else if `__cimport_snap' restore, not
+        * (no load ran: the scan is the only plugin call)
+        if `__timing' _cimport_timing `__ct_start' `__ct_scan' `__ct_scanned' 0 ///
+            `__ct_scanned' `__ct_scanned' `__ct_scanned' 0 `"`macval(using)'"' ///
+            `"`macval(returned_delimiters)'"' `"`__rowcache'"'
         return scalar N = 0
         return scalar k = 0
         return scalar time = `elapsed'
         return local filename `"`macval(__cimport_source)'"'
         return local encoding `"`macval(returned_encoding)'"'
         return local delimiters `"`macval(returned_delimiters)'"'
-        if "`__cimport_frame'" != "" frame drop `__cimport_frame'
-        else if `__cimport_snap' restore, not
         exit 0
     }
     * Phases 2 and 3 run as one block: a failure or Break in them restores
@@ -518,6 +537,14 @@ program define cimport, rclass
         if `"`__cimport_keep'`__cimport_label'`__cimport_chars'"' == "" local __cimport_viadta 1
     }
     mata: _cimport_addvars(st_local("case"), `__cimport_viadta')
+    * (the stamps keep _rc, which load_rc below reads when no load runs)
+    if `__timing' {
+        local __rc0 = _rc
+        quietly _ctools_clock __ct_vars
+        * strL columns take a transfer (or a temporary .dta) of their own
+        local __strl = "`longcolumns'" != "" | `__cimport_full' | `__cimport_dta'
+        capture error `__rc0'
+    }
     if `__cimport_full' {
         tempfile __cimport_blobpath
         mata: st_local("__cimport_fullnames_len", strofreal(strlen(st_local("__cimport_fullnames"))))
@@ -527,7 +554,12 @@ program define cimport, rclass
         * group the rows.
         if "$CTOOLS_cimport_fault" == "fulldta" local __cimport_fullrc 459
         else {
+            if `__timing' quietly _ctools_clock __ct_full
             plugin call ctools_plugin, "cimport `threads_code' fulldta"
+            if `__timing' {
+                quietly _ctools_clock __ct_now
+                local __t_full = `__ct_now' - `__ct_full'
+            }
             local __cimport_fullrc = 0${_cimport_fullrc}
             capture macro drop _cimport_fullrc
         }
@@ -593,11 +625,17 @@ program define cimport, rclass
         }
     }
 
+    if `__timing' {
+        local __rc0 = _rc
+        quietly _ctools_clock __ct_blobs
+        capture error `__rc0'
+    }
     if !`nobs' plugin call ctools_plugin, "cimport clear"
     if `nobs' & !`__cimport_loaded' capture noisily plugin call ctools_plugin *, ///
         "cimport `threads_code' load @filename `plugin_delim' `opt_noheader' `opt_headerrow' `opt_verbose' `opt_bindquotes' `opt_asfloat' `opt_asdouble' `opt_decimalsep' `opt_groupsep' `opt_emptylines' `opt_maxquotedrows' `encoding_opt'"
 
     local load_rc = cond(`__cimport_loaded', 0, _rc)
+    if `__timing' quietly _ctools_clock __ct_loaded
     if `load_rc' {
         di as error "Error loading CSV data (rc=`load_rc'); imported data are incomplete"
         exit `load_rc'
@@ -648,66 +686,16 @@ program define cimport, rclass
     * Display summary (matching import delimited output format)
     di as text "(" strtrim(string(c(k),"%20.0fc")) " var" cond(c(k)==1,"","s") ", " strtrim(string(_N,"%20.0fc")) " obs)"
 
-    if "`verbose'" != "" {
-        * Calculate Stata overhead
-        capture local __plugin_time_total = _cimport_time_total
-        if _rc != 0 local __plugin_time_total = 0
-        local __stata_overhead = `elapsed' - `__plugin_time_total'
-        if `__stata_overhead' < 0 local __stata_overhead = 0
+    if "`__cimport_frame'" != "" frame drop `__cimport_frame'
+    else if `__cimport_snap' restore, not
 
-        di as text ""
-        di as text "{hline 55}"
-        di as text "cimport timing breakdown:"
-        di as text "{hline 55}"
-        * Without rows to load (a header-only file) no load ran to time
-        capture confirm scalar _cimport_time_total
-        if !_rc {
-            di as text "  C plugin internals:"
-            di as text "    Memory map file:        " as result %8.4f _cimport_time_mmap " sec"
-            di as text "    Encoding conversion:    " as result %8.4f _cimport_time_encoding " sec"
-            di as text "    Parse CSV:              " as result %8.4f _cimport_time_parse " sec"
-            di as text "    Type inference:         " as result %8.4f _cimport_time_infer " sec"
-            di as text "    Cache conversion:       " as result %8.4f _cimport_time_cache " sec"
-            di as text "    Store to Stata:         " as result %8.4f _cimport_time_store " sec"
-            di as text "  {hline 53}"
-            di as text "    C plugin total:         " as result %8.4f _cimport_time_total " sec"
-            di as text "  {hline 53}"
-        }
-        di as text "  Stata overhead:           " as result %8.4f `__stata_overhead' " sec"
-        di as text "{hline 55}"
-        di as text "    Wall clock total:       " as result %8.4f `elapsed' " sec"
-        di as text "{hline 55}"
-
-        * Throughput info
-        if `elapsed' > 0 {
-            tempname fh
-            file open `fh' using `"`using'"', read binary
-            file seek `fh' eof
-            local fsize = r(loc)
-            file close `fh'
-            local mbps = (`fsize' / 1048576) / `elapsed'
-            di as text "    Throughput:             " as result %9.1f `mbps' as text " MB/s"
-        }
-
-        * Display thread diagnostics
-        capture local __threads_max = _cimport_threads_max
-        if _rc == 0 {
-            capture local __openmp_enabled = _cimport_openmp_enabled
-            if _rc != 0 local __openmp_enabled = 0
-            di as text ""
-            di as text "  Thread diagnostics:"
-            di as text "    OpenMP enabled:         " as result %8.0f `__openmp_enabled'
-            di as text "    Max threads available:  " as result %8.0f `__threads_max'
-            di as text "{hline 55}"
-        }
-    }
+    if `__timing' _cimport_timing `__ct_start' `__ct_scan' `__ct_scanned' `__t_full' ///
+        `__ct_vars' `__ct_blobs' `__ct_loaded' `__strl' `"`macval(using)'"' ///
+        `"`macval(returned_delimiters)'"' `"`__rowcache'"'
     * Clean up timing scalars (written by every load, shown only with verbose)
     capture scalar drop _cimport_time_mmap _cimport_time_encoding _cimport_time_parse _cimport_time_infer
     capture scalar drop _cimport_time_cache _cimport_time_store _cimport_time_total
     capture scalar drop _cimport_threads_max _cimport_openmp_enabled
-
-    if "`__cimport_frame'" != "" frame drop `__cimport_frame'
-    else if `__cimport_snap' restore, not
 
     * Return results
     return scalar N = _N
@@ -717,6 +705,64 @@ program define cimport, rclass
     return local encoding `"`macval(returned_encoding)'"'
     return local delimiters `"`macval(returned_delimiters)'"'
 
+end
+
+* verbose: the timing breakdown (_ctools_timing). The C rows are the plugin's
+* phases: memory map to cache conversion run in the scan, the store in the load
+* (or in the temporary .dta of option tempdta); a file without rows has no
+* load to time. The Stata rows are the rest of the wall clock: setup up to the
+* scan, the plugin calls beyond the plugin's own time, creating the variables,
+* the strL transfer (with strL columns) and the steps after the load. The
+* arguments are the stamps taken around those steps, the seconds of the
+* tempdta call, whether strL columns were transferred, the file, the
+* delimiters and the scan's row-cache note. Not rclass, and called before
+* cimport sets r().
+program define _cimport_timing
+    version 14.1
+    args start scan scanned full vars blobs loaded strl file delims rowcache
+    quietly _ctools_clock now
+    local c
+    local ctotal 0
+    capture confirm scalar _cimport_time_total
+    if !_rc {
+        foreach p in mmap encoding parse infer cache store total {
+            local t_`p' = scalar(_cimport_time_`p')
+        }
+        local c `""Memory map file" `t_mmap' "Encoding conversion" `t_encoding' "Parse CSV" `t_parse' "Type inference" `t_infer' "Cache conversion" `t_cache' "Store to Stata" `t_store'"'
+        local ctotal `t_total'
+    }
+    local calls = (`scanned' - `scan') + `full' + (`loaded' - `blobs')
+    local stata `""Pre-plugin setup" `=`scan' - `start'' "Plugin call overhead" `=`calls' - `ctotal''"'
+    if `strl' {
+        local stata `"`stata' "Create variables" `=`vars' - `scanned''"'
+        local stata `"`stata' "strL transfer" `=`blobs' - `vars' - `full''"'
+    }
+    else local stata `"`stata' "Create variables" `=`blobs' - `scanned' - `full''"'
+    local stata `"`stata' "Post-plugin cleanup" `=`now' - `loaded''"'
+    local wall = `now' - `start'
+    * The file's size and the rate it was read at over the whole import
+    tempname fh
+    file open `fh' using `"`file'"', read binary
+    file seek `fh' eof
+    local fsize = r(loc)
+    file close `fh'
+    if `fsize' < 1048576 local info `""File size" "`=strtrim(string(`fsize', "%20.0fc"))' bytes""'
+    else local info `""File size" "`=strtrim(string(`fsize' / 1048576, "%12.1f"))' MB""'
+    if `"`delims'"' == "\t" local delims tab
+    else if `"`delims'"' == " " local delims space
+    local info `"`info' "Delimiter" `"`delims'"'"'
+    if `wall' > 0 local info `"`info' "Throughput" "`=strtrim(string(`fsize' / 1048576 / `wall', "%12.1f"))' MB/s""'
+    if `"`rowcache'"' != "" local info `"`info' "Row cache" `"`rowcache'"'"'
+    local threads
+    local openmp
+    capture confirm scalar _cimport_threads_max
+    if !_rc {
+        local threads = scalar(_cimport_threads_max)
+        local openmp = scalar(_cimport_openmp_enabled)
+    }
+    if `"`c'"' != "" local cargs c(`c') ctotal(`ctotal')
+    _ctools_timing cimport, `cargs' stata(`stata') wall(`wall') info(`info') ///
+        threads(`threads') openmp(`openmp')
 end
 
 /*******************************************************************************
@@ -2538,6 +2584,30 @@ void _cpq_read_blobs(string scalar path, real scalar col, real scalar n)
 end
 
 * ctools-helpers:begin (generated by scripts/sync_release.py from src/ado; edit those files)
+* Private monotonic timestamp in seconds; no public Stata timer IDs.
+program define _ctools_clock
+    version 14.1
+    args target
+    tempname held
+    _return hold `held'
+    capture noisily {
+        * Once registered, this plugin stays loaded for the Stata session.
+        * Resolve its path and check its protocol only on first use (or
+        * after discard), rather than searching the ado-path at every lap.
+        capture plugin call ctools_clock_plugin, "clock"
+        if _rc {
+            _ctools_load
+            capture program ctools_clock_plugin, plugin using("`__ctools_plugin'")
+            if _rc != 0 & _rc != 110 exit _rc
+            plugin call ctools_clock_plugin, "clock"
+        }
+    }
+    local rc = _rc
+    _return restore `held'
+    if `rc' exit `rc'
+    c_local `target' `ctools_clock_value'
+end
+
 * ctools: a file name with a leading ~ read as the home directory
 * _ctools_home lname name sets the caller's local lname to name, with a
 * leading ~ (alone, or before / or \) replaced by the home directory: HOME,
@@ -2667,5 +2737,115 @@ program define _ctools_load
     c_local __ctools_plugin_hdfe_markout = ("`ctools_plugin_hdfe_markout'" == "1")
     c_local __ctools_plugin_hdfe_fvlevels = ("`ctools_plugin_hdfe_fvlevels'" == "1")
     capture confirm number 0
+end
+
+* ctools: the timing breakdown that verbose displays
+* _ctools_timing <title> [, C(rows) CTOTal(#) STata(rows) WALL(#) INFO(rows)
+*     THReads(#) OPENmp(#)]
+* draws the layout every ctools command uses for verbose:
+*
+*     -------------------------------------------------------
+*     <title> timing breakdown:
+*     -------------------------------------------------------
+*       C plugin internals:
+*         Data load:                0.0012 sec
+*       -----------------------------------------------------
+*         C plugin total:           0.0012 sec
+*
+*       Stata overhead:
+*         Pre-plugin setup:         0.0010 sec
+*       -----------------------------------------------------
+*         Stata overhead total:     0.0010 sec
+*     -------------------------------------------------------
+*         Wall clock total:         0.0022 sec
+*     -------------------------------------------------------
+*
+*       Observations:             2000
+*
+*       Thread diagnostics:
+*         OpenMP enabled:                1
+*         Max threads available:        16
+*     -------------------------------------------------------
+*
+* c() and stata() hold "label" seconds pairs; each seconds is one number
+* (empty or missing shows as 0), optionally followed by a note in
+* parentheses shown after it, as in "IRLS loop" 0.31 "(5 iterations)". A
+* label that starts with spaces is part of the row above it: it is indented
+* by those spaces and left out of the section total. ctotal() defaults to the sum of the C rows and wall() to the
+* two totals; give them when the rows do not add up to the measured total.
+* The C section is shown when c() or ctotal() is given, the Stata section
+* when stata() is. info() holds "label" "value" pairs shown below the totals,
+* and threads() (with openmp()) adds the thread diagnostics. Display only:
+* r(), s() and e() are left alone.
+program define _ctools_timing
+    version 14.1
+    syntax anything(name=title) [, C(string asis) CTOTal(string) STata(string asis) ///
+        WALL(string) INFO(string asis) THReads(string) OPENmp(string)]
+    local csum 0
+    local ssum 0
+    di as text ""
+    di as text "{hline 55}"
+    di as text `"`title' timing breakdown:"'
+    di as text "{hline 55}"
+    local hasc = `"`c'"' != "" | "`ctotal'" != ""
+    if `hasc' {
+        di as text "  C plugin internals:"
+        _ctools_timing_rows csum `c'
+        if "`ctotal'" == "" local ctotal `csum'
+        di as text "  {hline 53}"
+        _ctools_timing_rows csum "C plugin total" `ctotal'
+    }
+    if `"`stata'"' != "" {
+        if `hasc' di as text ""
+        di as text "  Stata overhead:"
+        _ctools_timing_rows ssum `stata'
+        di as text "  {hline 53}"
+        _ctools_timing_rows ssum "Stata overhead total" `ssum'
+    }
+    if "`wall'" == "" local wall = `csum' + `ssum'
+    di as text "{hline 55}"
+    _ctools_timing_rows wall "Wall clock total" `wall'
+    di as text "{hline 55}"
+    if `"`info'"' != "" {
+        di as text ""
+        while `"`info'"' != "" {
+            gettoken label info : info
+            gettoken value info : info
+            di as text `"  `label':"' _col(29) as result `"`value'"'
+        }
+    }
+    if "`threads'" != "" {
+        di as text ""
+        di as text "  Thread diagnostics:"
+        if "`openmp'" != "" di as text "    OpenMP enabled:" _col(29) as result %8.0f `openmp'
+        di as text "    Max threads available:" _col(29) as result %8.0f `threads'
+        di as text "{hline 55}"
+    }
+end
+
+* _ctools_timing_rows <total> ["label" seconds ["(note)"] ...] shows the rows
+* of one section and puts the sum of its top-level seconds in the caller's
+* <total>.
+program define _ctools_timing_rows
+    version 14.1
+    gettoken total 0 : 0
+    local sum 0
+    while `"`0'"' != "" {
+        gettoken label 0 : 0
+        gettoken value 0 : 0
+        if "`value'" == "" | "`value'" == "." local value 0
+        local note
+        gettoken next rest : 0
+        if substr(`"`next'"', 1, 1) == "(" {
+            local note `"  `next'"'
+            local 0 `"`rest'"'
+        }
+        local name = strltrim(`"`label'"')
+        local indent = strlen(`"`label'"') - strlen(`"`name'"')
+        if !`indent' local sum = `sum' + `value'
+        di as text _col(`=5 + `indent'') `"`name':"' _col(29) as result %8.4f `value' ///
+            " sec" as text `"`note'"'
+    }
+    c_local `total' `sum'
 end
 * ctools-helpers:end

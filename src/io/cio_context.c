@@ -1,4 +1,125 @@
+#include "ctools_file.h"
 #include "cio_internal.h"
+#include "ctools_threads.h"
+#ifndef _WIN32
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
+#define CIO_ARENA_BLOCK ((size_t)1 << 20)
+
+char *cio_arena_alloc(cio_arena **head, size_t n)
+{
+    cio_arena *a = *head;
+    if (!a || n > a->cap - a->used)
+    {
+        size_t cap = n > CIO_ARENA_BLOCK ? n : CIO_ARENA_BLOCK;
+        a = malloc(sizeof(*a) + cap);
+        if (!a)
+            return NULL;
+        a->next = *head;
+        a->used = 0;
+        a->cap = cap;
+        *head = a;
+    }
+    char *p = a->data + a->used;
+    a->used += n;
+    return p;
+}
+
+/* Gives a reader's arena blocks to the dataset, which frees them */
+void cio_arena_join(cio_dataset *d, cio_arena *head)
+{
+    if (!head)
+        return;
+    cio_arena *tail = head;
+    while (tail->next)
+        tail = tail->next;
+    tail->next = d->arenas;
+    d->arenas = head;
+}
+
+int cio_map_open(cio_map *map, const char *path)
+{
+    memset(map, 0, sizeof(*map));
+#ifdef _WIN32
+    HANDLE file = ctools_create_file(path, GENERIC_READ,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL);
+    if (file == INVALID_HANDLE_VALUE)
+        return 601;
+    LARGE_INTEGER size;
+    if (!GetFileSizeEx(file, &size) || !size.QuadPart || (uint64_t)size.QuadPart > SIZE_MAX)
+    {
+        CloseHandle(file);
+        return 601;
+    }
+    HANDLE mapping = CreateFileMappingW(file, NULL, PAGE_READONLY, 0, 0, NULL);
+    CloseHandle(file);
+    if (!mapping)
+        return 909;
+    map->data = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+    if (!map->data)
+    {
+        CloseHandle(mapping);
+        return 909;
+    }
+    map->handle = mapping;
+    map->size = (size_t)size.QuadPart;
+#else
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return 601;
+    struct stat st;
+    if (fstat(fd, &st) || st.st_size <= 0 || (uint64_t)st.st_size > SIZE_MAX)
+    {
+        close(fd);
+        return 601;
+    }
+    void *data = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (data == MAP_FAILED)
+        return 909;
+    map->data = data;
+    map->size = (size_t)st.st_size;
+#endif
+    /* Fault the pages in side by side: the readers walk the file in order,
+     * where one thread would take every fault */
+    const size_t step = 4096, pages = (map->size + step - 1) / step;
+    if (pages > 4096)
+    {
+        const int threads = cio_threads(pages / 1024);
+        unsigned touched = 0;
+#pragma omp parallel for schedule(static) num_threads(threads) reduction(+ : touched)
+        for (size_t k = 0; k < pages; k++)
+            touched += map->data[k * step];
+        volatile unsigned sink = touched;
+        (void)sink;
+    }
+    return 0;
+}
+
+void cio_map_close(cio_map *map)
+{
+    if (!map->data)
+        return;
+#ifdef _WIN32
+    UnmapViewOfFile(map->data);
+    CloseHandle(map->handle);
+#else
+    munmap((void *)map->data, map->size);
+#endif
+    memset(map, 0, sizeof(*map));
+}
+
+/* Threads for a parallel region over this many units of work */
+int cio_threads(size_t units)
+{
+    int threads = ctools_get_max_threads();
+    if ((size_t)threads > units)
+        threads = (int)units;
+    return threads > 1 ? threads : 1;
+}
 
 void *cio_realloc(void *p, size_t n, size_t width)
 {
@@ -12,12 +133,18 @@ void cio_dataset_free(cio_dataset *d)
     for (int j = 0; d->cols && j < d->nvar; j++)
     {
         cio_column *c = &d->cols[j];
-        if (c->strings)
+        if (c->strings && !c->arena)
             for (size_t i = 0; i < d->nobs; i++)
                 free(c->strings[i]);
         free(c->strings);
         free(c->numbers);
         free(c->lengths);
+    }
+    while (d->arenas)
+    {
+        cio_arena *next = d->arenas->next;
+        free(d->arenas);
+        d->arenas = next;
     }
     for (size_t i = 0; i < d->nlabels; i++)
     {

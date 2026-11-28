@@ -14,6 +14,9 @@
  *   of the new variable is written: the distance in the sample, missing
  *   elsewhere, .a where Vincenty's iteration did not converge (counted in
  *   local cgeonear_dnfail). __cgeonear_dnsample is the size of the sample.
+ *   With verbose, a call that succeeds also saves its phase times in
+ *   __cgeonear_dtime_load, _check, _dist and _store, and the thread
+ *   diagnostics in __cgeonear_d_threads_max and __cgeonear_d_openmp_enabled.
  * "cgeonear dist scalar [sphere] [miles] bodies=#"
  *   One distance from the four constants: __cgeonear_dd, and geodist's
  *   iteration count in __cgeonear_diter (local cgeonear_dfailed is 1 when
@@ -134,6 +137,15 @@ static ST_retcode geodist_scalar(const char *args)
     return 0;
 }
 
+/* verbose: the seconds since the last lap, as the next phase */
+static void geodist_lap(double *tphase, int *nphase, double *tlap)
+{
+    const double now = ctools_timer_seconds();
+    if (*nphase < 4)
+        tphase[(*nphase)++] = now - *tlap;
+    *tlap = now;
+}
+
 static ST_retcode geodist_vars(const char *args)
 {
     geodist_cfg c;
@@ -148,6 +160,11 @@ static ST_retcode geodist_vars(const char *args)
     int out = ctools_parse_bool_option(args, "out");
     int marker = ctools_parse_bool_option(args, "marker");
     int allmissing = ctools_parse_bool_option(args, "allmissing");
+    /* verbose: the seconds of each phase, for the ado's timing breakdown */
+    const int timing = ctools_parse_bool_option(args, "verbose");
+    double tphase[4] = {0, 0, 0, 0};
+    int nphase = 0;
+    double tlap = 0;
     int nv = 0, col[4];
     double konst[4] = {0, 0, 0, 0};
     char name[32];
@@ -180,6 +197,8 @@ static ST_retcode geodist_vars(const char *args)
     if (marker)
         vars[nv] = SF_nvars();
     int flags = CTOOLS_LOAD_NO_SORT_ORDER | (marker ? CTOOLS_LOAD_MARKER : CTOOLS_LOAD_SKIP_IF);
+    if (timing)
+        tlap = ctools_timer_seconds();
     rc = ctools_stata_rc(ctools_data_load(&fd, vars, (size_t)nv, 0, 0, flags));
     if (rc)
         goto done;
@@ -189,6 +208,8 @@ static ST_retcode geodist_vars(const char *args)
             rc = 109;
             goto done;
         }
+    if (timing)
+        geodist_lap(tphase, &nphase, &tlap);
     const size_t n = fd.data.nobs;
     const double *colv[4] = {NULL, NULL, NULL, NULL};
     for (int j = 0; j < 4; j++)
@@ -228,6 +249,8 @@ static ST_retcode geodist_vars(const char *args)
     snprintf(buf, sizeof(buf), "%d", viol == 5 ? 0 : viol);
     SF_macro_save("_cgeonear_dviol", buf);
     SF_scal_save("__cgeonear_dnsample", (double)nsample);
+    if (timing)
+        geodist_lap(tphase, &nphase, &tlap);
     if (viol != 5 || check < 4 || !out)
         goto done;
     /* no sample, or a missing radius(): every distance is missing */
@@ -284,6 +307,8 @@ static ST_retcode geodist_vars(const char *args)
     }
     snprintf(buf, sizeof(buf), "%zu", nfail);
     SF_macro_save("_cgeonear_dnfail", buf);
+    if (timing)
+        geodist_lap(tphase, &nphase, &tlap);
     ST_IIID vstore = (_stata_)->safestore;
     atomic_int failed = 0;
 #pragma omp parallel for schedule(static) num_threads(ctools_get_max_threads()) if (nobs > 20000)
@@ -292,9 +317,19 @@ static ST_retcode geodist_vars(const char *args)
             atomic_store(&failed, 1);
     if (atomic_load(&failed))
         rc = 459;
+    else if (timing)
+        geodist_lap(tphase, &nphase, &tlap);
 done:
     free(res);
     ctools_filtered_data_free(&fd);
+    if (timing && !rc)
+    {
+        SF_scal_save("__cgeonear_dtime_load", tphase[0]);
+        SF_scal_save("__cgeonear_dtime_check", tphase[1]);
+        SF_scal_save("__cgeonear_dtime_dist", tphase[2]);
+        SF_scal_save("__cgeonear_dtime_store", tphase[3]);
+        CTOOLS_SAVE_THREAD_INFO("__cgeonear_d");
+    }
     return rc;
 }
 

@@ -155,6 +155,14 @@ ST_retcode civreghdfe_read_input(civreghdfe_input *input)
     input->map = 0;
     if (SF_scal_use("__civreghdfe_map", &dval) == 0)
         input->map = dval != 0;
+    input->conley_nvars = 0;
+    if (SF_scal_use("__civreghdfe_conley_nvars", &dval) == 0 && dval > 0) {
+        if (dval > 4 || vce_type != 1) {
+            SF_error("civreghdfe: invalid vce(conley) variables\n");
+            return 198;
+        }
+        input->conley_nvars = (ST_int)dval;
+    }
     for (ST_int g = 0; g < 10; g++) {
         input->slope_flag[g] = 0;
         input->fe_absvar[g] = g + 1;

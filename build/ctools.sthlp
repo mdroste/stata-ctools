@@ -52,15 +52,16 @@ The {opt verbose} option is accepted but does not change the output.
 {opt version} displays the ado and plugin versions, the plugin revision and
 the plugin protocol. It stores them in {cmd:r(version)},
 {cmd:r(plugin_version)}, {cmd:r(plugin_revision)}, and
-{cmd:r(plugin_protocol)}. Every ctools command first checks that the plugin's
-protocol matches the one the ado files need; a plugin from another release
-stops with an error that asks you to reinstall ctools and restart Stata.
+{cmd:r(plugin_protocol)}. If the plugin and the ado-files come from different
+ctools releases, ctools commands exit with an error; reinstall ctools and
+restart Stata.
 
 {phang}
 {opt environment_check} loads the ctools C plugin and reports whether it was
-successfully loaded. This is useful for diagnosing installation issues. The
-plugin is automatically detected for your platform (macOS ARM/Intel, Windows,
-Linux). It also reports the thread settings described {help ctools##threads:below}.
+successfully loaded. This is useful for diagnosing installation issues.
+Plugins are included for macOS (ARM and Intel), Windows, and Linux.
+{opt environment_check} also reports the thread settings described
+{help ctools##threads:below}.
 
 {phang}
 {opt threads(#)} sets the number of threads ctools commands use for the rest of
@@ -85,20 +86,18 @@ repository), nothing is installed. Restart Stata after updating, because a
 loaded plugin is replaced only when Stata restarts.
 
 {pmore}
-Stata's {cmd:ado dir} lists a package once for each address it was installed
-from, and each release has its own address. After installing a release,
-{cmd:ctools, update} therefore removes the entries left by earlier installs of
-ctools from GitHub; files that the new release also contains are kept. A ctools
-installed from elsewhere, such as SSC or a local folder, is left as it is.
+After installing a release, {cmd:ctools, update} uninstalls earlier ctools
+installs from GitHub, so {cmd:ado dir} lists ctools only once; files that the
+new release also contains are kept. A copy of ctools installed from elsewhere,
+such as SSC or a local folder, is not removed.
 
 {pmore}
 {cmd:ctools, update} stores {cmd:r(version)} (the installed version),
 {cmd:r(latest_version)}, and {cmd:r(updated)} (1 if a release was installed).
-If GitHub cannot be reached, its reply names no release, or the installation
-fails, {cmd:ctools, update} reports the failure and exits with a nonzero
-return code: {cmd:copy}'s or {cmd:net install}'s, or 672 for a reply without
-a release. GitHub limits how often one network address may ask, so a refused
-check may work again within an hour.
+If GitHub cannot be reached or the installation fails, {cmd:ctools, update}
+exits with the return code of {cmd:copy} or {cmd:net install}. If GitHub's
+reply names no release, it exits with error 672. GitHub limits the number of
+requests from one IP address; a refused check may work again within an hour.
 
 {phang}
 {opt force}, specified with {opt update}, installs the latest release even
@@ -132,13 +131,13 @@ a higher value with any of the methods above.
 {cmd:ctools, threads()} and {cmd:ctools, environment_check} store
 {cmd:r(threads)} (threads used by commands without {opt threads()}),
 {cmd:r(threads_default)}, {cmd:r(threads_cap)}, {cmd:r(threads_limit)}
-(most threads any setting can request here), {cmd:r(cpus_detected)},
+(the largest number of threads any setting can request), {cmd:r(cpus_detected)},
 {cmd:r(cpus_available)}, and the locals {cmd:r(threads_source)},
 {cmd:r(threads_session)}, {cmd:r(threads_saved)}, and {cmd:r(threads_file)}.
-When global {cmd:CTOOLS_THREADS} is invalid, commands fail until it is
-cleared, so {cmd:r(threads)} is missing and {cmd:r(threads_session)} is
-{cmd:invalid}; {cmd:r(threads_default)} reports the count that applies once
-it is cleared.
+If global {cmd:CTOOLS_THREADS} holds an invalid value, ctools commands exit
+with an error until it is cleared. In that case, {cmd:r(threads)} is missing,
+{cmd:r(threads_session)} is {cmd:invalid}, and {cmd:r(threads_default)} is the
+count that will apply once the global is cleared.
 
 {marker commands}{...}
 {title:Available Commands}
@@ -147,8 +146,8 @@ it is cleared.
 {ul:Data Management}
 
 {p2colset 5 20 22 2}{...}
-{p2col:{help cimport}}Import text, Excel, dBase, SAS, SPSS, and shapefiles{p_end}
-{p2col:{help cexport}}Export text, Excel, dBase, SAS, SPSS, and shapefiles{p_end}
+{p2col:{help cimport}}Import text, Excel, Parquet, dBase, SAS, SPSS, and shapefiles{p_end}
+{p2col:{help cexport}}Export text, Excel, Parquet, dBase, SAS, SPSS, and shapefiles{p_end}
 {p2col:{help csql}}Query data and Parquet, CSV, JSON and .dta files with SQL (DuckDB){p_end}
 {p2col:{help cdistinct}}Report distinct values{p_end}
 {p2col:{help cegen}}Extensions to generate{p_end}
@@ -166,8 +165,10 @@ it is cleared.
 {p2col:{help cdestring}}Recast string as numeric type{p_end}
 {p2col:{help cwinsor}}Winsorize variables{p_end}
 {p2col:{help crangestat}}Range statistics of variables{p_end}
+{p2col:{help cineq}}Inequality and distributional statistics{p_end}
 
 {p2col:{help cinterpolate}}Linear and cubic interpolation{p_end}
+{p2col:{help ctsfill}}Fill in gaps in time-series and panel data{p_end}
 {p2col:{help csplit}}Split strings into fields{p_end}
 {p2col:{help crangejoin}}Inclusive interval joins{p_end}
 {p2col:{help cgeonear}}Find nearest neighbors and calculate geodetic distances{p_end}
@@ -191,12 +192,17 @@ it is cleared.
 {marker examples}{...}
 {title:Examples}
 
-{phang}{cmd:. csort myvar}{p_end}
-{phang}{cmd:. csort var1 var2 var3, verbose}{p_end}
-{phang}{cmd:. cmerge m:1 id using lookup.dta}{p_end}
-{phang}{cmd:. cimport delimited using data.csv, clear}{p_end}
-{phang}{cmd:. cexport delimited using output.csv, replace}{p_end}
-{phang}{cmd:. creghdfe y x1 x2, absorb(firm year)}{p_end}
+{phang}{cmd:. sysuse auto, clear}{p_end}
+{phang}{cmd:. csort price}{p_end}
+{phang}{cmd:. csort foreign rep78 mpg, verbose}{p_end}
+{phang}{cmd:. collapse (mean) mean_price = price, by(foreign)}{p_end}
+{phang}{cmd:. save lookup}{p_end}
+{phang}{cmd:. sysuse auto, clear}{p_end}
+{phang}{cmd:. cmerge m:1 foreign using lookup}{p_end}
+{phang}{cmd:. cexport delimited using auto.csv, replace}{p_end}
+{phang}{cmd:. cimport delimited using auto.csv, clear}{p_end}
+{phang}{cmd:. sysuse nlsw88, clear}{p_end}
+{phang}{cmd:. creghdfe wage hours ttl_exp, absorb(industry occupation)}{p_end}
 
 {pstd}Thread settings:{p_end}
 {phang}{cmd:. ctools, environment_check}{p_end}
@@ -222,10 +228,10 @@ Michael Droste{break}
 
 {pstd}
 ctools reimplements existing Stata commands in C. Each ctools command takes
-its syntax, options, output, and stored results from the command it replaces,
-and is pinned to one version of that command. {cmd:csql} is a new command
-rather than a reimplementation of a Stata command. The Acknowledgments section
-of each command's help file has details and references.
+its syntax and results from the command it replaces, and is pinned to one
+version of that command. {cmd:csql} is a new command rather than a
+reimplementation of a Stata command. The Acknowledgments section of each
+command's help file has details and references.
 
 {pstd}
 {ul:Community-contributed commands}
@@ -233,6 +239,9 @@ of each command's help file has details and references.
 {p2colset 5 20 22 2}{...}
 {p2col:{help cdistinct##acknowledgments:cdistinct}}{cmd:distinct} 1.4.3
 (September 3, 2023) by Gary Longton and Nicholas J. Cox{p_end}
+{p2col:{help cineq##acknowledgments:cineq}}{cmd:ineqdeco} 2.2.0 (March 2024)
+by Stephen P. Jenkins; {cmd:ineqdec0} 2.2.0 (March 2024) by Stephen P.
+Jenkins{p_end}
 {p2col:{help crangestat##acknowledgments:crangestat}}{cmd:rangestat} 1.1.1
 (May 9, 2017) by Robert Picard, Nicholas J. Cox, and Roberto Ferrer{p_end}
 {p2col:{help crangejoin##acknowledgments:crangejoin}}{cmd:rangejoin} 1.1.3
@@ -264,10 +273,15 @@ Zylkin{p_end}
 {p2col:{help cfuzzyjoin##acknowledgments:cfuzzyjoin}}{cmd:reclink} 1.7
 (January 14, 2010) by Michael Blasnik; {cmd:matchit} 1.5.2 (May 2020) by Julio
 D. Raffo; {cmd:strgroup} 1.0.4 (December 17, 2021) by Julian Reif{p_end}
+{p2col:{help cegen##acknowledgments:cegen}}Stata's {cmd:egen} ({cmd:egen.ado}
+3.4.2, April 13, 2020); {cmd:egen xtile()} 2.1 (January 14, 2019) from
+egenmore by Ulrich Kohler and Nicholas J. Cox{p_end}
 
 {pstd}
 {ul:Official Stata commands} (StataNow 19.5, revision 14 Oct 2026)
 
+{p2col:{help ctsfill##acknowledgments:ctsfill}}Stata's {cmd:tsfill}
+({cmd:tsfill.ado} 6.2.1, May 2, 2007){p_end}
 {p2col:{help csplit##acknowledgments:csplit}}Stata's {cmd:split}
 ({cmd:split.ado} 2.1.0, November 2, 2021), written by Nicholas J. Cox{p_end}
 {p2col:{help cdestring##acknowledgments:cdestring}}Stata's {cmd:destring}
@@ -295,8 +309,6 @@ commands{p_end}
 ({cmd:sample.ado} 2.4.0, January 20, 2021){p_end}
 {p2col:{help cbsample##acknowledgments:cbsample}}Stata's {cmd:bsample}
 ({cmd:bsample.ado} 2.0.8, January 17, 2025){p_end}
-{p2col:{help cegen##acknowledgments:cegen}}Stata's {cmd:egen} ({cmd:egen.ado}
-3.4.2, April 13, 2020){p_end}
 {p2col:{help cencode##acknowledgments:cencode}}Stata's {cmd:encode} (built
 in){p_end}
 {p2col:{help cdecode##acknowledgments:cdecode}}Stata's {cmd:decode} (built
@@ -323,10 +335,18 @@ Schaffer, and Frank Windmeijer. Rank tests reported by {cmd:ivreg2} and
 {cmd:ivreghdfe}.{p_end}
 {p2col:{cmd:boottest}}4.5.5 (October 24, 2026) by David Roodman. Reference for
 the wild bootstrap p-values in {cmd:creghdfe} and {cmd:civreghdfe}.{p_end}
+{p2col:{cmd:acreg}}December 2020 (December 20, 2020) by Fabrizio Colella,
+Rafael Lalive, Seyhun Orcan Sakalli, and Mathias Thoenig. Reference for the
+{cmd:acreg} convention of {cmd:vce(conley)} in the HDFE estimators.{p_end}
+{p2col:{cmd:ols_spatial_HAC}}3 (June 2018) by Solomon Hsiang. Reference for
+the default convention of {cmd:vce(conley)} in the HDFE estimators (the
+variance that Thiemo Fetzer's {cmd:reg2hdfespatial} computes after
+demeaning).{p_end}
 {p2colreset}{...}
 
 {pstd}
-Versions were recorded on November 25, 2026.
+Versions were recorded on November 25, 2026 (those of {cmd:cineq} on November
+27, 2026).
 
 {pstd}
 Please report bugs and questions about ctools commands at
@@ -346,6 +366,9 @@ In-place Parallel Super Scalar Samplesort
 {p 8 10 2}- Sergio Correia for {browse "https://github.com/sergiocorreia/ftools":ftools}
 and Mauricio Caceres Bravo for
 {browse "https://github.com/mcaceresb/gtools":gtools}.{p_end}
+{p 8 10 2}- Miguel Portela, Rute Costa, Paulo Guimarães, and Marta Silva for
+{browse "https://github.com/reisportela/parqit":parqit}, which also runs
+DuckDB inside Stata and does much of what {cmd:csql} does.{p_end}
 {p 8 10 2}- Lars Vilhuber for contributions to {cmd:ivreghdfe}.{p_end}
 {p 8 10 2}- The authors of the libraries compiled into the ctools plugins, listed in
 {cmd:help ctools_licenses}.{p_end}
@@ -360,8 +383,8 @@ Online: {help cimport}, {help cexport}, {help csql}, {help csort}, {help cmerge}
 {help cegen},
 {help crangestat}, {help creghdfe}, {help civreghdfe}, {help cqreg}, {help cpsmatch},
 {help cbinscatter}, {help cppmlhdfe}, {help cinterpolate}, {help csplit},
-{help crangejoin}, {help cgeonear}, {help cjoinby}, {help creshape}, {help cfuzzyjoin}, {help cdistinct}, {help chdfe}
-{p_end}{help cdistinct}, {help chdfe}, {help ccollapse}
+{help crangejoin}, {help cgeonear}, {help cjoinby}, {help creshape}, {help cfuzzyjoin}, {help cdistinct}, {help chdfe},
+{help ccollapse}
 {p_end}
 
 {psee}

@@ -1,8 +1,12 @@
 # cimport / cexport bug audit and fix plan (2026-11-08)
 
+**Status: finished record.** The fixes below were released in ctools 1.2.6
+(commit b150b10, 2026-11-11), and this audit is no longer updated. The two items
+still open are under "Residuals" in [Suggested order](#suggested-order).
+
 Scope: delimited, Excel and wrapper code for `cimport` and `cexport`, reviewed on the
-working tree. That tree includes the uncommitted cimport strL/perf work and the
-uncommitted `col_prefix` fix in `cexport_xlsx.c`.
+2026-11-08 working tree. That tree included the then-uncommitted cimport strL/perf
+work and `col_prefix` fix in `cexport_xlsx.c`.
 
 Status column:
 - **run** means reproduced in StataNow 19 against native `import`/`export`. Delimited
@@ -14,7 +18,7 @@ Status column:
 
 ## Fix status (2026-11-08)
 
-Batches A and B are fixed in the working tree, which is not committed. Every
+Batches A and B are fixed. Every
 fix was checked with a zig-built Windows plugin against StataNow 19.
 
 **Validation suite** (`validation/stata.py` `run_groups`)
@@ -52,7 +56,7 @@ that purpose.
 | A4 | The home frame is recorded before phase 2, and the restore runs `frame change` back to it first. |
 | A5 | `error_code` is reset at the start of the load and of `fulldta`. |
 | A6 | `cimport blob` returns 198 for a column without cached strL text. |
-| B1 | The uncommitted terminator is kept, with a 40-column regression test. |
+| B1 | The terminator is kept, with a 40-column regression test. |
 | B2 | Only `[h]`, `[hh]`, `[m]`, `[mm]`, `[s]`, `[ss]` count as elapsed. |
 | B3 | A trailing field after a final delimiter at EOF is kept (zero-length). |
 | B4 | The `floor(log10())` exponent is corrected with exact powers of ten. |
@@ -61,7 +65,7 @@ that purpose.
 | B7 | The timing table is skipped when no load ran, and the timing scalars are dropped at the start and end of every import. |
 | B8 | `DECIMALSeparator`, `GROUPSeparator`, `SHeet`, with the help updated. |
 
-**Batch C** is also fixed and not committed. The suite gives the same results
+**Batch C** is also fixed. The suite gives the same results
 (cimport 395/2, cexport 222/9, s2_strl 113/0), and its three new batch C tests
 pass. Checks on Python-built workbooks compared the new build with HEAD and
 with native.
@@ -70,14 +74,14 @@ with native.
 |---|---|---|
 | C1 | The file is pre-sized from the sampled average row; buffers keep the maximum. A failed pre-size is no longer fatal for pwrite (positioned writes extend the file, close truncates), and any mmap pre-size failure falls back to pwrite. | The suite's skewed-row parallel export (120,000 rows, three of them 1,900 bytes) is byte-identical to native. The disk-full path itself was not exercised. |
 | C2 | Sheets are matched by relationship type. Without `sheet()` the first worksheet is used; a named chart, dialog or macro sheet gives r(601). | On a chart-first workbook, HEAD's `sheetmodify` failed with a bare r(920) and `sheet("Chart1", replace)` wrote worksheet XML into the chart part. Now `sheetmodify` edits `Data` with the chart part byte-identical, and both named modes give r(601). Native fails on this workbook with r(9901). |
-| C3 | A run of the 11 ctools cell formats and the date-time numFmt is reused; formatCode is compared ignoring `\` escapes. | Suite: after 5 sheet additions and a modify, styles.xml still holds 11 cellXfs and 1 numFmt, and the data import intact. |
+| C3 | A run of the 11 ctools cell formats and the date-time numFmt is reused; formatCode is compared ignoring `\` escapes. | Suite: after 5 sheet additions and a modify, styles.xml still holds 11 cellXfs and 1 numFmt, and the data import correctly. |
 | C4 | The end pointers are computed once. | Code only; not timed. |
 | C5 | In a Strict workbook (main namespace `purl.oclc.org`), the parts written are rewritten to the Strict namespaces. | Modify plus an added sheet: every part parses with only Strict (or OPC) namespaces, and cimport reads both sheets back. |
 | C6 | `rel_id[256]`. | Long-id workbook whose tab order differs from its part names: HEAD read sheet A's data for B and the reverse; now it matches native. |
-| C7 | Revised after the run against native. Native numbers a row without `r=` by position and ignores its cells' row in `r=`. The audit's proposal (honour the cell's row) was the opposite. Inside such a row a cell now keeps the row's number and takes only its column from `r=`. | Without `cellrange` native gives N=4, HEAD 7, now 4 and identical to native. With `cellrange()` native and cimport both give r(198). |
+| C7 | Native numbers a row without `r=` by position and ignores the row in its cells' `r=`; the audit had proposed the opposite. Inside such a row a cell now keeps the row's number and takes only its column from `r=`. | Without `cellrange` native gives N=4, HEAD 7, now 4 and identical to native. With `cellrange()` native and cimport both give r(198). |
 | C8 | `cimport_parse_row_fast` returns `CIMPORT_FIELD_TOO_LONG` for fields over `CIMPORT_FIELD_MAX_LENGTH` (settable at build time), reported as r(109) with a message. | A test build with a 4000-byte limit gives r(109) and the message for a 5,000-byte field and for an unclosed quote, under loose and strict binding. A 3,000-byte field still loads. |
 
-**Batch D** is fixed in the ado files only, and not committed. Every case
+**Batch D** is fixed in the ado files only. Every case
 below was run against native StataNow 19. URL cases used a local HTTP server
 on 127.0.0.1.
 
@@ -115,7 +119,7 @@ The help (`cimport.sthlp`) now covers Excel URLs, `~`, `.xlsm` and negative
 
 URLs and writes to the home directory are left to the separate checks above.
 
-**Batch E** is fixed and not committed. Suite results:
+**Batch E** is fixed. Suite results:
 
 | Group | Passed | Failed | Notes |
 |---|---|---|---|
@@ -150,7 +154,7 @@ result.
 - the `emptylines()` mismatch;
 - Excel CR handling.
 
-## A. Fix before committing the in-flight cimport strL work
+## A. Bugs in the cimport strL work
 
 | # | Finding | Where | Scenario | Proposed fix | Status |
 |---|---|---|---|---|---|
@@ -187,7 +191,7 @@ result.
 | C7 | cimport xlsx: with rows that have no `r=` but cells that do, `cellrange` filters on the wrong row. | `cimport_xlsx.c:1424-1439` with 1237/1243 | `<row><c r="A5">` counted as row 2 under `cellrange(A3:B10)`, so A5 is silently dropped. | Recompute the skip from the cell's resolved row, and move the row counter forward to it. | read |
 | C8 | cimport delimited: a field of 2^31 bytes or more overflows into the quote-flag bit. | `cimport_parse.c:328, 360, 389` | An unterminated strict quote early in a 3 GB file is misreported as r(920), or the last field is silently garbled. | Detect spans above `0x7FFFFFFF` and return a clear r(109)-style error. | read |
 
-## D. Wrapper parity and state hygiene
+## D. Wrapper differences from native, and leftover state
 
 | # | Finding | Where | Proposed fix | Status |
 |---|---|---|---|---|
@@ -227,12 +231,12 @@ result.
 
 | # | Finding | Evidence | Proposed fix |
 |---|---|---|---|
-| F1 | (Corrected in "F1 and F2 status": the probe ran under `version 16`.) cimport `emptylines()` differs from native in two ways. Native accepts only `skip` and `include`; cimport also accepts `fill`, which native rejects with r(198). Native `include` in StataNow 19 added no observations for blank lines, while cimport adds one per blank line plus one for the final line end. | On `id,b / 1,x / (blank) / 2,"two<LF>lines" / (blank) / 3,z`: strict gives N=3 native vs 6 cimport; loose gives 5 vs 8. LF and CRLF behave alike, and HEAD behaves the same. No validation case covers `emptylines`. | Find out what native `include` actually does (it may only differ for some line shapes), make cimport match it, reject `fill`, and add native-comparison cases. |
-| F2 | cexport excel writes CR as `_x000D_`, which keeps it. Native `export excel` writes a raw CR, which XML readers (native `import excel` included) normalise to LF, and it turns CR LF into one character. | `"a" + char(13) + "b"` reads back as `a<LF>b` from the native workbook and `a<CR>b` from cexport's. `a<CR><LF>b` reads back as 3 characters vs 4. | Decide which behaviour to follow. Native parity means writing raw CR, at the cost of losing the CR. Either way, document it. |
+| F1 | cimport accepts `emptylines(fill)`, which native rejects with r(198). The probe also showed native `include` adding no observations for blank lines, but it ran under `version 16`, where native uses its old reader (see F1 and F2 status). | On `id,b / 1,x / (blank) / 2,"two<LF>lines" / (blank) / 3,z`: strict gives N=3 native vs 6 cimport; loose gives 5 vs 8. LF and CRLF behave alike, and HEAD behaves the same. No validation case covers `emptylines`. | Find out what native `include` actually does (it may only differ for some line shapes), make cimport match it, reject `fill`, and add native-comparison cases. |
+| F2 | cexport excel writes CR as `_x000D_`, which keeps it. Native `export excel` writes a raw CR, which XML readers (native `import excel` included) normalise to LF, and it turns CR LF into one character. | `"a" + char(13) + "b"` reads back as `a<LF>b` from the native workbook and `a<CR>b` from cexport's. `a<CR><LF>b` reads back as 3 characters vs 4. | Decide which behaviour to follow. Matching native means writing raw CR, and losing the CR. Either way, document it. |
 
 ### F1 and F2 status (2026-11-09)
 
-Both are fixed and not committed.
+Both are fixed.
 
 **F1.** The original finding came from a probe that ran under `version 16`.
 Native `import delimited` picks its Java reader by the caller's version:
@@ -256,7 +260,7 @@ version. Every earlier item verified with such a probe (B3, E1, E2,
 `maxquotedrows(-1)`) also has a suite test that passes at version 19, and E3
 was rerun at 19.
 
-**F2.** Decided for native parity, on both sides:
+**F2.** Both sides now follow native:
 - **Writer:** cexport writes a CR as it is, as native does (tab and LF already
   were), instead of `_x000D_`. XML readers, Excel and native `import excel`
   read a CR or CR LF there as LF.
@@ -275,12 +279,11 @@ describe this.
 - **cexport excel:** "`missing()` ignored for value-labelled variables" is not a bug. Native also leaves those cells blank.
 - **cimport excel:** `t="d"` ISO cells read as their leading number. Native does the same (2024 → 16jul1905).
 - **cimport excel:** an empty custom-height row 1 becomes the `firstrow` header. Native does the same.
-- **Design note, not a bug:** cexport writes LF by default, while native `export delimited` on Windows writes CRLF. This is documented in `docs/commands/cexport.md`, with `crlf` as the opt-in.
+- **Documented difference:** cexport writes LF by default, while native `export delimited` on Windows writes CRLF. This is documented in `docs/commands/cexport.md`, with `crlf` as the opt-in.
 
 ## Suggested order
 
-1. **A, B, C, D, E, F1 and F2:** done (see Fix status). Commit A together with
-   the strL work it belongs to.
+1. **A, B, C, D, E, F1 and F2:** done (see Fix status).
 2. **Residuals:**
    - E2's delimiter auto-detection on files whose header and data use
      different delimiters;

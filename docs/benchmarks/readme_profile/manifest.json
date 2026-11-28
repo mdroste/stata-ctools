@@ -1,5 +1,5 @@
 {
-  "date": "2026-11-27",
+  "date": "2026-11-28",
   "timezone": "America/Los_Angeles",
   "cpu": "AMD Ryzen 9 9950X 16-Core Processor",
   "logical_processors": 32,
@@ -19,7 +19,25 @@
   "observation_limits": {
     "qreg": 10000000,
     "ppmlhdfe": 10000000,
-    "geonear": 10000000
+    "ppmlhdfe_1fe": 10000000,
+    "ppmlhdfe_3fe": 10000000,
+    "ppmlhdfe_cluster": 10000000,
+    "gpoisson": 10000000,
+    "geonear": 10000000,
+    "export_excel": 1000000,
+    "import_excel": 1000000,
+    "export_spss": 10000000,
+    "export_sasxport8": 10000000,
+    "export_dbase": 10000000,
+    "import_spss": 10000000,
+    "import_sas": 10000000,
+    "import_sasxport8": 10000000,
+    "import_dbase": 10000000,
+    "rangejoin_wide": 10000000,
+    "rangestat_x": 10000000,
+    "psmatch2_nn5": 10000000,
+    "psmatch2_probit": 10000000,
+    "psmatch2_ate": 10000000
   },
   "variables": 20,
   "warmups": 0,
@@ -30,46 +48,46 @@
     "ctools"
   ],
   "timer": "Stata timer around complete command; preparation/reloads/checks excluded",
-  "git_head_context": "753f377e1c02756431029a33963c77483a469e1e",
-  "source_identity": "commit 753f377e1c02756431029a33963c77483a469e1e on dev (ctools 1.4.0), exported with git archive at 2026-11-27T12:02:58Z; the measured plugin and wrappers are identified by the hashes below",
+  "git_head_context": "d5ef37bf2dbb3126d16bf99ecd2e01165e12d019",
+  "source_identity": "Copy of the dev working tree on top of d5ef37bf2dbb3126d16bf99ecd2e01165e12d019 (ctools 1.4.0), tracked and untracked files alike, taken at 2026-11-28T02:01:22-08:00; it includes the uncommitted work of 2026-11-26/27 (new commands, speedups, vce(conley) and others). It is not on any branch; git stash create object d9cc62c6d96c7c658910687faf6ccddadd0ae847 holds its tracked files. The plugin was built in place in the dev checkout from that tree immediately before the copy. The measured plugin and wrappers are identified by the hashes below.",
   "build_note": "Windows x86-64 OpenMP plugin built locally from that export with MSYS2 MINGW64 gcc 16.2 using the `make windows` flags; Stata loaded the export's build/ directory through CTOOLS_TEST_PLUGIN_DIR, ahead of the repository's build/.",
-  "execution_note": "Each size ran in one batch Stata session: the test data was made once, then every comparison ran in turn, the Stata command first and the ctools command second, each on a fresh copy of the data. A ctools command with several Stata counterparts was timed again in each of its comparisons. The run did not wait for an idle machine. The machine was a desktop in use, with other Stata sessions and compilations running: other processes used 212% of one logical processor on average (per session below, sampled every 5 s; percentages are of one logical processor).",
+  "execution_note": "Each size ran in one batch Stata session: the test data was made once, then every comparison ran in turn, the Stata command first and the ctools command second, each on a fresh copy of the data. A ctools command with several Stata counterparts was timed again in each of its comparisons. The run did not wait for an idle machine. The machine was a desktop in use, with other Stata sessions and compilations running: other processes used 179% of one logical processor on average (per session below, sampled every 5 s; percentages are of one logical processor).",
   "sessions": {
-    "p1_1000000": {
-      "wall": 116.1,
-      "samples": 23,
-      "max_other_cpu_percent": 402,
-      "mean_other_cpu_percent": 245
+    "r1128A_1000000": {
+      "wall": 511.8,
+      "samples": 102,
+      "max_other_cpu_percent": 353,
+      "mean_other_cpu_percent": 179
     },
-    "p1_10000000": {
-      "wall": 1109.5,
-      "samples": 221,
+    "r1128A_10000000": {
+      "wall": 3221.8,
+      "samples": 643,
       "max_other_cpu_percent": 404,
-      "mean_other_cpu_percent": 235
+      "mean_other_cpu_percent": 187
     },
-    "p1_25000000": {
-      "wall": 1593.0,
-      "samples": 318,
-      "max_other_cpu_percent": 451,
-      "mean_other_cpu_percent": 191
+    "r1128A_25000000": {
+      "wall": 3761.0,
+      "samples": 750,
+      "max_other_cpu_percent": 465,
+      "mean_other_cpu_percent": 173
     },
-    "p2_1000000": {
-      "wall": 113.3,
-      "samples": 22,
-      "max_other_cpu_percent": 375,
-      "mean_other_cpu_percent": 253
+    "r1128B_1000000": {
+      "wall": 515.0,
+      "samples": 102,
+      "max_other_cpu_percent": 348,
+      "mean_other_cpu_percent": 179
     },
-    "p2_10000000": {
-      "wall": 1124.6,
-      "samples": 224,
-      "max_other_cpu_percent": 608,
-      "mean_other_cpu_percent": 245
+    "r1128B_10000000": {
+      "wall": 3189.2,
+      "samples": 636,
+      "max_other_cpu_percent": 421,
+      "mean_other_cpu_percent": 186
     },
-    "p2_25000000": {
-      "wall": 1591.7,
-      "samples": 317,
-      "max_other_cpu_percent": 586,
-      "mean_other_cpu_percent": 190
+    "r1128B_25000000": {
+      "wall": 3772.1,
+      "samples": 753,
+      "max_other_cpu_percent": 408,
+      "mean_other_cpu_percent": 174
     }
   },
   "comparisons_not_measured": {},
@@ -81,7 +99,7 @@
       ]
     },
     "measured-build/_cppmlhdfe_footnote.ado": {
-      "sha256": "ed5e51674781e8d7193d2cba63ec99a23112ba0913990d83d7720d4b2cd7fdda",
+      "sha256": "52b3964e1daa07d053d2f84ea28d876cc8716d4c9b797dd42c5f482c52b392bc",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools"
       ]
@@ -93,7 +111,7 @@
       ]
     },
     "measured-build/_creghdfe_footnote.ado": {
-      "sha256": "11d4a8b3413477710d303727a51bb2f55a2a7283613e063d7475ede6b12787af",
+      "sha256": "c2222f84d1e9e54347eb769362b7ee615dc55dadfa0e8c758d0a803faf9b5c81",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools"
       ]
@@ -106,7 +124,7 @@
       ]
     },
     "measured-build/cbinscatter.ado": {
-      "sha256": "db9fa62afaad3a4c2db5676ff6f4697cffe418611ef60ef1214141cc124d2396",
+      "sha256": "4a3378183f4bfcf45541c03fe8c8f2dea33230bfae8d85e24612c5297ad66bcd",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! original: binscatter 7.02 (November 24, 2013) by Michael Stepner",
@@ -115,7 +133,7 @@
       ]
     },
     "measured-build/cbsample.ado": {
-      "sha256": "506a5d35d8380f52fd2465f9c8fbf3a6bbeaa1112728c22aeb72cac8ba01dcd1",
+      "sha256": "4a7997dff398459fcb0569448a157d5f099370af7df8a6cd124cb58dd26508a5",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! original: Stata's bsample (bsample.ado 2.0.8, January 17, 2025)",
@@ -123,7 +141,7 @@
       ]
     },
     "measured-build/ccollapse.ado": {
-      "sha256": "86848bc7ae61147fd673412f78bbaf35f8be1e091a6f84e86e6f516b18b5130f",
+      "sha256": "cbd34965a9da654d188b6c55f66d3cd6caa02dbda6a652933a563a56ae804585",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! C-accelerated collapse: make a dataset of summary statistics",
@@ -132,7 +150,7 @@
       ]
     },
     "measured-build/cdecode.ado": {
-      "sha256": "6b283b1b05a819b16ab9fa868cf293b361c7dc5517a2661105b29d9606077409",
+      "sha256": "55f3f7e849a30bd04a470eb904c79c7e942ca9d468dfbe143439144dffd742de",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! original: Stata's decode (built in)",
@@ -148,7 +166,7 @@
       ]
     },
     "measured-build/cdistinct.ado": {
-      "sha256": "dc131b15a568a70d3ca6ae3291d4bb6951ecd23b92fd82872546e550444fb38b",
+      "sha256": "bd692955b9a07fc909adb40190f90dc5040463a0a445f10b29f6669b00238a2e",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! C-accelerated distinct value counts",
@@ -157,10 +175,11 @@
       ]
     },
     "measured-build/cegen.ado": {
-      "sha256": "f108eea8ba264864744c8618000ff3fba9b77d84741c2c7e2c2ec2211fc0475f",
+      "sha256": "7c533547701743e4b6903c765b4d04407a29121c10d4e4706d3691bebca207b3",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! original: Stata's egen (egen.ado 3.4.2, April 13, 2020)",
+        "*! original: egen xtile() 2.1 (January 14, 2019) from egenmore by Ulrich Kohler and Nicholas J. Cox",
         "*! original: see help cegen for details"
       ]
     },
@@ -173,7 +192,7 @@
       ]
     },
     "measured-build/cexport.ado": {
-      "sha256": "8d6929768899ab07d979450b5de922da63e07057557f28baa01fcfcb37919787",
+      "sha256": "37a7fc0d35b1f0d6972e772e8f6679af2c28ba9bc9fa1a155b7b297aeb287b02",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! original: Stata's export delimited (export_delimited.ado 1.0.9, June 13, 2020)",
@@ -182,7 +201,7 @@
       ]
     },
     "measured-build/cfuzzyjoin.ado": {
-      "sha256": "3bb055b41dba73f6e119d641707c54a704af807647198818bd51cf757b21dd1c",
+      "sha256": "34faed2b651d0a55c5bda2eb41f479991542b70ada23be5facdec02d24e5fe4a",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! C-accelerated fuzzy joins: record linkage, similarity joins and grouping of similar strings (ctools)",
@@ -193,7 +212,7 @@
       ]
     },
     "measured-build/cgeonear.ado": {
-      "sha256": "59d7795cc384a67ca06d92e1afcf822307e6481ddb442bdf0205e572d1411d0e",
+      "sha256": "792360a1acebacc96c2cbffa3b58460980dc4c5415f618a1ebc99b09763dd565",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! C-accelerated nearest neighbors and geodetic distances (ctools)",
@@ -203,7 +222,7 @@
       ]
     },
     "measured-build/chdfe.ado": {
-      "sha256": "3c10350bb5f7ef53ac1da51e9803f483ddc996e36429cdfc34675b7c9521ae23",
+      "sha256": "d27e68ba15acee0f6e248829315d5ec80afb7fdea6f79e441540e8f9323f6a43",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! Remove absorbed fixed effects from a list of variables",
@@ -212,7 +231,7 @@
       ]
     },
     "measured-build/cimport.ado": {
-      "sha256": "72c894c7637895afb2143ac1d56cc7b59e261b9dc8db2b73dd1cc7ebc22b9a07",
+      "sha256": "7c861956830894770f210feae7b9e674e2c5993bfb69b7874c409dd888a860dc",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! original: Stata's import delimited (import_delimited.ado 1.3.5, April 18, 2022)",
@@ -220,8 +239,18 @@
         "*! original: see help cimport for details"
       ]
     },
+    "measured-build/cineq.ado": {
+      "sha256": "101f522c899e01967b34881f7a7b5895a20797262806beac75d7b9f5df25615c",
+      "version_comments": [
+        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
+        "*! C-accelerated inequality measures and distributional statistics",
+        "*! original: ineqdeco 2.2.0 (March 2024) by Stephen P. Jenkins",
+        "*! original: ineqdec0 2.2.0 (March 2024) by Stephen P. Jenkins",
+        "*! original: see help cineq for details"
+      ]
+    },
     "measured-build/cinterpolate.ado": {
-      "sha256": "68474b5f05dbf1c9a6b196fbe8e534e63bbdc025b75e3d48fedbfe1b02789074",
+      "sha256": "8cfda2a0347b4fa0c926312b7345785ded99d8b78ac31d66c2f790737c8b18c2",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! C-accelerated linear and cubic interpolation (ctools)",
@@ -231,7 +260,7 @@
       ]
     },
     "measured-build/civreghdfe.ado": {
-      "sha256": "97bdf06dafd88dfb8d2586edf5d45a2d4d8b46175f90a32e8ecff3ba7986f5db",
+      "sha256": "492a2dcb3ededfb85da9141dad35929ea3a3809924fe8e3190bff5b83808f7f0",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! original: ivreghdfe 1.1.4 (November 29, 2025) by Sergio Correia",
@@ -246,7 +275,7 @@
       ]
     },
     "measured-build/cjoinby.ado": {
-      "sha256": "f0807e6df8582d7d5bdf839ed489e5fd05f5cc66248629d8d3d39c904ad6891f",
+      "sha256": "09545c83d98e1a50e562add9aa48f2c03a5b7d84e277c14adc28430bf65cceb8",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! C-accelerated joinby: all pairwise combinations within groups (ctools)",
@@ -255,7 +284,7 @@
       ]
     },
     "measured-build/cmerge.ado": {
-      "sha256": "2c3e7a7e26805974f659a01be19070a2ebeaa6eeb3c280fb5f038d2f78d30c13",
+      "sha256": "ff8d802d34af8291c1afc065c02f4e2c50544074aaf45bce8f988055090e9767",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! original: Stata's merge (merge.ado 3.2.13, September 12, 2023)",
@@ -263,7 +292,7 @@
       ]
     },
     "measured-build/cppmlhdfe.ado": {
-      "sha256": "5f4f55ff46a8965fbc6d40a349a1ac3a8ddbc7766a1fb492b9dc497462ab1cc8",
+      "sha256": "015247945e9e54e740841055668c13cadb1d13387f70eca82fdcc41e5b2d6425",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! original: ppmlhdfe 2.3.3 (November 2, 2025) by Sergio Correia, Paulo Guimar\u00e3es, and Thomas Zylkin",
@@ -285,7 +314,7 @@
       ]
     },
     "measured-build/cqreg.ado": {
-      "sha256": "549d5b2e83ae0e8af3089deaa46b1dfdacd6157fc656fe33622863a844ef0fc2",
+      "sha256": "f26b71856e1b8df063ab06e09a1fc9c10a6945fc4388ba4a55834a320e40589f",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! original: Stata's qreg (qreg.ado 4.4.2, May 8, 2020)",
@@ -293,7 +322,7 @@
       ]
     },
     "measured-build/crangejoin.ado": {
-      "sha256": "4f7de646976b61923d75f446f409f53b9ac2cf7a73480bafb51e4496e3acb928",
+      "sha256": "9fc0224a0b38d4f9acbc7b7cc53b7b75aa362a9bf3290ec563728076cf3bb443",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! C-accelerated interval joins (ctools)",
@@ -302,7 +331,7 @@
       ]
     },
     "measured-build/crangestat.ado": {
-      "sha256": "4c499021dd7ba327a2a5299401f19e1297204f519f4f0df043aca2c650d56c9a",
+      "sha256": "1b27c7d34146ea9ed1fc0bfec0bf2ce2e188ef4d90bfc618e2dcfa0097f89e9f",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! original: rangestat 1.1.1 (May 9, 2017) by Robert Picard, Nicholas J. Cox, and Roberto Ferrer",
@@ -310,7 +339,7 @@
       ]
     },
     "measured-build/creghdfe.ado": {
-      "sha256": "d5edc8c70e0dd0f7a0133abec5ae3466a456eca2053fa6529cd10b0c09db0f8b",
+      "sha256": "8b50987dd806b82f0f4086361947b63c2124424e839f43ba4e4d3a542be8a429",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! original: reghdfe 6.13.1 (January 10, 2026) by Sergio Correia and Noah Constantine",
@@ -324,7 +353,7 @@
       ]
     },
     "measured-build/creshape.ado": {
-      "sha256": "ac7a93b5a2cc72d713ca04c992731d7e9c72e41c81d7d47605a6e25c3eafe5ac",
+      "sha256": "e3c8b6a9b8fd7ffc20a49af2ac6bcdc6cd923879369cc2fd8523816431c711b4",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! C-accelerated reshape between wide and long form (ctools)",
@@ -333,7 +362,7 @@
       ]
     },
     "measured-build/csample.ado": {
-      "sha256": "faac81ab0f073d2fc62b0142dc17c029b2ea057d988c61abe3a34b55f250127e",
+      "sha256": "5214157b01f289c74ba7018b7d8f785732ee2d89ec3d54f3ca579096c85f6b3f",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! original: Stata's sample (sample.ado 2.4.0, January 20, 2021)",
@@ -341,7 +370,7 @@
       ]
     },
     "measured-build/csort.ado": {
-      "sha256": "0740fbd770c68cf1b795b45e72d387d0e1f3142bacab49b45f97e88cf6187ba9",
+      "sha256": "ad20717bbedaaae574b36334e19816ecae7acb894717b8bca15521824eb20b4b",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! original: Stata's sort (built in)",
@@ -349,7 +378,7 @@
       ]
     },
     "measured-build/csplit.ado": {
-      "sha256": "76a2ac79e7dd2ff60384c72a65bb03074fdd670d6724e72688e77fd2b7368986",
+      "sha256": "54ae91a765c68d4227e4ddad53744535fa74b75ac12ed1627e430858dba9bf7d",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! C-accelerated string splitting (ctools)",
@@ -358,23 +387,32 @@
       ]
     },
     "measured-build/csql.ado": {
-      "sha256": "35b2f6ef523438b098157445fcd68a9627337836b8521c089c73cbf7d7f15031",
+      "sha256": "7472a02c9b28bea2a269bc693199c6c96eda822a828d91f1d8bcbd9f9b6e3338",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! SQL queries on Stata data and on Parquet, CSV, JSON and .dta files, through DuckDB (ctools)"
       ]
     },
     "measured-build/ctools.ado": {
-      "sha256": "30aa79f6d42b8f7702f2b44ac9fda59fecbd4faa04698269df30c06938c09939",
+      "sha256": "2ac49acd6fd688bbaed0f8c789184f01b93c92aba1dd3553cd1371e5f1855dd3",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools"
       ]
     },
     "measured-build/ctools_windows.plugin": {
-      "sha256": "0e33a9b50752fdf032c9fa8aefb6a17ae3bfa80137cda0b2e847dfebfc116757"
+      "sha256": "8f7a8dc9a73a334e6f4102a5c314f236e048e1a7c9bcba372b009cbf99de69f4"
+    },
+    "measured-build/ctsfill.ado": {
+      "sha256": "862b44ea9c5da3aad952614a6c79a4e2b2223112f9e2f811a843a7cd4aded277",
+      "version_comments": [
+        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
+        "*! C-accelerated filling of gaps in time-series and panel data (ctools)",
+        "*! original: Stata's tsfill (tsfill.ado 6.2.1, May 2, 2007)",
+        "*! original: see help ctsfill for details"
+      ]
     },
     "measured-build/cwinsor.ado": {
-      "sha256": "26f6651b6706ba6738b025a9269b2d5077b4d5564109f5d13031799d84f30e8c",
+      "sha256": "3315b2a9fd8897a366dcc1adc9b13ecab918513afe4b3381e597e1bf6e45f9a2",
       "version_comments": [
         "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
         "*! original: winsor2 1.1 (December 16, 2014) by Yujun Lian",
@@ -383,10 +421,10 @@
       ]
     },
     "validation/performance/profiles.do": {
-      "sha256": "bff0fd9a1873c45e81ab3f031e933f5fcbffa3bea84515c36d60837e4d3187d8"
+      "sha256": "671ecbac16cf2bb17d9a1e04091a78c97f3adca0a8427d2936782e345092491e"
     },
     "generated-workload": {
-      "sha256": "5019c7e42d48b8f242f2e2bb7311134dcc9f371ed1eb74a9052c2bc395ec0de1"
+      "sha256": "f1ca80e8d1982b459547cdf37584a8416a80839a14dba674088a51ba1992b264"
     }
   },
   "reference_files": {
@@ -527,15 +565,15 @@
       ]
     }
   },
-  "completed_calls": 360,
+  "completed_calls": 1132,
   "command_failures": 0,
   "basic_check_failures": 0,
   "result_files": {
     "timings.csv": {
-      "sha256": "61e0a1a5a37c1844bd4a0f136abd619b82e37db0ee3a67d4050d18c88f5a0128"
+      "sha256": "0ade15f8dc9057972769f614bf2add71cbcd2b7c03ac48258bec7a190448313b"
     },
     "results.md": {
-      "sha256": "3a3c7d83bb6a599214e6051287cc6976951d508067a546944d5a9e295a441501"
+      "sha256": "b507d2d46862fa17bbfe213fd6b8ae431fa27e1869651000c95075eaf99f101a"
     }
   },
   "ctools_threads_note": "ctools commands ran without threads(); the thread policy resolved to 16 (automatic: usable CPUs, at most 16). Stata references used set processors 4, the license limit; fereg and feppml used their own default thread count."

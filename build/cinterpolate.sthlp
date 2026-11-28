@@ -29,44 +29,39 @@
 Cox. See {help cinterpolate##acknowledgments:Acknowledgments} for details.
 {* ctools-credit:end}{...}
 
-{pstd}Defaults to the linear interpolation performed by {help ipolate};
-{opt cubic} selects local cubic interpolation as in Nicholas J. Cox's SSC
-{help cipolate}. {cmd:cinterpolate} does not call {cmd:ipolate} or require the
-SSC {cmd:cipolate} package. Within each by-group, nonmissing y values at the
-same x are averaged. Missing y values between known points are interpolated.
-Missing x values and observations outside if/in produce missing results. The
-output is double precision and the input observation order is preserved.
-Without epolate, results outside the known range are missing. For cubic
-interpolation, additional gaps near the ends remain missing unless two
-distinct known x points are available on each side.
+{pstd}{cmd:cinterpolate} creates {it:newvar} by interpolating {it:yvar} on
+{it:xvar}: linearly by default, as {help ipolate} does, or, with {opt cubic},
+by local cubic interpolation, as Nicholas J. Cox's {help cipolate} (SSC) does.
+Neither {cmd:ipolate} nor {cmd:cipolate} is required. Missing values of
+{it:yvar} between known points are filled in. Within each group, nonmissing
+y values at the same x are averaged. {it:newvar} is stored as {cmd:double}. It
+is missing where {it:xvar} is missing, outside {cmd:if}/{cmd:in}, and, without
+{opt epolate}, outside the range of the known x values.
 
 {marker options}{...}
 
 {title:Options}
 
-{pstd}{opt generate()} names the required new output variable.
+{pstd}{opt generate(newvar)} is required and names the new variable.
 
-{pstd}{opt by()} computes separate interpolations for numeric or string groups.
-The {cmd:by:} prefix is also accepted; do not combine it with by(). Extended missing
-group values remain distinct. {cmd:strL} groups may hold text of any length
-and binary values.
+{pstd}{opt by(varlist)} interpolates separately within groups. Group variables
+may be numeric, string, or {cmd:strL} (including binary values), and each
+extended missing value forms its own group. The {cmd:by:} prefix may be used
+instead, but not together with {opt by()}.
 
 {pstd}{opt epolate} extrapolates at both ends using the nearest two distinct
 known x points. A group with only one known point cannot extrapolate.
 
-{pstd}{opt cubic} fits a cubic polynomial through the nearest two distinct
-known x points on each side of a missing value. The result is missing unless
-there are at least two distinct known x values on each side. Cubic
-interpolation fits a polynomial through these four points; interpolated y
-values can lie outside the range of the known y values. For repeated x values,
-the nonmissing y values are averaged before selecting interpolation points.
-Extended missing values in x and y are treated as missing. The options
-{opt cubic} and {opt epolate} cannot be combined.
+{pstd}{opt cubic} fits a cubic polynomial through the two nearest distinct
+known x values on each side of a missing value; the result is missing unless
+each side has two. Interpolated values can lie outside the range of the known
+y values. Extended missing values in x and y are treated as missing.
+{opt cubic} may not be combined with {opt epolate}.
 
 {pstd}{opt threads(#)} sets the maximum number of threads, from 1 to 256.
 Omitting it or specifying zero uses the {help ctools##threads:ctools setting}.
 
-{pstd}{opt verbose} reports loading, sorting, interpolation, and storage times.
+{pstd}{opt verbose} displays a timing breakdown after the results.
 
 {marker results}{...}
 
@@ -84,25 +79,34 @@ values in the new variable in {cmd:r(N)} and reports it as
 
 {title:Examples}
 
-{phang2}{cmd:. cinterpolate income year, generate(income_i) by(person)}{p_end}
+{phang2}{cmd:. sysuse xtline1, clear}{p_end}
+{phang2}{cmd:. replace calories = . if mod(day, 7) == 0}{p_end}
 
-{phang2}{cmd:. bysort person: cinterpolate income year, generate(income_e) epolate}{p_end}
+{phang2}{cmd:. cinterpolate calories day, generate(calories_i) by(person)}{p_end}
 
-{phang2}{cmd:. cinterpolate income year, generate(income_c) by(person) cubic}{p_end}
+{phang2}{cmd:. bysort person: cinterpolate calories day, generate(calories_e) epolate}{p_end}
+
+{phang2}{cmd:. cinterpolate calories day, generate(calories_c) by(person) cubic}{p_end}
 
 {title:Remarks}
 
-{pstd}The command changes neither the source variables nor observation order.
-The output variable must be new. Interpolation uses the selected sample only;
-{cmd:if}/{cmd:in} excludes observations from both the known points and the output.
+{pstd}{cmd:if} and {cmd:in} restrict both the known points used and the
+observations filled in.
 
 
-{pstd}For scripts using the former ctools linear command, replace
-{cmd:cipolate} with {cmd:cinterpolate}. No ctools alias named {cmd:cipolate}
-is provided, so the SSC command can coexist. Remove stale ctools
-{cmd:cipolate.ado} and {cmd:cipolate.sthlp} files when updating an existing
-installation; locate them with {cmd:which cipolate} and inspect their headers
-before removal.
+{pstd}Earlier versions of ctools had a linear-interpolation command named
+{cmd:cipolate}; in scripts, replace it with {cmd:cinterpolate}. ctools no
+longer provides {cmd:cipolate}, so Cox's {cmd:cipolate} from SSC can be
+installed alongside ctools. When updating, remove any old ctools
+{cmd:cipolate.ado} and {cmd:cipolate.sthlp}: find them with
+{cmd:which cipolate}, and check their headers before deleting them.
+
+
+{title:Author}
+
+{pstd}
+Michael Droste{break}
+{browse "https://github.com/mdroste/stata-ctools":github.com/mdroste/stata-ctools}
 
 
 {* ctools-attribution:begin (generated by scripts/sync_attribution.py; edit config/attribution.json)}{...}
@@ -138,10 +142,10 @@ follows {cmd:cipolate}, written by Nicholas J. Cox (Durham University).
 {p2colreset}{...}
 
 {pstd}
-{cmd:cinterpolate} changes only when ctools is updated to newer versions of
-these commands and tested against them. {cmd:which} shows the version of each
-command installed on your machine. {help ctools##acknowledgments:help ctools}
-lists the pinned versions of all ctools commands.
+{cmd:cinterpolate} follows these versions even if others are installed.
+{cmd:which} shows the version of each command installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the pinned versions of all
+ctools commands.
 
 {pstd}
 Please report bugs and questions about {cmd:cinterpolate} at
@@ -166,4 +170,4 @@ Economics. Revised October 16, 2005.{p_end}
 
 {title:Also see}
 
-{pstd}{help ipolate}, {help cipolate}, {help ctools}
+{pstd}{help ipolate}, {help cipolate} (if installed), {help ctools}

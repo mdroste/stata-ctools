@@ -1,5 +1,5 @@
 /* Wire name, state owner, handler, idempotent cleanup. Included with CTOOLS_COMMAND. */
-CTOOLS_COMMAND("csort", CTOOLS_CMD_CSORT, csort_main, NULL)
+CTOOLS_COMMAND("csort", CTOOLS_CMD_CSORT, csort_main, csort_cleanup_state)
 CTOOLS_COMMAND("cmerge", CTOOLS_CMD_CMERGE, cmerge_main, cmerge_cleanup_cache)
 CTOOLS_COMMAND("cimport", CTOOLS_CMD_CIMPORT, cimport_main, cimport_cleanup_cache)
 CTOOLS_COMMAND("cio", CTOOLS_CMD_CIO, cio_main, cio_cleanup)
@@ -37,4 +37,6 @@ CTOOLS_COMMAND("creshape", CTOOLS_CMD_CRESHAPE, creshape_main, creshape_cleanup_
 CTOOLS_COMMAND("cfuzzyjoin", CTOOLS_CMD_CFUZZYJOIN, cfuzzyjoin_main, cfuzzyjoin_cleanup_state)
 CTOOLS_COMMAND("csql", CTOOLS_CMD_CSQL, csql_main, NULL)
 CTOOLS_COMMAND("cgeonear", CTOOLS_CMD_CGEONEAR, cgeonear_main, cgeonear_cleanup_state)
+CTOOLS_COMMAND("cineq", CTOOLS_CMD_CINEQ, cineq_main, cineq_cleanup_state)
+CTOOLS_COMMAND("ctsfill", CTOOLS_CMD_CTSFILL, ctsfill_main, ctsfill_cleanup_state)
 CTOOLS_COMMAND("dta", CTOOLS_CMD_OTHER, ctools_dta_main, NULL)

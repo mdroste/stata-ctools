@@ -92,18 +92,18 @@ program define _cwinsor_impl, rclass
         exit 920
     }
 
-    * Start total timing FIRST
-    local __ct_elapsed90 = 0
-    local __ct_elapsed91 = 0
-    local __ct_elapsed92 = 0
-    if "`__ct_elapsed90'" == "" local __ct_elapsed90 = 0
-    quietly _ctools_clock __ct_start90
-
     * The abbreviations of winsor2 and gstats winsor: s() suffix, p() prefix,
     * t trim, c() cuts, l label, gen() generate. p() holding a number is
     * cwinsor's lower percentile (a prefix cannot be a number).
     syntax varlist(numeric) [if] [in] [aw fw iw pw], [Cuts(numlist min=2 max=2 >=0 <=100) P(string) PREfix(string) Q(real 99) Trim BY(varlist) Suffix(string) GENerate(namelist) REPLACE Label noMISSing Verbose THReads(integer 0) SNAPshot FAST ///
         compress forcestrl BENCHmark BENCHmarklevel(integer 0) HASHmethod(string) oncollision(string)]
+    * verbose (or benchmark): wall-clock stamps around the plugin calls
+    * (shown by _cwinsor_timing)
+    local __timing = "`verbose'`benchmark'" != "" | `benchmarklevel' > 0
+    if `__timing' {
+        quietly _ctools_clock __ct_start
+        local __ct_apply 0
+    }
 
     * Freeze incoming-r() qualifiers before parsing helpers replace r().
     if `"`if'"' != "" {
@@ -144,8 +144,6 @@ program define _cwinsor_impl, rclass
         exit 198
     }
     if "`benchmark'" != "" | `benchmarklevel' > 0 local verbose verbose
-
-    local __do_timing = ("`verbose'" != "")
 
     * Handle percentile options
     if "`cuts'" != "" {
@@ -243,14 +241,10 @@ program define _cwinsor_impl, rclass
     }
 
     * Count by-variables (sorting now done in C for speed)
-    if "`__ct_elapsed91'" == "" local __ct_elapsed91 = 0
-    quietly _ctools_clock __ct_start91
     local nby = 0
     if "`by'" != "" {
         local nby : word count `by'
     }
-    quietly _ctools_clock __ct_now
-    local __ct_elapsed91 = `__ct_elapsed91' + (`__ct_now' - `__ct_start91')
 
     * Floating-point outputs can be written directly from the plugin's double
     * working columns. Native recast otherwise copies and scans each column
@@ -390,14 +384,6 @@ program define _cwinsor_impl, rclass
         local threads_opt "threads(`threads')"
     }
 
-    * Record pre-plugin time
-    quietly _ctools_clock __ct_now
-    local __ct_elapsed90 = `__ct_elapsed90' + (`__ct_now' - `__ct_start90')
-    * Elapsed seconds are held in caller-local timing state.
-    local __time_preplugin = `__ct_elapsed90'
-    if "`__ct_elapsed90'" == "" local __ct_elapsed90 = 0
-    quietly _ctools_clock __ct_start90
-
     * Load source + by columns; separate final-type outputs follow them when
     * requested. C uses plugin-local indices for both loading and writing.
     local nvars_target : word count `target_varlist'
@@ -408,16 +394,15 @@ program define _cwinsor_impl, rclass
     * Keep the same varlist for the deferred-bound application below.
     local plugin_varlist `plugin_varlist' `touse'
     local opts `opts' touse
+    if `__timing' quietly _ctools_clock __ct_call
     plugin call ctools_plugin `plugin_varlist', ///
         "cwinsor `threads_opt' `nvars_target' `nby' `store_indices' `opts' `undo_opt'"
+    if `__timing' quietly _ctools_clock __ct_post
     global CTOOLS_cwinsor_plugin "`__ctools_plugin'"
     if strpos("`undo_opt'", "undo") {
         * The plugin holds the original values until cwinsor commits
         global CTOOLS_cwinsor_targets "`target_varlist'"
     }
-
-    * Include metadata, conversion and cleanup in the post-plugin measurement.
-    quietly _ctools_clock __ct_start92
 
     if "`by'"=="" {
         if "$CTOOLS_cwinsor_fault" == "bounds" error 1
@@ -442,8 +427,13 @@ program define _cwinsor_impl, rclass
                 recast `promoted' `target'
             }
         }
+        if `__timing' quietly _ctools_clock __ct_c0
         capture noisily plugin call ctools_plugin `plugin_varlist', "cwinsor `threads_opt' apply"
         local apply_rc = _rc
+        if `__timing' {
+            quietly _ctools_clock __ct_c1
+            local __ct_apply = `__ct_c1' - `__ct_c0'
+        }
         if `apply_rc' {
             * The plugin restores a failed store before releasing its cache.
             macro drop CTOOLS_cwinsor_targets
@@ -512,63 +502,48 @@ program define _cwinsor_impl, rclass
     * Plugin stores do not mark the data changed; replace and winsor2 do
     if `inplace' mata: st_updata(1)
 
-    * Finish timing
-    quietly _ctools_clock __ct_now
-    local __ct_elapsed90 = `__ct_elapsed90' + (`__ct_now' - `__ct_start90')
-    quietly _ctools_clock __ct_now
-    local __ct_elapsed92 = `__ct_elapsed92' + (`__ct_now' - `__ct_start92')
-
-    if `__do_timing' {
-        * Elapsed seconds are held in caller-local timing state.
-        local __time_total = `__ct_elapsed90'
-        * Elapsed seconds are held in caller-local timing state.
-        local __time_sort = `__ct_elapsed91'
-        * Elapsed seconds are held in caller-local timing state.
-        local __time_postplugin = `__ct_elapsed92'
-
-        * Calculate pre-plugin time (excluding sort which is timed separately)
-        local __time_preplugin_other = `__time_preplugin' - `__time_sort'
-
-        di as text ""
-        di as text "{hline 60}"
-        di as text "cwinsor timing breakdown:"
-        di as text "{hline 60}"
-        di as text "  Stata pre-plugin:"
-        di as text "    Syntax/validation:      " as result %8.4f `__time_preplugin_other' " sec"
-        if `nby' > 0 {
-            di as text "    Sort by-variables:      " as result %8.4f `__time_sort' " sec"
-        }
-        di as text "  {hline 58}"
-        di as text "    Pre-plugin total:       " as result %8.4f `__time_preplugin' " sec"
-        di as text "  {hline 58}"
-        di as text "  C plugin phases:"
-        di as text "    Data load:              " as result %8.4f _cwinsor_time_load " sec"
-        if `nby' > 0 {
-            di as text "    Sort by-variables:      " as result %8.4f _cwinsor_time_sort " sec"
-        }
-        di as text "    Group detection:        " as result %8.4f _cwinsor_time_groups " sec"
-        di as text "    Winsorization:          " as result %8.4f _cwinsor_time_winsor " sec"
-        di as text "    Data store:             " as result %8.4f _cwinsor_time_store " sec"
-        di as text "  {hline 58}"
-        di as text "    C plugin total:         " as result %8.4f _cwinsor_time_total " sec"
-        di as text "  {hline 58}"
-        di as text "  Stata post-plugin:        " as result %8.4f `__time_postplugin' " sec"
-        di as text "{hline 60}"
-        di as text "    Wall clock total:       " as result %8.4f `__time_total' " sec"
-        di as text "{hline 60}"
-        di as text ""
-        di as text "  Dataset: " as result `nobs_sample' as text " obs x " as result `nvars_target' as text " vars"
-        di as text "  Groups:  " as result %8.0f _cwinsor_ngroups
-        di as text "  Mode:    " as result cond("`trim'"!="", "trim", "winsorize") as text " at [" as result `p' as text ", " as result `q' as text "] percentiles"
-        di as text "  Threads: " as result %8.0f _cwinsor_threads
-        di as text "{hline 60}"
-    }
-
     * Summary
-    if "`verbose'" == "" {
-        local mode_str = cond("`trim'" != "", "trimmed", "winsorized")
-        di as text "(`nvars_target' variables `mode_str' at [`p', `q'] percentiles)"
+    local mode_str = cond("`trim'" != "", "trimmed", "winsorized")
+    di as text "(`nvars_target' variables `mode_str' at [`p', `q'] percentiles)"
+    if `__timing' {
+        local __mode = cond("`trim'" != "", "trim", "winsorize")
+        _cwinsor_timing `__ct_start' `__ct_call' `__ct_post' `__ct_apply' `nby' ///
+            `nobs_sample' `nvars_target' "`__mode' at [`p', `q'] percentiles"
     }
+end
+
+* verbose: the timing breakdown (_ctools_timing). The C rows are the
+* plugin's phases (the sort only with by()), added up with the second call
+* that applies the cutoffs without by(); the Stata rows are the setup up to
+* the plugin call, the calls beyond the plugin's own time, and the steps
+* after it. The stored counts and times stay; the thread scalars saved for
+* verbose alone are dropped. Not rclass: r() stays as cwinsor sets it.
+program define _cwinsor_timing
+    version 14.1
+    args start call post apply nby nobs nvars mode
+    quietly _ctools_clock now
+    foreach p in load sort groups winsor store total {
+        local `p' = scalar(_cwinsor_time_`p')
+    }
+    * (saved for verbose only: a plugin older than this ado saves none)
+    foreach s in threads_max openmp_enabled {
+        local `s'
+        capture confirm scalar _cwinsor_`s'
+        if !_rc {
+            local `s' = scalar(_cwinsor_`s')
+            scalar drop _cwinsor_`s'
+        }
+    }
+    local rows `""Data load" `load'"'
+    if `nby' local rows `"`rows' "Sort by-variables" `sort'"'
+    local rows `"`rows' "Group detection" `groups' "Winsorization" `winsor' "Data store" `store'"'
+    _ctools_timing cwinsor, c(`rows') ctotal(`total') ///
+        stata("Pre-plugin setup" `=`call' - `start'' ///
+        "Plugin call overhead" `=`post' - `call' + `apply' - `total'' ///
+        "Post-plugin cleanup" `=`now' - `post' - `apply'') wall(`=`now' - `start'') ///
+        info("Observations" `nobs' "Variables" `nvars' "Groups" `=scalar(_cwinsor_ngroups)' ///
+        "Mode" `"`mode'"' "Threads used" `=scalar(_cwinsor_threads)') ///
+        threads(`threads_max') openmp(`openmp_enabled')
 end
 
 program define _cwinsor_clear_sortedby
@@ -742,6 +717,116 @@ program define _ctools_mode
         exit 198
     }
     c_local mode `snapshot'`fast'
+end
+
+* ctools: the timing breakdown that verbose displays
+* _ctools_timing <title> [, C(rows) CTOTal(#) STata(rows) WALL(#) INFO(rows)
+*     THReads(#) OPENmp(#)]
+* draws the layout every ctools command uses for verbose:
+*
+*     -------------------------------------------------------
+*     <title> timing breakdown:
+*     -------------------------------------------------------
+*       C plugin internals:
+*         Data load:                0.0012 sec
+*       -----------------------------------------------------
+*         C plugin total:           0.0012 sec
+*
+*       Stata overhead:
+*         Pre-plugin setup:         0.0010 sec
+*       -----------------------------------------------------
+*         Stata overhead total:     0.0010 sec
+*     -------------------------------------------------------
+*         Wall clock total:         0.0022 sec
+*     -------------------------------------------------------
+*
+*       Observations:             2000
+*
+*       Thread diagnostics:
+*         OpenMP enabled:                1
+*         Max threads available:        16
+*     -------------------------------------------------------
+*
+* c() and stata() hold "label" seconds pairs; each seconds is one number
+* (empty or missing shows as 0), optionally followed by a note in
+* parentheses shown after it, as in "IRLS loop" 0.31 "(5 iterations)". A
+* label that starts with spaces is part of the row above it: it is indented
+* by those spaces and left out of the section total. ctotal() defaults to the sum of the C rows and wall() to the
+* two totals; give them when the rows do not add up to the measured total.
+* The C section is shown when c() or ctotal() is given, the Stata section
+* when stata() is. info() holds "label" "value" pairs shown below the totals,
+* and threads() (with openmp()) adds the thread diagnostics. Display only:
+* r(), s() and e() are left alone.
+program define _ctools_timing
+    version 14.1
+    syntax anything(name=title) [, C(string asis) CTOTal(string) STata(string asis) ///
+        WALL(string) INFO(string asis) THReads(string) OPENmp(string)]
+    local csum 0
+    local ssum 0
+    di as text ""
+    di as text "{hline 55}"
+    di as text `"`title' timing breakdown:"'
+    di as text "{hline 55}"
+    local hasc = `"`c'"' != "" | "`ctotal'" != ""
+    if `hasc' {
+        di as text "  C plugin internals:"
+        _ctools_timing_rows csum `c'
+        if "`ctotal'" == "" local ctotal `csum'
+        di as text "  {hline 53}"
+        _ctools_timing_rows csum "C plugin total" `ctotal'
+    }
+    if `"`stata'"' != "" {
+        if `hasc' di as text ""
+        di as text "  Stata overhead:"
+        _ctools_timing_rows ssum `stata'
+        di as text "  {hline 53}"
+        _ctools_timing_rows ssum "Stata overhead total" `ssum'
+    }
+    if "`wall'" == "" local wall = `csum' + `ssum'
+    di as text "{hline 55}"
+    _ctools_timing_rows wall "Wall clock total" `wall'
+    di as text "{hline 55}"
+    if `"`info'"' != "" {
+        di as text ""
+        while `"`info'"' != "" {
+            gettoken label info : info
+            gettoken value info : info
+            di as text `"  `label':"' _col(29) as result `"`value'"'
+        }
+    }
+    if "`threads'" != "" {
+        di as text ""
+        di as text "  Thread diagnostics:"
+        if "`openmp'" != "" di as text "    OpenMP enabled:" _col(29) as result %8.0f `openmp'
+        di as text "    Max threads available:" _col(29) as result %8.0f `threads'
+        di as text "{hline 55}"
+    }
+end
+
+* _ctools_timing_rows <total> ["label" seconds ["(note)"] ...] shows the rows
+* of one section and puts the sum of its top-level seconds in the caller's
+* <total>.
+program define _ctools_timing_rows
+    version 14.1
+    gettoken total 0 : 0
+    local sum 0
+    while `"`0'"' != "" {
+        gettoken label 0 : 0
+        gettoken value 0 : 0
+        if "`value'" == "" | "`value'" == "." local value 0
+        local note
+        gettoken next rest : 0
+        if substr(`"`next'"', 1, 1) == "(" {
+            local note `"  `next'"'
+            local 0 `"`rest'"'
+        }
+        local name = strltrim(`"`label'"')
+        local indent = strlen(`"`label'"') - strlen(`"`name'"')
+        if !`indent' local sum = `sum' + `value'
+        di as text _col(`=5 + `indent'') `"`name':"' _col(29) as result %8.4f `value' ///
+            " sec" as text `"`note'"'
+    }
+    c_local `total' `sum'
 end
 
 * Exact undo of a ctools wrapper's changes without a dataset snapshot.

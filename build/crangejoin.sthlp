@@ -30,21 +30,24 @@ specified intervals
 Picard. See {help crangejoin##acknowledgments:Acknowledgments} for details.
 {* ctools-credit:end}{...}
 
-{pstd}{cmd:crangejoin} joins observations by numeric intervals.
-Each master row is paired with every using row whose numeric key is within its
-inclusive bounds and whose by() values agree. Unmatched master rows remain with
-missing using values. Master order is preserved; matches within a master row are
-ordered by using key, with ties preserving their original using order.
-The joined dataset replaces the data in memory. There is no if/in syntax;
-filter the master dataset beforehand. The command does not store results in {cmd:r()} or {cmd:e()}.
+{pstd}{cmd:crangejoin} joins observations by numeric intervals. Each master
+observation is paired with every using observation that has the same
+{opt by()} values and a key within the master observation's interval, bounds
+included. Unmatched master observations are kept, with missing values in the
+using variables. The master observations stay in their original order; the
+matches for each are ordered by the using key, with ties in their order in
+the using data. The result replaces the data in memory. {cmd:if} and {cmd:in}
+are not allowed; drop unwanted master observations first. {cmd:crangejoin}
+stores no results.
 
 {pstd}A bound can be a numeric master variable (absolute bounds) or a number.
 Numeric bounds are offsets from the master key when it exists, and absolute
 bounds otherwise. A missing lower/upper bound is unbounded in that direction.
-Using rows with missing keys never match. If the master contains keyvar, its
-missing keys never match, even with explicit bound variables. Reversed intervals
-produce no match. As in rangejoin, no valid master intervals or no nonmissing
-using keys returns error 2000.
+Using observations with missing keys never match. If the master contains
+keyvar, its missing keys never match, even with explicit bound variables.
+Reversed intervals produce no match. If no master observation has a valid
+interval, or no using observation has a nonmissing key, {cmd:crangejoin} exits
+with error 2000, as {cmd:rangejoin} does.
 
 {marker options}{...}
 
@@ -55,19 +58,18 @@ of the listed variables. Numeric and string variables are allowed. Missing
 values can match, and each extended numeric missing value defines a separate
 group. keyvar cannot also be a by() variable.
 
-{pstd}{opt keepusing()} selects using variables. Key and by variables are always
-loaded.
+{pstd}{opt keepusing(varlist)} specifies the using variables to keep; the key
+and {opt by()} variables are always kept.
 
 {pstd}{opt prefix()} and {opt suffix()} rename using variables sharing names
 with master variables. The default is suffix(_U) when neither is specified.
 {opt all} renames every using
-variable except the by() variables. Name conflicts return an error.
+variable except the by() variables. {cmd:crangejoin} exits with an error if
+names conflict.
 
 {pstd}{opt threads(#)} sets the maximum number of threads, from 1 to 256.
 Omitting it or specifying zero uses the {help ctools##threads:ctools setting}.
-{opt verbose} reports the time spent loading data, sorting keys, identifying
-groups and key values, finding and counting matches, and writing the joined
-data.
+{opt verbose} displays a timing breakdown after the join.
 
 {pstd}By default, an error or interruption restores the master dataset.
 Recovery uses an in-memory copy on Stata 16 or later and {help preserve} on
@@ -84,22 +86,41 @@ joined dataset. It cannot be combined with {opt snapshot}.
 
 {title:Examples}
 
-{phang2}{cmd:. crangejoin date -5 5 using events.dta, by(firm)}{p_end}
+{pstd}Every trading day within five days of each day:{p_end}
+{phang2}{cmd:. sysuse sp500, clear}{p_end}
+{phang2}{cmd:. keep date close}{p_end}
+{phang2}{cmd:. save sp500_close}{p_end}
+{phang2}{cmd:. crangejoin date -5 5 using sp500_close}{p_end}
 
-{phang2}{cmd:. crangejoin price lower upper using houses.dta, keepusing(address)}{p_end}
+{pstd}Cars priced within 100 of each car's price, with the bounds in variables:{p_end}
+{phang2}{cmd:. sysuse auto, clear}{p_end}
+{phang2}{cmd:. keep make price}{p_end}
+{phang2}{cmd:. save cars}{p_end}
+{phang2}{cmd:. generate lower = price - 100}{p_end}
+{phang2}{cmd:. generate upper = price + 100}{p_end}
+{phang2}{cmd:. crangejoin price lower upper using cars, keepusing(make)}{p_end}
 
-{phang2}{cmd:. crangejoin date . . using history.dta, by(person) suffix(_history)}{p_end}
+{pstd}Every pair of days of the same person (missing bounds are unbounded):{p_end}
+{phang2}{cmd:. sysuse xtline1, clear}{p_end}
+{phang2}{cmd:. keep if day < td(1feb2002)}{p_end}
+{phang2}{cmd:. save diary}{p_end}
+{phang2}{cmd:. crangejoin day . . using diary, by(person) suffix(_all)}{p_end}
 
 {title:Remarks}
 
 {pstd}Every matching pair produces an output observation, so the joined dataset
 can be much larger than either input. Inputs and output are limited to
-2,147,483,647 observations. Numeric and fixed-width string variables are
-supported, and so are {cmd:strL} master and using variables: the plugin
-carries their observation numbers through the join and the values are copied
-in afterwards. As in {cmd:rangejoin}, whose {cmd:merge} refuses them, {opt by()}
-variables cannot be {cmd:strL} (error 106, with {cmd:merge}'s message).
+2,147,483,647 observations. Numeric, string, and {cmd:strL} variables are
+allowed, but {opt by()} variables may not be {cmd:strL} (error 106 with
+{cmd:merge}'s message, as in {cmd:rangejoin}).
 {cmd:rangejoin} and {cmd:rangestat} are not required.
+
+
+{title:Author}
+
+{pstd}
+Michael Droste{break}
+{browse "https://github.com/mdroste/stata-ctools":github.com/mdroste/stata-ctools}
 
 
 {* ctools-attribution:begin (generated by scripts/sync_attribution.py; edit config/attribution.json)}{...}
@@ -107,8 +128,8 @@ variables cannot be {cmd:strL} (error 106, with {cmd:merge}'s message).
 {title:Acknowledgments}
 
 {pstd}
-{cmd:crangejoin} reimplements {cmd:rangejoin}, written by Robert Picard. Its
-syntax, interval specification, and output follow {cmd:rangejoin}.
+{cmd:crangejoin} reimplements {cmd:rangejoin}, written by Robert Picard. It
+follows the syntax, interval specification, and results of {cmd:rangejoin}.
 {cmd:rangejoin} itself requires {cmd:rangestat}, written by Robert Picard,
 Nicholas J. Cox, and Roberto Ferrer.
 
@@ -127,8 +148,8 @@ Nicholas J. Cox, and Roberto Ferrer.
 {p2colreset}{...}
 
 {pstd}
-{cmd:crangejoin} changes only when ctools is updated to a newer version of
-{cmd:rangejoin} and tested against it. {cmd:which rangejoin} shows the version
+{cmd:crangejoin} follows this version even if another version of
+{cmd:rangejoin} is installed. {cmd:which rangejoin} shows the version
 installed on your machine. {help ctools##acknowledgments:help ctools} lists
 the pinned versions of all ctools commands.
 

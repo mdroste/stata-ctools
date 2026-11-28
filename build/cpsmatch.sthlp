@@ -10,7 +10,7 @@
 {title:Title}
 
 {phang}
-{bf:cpsmatch} {hline 2} C-accelerated propensity score and Mahalanobis matching for Stata
+{bf:cpsmatch} {hline 2} C-accelerated propensity score and Mahalanobis matching
 
 
 {marker syntax}{...}
@@ -80,8 +80,8 @@ Leuven and Barbara Sianesi. See
 {* ctools-credit:end}{...}
 
 {pstd}
-{cmd:cpsmatch} implements the matching estimators of {cmd:psmatch2} (version
-4.1.0): nearest-neighbor, radius, kernel, local linear regression and
+{cmd:cpsmatch} implements the matching estimators of {cmd:psmatch2}:
+nearest-neighbor, radius, kernel, local linear regression and
 spline matching on a propensity score, and nearest-neighbor, kernel and local
 linear regression matching on the Mahalanobis metric of covariates. With
 {opt outcome()}, it reports the average treatment effect on the treated
@@ -93,14 +93,11 @@ treatment codes. Supply covariates for score estimation or specify
 ({help fvvarlist}).
 
 {pstd}
-Matching, the treatment effects and their standard errors are computed in a
-C plugin. Kernel matching on the propensity score with the Epanechnikov,
-biweight, uniform or tricube kernel takes time proportional to the number
-of observations (times its logarithm); the normal kernel, Mahalanobis-metric
-matching and local linear regression matching with a kernel other than the
-Epanechnikov kernel take time proportional to the product of the numbers of
-treated and controls, as in {cmd:psmatch2}. The score model is fitted by
-{cmd:probit} or {cmd:logit}.
+Kernel matching on the propensity score with the Epanechnikov, biweight,
+uniform, or tricube kernel takes time proportional to N log N, where N is the
+number of observations. With the normal kernel, with Mahalanobis matching, and
+with {opt llr} and a kernel other than Epanechnikov, run time is proportional
+to the number of treated times the number of controls, as in {cmd:psmatch2}.
 
 {pstd}
 {cmd:cpsmatch} creates the variables {cmd:psmatch2} creates; see
@@ -132,7 +129,7 @@ instead of the probability.
 {phang}
 {opt odds} matches on the log odds ln(p/(1-p)) of the score, stored in
 {cmd:_pscore}. Common support ({opt common}, {opt trim()}) uses the score
-itself. Observations without log odds (a score of 0 or 1) leave the sample.
+itself. Observations with a score of 0 or 1 have no log odds and are excluded.
 
 {phang}
 {opt quietly} does not display the output of the score model.
@@ -152,18 +149,18 @@ may be included if there are ties at the boundary.
 {phang}
 {opth caliper(#)} specifies the maximum distance for a valid match:
 observations without a match within the caliper are off support. On the
-propensity score a match needs a distance strictly below the caliper; on the
-Mahalanobis metric, a squared distance at most the caliper. Kernel and llr
+propensity score, the distance must be less than the caliper; on the
+Mahalanobis metric, the squared distance must be less than or equal to the
+caliper. Kernel and llr
 matching ignore {opt caliper()}, as in {cmd:psmatch2}.
 
 {phang}
 {opt radius} specifies radius matching: every control with a score distance
-at most {opt caliper()} is a match, with equal weights. When {opt caliper()} is
-not specified or is 0, every control is a match, as in {cmd:psmatch2}, whose
-missing bandwidth then spreads each match over every observation of the data:
-as there, each on-support observation's {cmd:_weight} gains the number of
-matched observations divided by {cmd:_N} (so the ATT is the plain difference
-in means, and its standard error is {cmd:psmatch2}'s). A negative
+at most {opt caliper()} is a match, with equal weights. If {opt caliper()} is
+not specified or is 0, every control is a match, as in {cmd:psmatch2}. Each
+on-support observation's {cmd:_weight} is then increased by the number of
+matched observations divided by {cmd:_N}, so the ATT is the simple difference
+in means, and its standard error is that of {cmd:psmatch2}. A negative
 {opt caliper()} matches nothing. With
 both {opt radius} and {opt kernel}, radius matching is performed, as in
 {cmd:psmatch2}.
@@ -253,30 +250,22 @@ are matched sequentially in propensity-score order (see {opt descending}). For
 each one, the search starts at the next unused control after the previous
 match and continues until the score distance increases. After reaching the
 last control, the search reverses direction. Treated observations remaining
-when no further control can be selected receive {cmd:_support=0}. With
-replacement or without, the nearest control is the first of equally distant
-controls in score order (the lower score on equal distance), as in
-{cmd:psmatch2}.
+when no further control can be selected receive {cmd:_support=0}. With or
+without replacement, when controls are equally distant, the one with the lower
+score is matched, as in {cmd:psmatch2}.
 
 {phang}
-{opt ties} specifies that when there are tied matches at the boundary
-distance, all tied observations should be included as matches.
-With replacement, every donor at most as far away as the #th nearest one of
-{opt neighbor(#)} is matched, each once. {cmd:psmatch2} matches the donors
-tied with the nearest one and then the # - 1 next positions around the
-nearest, so with # greater than one it matches a donor tied with the nearest
-twice and leaves out donors tied at the #th distance. {cmd:cpsmatch} corrects
-both on purpose: with {opt ties}, {opt neighbor(#)} greater than one and a
-score with ties, its weights, effects and standard errors differ from
-{cmd:psmatch2}'s. The same rule gives the same-arm matches of {opt ai(#)}
-greater than one. Without replacement, {opt ties} works as in {cmd:psmatch2}.
-
-{pstd}
-Matching inputs may not have names that conflict with generated outputs,
-including outcome-derived names and {cmd:_n#}; such calls are rejected before
-inputs are replaced. Mahalanobis covariates are centered and scaled before
-rank screening, and distances use coordinate differences, so translating a
-covariate does not discard its information.
+{opt ties} includes as matches all observations tied at the boundary
+distance. With replacement, every donor no farther away than the #th nearest
+neighbor of {opt neighbor(#)} is matched, each once. This differs from
+{cmd:psmatch2} when # is greater than 1 and the score has ties: {cmd:psmatch2}
+matches the donors tied with the nearest one and then the next # - 1
+positions around the nearest, so it matches a donor tied with the nearest one
+twice and leaves out donors tied at the #th distance. In that case, the
+weights, effects, and standard errors of {cmd:cpsmatch} differ from those of
+{cmd:psmatch2}. The same rule applies to the same-arm matches of {opt ai(#)}
+with # greater than 1. Without replacement, {opt ties} works as in
+{cmd:psmatch2}.
 
 {phang}
 {opt descending} specifies that matching should proceed in descending
@@ -313,14 +302,13 @@ tied neighbors (by {cmd:cpsmatch}'s rule, see {opt ties}), and with
 replacement and its other # - 1 are the observations around that one.
 
 {pmore}
-An arm with a single observation on support has no same-arm match. Matching
-on the score, {cmd:cpsmatch} then does what {cmd:psmatch2} does: it takes the
-observation that follows in the matching order (the first one of the other
-arm, one with another treatment code, one off support or one outside the
-sample), if it has a score within the caliper; the standard errors then have
-no statistical meaning. Where {cmd:psmatch2} stops with Mata's error 3301
-(no observation follows, or matching is on {opt mahalanobis()} with
-{opt w()}), {cmd:cpsmatch} exits with error 2001 and a message.
+An arm with a single observation on support has no same-arm match. When
+matching is on the score, {cmd:cpsmatch} then uses, as {cmd:psmatch2} does,
+the next observation in the matching order if its score is within the
+caliper; that observation may be in the other arm, have another treatment
+code, be off support, or be outside the sample. If no observation follows, or
+if matching is on {opt mahalanobis()} with {opt w()}, {cmd:cpsmatch} exits with
+error 2001 and a message ({cmd:psmatch2} stops with Mata error 3301).
 
 {pmore}
 When {cmd:cpsmatch} estimates the propensity score itself and matches on it,
@@ -368,35 +356,38 @@ Mahalanobis variables and, when specified, outcomes. Estimated scores also
 restrict matching to the score model's estimation sample.
 
 {pstd}
-As in {cmd:psmatch2}, the treatment needs no particular coding. {cmd:_treated}
-is the treatment stored as a byte: observations with {cmd:_treated} equal to 1
-are matched to those equal to 0. Observations with another code stay in the
-sample, on support, with {cmd:_weight} equal to {cmd:_treated}, and take no
-part in matching. With no treated or no control observations the command runs
-and the ATT is missing. {cmd:psmatch2} assumes every other code sorts after the
-controls; a code below zero enters its matching as a control or a treated
-observation, which {cmd:cpsmatch} does not do.
+As in {cmd:psmatch2}, the treatment variable may take any values.
+{cmd:_treated} holds it as a byte, and observations with {cmd:_treated} equal
+to 1 are matched to those equal to 0. Observations with any other value stay
+in the sample, on support, with {cmd:_weight} equal to {cmd:_treated}, and are
+not used in matching. Unlike in {cmd:psmatch2}, this also holds for negative
+values, which {cmd:psmatch2} matches as treated or controls. If there are no
+treated or no control observations, the command still runs, and the ATT is
+missing.
 
 {pstd}
 Each run replaces existing {cmd:_pscore}, {cmd:_weight}, {cmd:_id},
 {cmd:_n1}...{cmd:_n}{it:k}, {cmd:_pdif}, {cmd:_support}, {cmd:_treated},
-{cmd:_nn} and {cmd:_}{it:outcome} variables. The names {cmd:_pscore},
-{cmd:_weight}, {cmd:_id}, {cmd:_support}, {cmd:_treated}, {cmd:_nn} and
-{cmd:_pdif} cannot be used as inputs. Observation order is preserved.
+{cmd:_nn} and {cmd:_}{it:outcome} variables. Input variables may not have the
+names of variables that {cmd:cpsmatch} creates, such as {cmd:_pscore},
+{cmd:_weight}, {cmd:_id}, {cmd:_support}, {cmd:_treated}, {cmd:_nn},
+{cmd:_pdif}, {cmd:_n}{it:#}, or the names derived from the outcomes; the
+command then exits with an error before changing any variable. Observation
+order is preserved.
 
 {pstd}
-{cmd:_id} and {cmd:_n}{it:k} follow {cmd:psmatch2}: {cmd:_id} is each
-observation's position in the matching order (observations on support
-first, then by {cmd:_treated}, by propensity score (descending with
-{opt descending}), and by observation; on the Mahalanobis metric without the
-score), and {cmd:_n}{it:k} is the {cmd:_id} of an observation's {it:k}th
-match. They are not observation numbers: to look up the first match, sort by
-{cmd:_id}, as in {cmd:sort _id} followed by
+{cmd:_id} and {cmd:_n}{it:k} follow {cmd:psmatch2}. {cmd:_id} is each
+observation's position in the matching order: the data sorted with
+observations on support first, then by {cmd:_treated}, by propensity score
+(descending with {opt descending}; not used on the Mahalanobis metric), and by
+observation number. {cmd:_n}{it:k} is the {cmd:_id} of an observation's
+{it:k}th match. They are not observation numbers: to look up the first match,
+sort by {cmd:_id}, as in {cmd:sort _id} followed by
 {cmd:generate double match_y = y[_n1]}.
 
 {pstd}
 When propensity scores tie (for example, with only discrete covariates),
-nearest-neighbor results depend on the sort order of the data, exactly as with
+nearest-neighbor results depend on the sort order of the data, as with
 {cmd:psmatch2}: among tied controls, the first in the current order is used.
 To randomize the order used to break ties reproducibly, set the seed and sort
 the data randomly before matching, for example {cmd:set seed 1},
@@ -421,8 +412,8 @@ sqrt(s0^2/n0 + s1^2*sum(w1^2)/n0^2), and the ATE has
 sqrt((s1^2*sum((1+w1)^2) + s0^2*sum((1+w0)^2))/(n0+n1)^2), where n0 is the
 number of controls on support, w1 is each treated observation's weight as a
 match for the controls, and the sums of (1+w)^2 run over the observations
-used as a match, as in {cmd:psmatch2}. These approximations treat propensity
-scores as fixed and do not incorporate their estimation uncertainty. As in
+used as a match, as in {cmd:psmatch2}. These standard errors treat the
+propensity score as fixed. As in
 {cmd:psmatch2}, they are missing with {opt spline} and with {opt llr} and the
 tricube kernel, and the {opt ai()} terms are computed in the default storage
 type ({helpb set type}).
@@ -575,8 +566,7 @@ Michael Droste{break}
 
 {pstd}
 {cmd:cpsmatch} reimplements {cmd:psmatch2}, written by Edwin Leuven and
-Barbara Sianesi. Its syntax, options, output, generated variables, and stored
-results follow {cmd:psmatch2}.
+Barbara Sianesi. It follows the syntax and results of {cmd:psmatch2}.
 
 {pstd}
 {cmd:cpsmatch} is pinned to this version of {cmd:psmatch2}:
@@ -605,10 +595,10 @@ specified. {cmd:which psmatch2} shows the version on your machine, and
 {cmd:ssc install psmatch2, replace} installs 4.1.0.
 
 {pstd}
-{cmd:cpsmatch} changes only when ctools is updated to a newer version of
-{cmd:psmatch2} and tested against it. {cmd:which psmatch2} shows the version
-installed on your machine. {help ctools##acknowledgments:help ctools} lists
-the pinned versions of all ctools commands.
+{cmd:cpsmatch} follows this version even if another version of {cmd:psmatch2}
+is installed. {cmd:which psmatch2} shows the version installed on your
+machine. {help ctools##acknowledgments:help ctools} lists the pinned versions
+of all ctools commands.
 
 {pstd}
 Please report bugs and questions about {cmd:cpsmatch} at
@@ -630,5 +620,5 @@ College Department of Economics.{p_end}
 {title:Also see}
 
 {psee}
-Online: {help psmatch2}, {help teffects psmatch}, {help logit}, {help probit}, {help ctools}
+Online: {help psmatch2} (if installed), {help teffects psmatch}, {help logit}, {help probit}, {help ctools}
 {p_end}

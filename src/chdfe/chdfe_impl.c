@@ -55,6 +55,31 @@ static void chdfe_release_state(void *arg)
     free(arg);
 }
 
+/* Phase times of the call, in seconds, for verbose; the wrapper shows them
+ * and drops the scalars. t: start, prepared, columns done, results done,
+ * projection time, store time. */
+static ST_retcode chdfe_save_times(const double *t, double end)
+{
+    ST_retcode rc = SF_scal_save("_chdfe_time_load", t[1] - t[0]);
+    if (!rc)
+        rc = SF_scal_save("_chdfe_time_columns", t[2] - t[1] - t[4] - t[5]);
+    if (!rc)
+        rc = SF_scal_save("_chdfe_time_project", t[4]);
+    if (!rc)
+        rc = SF_scal_save("_chdfe_time_store", t[5]);
+    if (!rc)
+        rc = SF_scal_save("_chdfe_time_results", t[3] - t[2]);
+    if (!rc)
+        rc = SF_scal_save("_chdfe_time_cleanup", end - t[3]);
+    if (!rc)
+        rc = SF_scal_save("_chdfe_time_total", end - t[0]);
+    if (!rc)
+        rc = SF_scal_save("_chdfe_threads_max", (double)ctools_get_max_threads());
+    if (!rc)
+        rc = SF_scal_save("_chdfe_openmp_enabled", (double)CTOOLS_OPENMP_ENABLED);
+    return rc;
+}
+
 ST_retcode chdfe_main(const char *args)
 {
     int k, g, c, weighted, keepsingletons, maxiter, flags, pool, transform, accel, groupout;
@@ -82,6 +107,9 @@ ST_retcode chdfe_main(const char *args)
      * marker cleared) instead of by the wrapper's markouts. */
     const int fillall = ctools_parse_bool_option(cursor, "fillall");
     const int screen = ctools_parse_bool_option(cursor, "screen");
+    /* verbose: the phase times (chdfe_save_times) */
+    const int verbose = ctools_parse_bool_option(cursor, "verbose");
+    double times[6] = {0};
     ST_retcode rc = 920;
     HDFE_State state = {0};
     ctools_filtered_data fd;
@@ -560,6 +588,8 @@ ST_retcode chdfe_main(const char *args)
         }
         write_time += ctools_timer_seconds() - tick;
     }
+    if (verbose)
+        times[2] = ctools_timer_seconds();
     /* With "prefilled" the wrapper passes its sample marker (1 on every
      * loaded row) as the output: only the dropped rows are written, one store
      * per dropped row, and _chdfe_marked tells the wrapper that it was done. */
@@ -684,9 +714,14 @@ ST_retcode chdfe_main(const char *args)
         (rc = save_number("_chdfe_iterations", iterations)) ||
         (rc = save_number("_chdfe_group_saved", mobility != NULL)))
         goto cleanup;
-    if (ctools_parse_bool_option(cursor, "verbose"))
-        ctools_msg("chdfe", "Load and prepare %.3fs; project %.3fs; store %.3fs; %d iterations",
-                   prepared - start, solve_time, write_time, iterations);
+    if (verbose)
+    {
+        times[0] = start;
+        times[1] = prepared;
+        times[3] = ctools_timer_seconds();
+        times[4] = solve_time;
+        times[5] = write_time;
+    }
 cleanup:
     /* The loaded columns, factors, solver buffers and row arrays (over 1 GB
      * at 10M rows) are returned by the helper thread after the call
@@ -748,5 +783,7 @@ cleanup:
     free(store_vars);
     ctools_release_later(store_mobility);
     ctools_uf_destroy(uf);
+    if (!rc && verbose)
+        rc = chdfe_save_times(times, ctools_timer_seconds());
     return rc;
 }

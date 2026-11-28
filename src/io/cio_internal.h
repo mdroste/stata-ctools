@@ -36,7 +36,23 @@ typedef struct
     double label_number;
     /* cio_storage() of the scanned column, once asked ("" until then) */
     char storage[16];
+    /* strings[i] lie in the dataset's arenas, not in blocks of their own */
+    int arena;
 } cio_column;
+/* String bytes of the parallel readers, handed out in large blocks */
+typedef struct cio_arena
+{
+    struct cio_arena *next;
+    size_t used, cap;
+    char data[];
+} cio_arena;
+/* A file mapped for reading */
+typedef struct
+{
+    const unsigned char *data;
+    size_t size;
+    void *handle;
+} cio_map;
 typedef struct
 {
     char *set, *text;
@@ -60,6 +76,11 @@ typedef struct
     char *select;
     int select_done, select_matched;
     size_t row_first, row_last, rows_seen;
+    cio_arena *arenas;
+    /* Set while cio_scan() offers the readers' rows to the parallel decoder,
+     * with the file they come from, and its mapping if there is one */
+    const char *rows_path;
+    const cio_map *rows_map;
 } cio_dataset;
 typedef struct
 {
@@ -142,6 +163,11 @@ int cio_excel_sheet_info(int index, const char *name, int row0, int col0, int ro
 int cio_excel_workbook(const char *kind);
 void *cio_realloc(void *p, size_t n, size_t width);
 void cio_dataset_free(cio_dataset *d);
+char *cio_arena_alloc(cio_arena **head, size_t n);
+void cio_arena_join(cio_dataset *d, cio_arena *head);
+int cio_map_open(cio_map *map, const char *path);
+void cio_map_close(cio_map *map);
+int cio_threads(size_t units);
 void cio_copy_text(char *out, size_t cap, const char *s);
 int cio_local_text(const char *key, char *out, int size);
 int cio_save(const char *key, const char *value);

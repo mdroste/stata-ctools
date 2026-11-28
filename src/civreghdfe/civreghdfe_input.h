@@ -17,6 +17,9 @@ typedef struct
      * iteration on the rows (partial_out_columns() would solve for the
      * coefficients of the effects) */
     ST_int map;
+    /* vce(conley): latitude, longitude, [time], [panel] follow the slope
+     * variables (__civreghdfe_conley_nvars of them, 0 = none) */
+    ST_int conley_nvars;
 } civreghdfe_input;
 ST_retcode civreghdfe_read_input(civreghdfe_input *input);
 #endif

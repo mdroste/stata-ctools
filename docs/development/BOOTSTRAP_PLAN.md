@@ -1,15 +1,17 @@
 # Bootstrap inference for creghdfe, cppmlhdfe and civreghdfe
 
-Implementation plan. Status: Phase 0 (reference behavior, including boottest)
-done; see Appendix A. Phases 1, 2a and 2b (creghdfe `vce(bootstrap)`) done; see
-§10. Written against the
-1.2.4 sources; file and line references point at that tree.
+**Status: finished record.** The bootstrap work this plan describes shipped in
+ctools 1.2.6 (commit b150b10, 2026-11-11), and the plan is no longer updated.
+[Bootstrap for the HDFE estimators](README.md#bootstrap-for-the-hdfe-estimators)
+in the developer guide describes the current code. What was left open is listed
+under "Still open" at the end of §10, in §14 ("Still open") and in §15. The plan was
+written against the 1.2.4 sources; file and line references point at that tree.
 
 ## Contents
 
 1. [Summary](#1-summary)
 2. [Goals and non-goals](#2-goals-and-non-goals)
-3. [Where the code stands today](#3-where-the-code-stands-today)
+3. [The 1.2.4 code this work started from](#3-the-124-code-this-work-started-from)
 4. [User-facing design](#4-user-facing-design)
 5. [Statistical design](#5-statistical-design)
 6. [Architecture](#6-architecture)
@@ -91,7 +93,7 @@ The work is staged:
 | G2 | Bootstrap standard errors for every fixed effect the user saves: `absorb(..., savefe)` in all three commands, plus `absorb(newvar=absvar)` and `d()` in cppmlhdfe. Optional percentile bounds and valid-replicate counts. |
 | G3 | Each target can be used alone or with the other. In FE-only mode the coefficient VCE stays analytic (for example `vce(cluster firm)`). |
 | G4 | Much faster than `bootstrap: <cmd>`. One data load, parallel replicates and warm starts; no per-replicate ado work, SPI transfer, remap or write-back. |
-| G5 | Stata's random-number generator drives every draw, and the commands treat it as Stata's `bootstrap` does: `set seed`, `seed()`, `set rng` and `set rngstream` are honored, e(rngstate) is posted, and Stata's RNG is left advanced past the draws taken. Identical seeds give identical draws, and identical results for a fixed `threads()`, whatever the chunking. Draws do not depend on `threads()`. `draws(stata)` reproduces the exact replicates of Stata's `bootstrap` prefix for the same seed (§5.8). |
+| G5 | Stata's random-number generator drives every draw, as it does for Stata's `bootstrap` (§5.8). The same seed gives the same draws whatever `threads()` and the chunking, and the same results for a fixed `threads()`. `draws(stata)` reproduces the prefix's replicates for the same seed. |
 | G6 | No change when no bootstrap is requested. e(b), e(V) and every other result stay bitwise identical. |
 | G7 | Interruptible. Break between chunks leaves the data and e() as the command's existing failure path leaves them, and frees the retained plugin state. |
 | G8 | `wildbootstrap([wildopts])` on all three commands, for coefficients only. It gives bootstrap p-values and test-inversion confidence intervals for each tested coefficient, with the null imposed by default. creghdfe uses WCR, civreghdfe uses WRE (2SLS, LIML, Fuller, k-class), and cppmlhdfe uses the score bootstrap. When every absorbed effect is nested within the bootstrap clusters, a replicate costs O(C·K) and does not depend on N. |
@@ -101,8 +103,7 @@ The work is staged:
 
 These are listed in [Later work](#15-later-work):
 
-- the wild bootstrap for fixed effects (excluded by design: `fevce()` is pairs
-  only);
+- the wild bootstrap for fixed effects (`fevce()` is pairs only);
 - joint (multi-coefficient) wild bootstrap tests, multiway wild bootstrap, and
   the wild bootstrap for civreghdfe's GMM2S and CUE;
 - jackknife, bootstrap-t, BCa intervals and m-out-of-n resampling;
@@ -111,12 +112,10 @@ These are listed in [Later work](#15-later-work):
 - bootstrapping civreghdfe's diagnostic statistics;
 - user-supplied replicate weights (`svy bootstrap`).
 
-In the `draws(fast)` mode, the pairs bootstrap's draws are a
-reproducible function of Stata's seed but are not `bsample`'s draws. cbsample
-already documents the same difference in `docs/COMPATIBILITY.md`.
-`draws(stata)` gives `bsample`'s draws (§5.8).
+`draws(fast)` draws are not `bsample`'s (§5.8); cbsample documents the same
+difference in `docs/COMPATIBILITY.md`.
 
-## 3. Where the code stands today
+## 3. The 1.2.4 code this work started from
 
 ### Common to all three commands
 
@@ -308,7 +307,7 @@ cluster-robust S) is handled.
 
 | Option | Effect |
 |--------|--------|
-| (default) | For each saved FE variable `v`, a new double variable with the bootstrap SE of `v`'s level on every e(sample) row. Named `__fese#__` for `__hdfe#__` (not `__hdfe#_se__`: a later `reghdfe` run in the same data, as in the tests, runs `cap drop __hdfe*`), and `v_se` for a user-named `v` (cppmlhdfe `newvar=`). All names are checked with `_ctools_newvars` before anything is created. |
+| (default) | For each saved FE variable `v`, a new double variable with the bootstrap SE of `v`'s level on every e(sample) row. Named `__fese#__` for `__hdfe#__`, and `v_se` for a user-named `v` (cppmlhdfe `newvar=`). A `__hdfe#_se__` name would be dropped by a later `reghdfe` run in the same data, which runs `cap drop __hdfe*` (the tests do this). All names are checked with `_ctools_newvars` before anything is created. |
 | `sestub(stub)` | Name the SE variables `stub1`, `stub2`, … instead |
 | `ci` | Also save percentile bounds `..._lb`, `..._ub` at `level()`. Needs the replicate draws kept in memory; refused above a memory cap (§6.5). Delivered in Phase 5. |
 | `nreps` | Also save the number of replicates in which the level was estimable: `__fenrep#__`, or `stub#_nrep` |
@@ -530,13 +529,12 @@ sample: after `if`/`in`, missing values, singletons, separation and the
 command's other exclusions. The `bootstrap:` prefix instead resamples the rows
 it is given, and the command then screens each replicate again. Phase 0 found
 that the prefix first restricts those rows to e(sample), so the frames agree
-(Appendix A, check 2). Here, replicate
-screening (§5.4) re-applies the command's rules to the multiplicity-weighted
-replicate. Each replicate therefore sees the exclusions the command would apply
-to the expanded data, and singletons, separation and collinearity are judged
-in each replicate as in the prefix.
+(Appendix A, check 2). Replicate screening (§5.4) then re-applies the command's
+rules to each multiplicity-weighted replicate, so singletons, separation and
+collinearity are judged per replicate, as the prefix judges them on the
+expanded data.
 
-**Strata** are evaluated on e(sample). A cluster that crosses strata is a separate unit in each stratum, as in `bsample` (Phase 2b found that parity needs this).
+**Strata** are evaluated on e(sample). A cluster that crosses strata is a separate unit in each stratum, as in `bsample`.
 
 ### 5.2 Multiplicities as weights
 
@@ -714,8 +712,8 @@ Stata's `bootstrap` prefix does:
 
 - `set seed #` before the command, or the `seed(#)` option (which runs
   `set seed #` first), makes results reproducible.
-- `set rng` (mt64, kiss32, …), `set rngstream` and `version` control are
-  honored. Every random number is taken from Stata's current generator and
+- `set rng` (mt64, kiss32, …), `set rngstream` and `version` control work as
+  they do for `bootstrap`. Every random number is taken from Stata's current generator and
   stream, through `runiform()`, `runiformint()` or `rnormal()` in Mata.
 - The command never reseeds Stata or restores an earlier RNG state. Like
   `bootstrap`, it leaves Stata's RNG advanced past the draws it took. A
@@ -729,7 +727,7 @@ Stata's `bootstrap` prefix does:
 Two draw modes share these rules. They differ in *how* Stata's stream becomes
 replicate draws.
 
-**`draws(fast)`** (the default until Phase 5, now opt-in).
+**`draws(fast)`** (opt-in).
 
 1. The ado takes the master seed from Stata's stream as two exact 31-bit halves
    with `runiform()`, as cbsample does (`build/cbsample.ado:128-129`). That is
@@ -755,7 +753,7 @@ per-row draw crosses the SPI.
   uses the replicates that
   `bootstrap, reps(R) seed(s) cluster(c) idcluster(nc): reghdfe ...` uses. It
   leaves c(rngstate) where that command would leave it.
-- **What Phase 0 established** (Appendix A, all verified exactly):
+- **What Phase 0 established** (Appendix A):
   - The prefix resamples **e(sample)** of the full fit, so a command's own drops
     (reghdfe's singletons) are outside the frame. That is the frame of §5.1.
   - Its replicates are R successive `bsample` calls after `set seed`, with no
@@ -798,7 +796,8 @@ replicate). There is no fast mode for the wild bootstrap.
   - boottest draws one clusters × (reps + 1) matrix in a single call. Its first
     column becomes the original sample (all ones), and the remaining columns
     are the replicates. It splits the matrix into pieces only when it would
-    exceed its memory cap, which the ado must mirror.
+    exceed its memory cap. The ado draws the whole matrix and does not split it
+    (Phase 1w).
   - Rademacher: (u < ½)·(−2) + 1. Webb: √(2·⌈3u₁⌉)·((u₂ ≥ ½) − ½), with the two
     uniform matrices drawn in that order. Mammen: `rdiscrete()` over its two
     points. Normal: `rnormal()`. Gamma: `rgamma(4, ½)` − 2.
@@ -1097,6 +1096,8 @@ so the replicate fits do not know which source was used.
   absent levels. No renumbering means a replicate's α arrays are already in
   full-sample indexing. `hdfe_build_factors` renumbers by first appearance, so
   this needs a sibling function in `hdfe_sample.c` that skips the renumbering.
+  *Not built:* replicates call `hdfe_build_factors` with the full fit's level
+  counts.
 - **`hdfe_fe_recover.{c,h}`.** An SPI-free form of creghdfe's
   `store_fixed_effects`, taking the FE component d as an in-memory array and
   returning α arrays. creghdfe's write-back becomes a thin SPI wrapper around it.
@@ -1104,6 +1105,7 @@ so the replicate fits do not know which source was used.
 - **`hdfe_components`.** Union-find over the levels of the effect pairs a
   normalization uses, with a full-sample component id per level and a split test
   per replicate. It reuses `ctools_UnionFind` from `ctools_hdfe_utils.c`.
+  *Not built:* each command runs its own union-find.
 - **`ctools_rng_binomial`** in `ctools_rng.h`, for fweights (§5.3).
 
 ### 6.3 Retained state and the phase protocol
@@ -1140,12 +1142,13 @@ so a failing chunk frees the state. The command's cleanup hook (in
 
 **Guard between calls.** The finish call writes to the observations that
 `obs_map` points at, so the ado must not sort, add or drop observations between
-the calls. Creating variables is fine. The retained model stores `SF_nobs()` and
-the sort order (`c(sortedby)` is passed in); `boot_chunk` and `boot_finish` check
-both and fail with r(459) otherwise.
+the calls. Creating variables is fine. The retained model stores `SF_nobs()`;
+`boot_chunk` and `boot_finish` compare it and fail with r(459) otherwise. The
+sort order is not checked.
 
-**Protocol bump.** The ado-to-plugin contract changes, so `config/release.json`
-moves to protocol 3.
+**Protocol bump.** The ado-to-plugin interface changes, so `config/release.json`
+moves to protocol 3. The bump was deferred to the release (see Phase 2b) and
+shipped in 1.2.6.
 
 ### 6.4 SPI-free replicate fits
 
@@ -1192,9 +1195,9 @@ K = 5, G = 2 gives about 0.8 GB per concurrent replicate.
 `_bsmemory(#)` (MB) overrides it for tests and benchmarks. If even one replicate
 does not fit, the command stops with r(909) before any replicate runs.
 
-**Nested parallelism.** Combining outer and inner parallelism (threads split
-between them) needs nested OpenMP regions, which are disabled today. It is not in
-the first version (see §15).
+**Nested parallelism.** `hdfe_boot_run` gives the threads left over (threads /
+`T_out`) to each replicate's own column parallelism, as far as the budget holds
+their buffers, and enables a second level of nested OpenMP regions for that.
 
 ### 6.6 Determinism
 
@@ -1240,18 +1243,18 @@ the FWL start above, and later iterations reuse the previous partialled columns
 as today.
 
 **FE recovery: no warm start.** Both recovery routines fix the normalization by
-starting from zero. A warm start from α̂ would change which solution is reached,
-so recovery starts from zero. Phase 2 measures the cost and revisits this only
-with an explicit re-normalization step.
+starting from zero; a warm start from α̂ would reach a different solution.
+Phase 2 measures the cost and revisits this only with an explicit
+re-normalization step.
 
 ### 6.8 Progress and Break
 
-The ado runs the replicates in chunks. A chunk is `T_out × k` replicates, sized
-so that a chunk takes about a second (measured on the first chunk). After each
-chunk the ado:
+The ado runs the replicates in chunks. A chunk is the smallest multiple of the
+replicates in flight that is at least 50, and at most 400. After each chunk the
+ado:
 
-- prints the chunk's dots with `_dots`, using its status vector: `.` ok, `x`
-  failed, `e` collinear;
+- prints the chunk's dots with `_dots`, using its status vector: `.` for a
+  replicate that succeeded, `x` for any other;
 - posts the chunk's b rows for `saving()`;
 - lets Break through. `_<cmd>_impl` already runs inside `capture noisily break`.
 
@@ -1569,7 +1572,7 @@ refit loop and the `guess()` paths.
 
 ### 9.1 Phase 4a: fixed-effect saving (no bootstrap yet)
 
-This is needed before any FE bootstrap, and is a feature in its own right.
+Any FE bootstrap needs this first.
 
 - **Syntax.** `absorb(absvars, savefe)`. Replace the "no suboptions" error
   (`build/civreghdfe.ado:299-302`) with creghdfe's `_creghdfe_absorb_opts`
@@ -1649,10 +1652,10 @@ ends green on `python3 validation/run.py` for the touched commands, and on
 | 1. Engine (**done**, see below) | `hdfe_boot.{c,h}`, `ctools_rng_binomial`, the accumulators and summary; `_ctools_hdfe_boot.ado` (parse, seed, Stata-RNG uniforms). | Native tests (§11.3) pass; a toy model through the engine gives the closed-form V; `draws(stata)` counts equal `bsample, weight()` for the same seed. | M |
 | 1w. Wild engine (**done**, see below) | `hdfe_wild.{c,h}`: aggregate kernel, projection kernel, enumeration, `hdfe_wild_invert`; the Mata weight draws. | Native tests: hand-computed t* on toy data; enumeration; inversion on a closed-form case. | M |
 | 2a. creghdfe refactor (**done**, see below) | §7.1 split; `hdfe_fe_recover` extraction. | Bitwise e() gate on the creghdfe suite and benchmarks unchanged. | M |
-| 2b. creghdfe coefficients (**done**, see below) | §7.2–7.3 without the FE target: `vce(bootstrap)` with cluster, strata, weights, mse, saving, dots and both draw modes. Also the pieces moved from Phase 1 because only a command exercises them: `hdfe_build_factors_on_levels`; the ado helper's ids, run (chunk loop, dots, Break release, `saving()`), post and display; phase-protocol support in `ctools_runtime.c`; and the protocol bump in `config/release.json`. `hdfe_components` and the normalization warning come with 2c. | Exact oracle; prefix parity with `draws(stata)`; statistical oracle; determinism and RNG tests; benchmark entry. | M |
+| 2b. creghdfe coefficients (**done**, see below) | §7.2–7.3 without the FE target: `vce(bootstrap)` with cluster, strata, weights, mse, saving, dots and both draw modes. Also the pieces moved from Phase 1 because only a command exercises them: `hdfe_build_factors_on_levels`; the ado helper's ids, run (chunk loop, dots, Break release, `saving()`), post and display; phase-protocol support in `ctools_runtime.c`; and the protocol bump in `config/release.json`. `hdfe_components` and the normalization warning come with 2c. | Exact oracle; matching the prefix with `draws(stata)`; statistical oracle; determinism and RNG tests; benchmark entry. | M |
 | 2c. creghdfe fixed effects (**done**; `ci` in Phase 5, see below) | `fevce(bootstrap)`, estimability masks, SE/ci/nreps/dse outputs, e(fe_*), the normalization warning (§4.8). | FE exact oracle; G = 1, 2, 3 cases; warning tests; memory guard for `ci`. | M |
 | 2d. creghdfe wild (**done** except the benchmark, see below) | §7.5: WCR and WCU, nested and projected paths, inversion, display. | Manual-loop and boottest oracles (§11.1b); path agreement; benchmark entry. | M |
-| 3. cppmlhdfe (**done** except the benchmark; slopes in Phase 5, see below) | §8.1–8.3: refactor gate, then coefficients and FE (`savefe`, `newvar=`, `d()`), with the warning. | Exact oracle against ppmlhdfe with fweight multiplicities; prefix parity; separation-in-replicate cases; warm and cold starts agree within irls_tol. | L |
+| 3. cppmlhdfe (**done** except the benchmark; slopes in Phase 5, see below) | §8.1–8.3: refactor gate, then coefficients and FE (`savefe`, `newvar=`, `d()`), with the warning. | Exact oracle against ppmlhdfe with fweight multiplicities; matching the prefix; separation-in-replicate cases; warm and cold starts agree within irls_tol. | L |
 | 3w. cppmlhdfe wild (**done**, see below) | §8.4: score bootstrap, restricted fits, opt-in intervals. | boottest oracle after ppmlhdfe; manual-loop oracle. | M |
 | 4a. civreghdfe savefe (**done**, see below) | §9.1. | savefe oracle; docs. | S–M |
 | 4b. civreghdfe refactor (**done**, see below) | §9.2. | Bitwise gate on the civreghdfe suite. | L |
@@ -1686,7 +1689,7 @@ ends green on `python3 validation/run.py` for the touched commands, and on
   - Binomial moments.
   - A toy model through the scheduler: replicates and summary recomputed
     independently; invariance to chunking and threads; supplied draws;
-    casewise drops; 198, 909 and 2000 contracts.
+    casewise drops; the 198, 909 and 2000 return codes.
   - Percentile and normal-quantile checks.
   - It passes at -O0 and -O2. The engine compiles warning-free for Linux,
     macOS and Windows; this machine built with zig and without OpenMP.
@@ -1882,8 +1885,8 @@ benchmarks; the OpenMP path.
   - Mata fills matrices row by row (checked), so a chunk of columns is not a
     slice of the stream. `wilddraw` therefore draws the whole
     C × (reps + 1) matrix (two for Webb) as boottest does and drops the
-    first column, at 8·C·(reps + 1) bytes. boottest's `matsizegb()`
-    splitting is not mirrored.
+    first column, at 8·C·(reps + 1) bytes. The ado does not split the matrix
+    as boottest's `matsizegb()` does.
   - The weights are kept at unit variance (boottest's WRE expressions, with
     m = 1), not the scaled values boottest uses outside WRE. The linear t is
     scale-invariant, while WRE (Phase 4d) needs unit variance, so one draw
@@ -2022,9 +2025,6 @@ benchmarks; the OpenMP path.
   free options, because `syntax` cannot accept both `wildbootstrap` and
   `wildbootstrap(...)`, so `--checks options` does not list it. Its
   coverage is the `creghdfe_wild` case.
-- **`docs/OPTION_COVERAGE.md` was not regenerated.** `--checks options
-  --write` refuses while another session's `crangestat.casewise` gap is
-  open, so the `nowildtable` row appears at the next regeneration.
 - **Not in 2d:** the benchmark entry, a run of the OpenMP paths, and
   computing the S_r sums from the rows for observation-level bootstraps
   with many tested coefficients (Phase 1w note).
@@ -2069,7 +2069,7 @@ benchmarks; the OpenMP path.
     (at most 10 passes), as the full fit's refit loop does. Non-convergence
     (r(430) included) and a changed omission pattern make a replicate
     missing. The constant follows the full fit's formula.
-  - `boot_chunk`, `boot_finish` and `boot_release` mirror creghdfe's;
+  - `boot_chunk`, `boot_finish` and `boot_release` work as creghdfe's do;
     `ctools_runtime.c` holds cppmlhdfe in phase 1 between them.
 - **Ado** (`build/cppmlhdfe.ado`):
   - `vce(bootstrap, …)` is parsed before the analytic `vce()`; the fit uses
@@ -2427,15 +2427,14 @@ the table (`_creghdfe_wild_table`); it could move to `_ctools_wild_table`.
   - the SE was 31.7, against 42.6 on the expanded data.
   - The row now weighs the observations drawn. A `creghdfe_bootstrap` check
     (16 now) fails on the old plugin and passes on the new.
-- **Found, not fixed:**
+- **Found here, fixed after Phase 4d (see below):**
   - civreghdfe's CUE optimizer can stop at a worse local optimum than
     ivreghdfe's: two of ten replicates of a weakly identified model had
     J = 21.9 against 18.2, and 35.9 against 26.5. The full fit on those
     expanded data does the same, so this is the CUE optimizer, not the
-    bootstrap. (Fixed after Phase 4d; see below.)
+    bootstrap.
   - cppmlhdfe resamples fweighted rows as single units, which deviates from
-    §5.3. (Fixed after Phase 4d, see below; the singleton counts with
-    clusters were right.)
+    §5.3. The singleton counts with clusters were right.
 - **Not in 4c:** `smatrix()` and `wmatrix()` with the bootstrap; `saving()`;
   the FE `ci` option; a native test of the copy-aware S (the oracle covers
   it); sharing the connected-set code among the three commands.
@@ -2624,18 +2623,17 @@ the table (`_creghdfe_wild_table`); it could move to `_ctools_wild_table`.
   each row's further copies, row by row); `__<cmd>_bs_U` is then Σ fw. The
   helper caps a chunk at about 1000 variables of uniforms and stops with
   r(900) when one replicate needs more.
-- **A draws(stata) bug found and fixed: strata with observations.** The
-  prefix calls `bsample` without `weight()`. Its stratified branch
-  (`StrSRSWR`) runs `by strata: assert` on the data `expand` left unsorted,
-  the `by` fails, and it draws U more uniforms to reorder the sample (which
-  does not change it). `draws(stata)` matched the first replicate only; the
-  helper now takes and discards those uniforms (`uniforms ... strataobs`),
-  and the replicates and the final RNG state equal the prefix's. (Review
-  2026-11-08, BOOTSTRAP_REVIEW.md M4: `expand` leaves the data sorted when no
-  row was drawn twice, and `bsample` then takes no extra uniforms; the helper
-  now takes them only when a stratum drew one of its units twice.) Clusters
-  within strata (`StrClustSRSWR`) were already right, and `bsample,
-  weight()` (bsref_draws) takes no extra uniforms.
+- **draws(stata) with strata and observations.** The prefix calls `bsample`
+  without `weight()`. Its stratified branch (`StrSRSWR`) runs
+  `by strata: assert` after `expand`. When a stratum drew one of its units
+  twice, `expand` leaves the data unsorted, the `by` fails, and `bsample`
+  draws U more uniforms to reorder the sample, which does not change it.
+  Otherwise the data stay sorted and no extra uniforms are drawn
+  (BOOTSTRAP_REVIEW.md M4). The helper (`uniforms ... strataobs`) takes and
+  discards those uniforms only in the first case, so the replicates and the
+  final RNG state equal the prefix's. Clusters within strata
+  (`StrClustSRSWR`) were already right, and `bsample, weight()`
+  (bsref_draws) takes no extra uniforms.
 - **`fevce(bootstrap, ci)`**: `hdfe_boot_acc_keep_fe` keeps every
   replicate's effects as floats (L x R, level-major; r(909) above the memory
   budget), and `hdfe_boot_fe_ci` gives `_pctile`'s bounds at `level()` over
@@ -2682,23 +2680,39 @@ the table (`_creghdfe_wild_table`); it could move to `_ctools_wild_table`.
 - **Docs**: the help files and command pages, COMPATIBILITY.md, option
   evidence (ci), and a developer-guide section in
   `docs/development/README.md`.
-- **Plan text superseded by the code**: §6.2's `hdfe_build_factors_on_levels`
-  and `hdfe_components` were not built (replicates call
-  `hdfe_build_factors` with the full fit's level counts, and each command
-  runs its own union-find); §6.3's guard checks `SF_nobs()` only, not the
-  sort order; §6.5's nested parallelism exists (`hdfe_boot_run` gives
-  leftover threads to each replicate); §6.8's chunks are a multiple of the
-  replicates in flight near 50 (at most 400), and the dots show `.` or `x`.
+- **Plan text superseded by the code**: Phase 5 found that §6.2, §6.3, §6.5
+  and §6.8 (and the §13 rows on chunks and the guard) did not match the code;
+  those sections now describe the code as built.
 - **Not done**: the protocol bump to 3 in `config/release.json` (deferred to
   the release, see Phase 2b), the §14 decisions (recorded there as
   implemented, for confirmation), benchmarks, native tests of
   `hdfe_boot_map_stata`, `hdfe_boot_fe_ci` and the WRE engine, and an
   OpenMP run.
 
-Phases 2b–2d ship creghdfe before PPML and IV are ready. Each later phase only
-adds a `model_ops` implementation, or the restricted-fit and aggregate
-callbacks for the wild bootstrap. Phase 1w can run in parallel with 2a–2c, but
-2d needs both.
+Each estimator plugs into the pairs engine through a `model_ops`
+implementation, and into the wild engine through restricted-fit and aggregate
+callbacks.
+
+**Still open.** (Collected from the phase notes above.)
+
+- confirmation of the §14 decisions;
+- benchmarks (§11.5), and an OpenMP run of the pairs and wild paths;
+- native tests of `hdfe_boot_map_stata`, `hdfe_boot_fe_ci`, the WRE engine
+  and the copy-aware S;
+- a Break/fault-hook test of the release path (§11.4);
+- oracle cases with G = 3 and with connected sets that split, and a test of
+  the warning's text;
+- how often a PPML replicate separates when the full sample does not;
+- the S_r sums computed from rows, for observation-level wild bootstraps with
+  many tested coefficients;
+- a check of coarser `bootcluster()` on civreghdfe's projected path beyond
+  the Mata oracle;
+- `nonull` for the score bootstrap; `smatrix()` and `wmatrix()` with the
+  bootstrap; civreghdfe slopes with the bootstrap (refused,
+  FUNCTIONALITY_GAPS IV-02);
+- one shared copy of the connected-set code, and `_creghdfe_wild_table`
+  merged into `_ctools_wild_table`;
+- the items in BOOTSTRAP_REVIEW.md, "Plan items not implemented".
 
 ## 11. Validation and benchmarks
 
@@ -2728,7 +2742,7 @@ and does the following:
    Tolerances: replicates 1e-8 relative, V 1e-8, FE SE 1e-7 (the FE solver
    tolerance).
 
-**Prefix parity through `draws(stata)`.** With the same seed,
+**Matching the prefix through `draws(stata)`.** With the same seed,
 `<cmd> ..., vce(bootstrap, reps(R) seed(s) cluster(c) draws(stata))` must reproduce
 `bootstrap _b, reps(R) seed(s) cluster(c) idcluster(nc): <reference> ...`:
 
@@ -2755,8 +2769,7 @@ analytic fit leave c(rngstate) as §5.8 states (two draws, and none).
     p-values and intervals exactly against boottest after reghdfe (one
     absorbed effect), on nested and non-nested designs, with the default
     `fedgp(full)`. For IV the reference is boottest after `ivreg2` with the
-    effects as dummies (Phase 4d: boottest after `ivreghdfe` with `absorb()`
-    does not reproduce the WRE statistic).
+    effects as dummies (Appendix A, check 14).
   - Non-enumerated runs, for every weight type, are compared with the same
     seed. This is the Phase 1w gate for the draw mapping (§5.8).
   - Two or more absorbed effects use boottest after `regress` or `ivreg2` with
@@ -2893,9 +2906,10 @@ Add profiles to `validation/bench_profiles.py` and `validation/performance/`:
   - time per replicate as C, K and N grow;
   - the projection batch size chosen by the budget.
 - **Draw modes:** `draws(stata)` against `draws(fast)`, for cluster and
-  observation bootstraps, to show the cost of exact parity.
+  observation bootstraps, to show the cost of reproducing the prefix's draws
+  exactly.
 
-Targets to confirm, not promises:
+Targets (not yet measured):
 
 - one replicate costs at most 0.5× a full creghdfe call at equal threads;
 - end to end, at least 5× faster than `bootstrap: creghdfe` at 8 threads;
@@ -2948,15 +2962,15 @@ Targets to confirm, not promises:
 | Risk | Mitigation |
 |------|------------|
 | Splitting 1,400–2,000-line estimator functions changes numerics | Bitwise e() gates per suite before any bootstrap code (Phases 2a, 3, 4b); no algorithm edits during the moves |
-| SPI called from a worker thread (crash or corrupted state) | SPI-free `fit()` contract, config structs, debug-build thread assertion |
+| SPI called from a worker thread (crash or corrupted state) | SPI-free `fit()` rule, config structs, debug-build thread assertion |
 | Memory: retained model plus T concurrent workspaces | Explicit per-replicate estimate, budget, fallback to the inner mode, r(909) before work starts, `ci` cap |
 | FE SEs with G ≥ 2 are normalization dependent and can mislead | A runtime warning whenever per-level SEs are written with G ≥ 2 (§4.8), pointing to `dse()`; estimability masks and counts; help-file remarks |
-| Replicate-level separation in PPML is slow to detect | Measure in Phase 3; separation checks stay on by default; failed replicates are counted, not silently kept |
+| Replicate-level separation in PPML is slow to detect | Measure in Phase 3; separation checks stay on by default; failed replicates are counted in e(boot_status) and left out of e(V) |
 | Users expect `bsample`-identical draws | `draws(stata)`, the default, reproduces them; `draws(fast)` is documented as for cbsample |
 | boottest's weight draws are not reproduced exactly (scaling, matrix layout, memory-cap splitting) | Phase 1w gates on exact p-value equality with boottest for the same seed on non-enumerated designs; enumerated designs need no draws |
 | Default `fedgp(full)` wild bootstrap is slow when an effect is not nested and B is large (k+1 projections per replicate) | `coefs()` to test fewer coefficients; batched projections; a note pointing to `fedgp(partialled)`; nested designs (the common `absorb(firm) cluster(firm)`) stay on the O(C·K) path |
-| Long runs that cannot be interrupted | Chunked calls with Break between chunks, chunks sized to about a second |
-| Ado reorders or changes observations between calls | `SF_nobs` and sort-order guard with r(459) |
+| Long runs that cannot be interrupted | Chunked calls with Break between chunks, chunks of about 50 replicates (§6.8) |
+| Ado reorders or changes observations between calls | `SF_nobs()` check with r(459); the sort order is not checked (§6.3) |
 | Few-cluster designs give poor pairs-bootstrap inference | A warning that suggests `wildbootstrap()` |
 
 ## 14. Open questions
@@ -2971,7 +2985,8 @@ Targets to confirm, not promises:
   points to `dse()` (§4.8, G9). Anchoring to a full-sample normalization is
   later work.
 - **Random numbers.** Stata's RNG drives every draw and is treated as Stata's
-  `bootstrap` treats it, with `draws(stata)` for exact parity (§5.8, G5).
+  `bootstrap` treats it, with `draws(stata)` to reproduce the prefix's
+  replicates exactly (§5.8, G5).
 - **The wild bootstrap's reference is boottest.**
   - Effects not nested in the clusters default to the full-model bootstrap,
     `fedgp(full)`, with `fedgp(partialled)` as the faster option that matches
@@ -2979,7 +2994,6 @@ Targets to confirm, not promises:
   - Defaults are boottest's: 999 reps, symmetric p-values, enumeration when
     2^C ≤ reps (`noenumerate` to draw instead), and boottest's weight draws for
     the same seed (§4.7, §5.8).
-  - This settles former questions 6 and 8.
 
 ### Still open
 
@@ -3028,8 +3042,8 @@ before the release.
    designs.
    - *Implemented:* kept (Phase 3w).
 7. **Precision.** Summarize replicates in double (more accurate, about 1e-7 from
-   Stata's default output), or round them to float as the prefix does (bitwise
-   parity)? Recommendation: double, with float rounding only behind a hidden
+   Stata's default output), or round them to float as the prefix does, to match
+   it bit for bit? Recommendation: double, with float rounding only behind a hidden
    validation switch.
    - *Implemented:* double; `saving()` writes floats unless `double`, as the
      prefix does.
@@ -3045,14 +3059,11 @@ before the release.
 - **Jackknife.** Delete-one-cluster replicate weights through the same
   `model_ops`. This also enables BCa intervals.
 - **Bootstrap-t and percentile-t,** which need replicate VCEs.
-- **Combined replicate and column parallelism** with nested OpenMP regions.
 - **Raw-norm CG stopping rule** for warm-started columns (§6.7).
 - **FE percentile bounds without keeping the draws:** a second deterministic pass
   over the replicates. The draws can be regenerated from (seed, r) under
   `draws(fast)`, or by replaying Stata's RNG from e(rngstate) under
   `draws(stata)`.
-- **`savefe` with `partial()` in civreghdfe** (§9.1).
-- **reghdfe's `absorb(newvar=absvar)`** syntax in creghdfe and civreghdfe.
 
 ## Appendix A. Phase 0 findings
 
@@ -3148,9 +3159,10 @@ minimum, was not available on this machine.
       r(198) for two.
     - GMM is no longer supported.
     - ✓ WRE runs after `ivreghdfe` for endogenous and exogenous coefficients,
-      for LIML, and with two endogenous regressors. (Phase 4d: with
-      `absorb()` its statistic is not the WRE's; after `ivreg2` with the
-      effects as dummies it is. boottest refuses k-class and Fuller fits.)
+      for LIML, and with two endogenous regressors. With `absorb()` its
+      statistic is not the WRE's (found in Phase 4d), so the IV reference is
+      boottest after `ivreg2` with the effects as dummies. boottest refuses
+      k-class and Fuller fits.
 15. **PPML.** boottest cannot run after `ppmlhdfe`. The null-imposed score
     bootstrap needs `constraints()`, and `nonull` needs `predict, score`;
     `ppmlhdfe` offers neither. It does work after `poisson … i.fe`, which is
@@ -3167,7 +3179,8 @@ minimum, was not available on this machine.
   `wildbootstrap`.
 - boottest serves as an exact oracle for one absorbed effect: enumerated runs
   without draws, and non-enumerated runs with the same seed once the draws are
-  reproduced (Phase 1w).
+  reproduced (Phase 1w). For IV it is boottest after `ivreg2` with the effects
+  as dummies, not after `ivreghdfe` with `absorb()` (check 14).
   For two or more effects the oracle is the manual loop (§11.1b), or boottest
   after `regress` or `ivreg2` with dummies on small designs.
 - The PPML oracle is boottest after `poisson` with dummies.

@@ -701,13 +701,9 @@ static ST_retcode partial_out_shared(
                 memcpy(cols[k] + i0, block + (size_t)k * N + i0, (size_t)(i1 - i0) * sizeof(ST_double));
             }
         }
-        if (verbose) {
-            char msg[256];
-            if (solved.status) snprintf(msg, sizeof(msg), "cbinscatter HDFE: max iterations reached\n");
-            else snprintf(msg, sizeof(msg), "cbinscatter HDFE converged in %d iterations\n",
-                          (int)solved.iterations);
-            SF_display(msg);
-        }
+        /* verbose: the iterations, noted in the timing breakdown */
+        if (verbose && !solved.status)
+            (void)SF_scal_save("__cbinscatter_hdfe_iterations", (ST_double)solved.iterations);
         if (solved.status == 920) rc = CBINSCATTER_ERR_MEMORY;
         else if (solved.status) rc = CBINSCATTER_ERR_HDFE;
     }

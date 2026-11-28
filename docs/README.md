@@ -17,19 +17,20 @@ detail about individual commands:
 
 | Data and file operations | Estimation and statistics |
 | --- | --- |
-| [csort](commands/csort.md) | [cbinscatter](commands/cbinscatter.md) |
-| [cmerge](commands/cmerge.md) | [cqreg](commands/cqreg.md) |
+| [csort](commands/csort.md) | [creghdfe](commands/creghdfe.md) |
+| [cmerge](commands/cmerge.md) | [civreghdfe](commands/civreghdfe.md) |
+| [cjoinby](commands/cjoinby.md) | [cppmlhdfe](commands/cppmlhdfe.md) |
+| [creshape](commands/creshape.md) | [chdfe](commands/chdfe.md) |
+| [ccollapse](commands/ccollapse.md) | [cqreg](commands/cqreg.md) |
+| [cegen](commands/cegen.md) | [cbinscatter](commands/cbinscatter.md) |
 | [cencode](commands/cencode.md) | [crangestat](commands/crangestat.md) |
-| [cimport](commands/cimport.md) | [creghdfe](commands/creghdfe.md) |
-| [cexport](commands/cexport.md) | [civreghdfe](commands/civreghdfe.md) |
-| [cjoinby](commands/cjoinby.md) | |
-| [cgeonear](commands/cgeonear.md) | |
-| [creshape](commands/creshape.md) | |
-| [cfuzzyjoin](commands/cfuzzyjoin.md) | |
-| [csql](commands/csql.md) | |
-| [cdistinct](commands/cdistinct.md) | |
-| [cegen](commands/cegen.md) | |
-| [chdfe](commands/chdfe.md) | [cppmlhdfe](commands/cppmlhdfe.md) |
+| [cdistinct](commands/cdistinct.md) | [cineq](commands/cineq.md) |
+| [cimport](commands/cimport.md) |  |
+| [cexport](commands/cexport.md) |  |
+| [csql](commands/csql.md) |  |
+| [cfuzzyjoin](commands/cfuzzyjoin.md) |  |
+| [cgeonear](commands/cgeonear.md) |  |
+| [ctsfill](commands/ctsfill.md) |  |
 
 ## Build, test and contribute
 

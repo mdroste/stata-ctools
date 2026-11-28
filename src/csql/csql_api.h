@@ -117,7 +117,27 @@
     X(duckdb_function_set_error, 1)                                                                \
     X(duckdb_add_replacement_scan, 1)                                                              \
     X(duckdb_replacement_scan_set_function_name, 1)                                                \
-    X(duckdb_replacement_scan_add_parameter, 1)
+    X(duckdb_replacement_scan_add_parameter, 1)                                                    \
+    X(duckdb_nparams, 0)                                                                           \
+    X(duckdb_bind_int64, 0)                                                                        \
+    X(duckdb_bind_double, 0)                                                                       \
+    X(duckdb_bind_varchar_length, 0)                                                               \
+    X(duckdb_bind_null, 0)                                                                         \
+    X(duckdb_query_progress, 0)                                                                    \
+    X(duckdb_data_chunk_get_column_count, 0)                                                       \
+    X(duckdb_create_scalar_function, 0)                                                            \
+    X(duckdb_destroy_scalar_function, 0)                                                           \
+    X(duckdb_scalar_function_set_name, 0)                                                          \
+    X(duckdb_scalar_function_add_parameter, 0)                                                     \
+    X(duckdb_scalar_function_set_return_type, 0)                                                   \
+    X(duckdb_scalar_function_set_function, 0)                                                      \
+    X(duckdb_scalar_function_set_error, 0)                                                         \
+    X(duckdb_scalar_function_set_extra_info, 0)                                                    \
+    X(duckdb_scalar_function_get_extra_info, 0)                                                    \
+    X(duckdb_create_scalar_function_set, 0)                                                        \
+    X(duckdb_destroy_scalar_function_set, 0)                                                       \
+    X(duckdb_add_scalar_function_to_set, 0)                                                        \
+    X(duckdb_register_scalar_function_set, 0)
 
 typedef struct
 {

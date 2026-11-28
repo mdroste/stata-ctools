@@ -176,8 +176,9 @@ int cfj_opt_double(const char *args, const char *name, double *out);
 int cfj_opt_int(const char *args, const char *name, int *out);
 int cfj_flag(const char *args, const char *word);
 /* Numeric stores and reads through Stata's checked callbacks: the unchecked
- * ones SF_vstore and SF_vdata map to (SD_FASTMODE) assume double storage and
- * miss or corrupt other numeric types (see ctools_transport_internal.h) */
+ * ones SF_vstore and SF_vdata map to (SD_FASTMODE) index the dataset's
+ * variables rather than the plugin call's varlist, so they touch the wrong
+ * variable whenever the two differ (see ctools_transport_internal.h) */
 #define CFJ_VSTORE(i, j, v) ((_stata_)->safestore((i), (j), (v)))
 #define CFJ_VDATA(i, j, d) ((_stata_)->safevdata((i), (j), (d)))
 

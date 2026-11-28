@@ -1,9 +1,11 @@
 # cegen
 
-Create a variable from a function of the data, with the syntax, functions,
-options, storage types, labels, and messages of Stata's `egen`.
+Create a variable from a function of the data. `cegen` has the syntax and
+results of Stata's `egen`.
 
-`cegen` is pinned to `egen` as it ships with Stata (`egen.ado` 3.4.2, April 13, 2020).
+`cegen` is pinned to `egen` as it ships with Stata (`egen.ado` 3.4.2, April 13, 2020),
+and its `xtile()` to `egenmore`'s (`_gxtile.ado` 2.1, January 14, 2019, by Ulrich
+Kohler and Nicholas J. Cox).
 See [Attribution](../ATTRIBUTION.md#cegen) for the authors of the functions.
 
 ## Syntax
@@ -13,15 +15,14 @@ cegen [type] newvar = fcn(arguments) [if] [in] [, by(varlist) fcn_options thread
 by varlist: cegen [type] newvar = fcn(arguments) [if] [in] [, fcn_options]
 ```
 
-`by(varlist)` needs no sort and does not sort the data. The `by` prefix needs
-data sorted by `varlist`, as every `by` prefix does. The order of the
-observations never changes.
+`by()` does not require sorted data and does not sort. The `by` prefix
+requires data sorted by `varlist`.
 
 | Option | Meaning |
 |---|---|
-| `by(varlist)` | Compute the function within groups. Missing by-values form groups, each missing code its own. |
+| `by(varlist)` | Compute the function within groups. Missing values of the by-variables form groups; each missing code (`.`, `.a`, ...) is a separate group. |
 | `threads(#)` | Thread limit (ctools addition). Results do not depend on it. |
-| `verbose` | Report the sample, the number of groups, the storage type, and phase times (ctools addition). |
+| `verbose` | Display a timing breakdown (ctools addition). |
 
 ## Functions
 
@@ -29,8 +30,8 @@ Functions marked (by) accept `by()` and the `by` prefix.
 
 | Family | Functions |
 |---|---|
-| Statistics of an expression (by) | `count()`, `mean()`, `total()` [`missing`], `sd()`, `min()` and `max()` [`missing`], `median()`, `pctile()` [`p(#)`], `iqr()`, `mad()`, `mdev()`, `skew()`, `kurt()` |
-| One value per observation (by) | `std()` [`mean(#) sd(#)`], `pc()` [`prop`], `rank()` [`field`, `track`, `unique`], `mode()` [`minmode`, `maxmode`, `nummode(#)`, `missing`], `seq()` [`from(#) to(#) block(#)`] |
+| Statistics of an expression (by) | `count()`, `mean()`, `total()` [`missing`], `sd()`, `min()` and `max()` [`missing`], `median()`, `pctile()` [`p(#)`, `altdef`, `weights(exp)`], `iqr()`, `mad()`, `mdev()`, `skew()`, `kurt()` |
+| One value per observation (by) | `std()` [`mean(#) sd(#)`], `pc()` [`prop`], `rank()` [`field`, `track`, `unique`], `mode()` [`minmode`, `maxmode`, `nummode(#)`, `missing`], `seq()` [`from(#) to(#) block(#)`], `xtile()` [`nquantiles(#)`, `percentiles(numlist)`, `cutpoints(varname)`, `weights(exp)`, `altdef`] |
 | Across variables | `rowtotal()` [`missing`], `rowmean()`, `rowsd()`, `rowmin()`, `rowmax()`, `rowmedian()`, `rowpctile()` [`p(#)`], `rowfirst()`, `rowlast()`, `rowmiss()`, `rownonmiss()` [`strok`], `anycount()`, `anymatch()`, `anyvalue()` [`values(numlist)`], `diff()` |
 | Groups, bins, and sequences | `group()` [`missing`, `autotype`, `label`, `label(name, replace truncate(#))`], `tag()` [`missing`], `cut()` [`at(numlist)`, `group(#)`, `icodes`, `label`], `fill()`, `ma()` [`t(#) nomiss`] |
 | Strings | `concat()` [`punct() decode maxlength(#) format(%fmt)`], `ends()` [`punct() head last tail trim`] |
@@ -39,59 +40,68 @@ The names `egen` kept from before Stata 9 are accepted: `sum()`, `any()`,
 `eqany()`, `neqany()`, `rfirst()`, `rlast()`, `rmax()`, `rmean()`, `rmin()`,
 `rmiss()`, `robs()`, `rsd()`, and `rsum()`.
 
-An argument of `exp` is any Stata expression. A variable name is read as it
-is. Any other expression costs one `generate` over the data before the plugin
-runs, within by-groups when it refers to `_n`, `_N`, a subscript, or `sum()`.
+`exp` may be any Stata expression. An expression other than a variable name is
+first evaluated with `generate` (within by-groups if it uses `_n`, `_N`,
+subscripts, or `sum()`), which takes one extra pass over the data.
 
-## How it works
+## xtile()
 
-Each call makes two plugin calls. The first loads the sample (sources,
-by-variables, and the sample marker in one parallel pass), computes the
-function, and keeps the result. The ado-file then creates the new variable
-with its final storage type and without initial values, and the second call
-writes every observation in parallel. No temporary variables, sorts, or
-`replace` passes run in Stata.
+```stata
+cegen [type] newvar = xtile(exp) [if] [in] [, nquantiles(#) | percentiles(numlist) | cutpoints(varname)
+    weights(exp) altdef by(varlist)]
+```
 
-By-groups are found three ways, cheapest first:
+`xtile()` numbers the observations by the quantile group of `exp` within each
+by-group, as `egen newvar = xtile(exp)` does with `egenmore` installed: the
+cut points are `_pctile`'s percentiles of the group's nonmissing values, and
+an observation is in category 1 when `exp` is at most the first cut point and
+in category k + 1 when it is above the k-th. Cut points that repeat (ties) skip
+the numbers between, so categories are not always consecutive.
 
-1. Data already in by-variable order (the usual panel layout): one parallel
-   pass over neighbouring rows.
-2. Numeric by-variables in any order: the groups are numbered through the
-   parallel remap the HDFE commands use (a direct table for dense integer
-   codes, hash partitions for anything else). The moment functions then add
-   each value to its group's sum in one pass, with no sort. Order statistics,
-   `rank()`, and `mode()` gather each group with one counting pass and sort
-   or select within groups in parallel.
-3. String by-variables: the stable parallel sorts of `csort`.
+| Option | Meaning |
+|---|---|
+| `nquantiles(#)` | # groups of about equal size (cut points at the percentiles 100k/#); the default is 2, the median; at most 16,777,216, the largest count a `float` holds exactly. |
+| `percentiles(numlist)` | Cut points at these percentiles, in ascending order, each strictly between 0 and 100; repeats are allowed. The values are those `_pctile` reads from the text as typed: every digit of a number (`numlist` shows only 13), and ranges such as `10(3.3)90` expanded as Stata expands them internally. |
+| `cutpoints(varname)` | Cut points from the nonmissing values of `varname` over all observations, as Stata's `xtile` command takes them (the same for every by-group and whatever `if` and `in` select). Not combined with the other options. A sample without a nonmissing value of `exp` stops with r(2000), as `xtile` does. |
+| `weights(exp)` | Analytic weights for the percentiles (`_pctile [aw=exp]`). Observations with zero or missing weights get a category but do not count in the percentiles; a group without a positive weight is all category 1; a negative weight is an error. |
+| `altdef` | `_pctile`'s alternative percentile definition. Not with `weights()`. |
 
-In every case the rows of a group are taken in observation order, so a sum is
-the same on every run and for any number of threads.
+The result is the type before `newvar` (`float` by default), widened by
+`replace` when an integer type cannot hold the categories, as in `egen`.
+
+Compared with `egenmore`'s `xtile()`, `cegen` also takes an expression (not
+only a variable name) and `cutpoints()`, and allows `nquantiles()` above 1,601 and more than 1,601 percentiles,
+where `egenmore` stops with r(123) (above 4,097 quantiles, r(198)).
+
+Compared with Stata's `xtile` command run in each group, the categories are
+the same, except that `xtile` leaves observations with zero or missing weights
+out of the sample (they get missing), also accepts `fweight`s and `pweight`s, and refuses more quantiles than
+observations plus one; `xtile` always creates a `byte` (or wider) variable.
+
+`pctile()` with `altdef` or `weights()` computes `_pctile`'s percentile with
+those options within each group; without them it is `egen`'s `pctile()`.
 
 ## Results compared with egen
-
-`cegen` follows `egen`'s arithmetic as well as its definitions.
 
 - **By-groups.** `egen` adds up each group in the order of the observations.
   `cegen` does the same, so on data sorted by the by-variables the two give
   identical values. On unsorted data `egen` sorts first, and Stata's sort
   orders ties at random, so `egen`'s own sums can differ in the last digits
   from run to run; `cegen` gives the same value every time.
-- **No by-groups.** `egen` takes means and sums from `summarize`. `cegen`
-  sums fixed blocks of rows in parallel with compensated summation. The two
-  agree to rounding error; on the validation data, and on a million normal
-  draws, every moment function gave identical values.
+- **No by-groups.** `egen` computes means and sums with `summarize`; `cegen`
+  uses compensated summation. The results agree to rounding error.
 - **Percentiles.** `egen` uses `_pctile` without by-groups and a formula on
   the sorted values with them. The two rules differ for a few combinations of
   group size and percentile (the 33.3rd percentile of 3,000 values is one).
   `cegen` keeps both rules.
-- **Storage types.** The new variable has the type `egen` gives it, including
-  the cases where `egen` builds the variable with `replace` and Stata widens
-  an integer type: `egen byte x = rowtotal(a b)` becomes `float` when a sum
-  has a fraction, and its earlier steps were truncated. `cegen` follows the
-  same steps.
+- **Storage types.** The new variable has the storage type `egen` gives it,
+  including when Stata promotes an integer type during `egen`'s `replace`
+  steps: `egen byte x = rowtotal(a b)` becomes `float` when a sum has a
+  fraction, with the partial sums before the promotion truncated, and `cegen`
+  gives the same values.
 - **Labels and messages.** Variable labels, value labels of `group()` and
   `cut()`, notes, display formats, and the "missing values generated" message
-  are `egen`'s. The warnings of `mode()` say the same in other words.
+  are `egen`'s. The warnings of `mode()` have the same meaning, in different words.
 
 ## Differences from egen
 
@@ -104,15 +114,12 @@ the same on every run and for any number of threads.
   1e154 in absolute value): `egen`'s running `sum()` skips the overflowed
   squares as missing values and reports a wrong standard deviation (0 for
   values near 1e306). `cegen` gives missing.
-- `mtr()`, functions from other packages (such as `egenmore`), `rowfirst()`
-  and `rowlast()` of string variables, and results or keys that need a `strL`
-  longer than 2,045 bytes are run by `egen` itself, with the same arguments.
-  So are calls with a word that is not a storage type before the new
-  variable, and functions given no arguments (other than `seq()` and
-  `group()`), whose errors and results are `egen`'s.
-- In `concat()`, numbers other than integers of up to seven digits, and any
-  number with `format()` or `decode`, are converted to text by Stata's
-  `string()` and `decode` before the plugin joins them.
+- These calls are passed to `egen`, with the same arguments: `mtr()`;
+  functions from other packages (such as the other functions of `egenmore`); `rowfirst()` and
+  `rowlast()` of string variables; results or keys that need a `strL` longer
+  than 2,045 bytes; calls with a word before the new variable that is not a
+  storage type; and functions given no arguments (except `seq()` and
+  `group()`).
 - The undocumented `suffix()` option of `rank()` is not supported.
 - `cegen` does not sort the data, so it never changes the sort order or the
   sort marker. `egen` restores the order after its own sorts.
@@ -120,8 +127,7 @@ the same on every run and for any number of threads.
 ## Performance
 
 Measured on one Windows machine (16 cores) with other work running, best of
-two runs, 20-observation groups unless noted. These timings are not part of
-the README benchmark profile.
+two runs, 20-observation groups unless noted.
 
 | Call | `egen` 10M | `cegen` 10M | Speedup | vs `gegen` at 2M |
 |---|---:|---:|---:|---:|
@@ -144,9 +150,9 @@ the README benchmark profile.
 `gegen` passes the functions it does not implement to `egen`; those rows show
 `cegen` against `egen`'s own speed.
 
-Most of what remains is moving the data in and out of Stata: at 10M
-observations a column takes about 25 ms to read and 30 ms to write, and
-`mean(x), by(g)` spends 35 ms computing.
+By-groups are found fastest on data already sorted by the by-variables, then
+with numeric by-variables in any order; string by-variables are sorted, which
+is the slowest.
 
 ## Examples
 
@@ -158,20 +164,9 @@ cegen r = rank(mpg), field by(foreign)
 cegen long id = group(foreign rep78), label
 cegen total = rowtotal(price weight length)
 cegen q = cut(price), group(5)
+cegen dec = xtile(price), nquantiles(10) by(foreign)
+cegen tert = xtile(price), percentiles(33.3 66.7) weights(weight)
 cegen key = concat(foreign rep78), punct("-")
 bysort foreign (price): cegen run = total(price[_n-1])
 cegen sd_price = sd(price), by(foreign) threads(4) verbose
-```
-
-## Validation
-
-`validation/stata/cegen.do` compares `cegen` with `egen` for every function
-and option: values, storage type, display format, variable label, and value
-label, or the return code when `egen` refuses the call. It covers data with
-and without by-groups, `if` and `in`, sorted and unsorted, extended missing
-values, string and numeric keys, and 250,000 observations for the threaded
-loops, where results from one and four threads must be identical.
-
-```sh
-python3 validation/run.py cegen
 ```

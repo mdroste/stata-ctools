@@ -1,9 +1,8 @@
 # chdfe
 
-Remove one or more sets of fixed effects from numeric variables. `chdfe`
-follows `hdfe` by Sergio Correia, using the shared C solver that also
-supports `creghdfe`. It returns transformed variables and absorbed degrees of
-freedom; it does not fit a regression.
+Remove one or more sets of fixed effects from numeric variables. `chdfe` is a
+C implementation of `hdfe` by Sergio Correia: it creates the transformed
+variables and stores the absorbed degrees of freedom.
 
 `chdfe` is pinned to the version of `hdfe` on SSC (distributed August 6, 2016;
 file header `reghdfe 3.2.9 21feb2016`). See
@@ -16,16 +15,14 @@ chdfe varlist [if] [in] [aw fw pw], absorb(absvars) generate(prefix) [sample(new
 chdfe varlist [if] [in] [aw fw pw], absorb(absvars) clear [keepvars(varlist) keepids options]
 ```
 
-Use standard Stata weight syntax, such as `[aw=weight]`. Factor variables and
-time-series operators are allowed in the variable list. Base and omitted
+Factor variables and time-series operators are allowed in the variable list. Base and omitted
 indicators are excluded from output.
 
 `generate()` creates double variables by adding a prefix to each input name.
 Expanded terms use the `hdfe` naming convention: names start with `__`, dots
-become `__`, and `#` becomes `_X_`. The original data and row order are
-preserved. `sample()` creates an indicator equal to 1 for observations used in the transformation and 0 otherwise.
+become `__`, and `#` becomes `_X_`. `sample()` creates an indicator equal to 1 for observations used in the transformation and 0 otherwise.
 
-`clear` keeps the selected rows and transformed variables. As `hdfe`, it also retains the
+`clear` keeps the selected rows and transformed variables. As in `hdfe`, it also retains the
 source variables needed for expanded terms and simple weight variables, but not the absorbed
 or cluster variables. `keepvars()`
 retains additional variables; `keepids` retains category IDs as `__ID1__`,
@@ -40,14 +37,15 @@ slopes, while `firm##c.time` removes intercepts and slopes.
 `firm##c.(time age)` allows several slopes. Categorical keys may be strings;
 `strL` keys are limited to 2,045 bytes per value.
 Fixed-effect coefficient output is not available. As in `hdfe`, slope variables
-cannot carry time-series operators (`firm#c.L.x` is r(101)); generate the lag first.
+cannot carry time-series operators (`firm#c.L.x` is not allowed, error 101);
+generate the lagged variable first.
 
-Rows with missing inputs or categories, or missing or zero weights, are
-excluded. Negative weights are rejected. Singleton rows are removed
-repeatedly unless `keepsingletons` is specified. This follows `hdfe`, including
-its removal of singleton rows with frequency weights greater than one.
-Residuals are missing outside the retained sample. No retained rows produces
-error 2000.
+Observations with missing inputs, missing absorbed or cluster categories, or
+missing or zero weights are excluded; negative weights are not allowed.
+Singletons are dropped repeatedly unless `keepsingletons` is specified. As in
+`hdfe`, this includes singletons with frequency weights greater than one. The
+transformed variables are missing outside the sample. If no observations
+remain, `chdfe` exits with error 2000.
 
 ## Options
 
@@ -57,39 +55,40 @@ error 2000.
 | `dofadjustments(list)` | `all` (default), `none`, or a selection of `pairwise`/`firstpair`, `clusters`, and `continuous` |
 | `groupvar(newvar)` | Connected-component IDs for the first pair of nonnested categorical effects |
 | `tolerance(#)` | Convergence tolerance; default `1e-8` |
-| `maxiterations(#)` | Iteration limit; default 10,000; `.` removes the practical limit. A limit below 1,000 runs hdfe's iteration over the observations |
+| `maxiterations(#)` | Maximum iterations; default 10,000; `.` for no practical limit. A limit below 1,000 selects hdfe's iteration over the observations |
 | `poolsize(#)` | Number of variables from which fixed effects are removed together; default 10 |
-| `transform(str)`, `tra()` | `symmetric_kaczmarz` (default), `kaczmarz`, `cimmino`, or hdfe's experimental `random_kaczmarz`/`rand_kaczmarz` (a symmetric sweep in a random order drawn once per variable from a fixed generator; Stata's random-number state is untouched) |
+| `transform(str)`, `tra()` | `symmetric_kaczmarz` (default), `kaczmarz`, `cimmino`, or hdfe's experimental `random_kaczmarz`/`rand_kaczmarz` (a symmetric sweep in a random but reproducible order; Stata's random-number state is not changed) |
 | `acceleration(str)` | `conjugate_gradient`/`cg` (default), `steepest_descent`/`sd`, `aitken`, `none`, or hdfe's experimental `hybrid` (three plain sweeps, then conjugate gradient) |
 | `threads(#)` | Maximum threads; zero uses the ctools setting |
-| `verbose`, `verbose(#)`, `timeit` | Report time by computation stage |
+| `verbose`, `verbose(#)`, `timeit` | Display a timing breakdown after the results |
 
-As `hdfe`, `chdfe` reports the singleton observations it drops and the iterations used.
-With two to eight categorical effects and no slopes it solves for the coefficients of the effects
-(the effect with the most levels is eliminated exactly; the others by a direct factorization when
-they have about a thousand levels or fewer, by conjugate gradients on the distinct combinations of
-levels otherwise), and the iterations reported are 1 for a direct solve. `transform()` and
-`acceleration()`, also at their default values, run hdfe's iteration over the observations.
-`kaczmarz` with conjugate gradient runs with hdfe's warning that it is unlikely to converge
-(it stops by reghdfe's Hestenes rule and is less accurate than the other choices). Intermediate estimates and iteration counts
-may differ from `hdfe`, even when the final estimates agree. Nonconvergence produces error 430. `groupvar()`
-requires pairwise or first-pair adjustments; no output is created without an
-eligible pair. With more than two categorical effects, the degrees-of-freedom
-calculation is generally an upper bound, as in `hdfe`.
+As in `hdfe`, `chdfe` reports the singletons it drops and the number of
+iterations. With two to eight categorical effects and no slopes, `chdfe` solves
+for the coefficients of the effects instead of iterating over the observations,
+and reports 1 iteration when the effects other than the largest have about
+1,000 levels or fewer in total. Specifying `transform()` or `acceleration()`,
+even at its default value, selects hdfe's iteration over the observations. With
+`kaczmarz` and conjugate gradient, `chdfe` displays hdfe's warning that the
+iteration is unlikely to converge; this choice is less accurate than the
+others. Iteration counts and intermediate estimates may differ from `hdfe`'s
+even when the final estimates agree. If the iteration does not converge,
+`chdfe` exits with error 430. `groupvar()` requires the `pairwise` or
+`firstpair` adjustment; if there is no eligible pair, the variable is not
+created. With more than two categorical effects, the degrees of freedom are
+generally an upper bound, as in `hdfe`.
 
-If the within-sample range of weights, slopes, or transformed variables is too
-wide to preserve nonzero values and squared norms during normalization, `chdfe`
-returns error 498 before publishing output. It does not silently drop small
-groups or report convergence for the altered projection.
+If the nonzero weights, slopes, or variable values in the sample, or their
+squared norms, span too wide a range to normalize, `chdfe` exits with error 498
+and creates no output. Rescale or restrict the affected input.
 
 ## Saved results
 
-The reference results are `e(df_a)`, `e(N_hdfe)`, `e(N_hdfe_extended)`,
+`chdfe` stores the results of `hdfe`: `e(df_a)`, `e(N_hdfe)`, `e(N_hdfe_extended)`,
 `e(mobility)`, `e(M_due_to_nested)`, and the per-effect scalars `e(Kj)`,
 `e(Mj)`, `e(Mj_exact)`, `e(Mj_nested)`, and `e(Gj)`. `e(absvars)` and
 `e(extended_absvars)` name the effects. `e(cmd)` is `chdfe`.
 
-Additional results are `e(N)`, `e(num_singletons)`, `e(iteration)`,
+It also stores `e(N)`, `e(num_singletons)`, `e(iteration)`,
 `e(converged)`, and `e(dofmethod)`. `chdfe, version` reports the ctools release
 and stores `e(version)`.
 

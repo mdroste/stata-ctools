@@ -14,6 +14,7 @@
  *   cparquet dictfile j     writes column j's dictionary entries, for its
  *                           value labels
  *   cparquet clear          frees the scanned columns
+ *   cparquet write ...      cexport parquet (parquet_export.c)
  *
  * Inputs and results are globals: CTOOLS_PQ_file (absolute path),
  * CTOOLS_PQ_cols (0-based field indices), CTOOLS_PQ_first and CTOOLS_PQ_last
@@ -522,6 +523,12 @@ static int spi_column(int j)
     return st != ST_STRL && st != ST_EMPTY && !(st == ST_STR && state.cols[j].has_nul);
 }
 
+/* Numeric stores go through Stata's checked callback. The unchecked one
+ * (SF_vstore without SD_SAFEMODE) indexes the dataset's variables, not the
+ * plugin call's varlist, so it is right only while the two coincide; see
+ * ctools_transport_internal.h. */
+#define PQ_VSTORE(i, j, v) ((_stata_)->safestore((i), (j), (v)))
+
 /* Stores rows [i0, i1) of column j; buf holds the longest str# value (its
  * column's max_len, at most 2045 bytes, plus the NUL). */
 static int store_rows(int j, size_t i0, size_t i1, char *buf)
@@ -558,13 +565,13 @@ static int store_rows(int j, size_t i0, size_t i1, char *buf)
     else if (v->i64)
     {
         for (size_t i = i0; i < i1 && !rc; i++)
-            rc = SF_vstore(var, (int)i + 1,
+            rc = PQ_VSTORE(var, (int)i + 1,
                            v->valid[i] ? stored(st, (double)v->i64[i]) : SV_missval);
     }
     else
     {
         for (size_t i = i0; i < i1 && !rc; i++)
-            rc = SF_vstore(var, (int)i + 1, v->valid[i] ? stored(st, v->num[i]) : SV_missval);
+            rc = PQ_VSTORE(var, (int)i + 1, v->valid[i] ? stored(st, v->num[i]) : SV_missval);
     }
     return rc;
 }
@@ -709,5 +716,7 @@ ST_retcode cparquet_main(const char *args)
         cparquet_cleanup();
         return 0;
     }
+    if (!strcmp(op, "write"))
+        return cparquet_write(args + strlen("write"));
     return 198;
 }

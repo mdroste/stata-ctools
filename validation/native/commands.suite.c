@@ -953,6 +953,11 @@ stata_retcode ctools_store_filtered_rowpar(double *v, size_t n, int var, perm_id
 {
     return ctools_store_filtered(v, n, var, map);
 }
+stata_retcode ctools_store_filtered_quiet(double *v, size_t n, int var, perm_idx_t *map)
+{
+    return ctools_store_filtered(v, n, var, map);
+}
+stata_retcode ctools_store_filtered_report(stata_retcode rc) { return rc; }
 
 static int run_command(void)
 {
@@ -1124,17 +1129,24 @@ static int store_at, store_calls;
 static ST_plugin mock;
 ST_plugin *_stata_ = &mock;
 static ST_int one(void) { return 1; }
-static ST_int nvars(void) { return 6; }
+static ST_int nvars(void) { return 7; }
 static ST_int obs(void) { return 12; }
 static ST_boolean selected(int i) { return 1; }
 static int save_at, save_calls, save_rc;
 static ST_retcode save(char *k, double v) {
     return ++save_calls == save_at ? save_rc : 0;
 }
+/* The default path's windows are the row itself; the general path's
+ * (excludeby() and weights) are not checked here */
+static int general_mode;
 static ST_retcode store(ST_int v, ST_int i, double x) {
-    assert(x == (i - 1) % 10);
+    assert(general_mode || x == (i - 1) % 10);
     return __atomic_add_fetch(&store_calls, 1, __ATOMIC_RELAXED) == store_at ? 459 : 0;
 }
+/* Weighted mean, min and median over whole by-groups (64 rows: prefix sums,
+ * sparse tables and pairs), leaving out rows of the same class */
+static const char *general_args =
+    "3 3 1 2 3 4 4 5 6 7 1 1 3 7 0 0 1 3 low=0 high=0 low_miss high_miss wtype=1 wsrc=2 nexcl=1";
 int ctools_get_max_threads(void) { return 8; }
 double ctools_timer_seconds(void) { return 0; }
 void ctools_error(const char *a, const char *b, ...) {}
@@ -1184,6 +1196,7 @@ stata_retcode ctools_apply_permutation(stata_data *d) { return STATA_OK; }
 
 #include "crangestat/crangestat_impl.c"
 #include "crangestat/crangestat_kernels.c"
+#include "crangestat/crangestat_general.c"
 #include "ctools_order.c"
 int main(int argc, char **argv) {
     store_at = argc > 2 ? atoi(argv[2]) : 0;
@@ -1198,12 +1211,22 @@ int main(int argc, char **argv) {
     mock.store = store;
     mock.missval = 8.98846567431158e307;
     int rc = crangestat_main("2 2 1 2 3 4 5 6 1 3 4 0 1 low=0 high=0");
+    /* the general path, under the same allocation failures */
+    if (rc == 0) {
+        general_mode = 1;
+        rc = crangestat_main(general_args);
+        general_mode = 0;
+    }
     int first_rc = rc, first_calls = calls;
     assert(alive == 0);
     fail_at = 0;
     store_at = 0;
     calls = 0;
     assert(crangestat_main("2 2 1 2 3 4 5 6 1 3 4 0 1 low=0 high=0") == 0);
+    assert(alive == 0);
+    general_mode = 1;
+    assert(crangestat_main(general_args) == 0);
+    general_mode = 0;
     assert(alive == 0);
     /* Publication errors and Break must reach the ado rollback. */
     for (int code = 0; code < 2; code++) for (int fault = 1; fault <= 11; fault++) {

@@ -64,7 +64,9 @@ typedef struct
 /*
     The groups of the loaded rows.
 
-    gid[i] is the group of row i; first[g] is the lowest row of group g, which
+    gid[i] is the group of row i (from cc_group_rows_nogid, gid is NULL when
+    the rows are in group order: starts says it all then); first[g] is the
+    lowest row of group g, which
     supplies the by() values of the group. Groups are numbered in the sort
     order of their keys (numbers ascending with missing values last, strings
     by their bytes), which is the order of the collapsed dataset.
@@ -79,7 +81,7 @@ typedef struct
 {
     size_t nobs;
     size_t ngroups;
-    uint32_t *gid;      /* [nobs] */
+    uint32_t *gid;      /* [nobs]; NULL when contiguous, from _nogid only */
     perm_idx_t *first;  /* [ngroups] */
     size_t *starts;     /* [ngroups + 1], or NULL until needed */
     perm_idx_t *perm;   /* [nobs], or NULL (identity when contiguous) */
@@ -90,9 +92,15 @@ typedef struct
 
 /*
     Find the groups of data->vars[0 .. nby). Every row belongs to a group.
-    With nby == 0 all rows form one group.
+    With nby == 0 all rows form one group. gid is always made (cineq
+    reads it).
 */
 stata_retcode cc_group_rows(const stata_data *data, size_t nby, int threads, cc_groups *out);
+
+/* The same, except that rows already in group order (one group, or data
+ * sorted by the keys) get no gid: ccollapse's statistics walk starts[]. */
+stata_retcode cc_group_rows_nogid(const stata_data *data, size_t nby, int threads,
+                                  cc_groups *out);
 
 /* Make out->starts (and out->perm unless contiguous) available. */
 stata_retcode cc_groups_order(cc_groups *groups, int threads);
@@ -125,8 +133,21 @@ typedef struct
 /* Every statistic except the percentiles and iqr. */
 stata_retcode cc_compute_stats(const cc_job *job);
 
+/* The statistics of one source except its percentiles, on the calling
+ * thread (no parallel region of its own) */
+stata_retcode cc_compute_source(const cc_job *job, size_t source);
+
 /* The percentiles and iqr. Needs job->groups->starts (cc_groups_order). */
 stata_retcode cc_compute_quantiles(const cc_job *job);
+
+/*
+    Everything, when all rows form one large unweighted group: each source's
+    statistics and the percentiles of each source run as tasks of one team,
+    so that the threads the few sources leave idle select the percentiles
+    meanwhile. Returns STATA_OK with *done = 0 when the job is not of that
+    kind (then cc_compute_stats and cc_compute_quantiles do it).
+*/
+stata_retcode cc_compute_overlapped(const cc_job *job, int *done);
 
 /* 1 for CC_STAT_PCTILE and CC_STAT_IQR */
 static inline int cc_stat_is_quantile(cc_stat stat)

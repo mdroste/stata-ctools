@@ -28,11 +28,13 @@ void civreghdfe_cleanup_state(void) { freed[CTOOLS_CMD_CIVREGHDFE]++; }
 void cppmlhdfe_cleanup_state(void) { freed[CTOOLS_CMD_CPPMLHDFE]++; }
 void cexport_cleanup_state(void) { freed[CTOOLS_CMD_CEXPORT]++; }
 void cwinsor_cleanup_state(void) { freed[CTOOLS_CMD_CWINSOR]++; }
+void csort_cleanup_state(void) { freed[CTOOLS_CMD_CSORT]++; }
 static const ctools_command_descriptor merge={"cmerge",CTOOLS_CMD_CMERGE,NULL,cmerge_cleanup_cache};
 static const ctools_command_descriptor import={"cimport",CTOOLS_CMD_CIMPORT,NULL,cimport_cleanup_cache};
 static const ctools_command_descriptor io={"cio",CTOOLS_CMD_CIO,NULL,cio_cleanup};
 static const ctools_command_descriptor join={"crangejoin",CTOOLS_CMD_CRANGEJOIN,NULL,crangejoin_cleanup_cache};
 static const ctools_command_descriptor winsor={"cwinsor",CTOOLS_CMD_CWINSOR,NULL,cwinsor_cleanup_state};
+static const ctools_command_descriptor sorter={"csort",CTOOLS_CMD_CSORT,NULL,csort_cleanup_state};
 static void invoke(const ctools_command_descriptor *d,const char *phase,int rc) {
  assert(ctools_command_begin(d,phase)==0); ctools_command_finish(rc);
 }
@@ -86,6 +88,20 @@ static void lifecycle(void) {
  assert(ctools_command_begin(&winsor,"apply")==198);
  invoke(&winsor,"1 0 1 deferbounds",0); invoke(&winsor,"apply",459);
  assert(ctools_command_begin(&winsor,"apply")==198);
+ // csort hold keeps the sorted observations for put; put, a failed put or
+ // any other call frees them, and put needs a hold just before it.
+ ctools_command_reset();
+ int sorts=freed[CTOOLS_CMD_CSORT];
+ invoke(&sorter,"hold keyslocal",0); assert(freed[CTOOLS_CMD_CSORT]==sorts);
+ invoke(&sorter,"put",0); assert(freed[CTOOLS_CMD_CSORT]==sorts+1);
+ assert(ctools_command_begin(&sorter,"put")==198);
+ invoke(&sorter,"hold keyslocal",0); invoke(&sorter,"put",459);
+ assert(freed[CTOOLS_CMD_CSORT]==sorts+2);
+ invoke(&sorter,"hold keyslocal",0); invoke(&merge,"load_using",0);
+ assert(freed[CTOOLS_CMD_CSORT]==sorts+3);
+ assert(ctools_command_begin(&sorter,"put")==198);
+ invoke(&sorter,"hold keyslocal",0); invoke(&sorter,"keyslocal",0);
+ assert(ctools_command_begin(&sorter,"put")==198);
 }
 static void parsing(void) {
  char b[32]="untouched";int n=47;uint64_t u=47;double d=47;

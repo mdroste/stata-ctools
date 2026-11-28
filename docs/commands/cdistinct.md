@@ -30,7 +30,7 @@ the row. Numeric and string keys can be combined. `by:` is supported.
 | `sort(specification)` | Sort the rows by `alpha` (name as displayed; A before Z before _ before a before z), `distinct` (distinct count), or `total` (observations counted); add `descending` to reverse. Words may be abbreviated, except that `d` alone is refused as ambiguous. `sort` alone means `sort(distinct)`. No effect with `joint`. |
 | `width(#)` | Width of each count column. The minimum and default is 11; above ten million observations the default grows with the number of observations. |
 | `threads(#)` | Thread limit (ctools addition). |
-| `verbose` | Report load and count times above the table (ctools addition). |
+| `verbose` | Display a timing breakdown after the table (ctools addition). |
 
 `width()` and `sort` without an argument are accepted by `distinct` 1.4.3 but
 are not in its help file.

@@ -1329,6 +1329,29 @@ foreach kernel in epan normal biweight uniform tricube {
 quietly cpsmatch treatment, pscore(ps) outcome(y) radius caliper(.1) threads(4)
 check_cpsmatch_statistics "radius"
 
+/* Kernel weights from the direct pass (normal kernel) are the same bits for
+   any number of threads and on every run: 20,000 targets take the threaded
+   pass, and each donor's weight is summed in target order. */
+clear
+set seed 4421
+quietly set obs 40000
+quietly gen double ps = runiform()
+quietly gen byte treatment = mod(_n, 2)
+quietly gen double y = rnormal() + treatment
+foreach effect in "" "ate" {
+    quietly cpsmatch treatment, pscore(ps) outcome(y) kernel kerneltype(normal) bwidth(.01) `effect' threads(1)
+    quietly gen double w_ref = _weight
+    local same 1
+    foreach run in 1 2 {
+        quietly cpsmatch treatment, pscore(ps) outcome(y) kernel kerneltype(normal) bwidth(.01) `effect' threads(4)
+        quietly count if _weight != w_ref & !(missing(_weight) & missing(w_ref))
+        if r(N) local same 0
+    }
+    drop w_ref
+    if `same' test_pass "normal-kernel weights identical across threads and runs `effect'"
+    else test_fail "normal-kernel weights identical across threads and runs `effect'" "_weight differs"
+}
+
 /* A call without outcome must refresh support counts and clear moment results. */
 quietly cpsmatch treatment, pscore(ps) common threads(4)
 assert missing(scalar(_cpsmatch_y1)) & missing(scalar(_cpsmatch_y0))

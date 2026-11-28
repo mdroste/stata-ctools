@@ -746,10 +746,11 @@ static ST_retcode cdestring_store_staged(void)
         #pragma omp parallel for schedule(static) reduction(max:store_rc)
         for (int v = 0; v < nvars; v++) {
             if (!dst[v]) continue;
-            int rc = ctools_store_filtered(g_stage.block + (size_t)v * nobs, nobs,
-                                           dst[v], g_stage.obs_map);
+            int rc = ctools_store_filtered_quiet(g_stage.block + (size_t)v * nobs, nobs,
+                                                 dst[v], g_stage.obs_map);
             if (rc > store_rc) store_rc = rc;
         }
+        store_rc = ctools_store_filtered_report(store_rc);
     }
     free(dst);
 
@@ -1087,9 +1088,10 @@ static ST_retcode cdestring_convert(const char *args, int staged)
         #pragma omp parallel for schedule(static) reduction(max:store_rc)
         for (int v = 0; v < nvars; v++) {
             if (!opts.force && var_failed[v] > 0) continue;
-            int rc = ctools_store_filtered(results[v], nobs, opts.dst_indices[v], obs_map);
+            int rc = ctools_store_filtered_quiet(results[v], nobs, opts.dst_indices[v], obs_map);
             if (rc > store_rc) store_rc = rc;
         }
+        store_rc = ctools_store_filtered_report(store_rc);
     }
 
     /* Free loaded string data — no longer needed after store */

@@ -469,6 +469,22 @@ capture noisily cbsample, weight(bsweight) verbose
 if _rc == 0 test_pass "verbose option runs without error"
 else test_fail "verbose option runs without error" "rc=`=_rc'"
 
+* verbose prints one standard timing breakdown and changes nothing else:
+* the draw, the expanded or weighted data, idcluster() and the stored scalars
+do "validation/support/timing_layout.do"
+clear
+set obs 600
+gen long id = _n
+gen byte c = mod(_n, 40)
+gen byte s = mod(_n, 3)
+gen bsweight = .
+foreach call in "" "100" ", weight(bsweight)" "10, cluster(c) idcluster(nc)" ///
+    ", strata(s) cluster(c)" "50 if s, strata(s)" {
+    local comma = cond(strpos("`call'", ","), "", ",")
+    noisily _ct_timing_layout "verbose layout: cbsample `call'" cbsample _cbsample_ "c s threads" ///
+        `"cbsample `call'"' `"cbsample `call'`comma' verbose"'
+}
+
 * Threads option should not crash
 clear
 set obs 100

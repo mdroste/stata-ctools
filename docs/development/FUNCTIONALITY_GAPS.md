@@ -1,10 +1,14 @@
 # Functionality gaps: ctools vs. the commands it replaces
 
+**Status: finished record.** Almost every gap below was fixed, documented or
+declined between 4 and 25 November 2026; this audit is no longer a work plan.
+Items still open are marked Deferred in the Status column, and the declined and
+documented differences are in [COMPATIBILITY.md](../COMPATIBILITY.md).
+
 Audit date: 2026-11-04 (repo at `cccfe84`, release 1.2.4).
 
-This document lists every place found where a ctools command lacks functionality that the command it
-replaces has. It is a work plan: each gap has an ID, a severity, and a status so it can be fixed,
-documented, or explicitly declined.
+The audit lists every place found where a ctools command lacks functionality of the command it replaces.
+Each gap has an ID, a severity and a status: fixed, documented, declined (won't do), deferred, or not a gap.
 
 **In scope:** missing options and suboptions, syntax forms, weights, prefixes (`by:`, `mi`, `bayes:`...),
 data types, stored results, postestimation, and output, plus options that ctools accepts but ignores or
@@ -32,8 +36,8 @@ Each ctools command's `syntax` statement, help file, and C implementation (`buil
 | `cwinsor` | `winsor2`, `gstats winsor` (gtools) | `~/ado/plus/` |
 
 The `cppmlhdfe` and `cqreg` findings were mostly confirmed by running StataNow 19.5 in batch mode. All
-other findings come from reading the code. Items marked **Run** in the Status column still need a Stata run
-to confirm; see [Open questions](#open-questions-need-a-stata-run).
+other findings come from reading the code. A "Run:" note in the Status column records what a Stata run of
+the reference command showed.
 
 ### Severity
 
@@ -53,7 +57,7 @@ to confirm; see [Open questions](#open-questions-need-a-stata-run).
 Fix these first. Each one either changes results without warning or makes an option a no-op.
 
 **Status, 4 Nov 2026:** all fixed or, for the three Excel items, verified not to be gaps. Regression
-contracts are in case `nov04` of `validation/stata/regressions.do` (`python3 validation/run.py nov04`).
+tests are in case `nov04` of `validation/stata/regressions.do` (`python3 validation/run.py nov04`).
 They compare with the replaced command where possible: `destring`, `ivreg2`/`ivreghdfe`, `reghdfe`
 and `ppmlhdfe` output, and Stata's `import excel`.
 
@@ -75,12 +79,24 @@ and `ppmlhdfe` output, and Stata's `import excel`.
 | IO-09 | `cimport excel` | `detail` is parsed and never used. | Not a gap: `detail` only adds `r(N)`/`r(k)`, which `cimport` always returns |
 | IO-17 | `cexport excel` | `locale()` is parsed and never used. | Not a gap: ctools writes Unicode (UTF-8 xlsx, UTF-16 xls) |
 | HDFE-17 | `creghdfe` | `verbose(-1)` is accepted, but the singleton and convergence lines are still printed. | Fixed: notes, singleton and convergence lines follow reghdfe's verbosity rules |
-| HDFE-27 | `creghdfe` | Multi-way clustering where an absorbed effect is nested in one cluster dimension and another has 2 clusters (auto: `price weight length, absorb(turn) vce(cluster turn foreign)`): e(V) is all zero where reghdfe's is nonzero. Found 9 Nov 2026. | **Fixed** (9 Nov): the plugin's e(V) equalled reghdfe's to 1e-13. reghdfe_fix_psd() clips the full matrix, then replaces its coefficient block with that block clipped alone, which can leave V indefinite (here a scaled eigenvalue of -0.12). Stata's `ereturn post` sets such a V to zero or keeps it depending on rounding, which is also why reghdfe gives zero with `vce(cluster foreign turn)`. creghdfe still posts reghdfe's matrix when Stata keeps it; when Stata would zero it, creghdfe posts a positive semidefinite version with the same coefficient block (reghdfe's e(V) with `noconstant`), the constant's covariances reduced to their part in that block's column space and its variance raised to the least PSD value (`src/creghdfe/creghdfe_vce.c`, repair_constant; also for dkraay). Tested in s2_hdfe.do "HDFE-27" |
+| HDFE-27 | `creghdfe` | Multi-way clustering where an absorbed effect is nested in one cluster dimension and another has 2 clusters (auto: `price weight length, absorb(turn) vce(cluster turn foreign)`): e(V) is all zero where reghdfe's is nonzero. | **Fixed** (9 Nov): creghdfe posts reghdfe's e(V) when Stata keeps it, and otherwise a positive semidefinite V with the same coefficient block (see the note below the table). Tested in s2_hdfe.do "HDFE-27" |
 | IV-31 | `civreghdfe` | `nooutput` hides only the coefficient table and first-stage tables. The header, ffirst table, diagnostics and DoF table still print. | Fixed: nothing is shown; results are still stored |
+
+**HDFE-27.** The plugin's e(V) equalled reghdfe's to 1e-13. reghdfe_fix_psd() clips the full matrix, then
+replaces its coefficient block with that block clipped alone, which can leave V indefinite (here a scaled
+eigenvalue of -0.12). Stata's `ereturn post` sets such a V to zero or keeps it depending on rounding, which
+is also why reghdfe gives zero with `vce(cluster foreign turn)`. When Stata would zero it, creghdfe posts a
+positive semidefinite version with the same coefficient block (reghdfe's e(V) with `noconstant`): the
+constant's covariances are reduced to their part in that block's column space, and its variance is raised to
+the least PSD value (`src/creghdfe/creghdfe_vce.c`, repair_constant; also for dkraay).
 
 ---
 
 ## 2. Gaps by command
+
+Regression tests for the S2 items are the `s2_*` cases (`validation/stata/s2_*.do`) and `nov04_s2`. One
+shared fix in `ctools_transport.c` lifted the long-strL plugin limit for DIST, RSTAT, SAMP, BSAMP, DESTR
+and IPOL.
 
 ### creghdfe → reghdfe 6.13.1
 
@@ -99,7 +115,7 @@ and `ppmlhdfe` output, and Stata's `import excel`.
 | HDFE-11 | S3 | vce abbreviations `vce(rob)`, `vce(un)`, other `r*`/`un*` prefixes | r9 | **Fixed** (9 Nov): reghdfe's case-sensitive vce() rules; `vce(conv)` and `vce(Robust)` are now r(9), as reghdfe | s2_hdfe.do |
 | HDFE-12 | S3 | `nosample` | r198 | **Fixed** (9 Nov) | s2_hdfe.do "HDFE-12/13/14/21" |
 | HDFE-13 | S3 | `timeit` (timer table, `r(timer)`) | r198 | **Fixed** (9 Nov): reghdfe's timer tables and r(timer) | s2_hdfe.do "HDFE-12/13/14/21" |
-| HDFE-14 | S3 | `version(3\|5)`, `nowarn` | **Fixed**: nowarn. version(3|5) won't do: historical reghdfe; r(198) (reghdfe 6.13.1's own version(3) fails with r(3499)) | s2_hdfe.do "HDFE-12/13/14/21" | `creghdfe.ado:59-69` |
+| HDFE-14 | S3 | `version(3\|5)`, `nowarn` | r198 | **Fixed**: `nowarn`. Won't do: `version(3\|5)`, which selects historical reghdfe versions, stays r(198) (reghdfe 6.13.1's own `version(3)` fails with r(3499)) | s2_hdfe.do "HDFE-12/13/14/21"; `creghdfe.ado:59-69` |
 | HDFE-15 | S3 | Solver options `technique()`, `transform()`, `acceleration()`, `preconditioner()`, `prune`, `poolsize()`, `compact`, `parallel()`, `fastregress` | r198 (documented) | **Fixed** (9 Nov): transform() and acceleration() run reghdfe's MAP variants; technique() and preconditioner() checked as reghdfe; prune, poolsize(), compact, parallel(), fastregress accepted with no effect | s2_hdfe.do "HDFE-15 solver options" |
 | HDFE-16 | S3 | Undocumented solver properties (`abort(0)` to continue past maxiter with `e(converged)=0`, `miniter()`, `accel_start()`...) | r198; nonconvergence always exits r430 | **Fixed** (9 Nov): abort(0) as reghdfe's MAP; miniter(), min_ok(), accel_start(), accel_freq() accepted with no effect | s2_hdfe.do |
 | HDFE-17 | **S1** | `verbose(-1)` quiet mode | Accepted; lines still print | **Fixed** | `creghdfe.ado:667-670` |
@@ -132,7 +148,7 @@ and `ppmlhdfe` output, and Stata's `import excel`.
 |---|---|---|---|---|---|
 | IV-01 | S2 | Replay: bare `civreghdfe`, `estimates replay`, and replay options (`first ffirst rf sfirst drop*`) | Errors (varlist required) | **Fixed** | `build/civreghdfe.ado:3-26` (no replay branch) |
 | IV-02 | S2 | Heterogeneous slopes in `absorb()` | r198 (documented) | **Fixed** (9 Nov 2026): matches ivreghdfe, saved slopes included; not with `vce(bootstrap)`, `fevce()`, `wildbootstrap()` | `validation/stata/s2_iv.do` |
-| IV-03 | S2 | Saving FEs: `absorb(fe=id)`, `absorb(..., savefe)` | r198 | **Fixed** (bootstrap session, Phase 4a) | `civreghdfe.ado:299-302` |
+| IV-03 | S2 | Saving FEs: `absorb(fe=id)`, `absorb(..., savefe)` | r198 | **Fixed** (BOOTSTRAP_PLAN.md, Phase 4a) | `civreghdfe.ado:299-302` |
 | IV-04 | S2 | `center` (centered moments in S) | r198 (documented) | **Fixed** | `civreghdfe.ado:181-184` |
 | IV-05 | S2 | `sfirst`, `savesfirst`, `savesfprefix()` | r198 (documented for `sfirst`) | **Fixed** (stored system omits base-level columns) | `civreghdfe.ado:188-191` |
 | IV-06 | S2 | `bw(auto)` (automatic Newey-West bandwidth, `e(bwchoice)`) | r198 (documented) | **Fixed** (refused with LIML, k-class, b0()) | `civreghdfe.ado:45` |
@@ -223,7 +239,7 @@ and `ppmlhdfe` output, and Stata's `import excel`.
 | QREG-11 | S3 | `iterate(#)`, `trace` | r198 (has `maxiter()` instead) | **Fixed** (9 Nov): iterate() checked as qreg, no effect (the limit is maxiter()); trace shows the solution's coefficients | s2_qreg.do "QREG-10/11" |
 | QREG-12 | S2 | Bootstrap VCE (qreg via `bootstrap:`/`bsqreg`) | Documented as unsupported, but `bootstrap: cqreg` worked in testing. Reconcile the docs. | Not a gap: `bootstrap: cqreg` works; qreg has no `vce(bootstrap)` (docs corrected) | `docs/COMPATIBILITY.md` |
 | QREG-13 | S4 | Hidden `e(basis)`, `e(tolerance)`; legacy `$S_E_*` globals | Not set | **Fixed** (9 Nov): e(basis) (qreg's set at a unique optimum), e(tolerance) = tolerance(), $S_E_* ($S_E_cmd cqreg) | `cqreg.ado`; `src/cqreg/cqreg_regress.c`; s2_qreg.do "QREG-13" |
-| QREG-14 | S4 | `e(cmd)` is `cqreg`, so code branching on `e(cmd)=="qreg"` misses it. predict, margins, estat, linktest and bootstrap all work. | — | Not a gap (by design): mfp rejects cqreg by command name whatever e(cmd) (r(198)); bayesboot: cqreg works; replay needs e(cmd) cqreg | — |
+| QREG-14 | S4 | `e(cmd)` is `cqreg`, so code branching on `e(cmd)=="qreg"` misses it. predict, margins, estat, linktest and bootstrap all work. | — | Not a gap: replay needs e(cmd) `cqreg`; `bayesboot: cqreg` works; mfp rejects cqreg by command name, whatever e(cmd) is (r(198)) | — |
 | QREG-15 | S3 | `version 12:` behavior (aweights, old SE formula) | None | Deferred: qreg's version-12 SEs use _qreg's built-in, undocumented density f_r (it matches no current method); cqreg notes the difference under version 12 or earlier | — |
 
 ### cimport / cexport → import / export (StataNow 19.5)
@@ -248,7 +264,7 @@ and `ppmlhdfe` output, and Stata's `import excel`.
 | IO-16 | S3 | excel export `sh()`, `date()`, `miss()` abbreviations | r198 | **Fixed** (9 Nov) | cexport.do "IO-16" |
 | IO-17 | **S1** | excel export `locale()` | Ignored | Not a gap | `cexport.ado:438` |
 | IO-18 | S3 | sasxport5 export `val()` abbreviation of `vallabfile()` | r198 | **Fixed** (9 Nov) | cexport.do "IO-18" |
-| IO-19 | S4 | delimited export line endings: ctools always writes LF unless `crlf`; Stata on Windows may write CRLF | Unverified | Not a gap (by design): native writes CRLF on Windows; cexport writes LF unless crlf (documented) | cexport baseline byte checks |
+| IO-19 | S4 | delimited export line endings: ctools always writes LF unless `crlf`; Stata on Windows may write CRLF | Unverified | Documented difference: native writes CRLF on Windows; cexport writes LF unless `crlf` | cexport baseline byte checks |
 
 ### cmerge → merge
 
@@ -338,11 +354,14 @@ and `ppmlhdfe` output, and Stata's `import excel`.
 | BIN-09 | S3 | `nquantiles()` above 1000 | r198 | **Fixed** (9 Nov): binscatter itself stops with r(198) above 100 quantile bins (fastxtile) and allows more only for a discrete x; cbinscatter is bounded by `c(max_matdim)` | s2_bin.do "BIN-09" |
 | BIN-10 | S2 | binsreg: IMSE-optimal `nbins()` and `binsmethod()`, `nbinsrot()`, `binspos()`, `pselect()`/`sselect()` | Fixed quantile bins only | Won't do now: binsreg is not installed to verify against | `cbinscatter.ado:96-110` |
 | BIN-11 | S2 | binsreg: `dots(p s)` with p>0, `line()`, `ci()`, `cb()`, `deriv()`, `at()`, `vce()`, `level()`, `nsims()` and related options (confidence intervals, bands, tests) | Missing (documented) | Won't do now: binsreg is not installed to verify against | — |
-| BIN-12 | S3 | binsreg: `polyreg(p)` above 3 | Max cubic | **Documented** (help "Differences from binsreg"); not until binsreg is installed | — |
-| BIN-13 | S3 | binsreg: `samebinsby`, `bycolors()`, `bysymbols()`, `bylpatterns()` | Missing; bins per group only | **Documented** (help "Differences from binsreg"); not until binsreg is installed | `cbinscatter.sthlp:108-110` |
-| BIN-14 | S3 | binsreg: `masspoints()`, `dfcheck()`, `noplot`, `plotxrange()`/`plotyrange()`, `reghdfeopt()`, binsreg-layout `savedata()` | Missing | **Documented** (help "Differences from binsreg"); not until binsreg is installed | — |
-| BIN-15 | S3 | binsreg: positional controls (`binsreg y x w1 w2`) | Needs `controls()` | **Documented** (help "Differences from binsreg"); not until binsreg is installed | — |
-| BIN-16 | S4 | binsreg `e()` results | Missing | **Documented** (help "Differences from binsreg"); not until binsreg is installed | — |
+| BIN-12 | S3 | binsreg: `polyreg(p)` above 3 | Max cubic | **Documented** | — |
+| BIN-13 | S3 | binsreg: `samebinsby`, `bycolors()`, `bysymbols()`, `bylpatterns()` | Missing; bins per group only | **Documented** | `cbinscatter.sthlp:108-110` |
+| BIN-14 | S3 | binsreg: `masspoints()`, `dfcheck()`, `noplot`, `plotxrange()`/`plotyrange()`, `reghdfeopt()`, binsreg-layout `savedata()` | Missing | **Documented** | — |
+| BIN-15 | S3 | binsreg: positional controls (`binsreg y x w1 w2`) | Needs `controls()` | **Documented** | — |
+| BIN-16 | S4 | binsreg `e()` results | Missing | **Documented** | — |
+
+BIN-12 to BIN-16 are listed in the help's "Differences from binsreg" and wait until binsreg is installed to
+verify against.
 
 ### cpsmatch → psmatch2 4.1.0
 
@@ -379,7 +398,7 @@ and `ppmlhdfe` output, and Stata's `import excel`.
 | ID | Sev | Gap | ctools behavior | Status | Evidence |
 |---|---|---|---|---|---|
 | RJOIN-01 | S2 | strL anywhere in the master or kept using variables, even when not involved in the join | r109 (documented) | **Fixed** (strL `by()` keys refused, as rangejoin's merge refuses them) | `build/crangejoin.ado:113-118,211-214` |
-| RJOIN-02 | S3 | Output above 2,147,483,647 observations | Capped (documented) | Deferred: the plugin API's 32-bit observation indices; needs a non-plugin path and a test join of more than 2^31 rows; errors with r(920) | — |
+| RJOIN-02 | S3 | Output above 2,147,483,647 observations | Capped (documented) | Deferred: the plugin API indexes observations with 32 bits. Lifting the cap needs a non-plugin path and a test join of more than 2^31 rows. Today the command stops with r(920). | — |
 
 ### crangestat → rangestat 1.1.1
 
@@ -410,10 +429,9 @@ and `ppmlhdfe` output, and Stata's `import excel`.
 
 ---
 
-## 3. Differences by design (not counted as gaps)
+## 3. Documented differences (not gaps)
 
-These are documented intentional differences in default behavior, not missing capability. They are kept
-here so they are not reopened as gaps:
+These defaults differ from the original and are documented. Do not reopen them as gaps:
 
 - `cwinsor` without `suffix()`/`prefix()` replaces variables in place; winsor2 and gstats create `x_w`.
 - `csample`/`cbsample` draws differ from `sample`/`bsample` with the same seed.
@@ -426,11 +444,7 @@ here so they are not reopened as gaps:
 
 These are not functionality gaps but should be corrected:
 
-- `docs/COMPATIBILITY.md` says `cqreg` has "no bootstrap VCE", but `bootstrap: cqreg` worked in testing
-  (QREG-12). State what is actually unsupported.
 - The compatibility table omits many S1/S3 items above. Once triage is done, either fix them or list them.
-- Environment note, not a ctools bug: `C:/Users/Mike/ado/plus/c/cipolate.ado` is a stale ctools 1.2.1 copy
-  that calls a plugin subcommand that no longer exists. Delete it.
 
 ## 5. Fixed along the way (4 Nov 2026)
 
@@ -452,63 +466,22 @@ Bugs found while fixing the S1 and S2 items, not functionality gaps:
   depended on uninitialized heap bytes. The CI plugin happened to read zeros; a zig build failed the
   `oct22` A08/A09 round-trip. Fixed in `src/cexport/cexport_xlsx.c`.
 
-## Open questions (need a Stata run)
+## Open questions
 
-Each of these decides whether an item above is a gap, or how severe it is. A single do-file in
-`validation/` could settle them all by running the reference and ctools commands side by side.
+Questions 1 to 9 were answered on 9 Nov 2026; the answers are in the items they name. Three answers are
+not in a Status cell: boottest fails the same way after ppmlhdfe and cppmlhdfe (r(198), `constraints()`);
+ivreghdfe rejects iweights with `absorb()` (r(101)); and binscatter's `nquantiles()` must be at least 2.
+Still open:
 
-1. `creghdfe ..., residuals` (bare) and `res` (HDFE-09). Factor-variable depvar (HDFE-19). `ib#.var` in
-   `absorb()` (HDFE-20).
-   Answered 9 Nov 2026: see HDFE-09, HDFE-19, HDFE-20 (all fixed).
-2. `estat ic` after `creghdfe` vs `reghdfe`: do AIC/BIC differ (HDFE-24)? Does the missing `e(footnote)`
-   change `bootstrap: creghdfe` output?
-   Answered 9 Nov 2026: AIC/BIC differed; fixed with HDFE-24 and HDFE-25.
-3. `chdfe` slopes with `L.` operators (CHDFE-05), and the variables kept by `clear` mode (CHDFE-06).
-   Answered 9 Nov 2026: CHDFE-05 is not a gap (hdfe 3.2.9 also gives r(101)); CHDFE-06 fixed.
-4. `civreghdfe` bare-call error code (IV-01), `partial(_cons)` rc (IV-16). Does ivreghdfe with `absorb()`
-   reject iweights (scope of IV-11)? Does ivreghdfe pass group/individual FE through to reghdfe (scope of
-   IV-18)?
-   Answered 9 Nov 2026: partial(_cons) works in ivreg2 and is r(198) in ivreghdfe with absorb(); ivreghdfe rejects iweights with absorb() (r(101)); ivreghdfe passes group()/individual() to reghdfe but fails (r(2001)). See IV-11, IV-16, IV-18.
-5. Does `boottest` accept
-   `e(cmd)=="cppmlhdfe"`? Do `mfp` and `bayesboot` accept `cqreg`?
-   Answered 9 Nov 2026: boottest fails the same way after ppmlhdfe and cppmlhdfe (r(198), constraints()); bayesboot accepts cqreg; mfp does not (it checks the command name). See QREG-14.
-6. Import: URLs for each format (IO-05); `.xlsm`/`.xltx` (IO-11); `clear` with `c(changed)==0` (IO-14);
-   sasxport5 `describe, member()` results (IO-13); SAS namelist case sensitivity (IO-12); CRLF on Windows
-   export (IO-19).
-   Answered 9 Nov 2026: see IO-05, IO-11, IO-12, IO-13, IO-14 and IO-19.
-7. `merge ..., force` with a string/numeric key mismatch (MERGE-04); merge's widening message (MERGE-06);
-   `_n` merge with an empty master (MERGE-07).
-   Answered 9 Nov 2026: see MERGE-04 (not a gap), MERGE-06 and MERGE-07 (fixed).
-8. `encode` limit above 65,536 values in Stata 19 (ENC-02); `destring` of hex numbers (DESTR-07); csort
-   with frame alias variables (SORT-05).
-   Answered 9 Nov 2026: ENC-02 is not a gap; DESTR-07 was a gap and is fixed; SORT-05 is not a gap.
-9. `cbinscatter` `n()`, `ms()`, `nbins()` error codes (BIN-07) and binscatter's `nquantiles` range
-   (BIN-09). Check the binsreg items against an installed binsreg (BIN-10 to BIN-16).
-   Answered 9 Nov 2026: binscatter accepts `n()`, `m()` and `ms()` (r(0)); `nquantiles()` must be at
-   least 2, and binscatter fails with r(198) above 100 quantile bins. binsreg items are documented only.
 10. `cpsmatch` `_nn` for on-support controls (PSM-14); whether psmatch2's `r()` survives the command.
 11. Long-strL errors in `cbinscatter absorb()`, `crangestat by()`, `cwinsor by()`, `csample by()`,
     `cbsample strata()/cluster()`.
 
-## Suggested work order
+## What is left
 
-1. **Done (4 Nov 2026):** fix or reject every S1 item (section 1). Most need a small ado change: either implement the option
-   or make it error. DESTR-01, HDFE-10, PPML-01 and the civreghdfe auxiliary-regression issues (IV-19,
-   IV-20) change results and come first.
-2. **Run the open-questions do-file** and reclassify, close, or confirm the **Run** items.
-3. **Cheap S3 fixes in bulk:** option abbreviations (HDFE-09/11/21, CHDFE-01/02, IV-21, IO-06/10/15/16/18,
-   QREG-08, BIN-07, WINS-02), `stable`/`in` for csort, `quantile()` as a percent, the vce suboption syntax
-   for cqreg, and `replace`/overwrite semantics for `savefe`/`resid`. Add each to `validation/` option
-   coverage.
-4. **S2 status (9 Nov 2026):** every S2 item is fixed, reclassified, or listed here with the reason it
-   remains. HDFE-05 (group and individual fixed effects), IV-02 (civreghdfe slopes) and IO-01's Brotli
-   codec were done on 9 Nov. Left: BIN-10/11 (binsreg is not installed to verify against) and PSM-05
-   (the `spline` package psmatch2 calls, STB-24 `snp7_1`, is not installed here). Regression
-   contracts are the `s2_*` cases (validation/stata/s2_*.do) and `nov04_s2`.
-   slopes (HDFE-01/02/03), cqreg weights and `by:` (QREG-01/03), civreghdfe weak-ID statistics and replay
-   (IV-25, IV-01), cpsmatch multiple outcomes, `ate`, neighbor IDs (PSM-01/02/12), crangestat variable
-   bounds and cov/corr/reg (RSTAT-01/02), the long-strL plugin limit (one shared fix in
-   `ctools_transport.c` covers DIST/RSTAT/SAMP/BSAMP/DESTR/IPOL), cbinscatter multiple y. Mark the ones
-   declined as "won't do" in COMPATIBILITY.md.
-5. **S4 stored results and output:** do these alongside the related S2 work. Prioritize results other
-   packages read (`e(estat_cmd)`, `e(footnote)`, ivreg2 `e()` names, psmatch2 variables).
+- Deferred: IV-13 (`sw`), PPML-06's `e(pruned)`, QREG-15 (`version 12` SEs), SORT-04 (csort's `r()`),
+  IPOL-04 (SSC `cipolate`), DIST-03 (`distinctgen`), RJOIN-02 (output above 2^31 rows).
+- Waiting for binsreg to verify against: BIN-10 and BIN-11 (won't do now), BIN-12 to BIN-16 (documented).
+- PSM-05 (`spline`): partly fixed, unverified without the package (STB-24 `snp7_1`, which psmatch2 calls).
+- Open questions 10 and 11.
+- Mark the declined items as "won't do" in COMPATIBILITY.md.

@@ -15,7 +15,21 @@ program define cdistinct, rclass byable(recall)
     syntax [varlist] [if] [in] [, MISSing Abbrev(integer 32) Joint ///
         MINimum(integer 1) MAXimum(integer -1) Width(integer -1) ///
         SORT SORT2(string asis) Verbose THReads(integer 0)]
-    if !inrange(`threads', 0, 256) exit 198
+    if !inrange(`threads', 0, 256) {
+        di as error "threads() must be between 0 and 256"
+        exit 198
+    }
+    * verbose: wall-clock stamps, and the plugin's phase times added up over
+    * its calls (shown by _cdistinct_timing)
+    local __timing = "`verbose'" != ""
+    if `__timing' {
+        quietly _ctools_clock __ct_start
+        local __t_call 0
+        local __calls 0
+        foreach __p in parse load count cleanup total {
+            local __t_`__p' 0
+        }
+    }
     if `maximum' == -1 local maximum .
     if `minimum' > `maximum' {
         local swap `minimum'
@@ -103,8 +117,28 @@ program define cdistinct, rclass byable(recall)
         if "`joint'" != "" local keys `keylist'
         local nk : word count `keys'
         _ctools_strw `keys' `touse'
-        if _N plugin call ctools_plugin `keys' `touse', ///
-            "cdistinct nkeys=`nk' `missing' `verbose' `threadopt'"
+        if _N {
+            if `__timing' quietly _ctools_clock __ct_call
+            plugin call ctools_plugin `keys' `touse', ///
+                "cdistinct nkeys=`nk' `missing' `verbose' `threadopt'"
+            if `__timing' {
+                quietly _ctools_clock __ct_now
+                local __t_call = `__t_call' + `__ct_now' - `__ct_call'
+                local ++__calls
+                * (a plugin older than this ado saves no phase times)
+                capture confirm scalar _cdistinct_time_total
+                if !_rc {
+                    foreach __p in parse load count cleanup total {
+                        local __t_`__p' = `__t_`__p'' + scalar(_cdistinct_time_`__p')
+                    }
+                    local __threads = scalar(_cdistinct_threads_max)
+                    local __openmp = scalar(_cdistinct_openmp_enabled)
+                    scalar drop _cdistinct_time_parse _cdistinct_time_load ///
+                        _cdistinct_time_count _cdistinct_time_cleanup ///
+                        _cdistinct_time_total _cdistinct_threads_max _cdistinct_openmp_enabled
+                }
+            }
+        }
         local ++index
         local N = `ctools_count_N'
         local ndistinct = `ctools_count_distinct'
@@ -120,8 +154,14 @@ program define cdistinct, rclass byable(recall)
             local distincts `distincts' `ndistinct'
         }
     }
+    if `__timing' {
+        quietly _ctools_clock __ct_loop
+        local __timing_args `__ct_start' `__ct_loop' `__t_call' `__calls' `__t_parse' ///
+            `__t_load' `__t_count' `__t_cleanup' `__t_total' `__threads' `__openmp'
+    }
     if `rows' == 0 {
         noi display as txt "note: no distinct values satisfy specification"
+        if `__timing' _cdistinct_timing `__timing_args'
         return scalar N = 0
         return scalar ndistinct = 0
         exit 0
@@ -145,26 +185,86 @@ program define cdistinct, rclass byable(recall)
                 (`updn', 2))', "%18.0g")))
         }
     }
-    * The table, drawn as distinct draws it. Timing output is already above.
+    * The table, drawn as distinct draws it (a _tab object, col(3)
+    * lmargin(0), widths w1 | w2 w2, each cell a string in %(width-1)s,
+    * names in text and counts in result), written with display alone: the
+    * class system took about 1.5 ms a row.
     di
-    tempname mytab
-    .`mytab' = ._tab.new, col(3) lmargin(0)
-    .`mytab'.width `w1' | `w2' `w2'
-    .`mytab'.sep, top
-    .`mytab'.titles " " "total" "distinct"
-    .`mytab'.sep
+    local f1 = max(`w1' - 1, 1)
+    local f2 = max(`w2' - 1, 1)
+    local c2 = `w1' + 1
+    local c3 = `w1' + `w2' + 2
+    local hr "{hline `w2'}{hline `w2'}"
+    di _col(1) "{text}{hline `w1'}{c TT}`hr'"
+    di _col(1) "{text}" %`f1's " " _col(`c2') "{c |}" %`f2's "total" _col(`c3') %`f2's "distinct"
+    di _col(1) "{text}{hline `w1'}{c +}`hr'"
     forvalues i = 1/`rows' {
         local r `i'
         if `tosort' local r : word `i' of `order'
-        .`mytab'.strcolor "green" "yellow" "yellow"
-        .`mytab'.row "`rowname`r''" "`rowN`r''" "`rowD`r''"
+        di _col(1) "{text}" %`f1's "`rowname`r''" _col(`c2') "{c |}{result}" %`f2's "`rowN`r''" ///
+            _col(`c3') %`f2's "`rowD`r''"
     }
-    .`mytab'.sep, bottom
+    di _col(1) "{text}{hline `w1'}{c BT}`hr'"
+    * s() as the _tab object leaves it
+    _cdistinct_tab_s `w2'
+    if `__timing' _cdistinct_timing `__timing_args'
     return scalar N = `N'
     return scalar ndistinct = `ndistinct'
 end
 
+* verbose: the timing breakdown (_ctools_timing). The C rows add up the
+* plugin's own times over its calls (one per variable, or one for joint); the
+* Stata rows are the rest of the wall clock: setup up to the last count, the
+* plugin calls beyond the plugin's own time, then the table. Not rclass, so
+* r() and s() stay as cdistinct leaves them.
+program define _cdistinct_timing
+    version 14.1
+    args start loop call calls parse load count cleanup ctotal threads openmp
+    quietly _ctools_clock now
+    local setup = `loop' - `start' - `call'
+    local overhead = `call' - `ctotal'
+    local display = `now' - `loop'
+    local wall = `now' - `start'
+    _ctools_timing cdistinct, c("Argument parsing" `parse' "Data load" `load' ///
+        "Count values" `count' "Memory cleanup" `cleanup') ctotal(`ctotal') ///
+        stata("Pre-plugin setup" `setup' "Plugin call overhead" `overhead' ///
+        "Display output" `display') wall(`wall') info("Plugin calls" `calls') ///
+        threads(`threads') openmp(`openmp')
+end
+
+* s(result) is the width of the table's last column, which _tab looked up
+* last
+program define _cdistinct_tab_s, sclass
+    version 14.1
+    sreturn clear
+    sreturn local result "`0'"
+end
+
 * ctools-helpers:begin (generated by scripts/sync_release.py from src/ado; edit those files)
+* Private monotonic timestamp in seconds; no public Stata timer IDs.
+program define _ctools_clock
+    version 14.1
+    args target
+    tempname held
+    _return hold `held'
+    capture noisily {
+        * Once registered, this plugin stays loaded for the Stata session.
+        * Resolve its path and check its protocol only on first use (or
+        * after discard), rather than searching the ado-path at every lap.
+        capture plugin call ctools_clock_plugin, "clock"
+        if _rc {
+            _ctools_load
+            capture program ctools_clock_plugin, plugin using("`__ctools_plugin'")
+            if _rc != 0 & _rc != 110 exit _rc
+            plugin call ctools_clock_plugin, "clock"
+        }
+    }
+    local rc = _rc
+    _return restore `held'
+    if `rc' exit `rc'
+    c_local `target' `ctools_clock_value'
+end
+
 * Shared plugin loader and identity contract
 program define _ctools_load
     version 14.1
@@ -399,5 +499,115 @@ program define _ctools_strw
         local __sep ","
     }
     c_local __ctools_strw `__strw'
+end
+
+* ctools: the timing breakdown that verbose displays
+* _ctools_timing <title> [, C(rows) CTOTal(#) STata(rows) WALL(#) INFO(rows)
+*     THReads(#) OPENmp(#)]
+* draws the layout every ctools command uses for verbose:
+*
+*     -------------------------------------------------------
+*     <title> timing breakdown:
+*     -------------------------------------------------------
+*       C plugin internals:
+*         Data load:                0.0012 sec
+*       -----------------------------------------------------
+*         C plugin total:           0.0012 sec
+*
+*       Stata overhead:
+*         Pre-plugin setup:         0.0010 sec
+*       -----------------------------------------------------
+*         Stata overhead total:     0.0010 sec
+*     -------------------------------------------------------
+*         Wall clock total:         0.0022 sec
+*     -------------------------------------------------------
+*
+*       Observations:             2000
+*
+*       Thread diagnostics:
+*         OpenMP enabled:                1
+*         Max threads available:        16
+*     -------------------------------------------------------
+*
+* c() and stata() hold "label" seconds pairs; each seconds is one number
+* (empty or missing shows as 0), optionally followed by a note in
+* parentheses shown after it, as in "IRLS loop" 0.31 "(5 iterations)". A
+* label that starts with spaces is part of the row above it: it is indented
+* by those spaces and left out of the section total. ctotal() defaults to the sum of the C rows and wall() to the
+* two totals; give them when the rows do not add up to the measured total.
+* The C section is shown when c() or ctotal() is given, the Stata section
+* when stata() is. info() holds "label" "value" pairs shown below the totals,
+* and threads() (with openmp()) adds the thread diagnostics. Display only:
+* r(), s() and e() are left alone.
+program define _ctools_timing
+    version 14.1
+    syntax anything(name=title) [, C(string asis) CTOTal(string) STata(string asis) ///
+        WALL(string) INFO(string asis) THReads(string) OPENmp(string)]
+    local csum 0
+    local ssum 0
+    di as text ""
+    di as text "{hline 55}"
+    di as text `"`title' timing breakdown:"'
+    di as text "{hline 55}"
+    local hasc = `"`c'"' != "" | "`ctotal'" != ""
+    if `hasc' {
+        di as text "  C plugin internals:"
+        _ctools_timing_rows csum `c'
+        if "`ctotal'" == "" local ctotal `csum'
+        di as text "  {hline 53}"
+        _ctools_timing_rows csum "C plugin total" `ctotal'
+    }
+    if `"`stata'"' != "" {
+        if `hasc' di as text ""
+        di as text "  Stata overhead:"
+        _ctools_timing_rows ssum `stata'
+        di as text "  {hline 53}"
+        _ctools_timing_rows ssum "Stata overhead total" `ssum'
+    }
+    if "`wall'" == "" local wall = `csum' + `ssum'
+    di as text "{hline 55}"
+    _ctools_timing_rows wall "Wall clock total" `wall'
+    di as text "{hline 55}"
+    if `"`info'"' != "" {
+        di as text ""
+        while `"`info'"' != "" {
+            gettoken label info : info
+            gettoken value info : info
+            di as text `"  `label':"' _col(29) as result `"`value'"'
+        }
+    }
+    if "`threads'" != "" {
+        di as text ""
+        di as text "  Thread diagnostics:"
+        if "`openmp'" != "" di as text "    OpenMP enabled:" _col(29) as result %8.0f `openmp'
+        di as text "    Max threads available:" _col(29) as result %8.0f `threads'
+        di as text "{hline 55}"
+    }
+end
+
+* _ctools_timing_rows <total> ["label" seconds ["(note)"] ...] shows the rows
+* of one section and puts the sum of its top-level seconds in the caller's
+* <total>.
+program define _ctools_timing_rows
+    version 14.1
+    gettoken total 0 : 0
+    local sum 0
+    while `"`0'"' != "" {
+        gettoken label 0 : 0
+        gettoken value 0 : 0
+        if "`value'" == "" | "`value'" == "." local value 0
+        local note
+        gettoken next rest : 0
+        if substr(`"`next'"', 1, 1) == "(" {
+            local note `"  `next'"'
+            local 0 `"`rest'"'
+        }
+        local name = strltrim(`"`label'"')
+        local indent = strlen(`"`label'"') - strlen(`"`name'"')
+        if !`indent' local sum = `sum' + `value'
+        di as text _col(`=5 + `indent'') `"`name':"' _col(29) as result %8.4f `value' ///
+            " sec" as text `"`note'"'
+    }
+    c_local `total' `sum'
 end
 * ctools-helpers:end

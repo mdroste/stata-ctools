@@ -679,12 +679,11 @@ static readstat_error_t sav_read_dictionary_termination_record(sav_ctx_t *ctx) {
     return retval;
 }
 
-static readstat_error_t sav_process_row(unsigned char *buffer, size_t buffer_len, sav_ctx_t *ctx) {
-    if (ctx->row_offset) {
-        ctx->row_offset--;
-        return READSTAT_OK;
-    }
-
+/* ctools: decodes one row with the caller's scratch, converter and value
+ * handler, so that rows can be decoded in parallel (see readstat.h). */
+static readstat_error_t sav_decode_row(const unsigned char *buffer, size_t buffer_len, sav_ctx_t *ctx,
+        long row, char *raw_string, char *utf8_string, iconv_t converter,
+        readstat_value_handler handler, void *user_ctx) {
     readstat_error_t retval = READSTAT_OK;
     double fp_value;
     int offset = 0;
@@ -709,9 +708,9 @@ static readstat_error_t sav_process_row(unsigned char *buffer, size_t buffer_len
                     char c;
                     for (int i=0; i<8; i++)
                         if ((c = buffer[data_offset+i]))
-                            ctx->raw_string[raw_str_used++] = c;
+                            raw_string[raw_str_used++] = c;
                 } else {
-                    memcpy(ctx->raw_string + raw_str_used, &buffer[data_offset], 8);
+                    memcpy(raw_string + raw_str_used, &buffer[data_offset], 8);
                     raw_str_used += 8;
                 }
             }
@@ -724,13 +723,13 @@ static readstat_error_t sav_process_row(unsigned char *buffer, size_t buffer_len
             }
             if (segment_offset == var_info->n_segments) {
                 if (!ctx->variables[var_info->index]->skip) {
-                    retval = readstat_convert(ctx->utf8_string, ctx->utf8_string_len, 
-                            ctx->raw_string, raw_str_used, ctx->converter);
+                    retval = readstat_convert(utf8_string, ctx->utf8_string_len,
+                            raw_string, raw_str_used, converter);
                     if (retval != READSTAT_OK)
                         goto done;
-                    value.v.string_value = ctx->utf8_string;
-                    if (ctx->handle.value(ctx->current_row, ctx->variables[var_info->index],
-                                value, ctx->user_ctx) != READSTAT_HANDLER_OK) {
+                    value.v.string_value = utf8_string;
+                    if (handler(row, ctx->variables[var_info->index],
+                                value, user_ctx) != READSTAT_HANDLER_OK) {
                         retval = READSTAT_ERROR_USER_ABORT;
                         goto done;
                     }
@@ -747,8 +746,8 @@ static readstat_error_t sav_process_row(unsigned char *buffer, size_t buffer_len
                 }
                 value.v.double_value = fp_value;
                 sav_tag_missing_double(&value, ctx);
-                if (ctx->handle.value(ctx->current_row, ctx->variables[var_info->index],
-                            value, ctx->user_ctx) != READSTAT_HANDLER_OK) {
+                if (handler(row, ctx->variables[var_info->index],
+                            value, user_ctx) != READSTAT_HANDLER_OK) {
                     retval = READSTAT_ERROR_USER_ABORT;
                     goto done;
                 }
@@ -758,9 +757,28 @@ static readstat_error_t sav_process_row(unsigned char *buffer, size_t buffer_len
         }
         data_offset += 8;
     }
-    ctx->current_row++;
 done:
     return retval;
+}
+
+static readstat_error_t sav_process_row(unsigned char *buffer, size_t buffer_len, sav_ctx_t *ctx) {
+    if (ctx->row_offset) {
+        ctx->row_offset--;
+        return READSTAT_OK;
+    }
+    readstat_error_t retval = sav_decode_row(buffer, buffer_len, ctx, ctx->current_row,
+            ctx->raw_string, ctx->utf8_string, ctx->converter, ctx->handle.value, ctx->user_ctx);
+    if (retval == READSTAT_OK)
+        ctx->current_row++;
+    return retval;
+}
+
+/* ctools: scratch holds the raw string, then the converted one */
+static readstat_error_t sav_ctools_decode(void *reader, const unsigned char *row, long index,
+        void *scratch, void *converter, readstat_value_handler handler, void *user_ctx) {
+    sav_ctx_t *ctx = reader;
+    return sav_decode_row(row, (size_t)ctx->var_offset * 8, ctx, index, scratch,
+            (char *)scratch + ctx->raw_string_len, (iconv_t)converter, handler, user_ctx);
 }
 
 static readstat_error_t sav_read_data(sav_ctx_t *ctx) {
@@ -785,6 +803,29 @@ static readstat_error_t sav_read_data(sav_ctx_t *ctx) {
     if (ctx->raw_string == NULL || ctx->utf8_string == NULL) {
         retval = READSTAT_ERROR_MALLOC;
         goto done;
+    }
+
+    /* ctools: the caller may take the rows */
+    if (ctx->handle.ctools_rows && !ctx->row_offset && ctx->compression != READSTAT_COMPRESS_BINARY) {
+        readstat_ctools_rows_t rows = {
+            .reader = ctx,
+            .data_offset = ctx->io->seek(0, READSTAT_SEEK_CUR, ctx->io->io_ctx),
+            .row_length = (size_t)ctx->var_offset * 8,
+            .row_count = ctx->record_count >= 0 ? ctx->row_limit : -1,
+            .compression = ctx->compression,
+            .bswap = ctx->bswap,
+            .missing_value = ctx->missing_double,
+            .bias = ctx->bias,
+            .input_encoding = ctx->input_encoding,
+            .output_encoding = ctx->output_encoding,
+            .converts = ctx->converter != NULL,
+            .scratch_size = ctx->raw_string_len + ctx->utf8_string_len,
+            .decode = &sav_ctools_decode };
+        int handled = rows.data_offset < 0 ? 0 : ctx->handle.ctools_rows(&rows, ctx->user_ctx);
+        if (handled < 0)
+            retval = READSTAT_ERROR_USER_ABORT;
+        if (handled)
+            goto done;
     }
 
     if (ctx->compression == READSTAT_COMPRESS_ROWS) {

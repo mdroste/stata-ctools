@@ -59,19 +59,16 @@ selected by {cmd:if} and {cmd:in}, it drops those not drawn. Observations outsid
 that selection remain in the dataset.
 
 {pstd}
-The number following {cmd:csample} specifies a percentage from 0 to 100. The
-number drawn is rounded to the nearest integer, separately within each
-{opt by()} group, as {cmd:sample} computes it. With {opt count}
-({cmd:csample} {it:#}{cmd:, count}, as in {cmd:sample}) or {opt count(#)},
-{it:#} is an integer count instead. If a group has fewer than {it:#}
-observations, all its observations are kept.
+The number following {cmd:csample} is a percentage from 0 to 100; the number
+of observations drawn is rounded to the nearest integer, separately within
+each {opt by()} group. With {opt count} or {opt count(#)}, {it:#} is a number
+of observations instead, and a group with fewer than {it:#} observations is
+kept whole.
 
 {pstd}
-As {cmd:sample} does, {cmd:csample} reports "({it:#} observation(s) deleted)",
-does nothing (and reports nothing) for 100 percent or a count of at least
-{cmd:_N}, and shows {cmd:sample}'s messages and return codes for an invalid
-{it:#}. A negative count is reported and then, as in {cmd:sample}, treated as
-zero.
+Messages and return codes are the same as {cmd:sample}'s. With 100 percent, or
+a count of at least {cmd:_N}, nothing is dropped and nothing is displayed. A
+negative count is treated as zero, after a message.
 
 {pstd}
 Use {help set seed} to reproduce a draw with the same data, observation order,
@@ -92,17 +89,15 @@ observations are drawn from each group, or all observations if the group is smal
 {cmd:count(0)}, like {cmd:sample 0, count}, drops every observation in the sample.
 
 {phang}
-{opt by(varlist)}, or the {cmd:by} {it:varlist}{cmd::} prefix as with {cmd:sample}, specifies that sampling should be performed separately within
-each group defined by {it:varlist}. Each group will have the specified
-percentage or count of observations sampled. {cmd:strL} group variables may
-hold text of any length and binary values. As with {cmd:sample}, the data are
-left sorted by the {opt by()} variables; within each group the kept
-observations keep their order.
+{opt by(varlist)}, or the {cmd:by} {it:varlist}{cmd::} prefix, draws the
+sample separately within each group defined by {it:varlist}. Group variables
+may be {cmd:strL} (including binary values). As with {cmd:sample}, the data
+are left sorted by the {opt by()} variables, with the kept observations in
+their original order within each group.
 
 {phang}
-{opt pduplicates(#)} is {cmd:sample}'s undocumented option setting how many
-uniform random numbers it draws per observation to avoid ties. {cmd:csample}
-draws without ties, so the option is accepted and has no effect.
+{opt pduplicates(#)}, an undocumented {cmd:sample} option, is allowed but has
+no effect.
 
 {dlgtab:Advanced}
 
@@ -111,24 +106,21 @@ draws without ties, so the option is accepted and has no effect.
 The default follows the {help ctools##threads:ctools thread setting}.
 
 {phang}
-{opt verbose} displays progress and elapsed times.
+{opt verbose} displays a timing breakdown after the message.
 
 
 {marker remarks}{...}
 {title:Remarks}
 
 {pstd}
-Sampling uses the xoshiro256** generator, seeded from Stata's random-number
-state, and a partial Fisher-Yates shuffle. Numeric and string grouping variables
-are allowed; missing group values form groups. Without {opt by()}, the retained
-observations keep their original order ({cmd:sample} leaves them in random
-order). Weights are not accepted.
+Numeric and string grouping variables are allowed; missing group values form
+groups. Without {opt by()}, the retained observations keep their original
+order ({cmd:sample} leaves them in random order). Weights are not accepted.
 
 {pstd}
-Under {help version} 6 or earlier, {cmd:sample} uses its old algorithm, so that
-old scripts reproduce their samples. {cmd:csample} then calls {cmd:sample}, and
-the draw, messages and return codes are {cmd:sample}'s; {opt threads()} and
-{opt verbose} are ignored.
+Under {help version} 6 or earlier, {cmd:csample} calls {cmd:sample}, so old
+scripts reproduce their samples; {opt threads()} and {opt verbose} are then
+ignored.
 
 
 {marker examples}{...}
@@ -163,9 +155,6 @@ the draw, messages and return codes are {cmd:sample}'s; {opt threads()} and
 {cmd:csample} stores the following in global scalars (accessible via
 {cmd:scalar(_csample_...)}):
 
-{pstd}
-An empty eligible sample publishes zero counts and timings, with zero threads.
-
 {synoptset 24 tabbed}{...}
 {p2col 5 24 28 2: Scalars}{p_end}
 {synopt:{cmd:_csample_nobs}}number of observations eligible for sampling{p_end}
@@ -173,6 +162,9 @@ An empty eligible sample publishes zero counts and timings, with zero threads.
 {synopt:{cmd:_csample_dropped}}number of eligible observations dropped{p_end}
 {synopt:{cmd:_csample_ngroups}}number of groups{p_end}
 {synopt:{cmd:_csample_threads}}number of threads used{p_end}
+
+{pstd}
+If no observations are eligible, the counts and {cmd:_csample_threads} are 0.
 
 
 {marker author}{...}

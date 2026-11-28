@@ -594,6 +594,8 @@ bool cimport_parse_number(const char *src, int len, double *value, double missin
     return cimport_parse_unquoted_number(src,len,value,missing,decimal,group);
 }
 
+_Thread_local bool cimport_parse_out_of_memory = false;
+
 bool cimport_parse_unquoted_number(const char *src, int len, double *value, double missing,
                                    char decimal, char group)
 {
@@ -624,7 +626,7 @@ bool cimport_parse_unquoted_number(const char *src, int len, double *value, doub
     if (dexp) {
         char small[128];
         char *text = len < (int)sizeof(small) ? small : malloc((size_t)len);
-        if (!text) return false;
+        if (!text) { cimport_parse_out_of_memory = true; return false; }
         memcpy(text, src, (size_t)len);
         text[dexp - src] = 'e';
         bool ok = ctools_parse_double_with_separators(text, len, value, missing, decimal, group);

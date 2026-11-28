@@ -140,6 +140,10 @@ static bool cimport_context_number(CImportContext *ctx, CImportFieldRef *field,
                cimport_parse_unquoted_number(src, len, value, SV_missval,
                                              ctx->decimal_separator,
                                              ctx->group_separator);
+  if (!valid && cimport_parse_out_of_memory) {
+    cimport_parse_out_of_memory = false;
+    atomic_store(&ctx->error_code, 920);
+  }
   if (decoded && decoded != stack)
     free(decoded);
   return valid;
@@ -1257,7 +1261,6 @@ static CImportContext *cimport_parse_csv(const char *filename, char delimiter, b
     }
 
     double t_start, t_end;
-    char msg[512];
 
     g_cimport_parse_status = 601;
 
@@ -1419,8 +1422,6 @@ static CImportContext *cimport_parse_csv(const char *filename, char delimiter, b
     if (ctx->file_size == 0) {
       if (!ctx->delimiter)
         ctx->delimiter = ',';
-      if (verbose)
-        cimport_display_msg("(empty file - creating empty dataset)\n");
       return ctx;
     }
 
@@ -1453,14 +1454,6 @@ static CImportContext *cimport_parse_csv(const char *filename, char delimiter, b
         }
         ctx->delimiter = cimport_auto_detect_delimiter(
             ctx->file_data, ctx->file_size, ctx->bindquotes, first, last);
-        if (verbose) {
-            char delim_name[16];
-            if (ctx->delimiter == '\t') snprintf(delim_name, sizeof(delim_name), "tab");
-            else if (ctx->delimiter == ' ') snprintf(delim_name, sizeof(delim_name), "space");
-            else snprintf(delim_name, sizeof(delim_name), "'%c'", ctx->delimiter);
-            snprintf(msg, sizeof(msg), "(delimiter not specified, auto-detected: %s)\n", delim_name);
-            cimport_display_msg(msg);
-        }
     }
 
     {
@@ -2184,15 +2177,20 @@ static ST_retcode cimport_do_scan(const char *filename, char delimiter, bool has
 
     CImportContext *ctx = g_cimport_ctx;
 
-    if (verbose && ctx->stream_rows)
-        cimport_display_msg("(row cache exceeds memory budget; using bounded two-pass import)\n");
-    if (verbose && ctx->compact_rows) {
-        size_t cached = 0;
-        for (int c = 0; c < ctx->num_chunks; c++) cached += ctx->chunks[c].cached_rows;
-        char cache_msg[160];
-        snprintf(cache_msg, sizeof(cache_msg), "(compact row cache: %.2f MiB; %zu of %zu rows cached)\n",
-                 (double)atomic_load(&ctx->cache_budget.used) / 1048576.0, cached, ctx->total_rows);
-        cimport_display_msg(cache_msg);
+    /* verbose: how the rows were cached, when not all of them in full, for a
+     * row of the timing breakdown (the ado reads and clears this local) */
+    if (verbose && (ctx->stream_rows || ctx->compact_rows)) {
+        char cache_msg[160] = "";
+        if (ctx->compact_rows) {
+            size_t cached = 0;
+            for (int c = 0; c < ctx->num_chunks; c++) cached += ctx->chunks[c].cached_rows;
+            snprintf(cache_msg, sizeof(cache_msg), "%scompact, %.2f MiB, %zu of %zu rows",
+                     ctx->stream_rows ? "two-pass; " : "",
+                     (double)atomic_load(&ctx->cache_budget.used) / 1048576.0, cached, ctx->total_rows);
+        } else {
+            snprintf(cache_msg, sizeof(cache_msg), "two-pass (over the memory budget)");
+        }
+        (void)SF_macro_save("_cimport_rowcache", cache_msg);
     }
 
     ST_retcode report_rc =
@@ -4171,11 +4169,6 @@ static ST_retcode cimport_fulldta(void) {
         ctools_dta_result result;
         memset(&result, 0, sizeof(result));
         rc = ctools_dta_write(path, &spec, &result);
-        if (rc && ctx->verbose && *result.message) {
-            char msg[320];
-            snprintf(msg, sizeof(msg), "(cimport: %s; importing another way)\n", result.message);
-            cimport_display_msg(msg);
-        }
     }
     if (!rc) {
         double time_write = ctools_timer_ms() - t_start;

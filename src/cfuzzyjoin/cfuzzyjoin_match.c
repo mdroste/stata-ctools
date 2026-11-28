@@ -37,6 +37,11 @@
     options: score(jaccard|simple|minsimple) weights(none|simple|root|log)
              threshold(#) [wgtfile] [stopwords swthreshold(#)] [diagnose]
              [verbose]
+
+    verbose, also taken by match_master, match_(m)weights and match_store:
+    each call saves the seconds of its work in a scalar _cfuzzyjoin_t_*, and
+    match_using and match_columns save _cfuzzyjoin_openmp_enabled, for the
+    ado's timing breakdown.
 */
 
 #include <stdlib.h>
@@ -463,7 +468,8 @@ static void start_fresh(void)
 
 ST_retcode cfj_match_master(const char *args)
 {
-    (void)args;
+    const int verbose = cfj_flag(args, "verbose");
+    const double t0 = verbose ? ctools_timer_seconds() : 0;
     start_fresh();
     if (SF_nvars() != 2)
         return fail(198);
@@ -473,12 +479,19 @@ ST_retcode cfj_match_master(const char *args)
     if (mt.mfd.data.vars[0].type == STATA_TYPE_STRING || mt.mfd.data.vars[1].type != STATA_TYPE_STRING)
         return fail(109);
     mt.phase = 1;
+    if (verbose)
+    {
+        ST_retcode src = ctools_scal_save("_cfuzzyjoin_t_master", ctools_timer_seconds() - t0);
+        if (src)
+            return fail(src);
+    }
     return 0;
 }
 
 ST_retcode cfj_match_weights(const char *args, int after_master)
 {
-    (void)args;
+    const int verbose = cfj_flag(args, "verbose");
+    const double t0 = verbose ? ctools_timer_seconds() : 0;
     if (after_master)
     {
         if (mt.phase != 1)
@@ -496,6 +509,12 @@ ST_retcode cfj_match_weights(const char *args, int after_master)
         return fail(109);
     mt.have_wfile = 1;
     mt.phase = after_master ? 1 : 10;
+    if (verbose)
+    {
+        ST_retcode src = ctools_scal_save("_cfuzzyjoin_t_weights", ctools_timer_seconds() - t0);
+        if (src)
+            return fail(src);
+    }
     return 0;
 }
 
@@ -890,18 +909,17 @@ ST_retcode cfj_match_using(const char *args)
     src = src ? src : ctools_scal_save("_cfuzzyjoin_t_index", t2 - t1);
     src = src ? src : ctools_scal_save("_cfuzzyjoin_t_compute", t3 - t2);
     src = src ? src : ctools_scal_save("_cfuzzyjoin_threads", (double)threads);
+    if (!src && o.verbose)
+        src = ctools_scal_save("_cfuzzyjoin_openmp_enabled", (double)CTOOLS_OPENMP_ENABLED);
     if (src)
         return fail(src);
-    ctools_verbose(CFJ_MODULE, o.verbose,
-                   "match: %zu x %zu obs, %zu grams (%zu stopwords), %.0f pairs scored, %zu kept; "
-                   "grams %.4fs, index %.4fs, score %.4fs",
-                   nm, nu, nvocab, nstop, space, npairs, t1 - t0, t2 - t1, t3 - t2);
     return 0;
 }
 
 ST_retcode cfj_match_store(const char *args)
 {
-    (void)args;
+    const int verbose = cfj_flag(args, "verbose");
+    const double t0 = verbose ? ctools_timer_seconds() : 0;
     if (mt.phase != 2 || SF_nvars() != 5 || (size_t)SF_nobs() != mt.npairs)
         return fail(198);
     const stata_variable *im = &mt.mfd.data.vars[0], *xm = &mt.mfd.data.vars[1];
@@ -926,7 +944,9 @@ ST_retcode cfj_match_store(const char *args)
     }
     int bad = atomic_load(&err);
     cfj_match_cleanup();
-    return bad ? 459 : 0;
+    if (bad)
+        return 459;
+    return verbose ? ctools_scal_save("_cfuzzyjoin_t_store", ctools_timer_seconds() - t0) : 0;
 }
 
 ST_retcode cfj_match_columns(const char *args)
@@ -1023,10 +1043,10 @@ ST_retcode cfj_match_columns(const char *args)
     ST_retcode src = ctools_scal_save("_cfuzzyjoin_t_grams", t1 - t0);
     src = src ? src : ctools_scal_save("_cfuzzyjoin_t_compute", t2 - t1);
     src = src ? src : ctools_scal_save("_cfuzzyjoin_threads", (double)threads);
+    if (!src && o.verbose)
+        src = ctools_scal_save("_cfuzzyjoin_openmp_enabled", (double)CTOOLS_OPENMP_ENABLED);
     if (src)
         return fail(src);
-    ctools_verbose(CFJ_MODULE, o.verbose, "match columns: %zu obs; grams %.4fs, score %.4fs", n,
-                   t1 - t0, t2 - t1);
     cfj_match_cleanup();
     return 0;
 }

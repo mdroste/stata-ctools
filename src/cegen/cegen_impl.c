@@ -106,6 +106,7 @@ static const struct
     {"tag", CEGEN_FN_TAG},             {"cut", CEGEN_FN_CUT},
     {"fill", CEGEN_FN_FILL},           {"ma", CEGEN_FN_MA},
     {"concat", CEGEN_FN_CONCAT},       {"ends", CEGEN_FN_ENDS},
+    {"xtile", CEGEN_FN_XTILE},
 };
 
 static void job_free(cegen_job *job)
@@ -197,6 +198,175 @@ static int parse_list(cegen_job *job, size_t length)
     return 1;
 }
 
+/* ---------------------------------------------------------------------------
+   xtile percentiles(): the values _pctile uses
+
+   numlist, which wrote cegen_list, shows 13 significant digits, while
+   _pctile (what egenmore passes percentiles() to) reads the text as typed:
+   each number at full precision, and a range a(d)c, a[d]c or a/c (d = 1)
+   expanded as numlist does internally. That expansion, fitted to _pctile's
+   results on 16,000 elements of random ranges (Stata 19.5):
+
+     v_1 = a; v_(i+1) = v_i + d, replaced by the nearest integer r when
+     |v_(i+1) - r| < 1e-14 * (i+1) * |d| (i steps from a); the count is
+     m + 1 with m = (c - a)/d rounded when within 2e-14 * m of an integer
+     (then the last element is c itself), m truncated otherwise.
+
+   The forms numlist also has (a b to c, a b:c) are not modeled: the values
+   cegen_list shows are kept then, as they are when the count or a value
+   does not agree with cegen_list.
+   --------------------------------------------------------------------------- */
+
+static const char *skip_blanks(const char *p)
+{
+    while (*p == ' ' || *p == '\t' || *p == ',')
+        p++;
+    return p;
+}
+
+static const char *skip_spaces(const char *p)
+{
+    while (*p == ' ' || *p == '\t')
+        p++;
+    return p;
+}
+
+/* A number at p; NULL when there is none */
+static const char *read_number(const char *p, double *v)
+{
+    char *end;
+    p = skip_spaces(p);
+    if (!((*p >= '0' && *p <= '9') || *p == '.' || *p == '-' || *p == '+'))
+        return NULL;
+    *v = strtod(p, &end);
+    if (end == p || !isfinite(*v))
+        return NULL;
+    return end;
+}
+
+/* Append the elements of a(d)c to out (cap grows); 0 when not modeled */
+static int expand_range(double a, double d, double c, double **out, size_t *n, size_t *cap)
+{
+    if (d == 0.0 || !isfinite(d))
+        return 0;
+    const double m = (c - a) / d;
+    if (!(m >= 0.0) || m > 1e7)
+        return 0;
+    const double r = floor(m + 0.5);
+    const int on_grid = fabs(m - r) <= 2e-14 * r;
+    const size_t steps = (size_t)(on_grid ? r : floor(m));
+    if (*n + steps + 1 > *cap)
+    {
+        size_t want = *cap ? *cap : 16;
+        while (want < *n + steps + 1)
+            want *= 2;
+        double *grown = (double *)realloc(*out, want * sizeof(double));
+        if (!grown)
+            return 0;
+        *out = grown;
+        *cap = want;
+    }
+    double v = a;
+    (*out)[(*n)++] = v;
+    for (size_t i = 1; i <= steps; i++)
+    {
+        v += d;
+        const double nearest = floor(v + 0.5);
+        if (fabs(v - nearest) < 1e-14 * (double)(i + 1) * fabs(d))
+            v = nearest;
+        (*out)[(*n)++] = v;
+    }
+    if (on_grid && steps)
+        (*out)[*n - 1] = c;
+    return 1;
+}
+
+static int exact_list(cegen_job *job, size_t length)
+{
+    char *text = read_local("cegen_praw", length);
+    if (!text)
+        return 0;
+    size_t cap = job->nlist + 16, n = 0;
+    double *vals = (double *)malloc(cap * sizeof(double));
+    int ok = vals != NULL;
+    const char *p = text;
+    while (ok)
+    {
+        p = skip_blanks(p);
+        if (!*p)
+            break;
+        double a, d, c;
+        const char *q = read_number(p, &a);
+        if (!q)
+        {
+            ok = 0;
+            break;
+        }
+        const char *after = q;
+        q = skip_spaces(q);
+        if (*q == '/')
+        {
+            q = read_number(q + 1, &c);
+            ok = q && expand_range(a, c >= a ? 1.0 : -1.0, c, &vals, &n, &cap);
+        }
+        else if (*q == '(' || *q == '[')
+        {
+            const char close = *q == '(' ? ')' : ']';
+            q = read_number(q + 1, &d);
+            if (q)
+                q = skip_spaces(q);
+            if (!q || *q != close)
+            {
+                ok = 0;
+                break;
+            }
+            q = read_number(q + 1, &c);
+            ok = q && expand_range(a, d, c, &vals, &n, &cap);
+        }
+        else
+        {
+            if (n == cap)
+            {
+                cap *= 2;
+                double *grown = (double *)realloc(vals, cap * sizeof(double));
+                if (!grown)
+                {
+                    ok = 0;
+                    break;
+                }
+                vals = grown;
+            }
+            vals[n++] = a;
+            q = after;
+        }
+        p = q;
+        /* the next item starts after a blank or a comma */
+        if (ok && *p && *p != ' ' && *p != '\t' && *p != ',')
+            ok = 0;
+    }
+    free(text);
+    /* the same elements as numlist's, up to its 13 digits */
+    if (ok && n != job->nlist)
+        ok = 0;
+    for (size_t i = 0; ok && i < n; i++)
+    {
+        const double shown = job->list[i];
+        if (fabs(vals[i] - shown) > 1e-9 * (fabs(shown) > 1.0 ? fabs(shown) : 1.0))
+            ok = 0;
+    }
+    for (size_t i = 1; ok && i < n; i++)
+        if (vals[i] < vals[i - 1])
+            ok = 0;
+    if (ok)
+    {
+        free(job->list);
+        job->list = vals;
+    }
+    else
+        free(vals);
+    return 1;
+}
+
 static ST_retcode job_parse(const char *args, cegen_job *job)
 {
     char name[32] = "", type[16] = "";
@@ -239,6 +409,8 @@ static ST_retcode job_parse(const char *args, cegen_job *job)
     job->last = ctools_parse_bool_option(args, "last");
     job->tail = ctools_parse_bool_option(args, "tail");
     job->trim = ctools_parse_bool_option(args, "trim");
+    job->altdef = ctools_parse_bool_option(args, "altdef");
+    job->weighted = ctools_parse_bool_option(args, "weighted");
 
     job->p = 50.0;
     job->std_mean = 0.0;
@@ -272,6 +444,15 @@ static ST_retcode job_parse(const char *args, cegen_job *job)
         if (value < 0 || !parse_list(job, (size_t)value))
             return 198;
     }
+    /* xtile percentiles(): the text as typed, for _pctile's own values */
+    value = 0;
+    if (ctools_parse_int_option(args, "prawlen", &value) == CTOOLS_PARSE_OK && value > 0 &&
+        job->nlist)
+    {
+        if (!exact_list(job, (size_t)value))
+            return 920;
+    }
+    job->verbose = ctools_parse_bool_option(args, "verbose");
     value = 0;
     if (ctools_parse_int_option(args, "punctlen", &value) == CTOOLS_PARSE_INVALID || value < 0)
         return 198;
@@ -385,6 +566,12 @@ static stata_retcode run_kernel(const cegen_job *job, ctools_filtered_data *fd,
     case CEGEN_FN_CONCAT:
     case CEGEN_FN_ENDS:
         return cegen_strings_run(job, &fd->data, result, report);
+    case CEGEN_FN_XTILE:
+        return cegen_xtile_run(job, &fd->data, result, report);
+    case CEGEN_FN_PCTILE:
+        if (job->altdef || job->weighted)
+            return cegen_xtile_run(job, &fd->data, result, report);
+        return cegen_stats_run(job, &fd->data, result, report);
     default:
         if (job->fn >= CEGEN_FN_ROWTOTAL && job->fn <= CEGEN_FN_DIFF)
             return cegen_rows_run(job, &fd->data, result, report);
@@ -415,13 +602,18 @@ static ST_retcode cegen_compute(const char *args)
     /* Sources, by-variables, then the sample marker */
     const int touse = ctools_parse_bool_option(args, "touse");
     const int skipif = ctools_parse_bool_option(args, "skipif");
+    const int cutvar = ctools_parse_bool_option(args, "cutvar");
     const size_t nload = job.nsrc + job.nby;
-    if ((size_t)SF_nvars() != nload + (touse ? 1 : 0))
+    if ((size_t)SF_nvars() != nload + (touse ? 1 : 0) + (cutvar ? 1 : 0))
     {
         job_free(&job);
         ctools_error(CEGEN_MODULE, "unexpected number of variables");
         return 198;
     }
+    /* cutpoints(): the variable after the by-variables (before the sample
+     * marker, which comes last), read over every observation */
+    if (cutvar)
+        job.cutvar = (int)nload + 1;
     int flags = skipif ? CTOOLS_LOAD_SKIP_IF : touse ? CTOOLS_LOAD_MARKER : CTOOLS_LOAD_CHECK_IF;
     if (!job.nby && !fn_sorts(job.fn))
         flags |= CTOOLS_LOAD_NO_SORT_ORDER;
@@ -464,6 +656,15 @@ static ST_retcode cegen_compute(const char *args)
         snprintf(text, sizeof(text), "%.6f", t_compute - t_load);
         rc = rc ? rc : save_text("cegen_t_compute", text);
         rc = rc ? rc : save_count("cegen_threads", (size_t)ctools_get_max_threads());
+    }
+    /* verbose: the time of the result summary (the range and type checks
+     * and the macros above) and the OpenMP flag, for the timing breakdown */
+    if (!rc && ctools_parse_bool_option(args, "verbose"))
+    {
+        char text[32];
+        snprintf(text, sizeof(text), "%.6f", ctools_timer_seconds() - t_compute);
+        rc = save_text("cegen_t_report", text);
+        rc = rc ? rc : save_count("cegen_openmp", (size_t)CTOOLS_OPENMP_ENABLED);
     }
 
     if (!rc && (result.num || result.str))

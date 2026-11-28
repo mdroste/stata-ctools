@@ -51,6 +51,11 @@
                                (after expand), the score, idusing, the
                                payload variables, _merge, the output order,
                                then (flag urow) the using observation.
+
+    Every call takes the flag verbose: it saves the seconds of the call's
+    work in a scalar _cfuzzyjoin_t_* (link_using its three phases, as it
+    always does, and _cfuzzyjoin_openmp_enabled), for the ado's timing
+    breakdown.
 */
 
 #include <stdio.h>
@@ -522,6 +527,8 @@ static int check_ids(const stata_variable *v, size_t n, const char *what)
 ST_retcode cfj_link_master(const char *args)
 {
     char idname[64] = "idmaster";
+    const int verbose = cfj_flag(args, "verbose");
+    const double t0 = verbose ? ctools_timer_seconds() : 0;
     cfj_link_cleanup();
     cfj_opt_text(args, "id", idname, sizeof(idname));
     if (SF_nvars() < 2)
@@ -535,12 +542,19 @@ ST_retcode cfj_link_master(const char *args)
         return fail(irc);
     lk.k = SF_nvars() - 1;
     lk.phase = 1;
+    if (verbose)
+    {
+        ST_retcode src = ctools_scal_save("_cfuzzyjoin_t_master", ctools_timer_seconds() - t0);
+        if (src)
+            return fail(src);
+    }
     return 0;
 }
 
 ST_retcode cfj_link_exclude(const char *args)
 {
-    (void)args;
+    const int verbose = cfj_flag(args, "verbose");
+    const double t0 = verbose ? ctools_timer_seconds() : 0;
     if (lk.phase != 1 || SF_nvars() != 2)
         return fail(198);
     ctools_filtered_data_free(&lk.xfd);
@@ -553,6 +567,12 @@ ST_retcode cfj_link_exclude(const char *args)
         return fail(106);
     }
     lk.have_exclude = 1;
+    if (verbose)
+    {
+        ST_retcode src = ctools_scal_save("_cfuzzyjoin_t_exclude", ctools_timer_seconds() - t0);
+        if (src)
+            return fail(src);
+    }
     return 0;
 }
 
@@ -1297,18 +1317,17 @@ ST_retcode cfj_link_using(const char *args)
     src = src ? src : ctools_scal_save("_cfuzzyjoin_t_compute", t2 - t1);
     src = src ? src : ctools_scal_save("_cfuzzyjoin_t_layout", t3 - t2);
     src = src ? src : ctools_scal_save("_cfuzzyjoin_threads", (double)threads);
+    if (!src && verbose)
+        src = ctools_scal_save("_cfuzzyjoin_openmp_enabled", (double)CTOOLS_OPENMP_ENABLED);
     if (src)
         return fail(src);
-    ctools_verbose(CFJ_MODULE, verbose,
-                   "link: %zu master, %zu using obs, %zu combinations, %.0f perfect, %.0f pairs "
-                   "scored; index %.4fs, score %.4fs, layout %.4fs",
-                   nm, nu, ncomb, lk.perfect, lk.candidates, t1 - t0, t2 - t1, t3 - t2);
     return 0;
 }
 
 ST_retcode cfj_link_layout(const char *args)
 {
-    (void)args;
+    const int verbose = cfj_flag(args, "verbose");
+    const double t0 = verbose ? ctools_timer_seconds() : 0;
     if (lk.phase != 2 || SF_nvars() != 1 || (size_t)SF_nobs() != lk.nm)
         return fail(198);
     double *cnt = (double *)malloc((lk.nm ? lk.nm : 1) * sizeof(double));
@@ -1324,12 +1343,20 @@ ST_retcode cfj_link_layout(const char *args)
     if (rc)
         return fail(ctools_stata_rc(rc));
     lk.phase = 3;
+    if (verbose)
+    {
+        ST_retcode src = ctools_scal_save("_cfuzzyjoin_t_counts", ctools_timer_seconds() - t0);
+        if (src)
+            return fail(src);
+    }
     return 0;
 }
 
 ST_retcode cfj_link_store(const char *args)
 {
     const int want_urow = cfj_flag(args, "urow");
+    const int verbose = cfj_flag(args, "verbose");
+    const double t0 = verbose ? ctools_timer_seconds() : 0;
     const int nv = 1 + 1 + 1 + lk.p + 1 + 1 + (want_urow ? 1 : 0);
     if (lk.phase != 3 || SF_nvars() != nv || (size_t)SF_nobs() != lk.nout)
     {
@@ -1468,5 +1495,5 @@ ST_retcode cfj_link_store(const char *args)
         return fail(ctools_stata_rc(rc));
     }
     cfj_link_cleanup();
-    return 0;
+    return verbose ? ctools_scal_save("_cfuzzyjoin_t_store", ctools_timer_seconds() - t0) : 0;
 }

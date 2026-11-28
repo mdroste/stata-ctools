@@ -89,6 +89,18 @@ end
 program define _cdecode_impl, rclass
     version 14.1
     syntax varlist [if] [in], [Generate(string) replace MAXLength(string) Verbose THReads(integer 0)]
+    * verbose: the timing breakdown (_cdecode_timing), with the plugin's phase
+    * times added up over its calls (one per variable it decodes)
+    local __timing = "`verbose'" != ""
+    if `__timing' {
+        quietly _ctools_clock __ct_start
+        local __t_call 0
+        local __t_native 0
+        local __calls 0
+        foreach __p in map sample decode cleanup total {
+            local __t_`__p' 0
+        }
+    }
 
     if ("`generate'" == "") == ("`replace'" == "") {
         di as error "cdecode: specify either generate() or replace"
@@ -211,6 +223,7 @@ program define _cdecode_impl, rclass
     local n_plugin = 0
     local moved = 0
     local i = 0
+    if `__timing' quietly _ctools_clock __ct_loop
     foreach v of local varlist {
         local ++i
         local decoded : word `i' of `staged'
@@ -220,9 +233,30 @@ program define _cdecode_impl, rclass
             local __cd_map`i' ""
             local __cd_mapfile `"`__cd_mapfile`i''"'
             * A plugin that knows only v2 refuses v3, and decode does the work.
+            if `__timing' quietly _ctools_clock __ct_call
             capture plugin call ctools_plugin `v' `decoded' `touse' `plugin_sample', ///
-                "cdecode `threads_code' v3 maplen=`__cd_len`i'' width=`__cd_width`i'' `ifflag' fillrows `__cd_mapflag`i''"
+                "cdecode `threads_code' v3 maplen=`__cd_len`i'' width=`__cd_width`i'' `ifflag' fillrows `__cd_mapflag`i'' `verbose'"
             local plugin_rc = _rc
+            if `__timing' {
+                quietly _ctools_clock __ct_now
+                local __t_call = `__t_call' + `__ct_now' - `__ct_call'
+                local ++__calls
+                * (none after a failed call, or from a plugin older than this ado)
+                capture confirm scalar _cdecode_time_decode
+                if !_rc {
+                    foreach __p in map sample decode cleanup total {
+                        local __t_`__p' = `__t_`__p'' + scalar(_cdecode_time_`__p')
+                    }
+                    local __threads = scalar(_cdecode_threads_max)
+                    local __openmp = scalar(_cdecode_openmp_enabled)
+                    scalar drop _cdecode_time_map _cdecode_time_sample _cdecode_time_decode ///
+                        _cdecode_time_cleanup _cdecode_time_total _cdecode_threads_max ///
+                        _cdecode_openmp_enabled _cdecode_n_decoded
+                }
+            }
+            * the counts the plugin saves on every successful call
+            else capture scalar drop _cdecode_n_decoded _cdecode_time_total ///
+                _cdecode_threads_max _cdecode_openmp_enabled
             local __cd_map ""
             if `plugin_rc' == 1 exit 1
             if `plugin_rc' {
@@ -237,7 +271,12 @@ program define _cdecode_impl, rclass
         }
         else if `i' < `nvars' local moved = 1
         if !`done' {
+            if `__timing' quietly _ctools_clock __ct_native
             quietly decode `v' `sample', generate(`decoded') `maxopt'
+            if `__timing' {
+                quietly _ctools_clock __ct_now
+                local __t_native = `__t_native' + `__ct_now' - `__ct_native'
+            }
         }
     }
 
@@ -260,19 +299,68 @@ program define _cdecode_impl, rclass
         * decode's outputs were made after the plugin's; put them in order.
         else if `moved' order `generate', last
     }
-    if "`verbose'" != "" {
-        di as text "cdecode: decoded `nvars' variable(s): `n_plugin' in the ctools plugin, " ///
-            "`=`nvars' - `n_plugin'' with Stata's decode"
-        if `n_plugin' > 0 {
-            capture local __threads_max = scalar(_cdecode_threads_max)
-            if !_rc di as text "  threads available: `__threads_max'"
-        }
+    if `__timing' {
+        _cdecode_timing `__ct_start' `__ct_loop' `__t_call' `__t_native' `__calls' ///
+            `nvars' `n_plugin' `__t_map' `__t_sample' `__t_decode' `__t_cleanup' ///
+            `__t_total' `__threads' `__openmp'
     }
     return scalar N_vars = `nvars'
     return scalar N_plugin = `n_plugin'
 end
 
+* verbose: the timing breakdown (_ctools_timing). The C rows add up the
+* plugin's phases over its calls; the Stata rows are the rest of the wall
+* clock: the setup before the first variable (label maps, new variables, the
+* sample), the plugin calls beyond the plugin's own time, the variables Stata's
+* decode handles, and the renames after them. Not rclass, so r() stays as
+* cdecode leaves it.
+program define _cdecode_timing
+    version 14.1
+    args start loop call native calls nvars nplugin map sample decode cleanup ctotal ///
+        threads openmp
+    quietly _ctools_clock now
+    local post = `now' - `loop' - `call' - `native'
+    local info `""Variables decoded" `nvars' "In the ctools plugin" `nplugin'"'
+    local info `"`info' "With Stata's decode" `=`nvars' - `nplugin''"'
+    if !`calls' {
+        _ctools_timing cdecode, stata("Setup" `=`loop' - `start'' ///
+            "Stata's decode" `native' "Post-decode cleanup" `post') ///
+            wall(`=`now' - `start'') info(`info')
+        exit
+    }
+    local srows `""Pre-plugin setup" `=`loop' - `start'' "Plugin call overhead" `=`call' - `ctotal''"'
+    if `nvars' > `nplugin' local srows `"`srows' "Stata's decode" `native'"'
+    _ctools_timing cdecode, c("Read label map" `map' "Mark sample" `sample' ///
+        "Decode and store" `decode' "Memory cleanup" `cleanup') ctotal(`ctotal') ///
+        stata(`srows' "Post-plugin cleanup" `post') wall(`=`now' - `start'') ///
+        info(`info') threads(`threads') openmp(`openmp')
+end
+
 * ctools-helpers:begin (generated by scripts/sync_release.py from src/ado; edit those files)
+* Private monotonic timestamp in seconds; no public Stata timer IDs.
+program define _ctools_clock
+    version 14.1
+    args target
+    tempname held
+    _return hold `held'
+    capture noisily {
+        * Once registered, this plugin stays loaded for the Stata session.
+        * Resolve its path and check its protocol only on first use (or
+        * after discard), rather than searching the ado-path at every lap.
+        capture plugin call ctools_clock_plugin, "clock"
+        if _rc {
+            _ctools_load
+            capture program ctools_clock_plugin, plugin using("`__ctools_plugin'")
+            if _rc != 0 & _rc != 110 exit _rc
+            plugin call ctools_clock_plugin, "clock"
+        }
+    }
+    local rc = _rc
+    _return restore `held'
+    if `rc' exit `rc'
+    c_local `target' `ctools_clock_value'
+end
+
 * Shared plugin loader and identity contract
 program define _ctools_load
     version 14.1
@@ -377,5 +465,115 @@ program define _ctools_load
     c_local __ctools_plugin_hdfe_markout = ("`ctools_plugin_hdfe_markout'" == "1")
     c_local __ctools_plugin_hdfe_fvlevels = ("`ctools_plugin_hdfe_fvlevels'" == "1")
     capture confirm number 0
+end
+
+* ctools: the timing breakdown that verbose displays
+* _ctools_timing <title> [, C(rows) CTOTal(#) STata(rows) WALL(#) INFO(rows)
+*     THReads(#) OPENmp(#)]
+* draws the layout every ctools command uses for verbose:
+*
+*     -------------------------------------------------------
+*     <title> timing breakdown:
+*     -------------------------------------------------------
+*       C plugin internals:
+*         Data load:                0.0012 sec
+*       -----------------------------------------------------
+*         C plugin total:           0.0012 sec
+*
+*       Stata overhead:
+*         Pre-plugin setup:         0.0010 sec
+*       -----------------------------------------------------
+*         Stata overhead total:     0.0010 sec
+*     -------------------------------------------------------
+*         Wall clock total:         0.0022 sec
+*     -------------------------------------------------------
+*
+*       Observations:             2000
+*
+*       Thread diagnostics:
+*         OpenMP enabled:                1
+*         Max threads available:        16
+*     -------------------------------------------------------
+*
+* c() and stata() hold "label" seconds pairs; each seconds is one number
+* (empty or missing shows as 0), optionally followed by a note in
+* parentheses shown after it, as in "IRLS loop" 0.31 "(5 iterations)". A
+* label that starts with spaces is part of the row above it: it is indented
+* by those spaces and left out of the section total. ctotal() defaults to the sum of the C rows and wall() to the
+* two totals; give them when the rows do not add up to the measured total.
+* The C section is shown when c() or ctotal() is given, the Stata section
+* when stata() is. info() holds "label" "value" pairs shown below the totals,
+* and threads() (with openmp()) adds the thread diagnostics. Display only:
+* r(), s() and e() are left alone.
+program define _ctools_timing
+    version 14.1
+    syntax anything(name=title) [, C(string asis) CTOTal(string) STata(string asis) ///
+        WALL(string) INFO(string asis) THReads(string) OPENmp(string)]
+    local csum 0
+    local ssum 0
+    di as text ""
+    di as text "{hline 55}"
+    di as text `"`title' timing breakdown:"'
+    di as text "{hline 55}"
+    local hasc = `"`c'"' != "" | "`ctotal'" != ""
+    if `hasc' {
+        di as text "  C plugin internals:"
+        _ctools_timing_rows csum `c'
+        if "`ctotal'" == "" local ctotal `csum'
+        di as text "  {hline 53}"
+        _ctools_timing_rows csum "C plugin total" `ctotal'
+    }
+    if `"`stata'"' != "" {
+        if `hasc' di as text ""
+        di as text "  Stata overhead:"
+        _ctools_timing_rows ssum `stata'
+        di as text "  {hline 53}"
+        _ctools_timing_rows ssum "Stata overhead total" `ssum'
+    }
+    if "`wall'" == "" local wall = `csum' + `ssum'
+    di as text "{hline 55}"
+    _ctools_timing_rows wall "Wall clock total" `wall'
+    di as text "{hline 55}"
+    if `"`info'"' != "" {
+        di as text ""
+        while `"`info'"' != "" {
+            gettoken label info : info
+            gettoken value info : info
+            di as text `"  `label':"' _col(29) as result `"`value'"'
+        }
+    }
+    if "`threads'" != "" {
+        di as text ""
+        di as text "  Thread diagnostics:"
+        if "`openmp'" != "" di as text "    OpenMP enabled:" _col(29) as result %8.0f `openmp'
+        di as text "    Max threads available:" _col(29) as result %8.0f `threads'
+        di as text "{hline 55}"
+    }
+end
+
+* _ctools_timing_rows <total> ["label" seconds ["(note)"] ...] shows the rows
+* of one section and puts the sum of its top-level seconds in the caller's
+* <total>.
+program define _ctools_timing_rows
+    version 14.1
+    gettoken total 0 : 0
+    local sum 0
+    while `"`0'"' != "" {
+        gettoken label 0 : 0
+        gettoken value 0 : 0
+        if "`value'" == "" | "`value'" == "." local value 0
+        local note
+        gettoken next rest : 0
+        if substr(`"`next'"', 1, 1) == "(" {
+            local note `"  `next'"'
+            local 0 `"`rest'"'
+        }
+        local name = strltrim(`"`label'"')
+        local indent = strlen(`"`label'"') - strlen(`"`name'"')
+        if !`indent' local sum = `sum' + `value'
+        di as text _col(`=5 + `indent'') `"`name':"' _col(29) as result %8.4f `value' ///
+            " sec" as text `"`note'"'
+    }
+    c_local `total' `sum'
 end
 * ctools-helpers:end

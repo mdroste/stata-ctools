@@ -503,19 +503,47 @@ else test_fail "stored results" "r(N)=`r(N)' r(k)=`r(k)'"
 quietly log using "`lf'", text name(`lg') replace
 creshape wide, verbose
 quietly log close `lg'
+* the ctools timing breakdown, once: plugin steps (with the sub-steps of
+* wide), Stata steps, the totals and the thread diagnostics
 file open `fh' using "`lf'", read text
 file read `fh' line
 local seen 0
+local titles 0
 while r(eof) == 0 {
-    if strpos(`"`macval(line)'"', "creshape timing breakdown") local ++seen
-    if strpos(`"`macval(line)'"', "Write data to Stata") local ++seen
-    if strpos(`"`macval(line)'"', "Groups and cells") local ++seen
+    if strpos(`"`macval(line)'"', "creshape timing breakdown:") local ++titles
+    foreach lab in "Write data to Stata:" "      Groups and cells:" "C plugin total:" ///
+        "Plugin call overhead:" "Wall clock total:" "Max threads available:" {
+        if strpos(`"`macval(line)'"', "`lab'") local ++seen
+    }
     file read `fh' line
 }
 file close `fh'
 capture scalar list _creshape_time_load
-if `seen' == 3 & _rc test_pass "verbose timing table; no scalars are left"
-else test_fail "verbose timing table; no scalars are left" "lines `seen', scalar r(`=_rc')"
+if `seen' == 6 & `titles' == 1 & _rc test_pass "verbose timing table; no scalars are left"
+else test_fail "verbose timing table; no scalars are left" "lines `seen' titles `titles', scalar r(`=_rc')"
+* the breakdown when reshape does the work (a strL variable) says so
+_crs_wide
+gen strL note = "n"
+quietly log using "`lf'", text name(`lg') replace
+creshape long inc ue, i(id) j(year) verbose
+quietly log close `lg'
+file open `fh' using "`lf'", read text
+file read `fh' line
+local seen 0
+local titles 0
+while r(eof) == 0 {
+    if strpos(`"`macval(line)'"', "creshape timing breakdown:") local ++titles
+    if strpos(`"`macval(line)'"', "Reshaped by:") & strpos(`"`macval(line)'"', "reshape (strL)") local ++seen
+    if strpos(`"`macval(line)'"', "Stata's reshape:") local ++seen
+    if strpos(`"`macval(line)'"', "creshape: used reshape") local seen -9
+    file read `fh' line
+}
+file close `fh'
+local left : all scalars "_creshape_*"
+if `seen' == 2 & `titles' == 1 & "`left'" == "" & _N == 9 {
+    test_pass "verbose timing table when reshape does the work"
+}
+else test_fail "verbose timing table when reshape does the work" "lines `seen' titles `titles' scalars `left'"
 
 * ---------------------------------------------------------------------------
 * A failure after the data started to change puts them back

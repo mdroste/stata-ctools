@@ -1,7 +1,7 @@
 # cexport
 
-C writers for delimited text, Excel (.xls/.xlsx), dBase, SAS7BDAT, SAS XPORT5/8,
-SPSS SAV, and ESRI shapefiles. See
+C writers for delimited text, Excel (.xls/.xlsx), Apache Parquet, dBase,
+SAS7BDAT, SAS XPORT5/8, SPSS SAV, and ESRI shapefiles. See
 [import and export formats](../IO_PARITY.md) for what's supported and how it differs from `export`.
 
 ## Other file formats
@@ -16,21 +16,72 @@ cexport shp using "boundaries.shp", shx replace
 cexport sas using "output.sas7bdat", replace
 ```
 
-Statistical writers accept variable lists and if/in selection. SAS export is
-tested by reading the generated files. The Stata installation used for testing
-does not provide SAS export. Both XLS and XLSX export support text longer than 2,045 bytes, subject to
-Excel's cell-length limit. Both Excel writers support
-`sheet(..., modify/replace)`, adding worksheets, and `keepcellfmt`. Modification
-retains untouched cells and workbook content; keepcellfmt preserves styles in
-the written rectangle. When an XLSX edit overwrites part of a shared formula, the remaining cells
-retain their formulas. Excel recalculates formulas when the workbook is next opened.
-See [import and export formats](../IO_PARITY.md) for format-specific behavior and validation.
+The statistical writers accept a varlist, `if` and `in`. XLS and XLSX export
+support text longer than 2,045 bytes, up to Excel's cell-length limit. Both
+Excel writers support `sheet(..., modify)`, `sheet(..., replace)`, adding
+worksheets, and `keepcellfmt` (see [Excel export](#excel-export) below). When
+an XLSX edit overwrites part of a shared formula, the other cells keep their
+formulas; Excel recalculates formulas when the workbook is next opened.
+
+## Parquet
+
+Stata has no `export parquet`. `cexport parquet` writes files that
+`cimport parquet`, StataNow's `import parquet`, `csql`, Apache Arrow (pandas,
+Polars, R's arrow) and DuckDB read.
+
+```stata
+cexport parquet [varlist] using filename [if] [in] [, options]
+```
+
+| Option | Description |
+|--------|-------------|
+| `replace` | Overwrite an existing file; a name without an extension gets `.parquet` |
+| `compression(codec)` | `snappy` (default), `gzip` or `uncompressed` (`none`) |
+| `rowgroupsize(#)` | Rows per row group (default 1,048,576, as in Arrow) |
+| `nolabel` | Leave the value labels out of the file's Stata metadata |
+| `nometadata` | Write no Stata metadata |
+| `verbose` | Display a timing breakdown after the export |
+| `threads(#)` | Maximum threads; zero uses the ctools thread setting |
+
+```stata
+sysuse auto, clear
+cexport parquet using auto.parquet, replace
+cexport parquet make price mpg using foreign.parquet if foreign == 1, compression(gzip) replace
+cimport parquet using auto.parquet, clear
+```
+
+Column types: `byte` INT8, `int` INT16, `long` INT32, `float` FLOAT, `double`
+DOUBLE, `str#` and `strL` UTF-8 STRING (strL values of any length, NUL bytes
+kept). `%td` variables are written as DATE (whole days, as `%td` displays
+them) and `%tc` doubles as TIMESTAMP in milliseconds, not adjusted to UTC
+(rounded to the nearest millisecond); other date formats are written as their
+numbers. Numeric missing values, `.a`–`.z` included, become nulls (Parquet has
+one null); strings are never null.
+
+Each column chunk is split into pages of about 1 MiB that are encoded and
+compressed in parallel, and is written by a helper thread while the next row
+group is loaded and encoded. Repeating text columns are dictionary-encoded
+(falling back to plain pages past 1 MiB of dictionary, as Arrow does), and
+every chunk carries min/max/null-count statistics with the column orders that
+let Arrow and DuckDB use them. The file does not depend on the thread count.
+The file is written under a temporary name and renamed when complete.
+
+Stata metadata go into the file's key-value metadata in the layout of the
+`parqit` package: `parqit.schema` (storage type, format, variable label and
+value label name of each variable, and the exported part of the sort order),
+`parqit.vallabs` and `parqit.dtalabel`. `csql` restores labels and formats from
+them; `cimport parquet` reads the file as `import parquet` does and ignores
+them. Characteristics and notes are not written.
+
+With 16 threads, 5 million rows of 11 mixed variables
+(280 MB of Snappy Parquet) take about 0.35 s, against 1.4 s for `csql`'s
+DuckDB writer; Gzip takes about 1.6 s.
 
 ## Delimited text
 
 ## Overview
 
-`cexport delimited` uses a C plugin with parallel data loading, long-string support and chunked formatting.
+`cexport delimited` writes the data in memory to a delimited text file, like `export delimited`.
 
 ## Syntax
 
@@ -59,7 +110,7 @@ cexport delimited [varlist] using filename [if] [in] [, options]
 ### Reporting Options
 | Option | Description |
 |--------|-------------|
-| `verbose` | Display progress information during export |
+| `verbose` | Display a timing breakdown after the export |
 | `threads(#)` | Maximum threads; zero uses the ctools thread setting |
 
 ## Examples
@@ -89,30 +140,6 @@ cexport delimited using sample.csv in 1/1000, replace
 * Quote all string fields
 cexport delimited using output.csv, quote replace
 ```
-
-## Performance
-
-`cexport` achieves its speed advantage through:
-
-### Implementation details
-
-- **Vectored I/O**: Uses `pwritev()` on POSIX and batched async `WriteFile` on Windows to write multiple buffers in a single syscall, reducing kernel transitions
-- **Async mmap flush**: Uses `MS_ASYNC` instead of `MS_SYNC` so the OS writes dirty pages in the background while formatting continues
-- **File pre-allocation**: `posix_fallocate` (POSIX) or `SetFilePointerEx`+`SetEndOfFile` (Windows) reserves disk space upfront, avoiding expensive file-growth operations during writing
-- **Zero-copy mmap access**: Data is formatted directly into memory-mapped output buffers, bypassing userspace buffering
-- **No forced disk write**: `cexport` returns once the operating system has the output and does not wait for it to reach the disk, so a system crash or power loss immediately after an export can leave the file incomplete. `nofsync` is accepted for compatibility and has no effect
-- **Windows async batching**: On Windows, multiple output buffers can be written concurrently
-- **Optional write-through**: `direct` opens the file with `FILE_FLAG_WRITE_THROUGH` on Windows; it does not bypass the page cache, because unbuffered writes would need sector-aligned rows. macOS and Linux builds ignore it
-- **SIMD-accelerated data loading**: AVX2/SSE2/NEON bulk load from Stata with 16x loop unrolling in `ctools_data_io`
-- **Parallel formatting**: Multiple OpenMP threads convert numeric values to text concurrently
-- **Automatic quoting**: Quotes fields containing the delimiter or a quotation mark, as `export delimited` does (embedded line breaks and padding are written unquoted)
-
-### Timing Breakdown
-
-With `verbose`, you'll see:
-- **Load time**: Time to read data from Stata
-- **Write time**: Time to format and write the file
-- **Throughput**: MB/s writing speed
 
 ## Stored Results
 
@@ -152,36 +179,29 @@ Embedded quotes within strings are escaped by doubling them (`"` becomes `""`).
 - Value labels can be decoded to their text representation
 - `cexport delimited` writes value-label text and the usual `%t` date and time formats (`%td`, `%tc`, `%tw`, `%tm`, `%tq`, `%th`, `%ty` with the documented display codes) straight from the numeric variable. Other formats (`datafmt` on plain numbers, fractions of a second, `%tC`, `%tb`, legacy `%d` codes), dates outside the years 100 to 9999, and labels longer than 2,045 bytes are formatted by Stata into a temporary string variable first, which costs one pass over the data per variable
 - Variables are exported in the order specified (or dataset order if `varlist` is omitted)
-- The `replace` option is required to overwrite existing files
-
-## Comparison with Native `export delimited`
-
-| Feature | Stata `export delimited` | `cexport delimited` |
-|---------|--------------------------|---------------------|
-| Implementation | Stata | C with OpenMP |
-| Parallelization | No | Yes |
-| Chunked I/O | No | Yes |
+- `cexport` does not wait for the file to reach the disk, so a system crash or power loss right after an export can leave the file incomplete. `nofsync` is accepted and has no effect.
+- `direct` opens the file with write-through on Windows; it does not bypass the page cache. It is ignored on macOS and Linux.
 
 ## See Also
 
 - [ctools Overview](../../README.md)
 - [cimport](cimport.md) - Fast CSV import
 
-## Excel and output fidelity
+## Excel export
 
 `cexport excel using "output file.xlsx", firstrow(variables) replace` writes an
-XLSX workbook. As with `export excel`, a file name without an extension gets `.xlsx`, a name ending in
+XLSX workbook. `cell(start)` sets the upper-left cell the data are written to
+(default `A1`), as with `export excel`. As with `export excel`, a file name without an extension gets `.xlsx`, a name ending in
 `.xls` gets a binary workbook, and any other name (`.xlsm`, `.xltx`, `.dat`, `.csv`...) is kept and holds an
-XLSX workbook. `sheet("A sheet")` and filenames may contain spaces; `sh()`, `date()` and `miss()` abbreviate `sheet()`, `datestring()` and `missing()`, and `val()` abbreviates XPORT5's `vallabfile()`, as natively. Text resembling an option, such as `threads(2)`, is exported as text. `threads(#)` also limits Excel export workers.
+XLSX workbook. Sheet names and filenames may contain spaces. As in Stata, `sh()`, `date()` and `miss()` abbreviate `sheet()`, `datestring()` and `missing()`, and `val()` abbreviates `vallabfile()` (XPORT5). `threads(#)` also limits the threads used for Excel export.
 
-Delimited and Excel exports check variable attributes, then write a temporary file
-in the destination directory and move it to the requested filename after writing
-succeeds. A failed export leaves an existing destination intact. Without `replace`,
-the command returns an error if that filename exists, including if another process
-creates it during export. The destination directory must allow temporary files.
-As with `export`, `replace` turns a symbolic-link destination into a regular file
-and leaves its target unchanged, sheet modification writes through the link, and a
-write-protected destination is not replaced.
+Delimited, Excel and Parquet exports write a temporary file in the destination directory
+and rename it when done, so the directory must allow new files, and a failed
+export leaves an existing file unchanged. Without `replace`, `cexport` exits
+with an error if the file exists, even if another process creates it during the
+export. As with `export`, `replace` replaces a symbolic link with a regular file
+(its target is not changed), `sheet(..., modify)` writes through the link, and a
+write-protected file is not replaced.
 
 New Excel workbooks use the 1900 date system; edits preserve the existing workbook's date system. Daily dates retain their calendar day;
 `%tc` retains milliseconds as fractional days, and `%tC` is converted to `%tc`
@@ -193,8 +213,8 @@ written as numbers.
 
 Cell formats follow `export excel`: `m/d/yy` for dates, `m/d/yy h:mm` for datetimes (`h:mm:ss AM/PM` when a `%tc` format begins with an hour, minute or am/pm code), and for numbers `0.00` (`%9.2f`), `#,##0.00` (`%9.2fc`), `#,##0` (any `%gc`), `0.00E+00` (`%9.2e`) or `0` (any other format, so `%9.0g` shows 1234.57 as 1235). See [import and export formats](../IO_PARITY.md) for the remaining differences.
 
-`keepcellfmt` preserves the existing cell formats in the written rectangle when modifying a worksheet; variables with `%t` formats still receive their formats and other numbers receive none, as with `export excel`. Cells outside that rectangle and other worksheets retain their content and formatting. Use `sheet(..., modify)` for edits and `sheet(..., replace)` to replace the selected worksheet. Whole-workbook `replace` retains only style definitions with `keepcellfmt`, not the old cells, their style assignments, or other sheets.
+`keepcellfmt` keeps the existing cell formats in the written rectangle when a worksheet is modified; variables with `%t` formats still get their formats, and other numbers get none, as with `export excel`. Use `sheet(..., modify)` to edit a worksheet and `sheet(..., replace)` to replace it. With `replace` (the whole workbook), `keepcellfmt` keeps only the style definitions; the old cells and other sheets are not kept.
 
 ## More details
 
-Excel export writes data in the first row by default, matching Stata. Use `firstrow(variables)` for variable names or `firstrow(varlabels)` for labels. See [import and export formats](../IO_PARITY.md) for supported formats, differences from `export`, and testing.
+Excel export writes data in the first row by default, matching Stata. Use `firstrow(variables)` for variable names or `firstrow(varlabels)` for labels.

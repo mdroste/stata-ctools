@@ -1,12 +1,15 @@
 #ifndef CSQL_INTERNAL_H
 #define CSQL_INTERNAL_H
 /*
- * csql internals: one plugin call opens an in-memory (or file) DuckDB
- * database, registers the Stata dataset and the .dta reader as table
- * functions, runs the SQL script, sends the last statement's rows to a .dta
- * file (which the ado loads with use), another file, or the screen, and
- * closes the database again. Nothing is kept between plugin calls, so no
- * DuckDB thread runs while Stata does.
+ * csql internals: the first plugin call of a Stata session opens an
+ * in-memory DuckDB database (the session) and registers the Stata dataset
+ * and the .dta reader as table functions; every call then runs its SQL
+ * script there and sends the last statement's rows to a .dta file (which
+ * the ado loads with use), another file, the screen, or back into the data
+ * in memory by observation number. The session keeps its tables, views,
+ * settings and attached databases until csql, close. Between calls DuckDB's
+ * worker threads wait idle; nothing of the data in memory or of a .dta file
+ * is kept (both are read again by the next statement that names them).
  *
  * Threads: DuckDB runs the query on its own worker threads and on the Stata
  * thread that called the plugin. Worker threads read numeric and str#
@@ -64,16 +67,30 @@ typedef struct
     char label[CSQL_LABEL_BYTES];
 } csql_meta_var;
 
-/* A dataset whose variables a query may pass through: the data in memory or
- * a .dta file. Results take labels and formats from the first source that
- * was read and has a variable of the same name. */
+/* A characteristic: owner "_dta" (the dataset) or a variable name. Notes
+ * are characteristics (note0 holds their count, note1... the texts). */
+typedef struct
+{
+    char owner[CSQL_NAME_BYTES];
+    char name[CSQL_NAME_BYTES];
+    char *text;
+} csql_char;
+
+/* A dataset whose variables a query may pass through: the data in memory, a
+ * .dta file, a frame, or a Parquet file with Stata metadata. Results take
+ * labels and formats from the first source that was read and has a
+ * variable of the same name, and the data label and the dataset's
+ * characteristics of the first source read. */
 typedef struct csql_source
 {
-    char origin[4096]; /* "stata" or the path */
+    char origin[4096]; /* "stata", the path, or the frame name */
     size_t nvars;
     csql_meta_var *vars;
     size_t nlabels;
     csql_vlabel *labels;
+    char *datalabel; /* NULL for none */
+    size_t nchars;
+    csql_char *chars;
     int used; /* bound by a statement of this call */
     int order; /* position among used sources */
     struct csql_source *next;
@@ -81,6 +98,11 @@ typedef struct csql_source
 
 void csql_source_free(csql_source *s);
 const csql_vlabel *csql_source_label(const csql_source *s, const char *name);
+/* Add a characteristic (lengths in bytes); 0 or 920. */
+int csql_source_add_char(csql_source *s, const char *owner, size_t olen, const char *name, size_t nlen,
+                         const char *text, size_t tlen);
+/* Set the data label; 0 or 920. */
+int csql_source_set_datalabel(csql_source *s, const char *text, size_t len);
 
 /* How a Stata numeric variable reads in SQL, from its storage type and
  * display format: DATE for %td, TIMESTAMP for %tc, else by storage type. */
@@ -93,7 +115,12 @@ typedef enum
     CSQL_MAP_DOUBLE,
     CSQL_MAP_DATE,
     CSQL_MAP_TIMESTAMP,
-    CSQL_MAP_VARCHAR
+    CSQL_MAP_VARCHAR,
+    CSQL_MAP_BIGINT, /* _n of stata_n */
+    CSQL_MAP_DATE_M, /* %tm, %tq, %th, %tw periods read as the DATE they start on */
+    CSQL_MAP_DATE_Q,
+    CSQL_MAP_DATE_H,
+    CSQL_MAP_DATE_W
 } csql_map;
 
 csql_map csql_map_stata_var(uint16_t type, const char *format, int datetime);
@@ -123,14 +150,36 @@ typedef struct csql_ctx
     int datetime;  /* map %td/%tc variables to DATE/TIMESTAMP */
     int verbose;
 
-    /* The data in memory: plugin variables 1..k, observations 1..N. */
+    /* The data in memory: plugin variables 1..k, observations 1..N. The
+     * table stata has stata_nobs rows: observation stata_obs[r] (1-based)
+     * for row r when if/in selected some (else r + 1), and the columns of
+     * the variables stata_cols[] (0-based plugin variables; all when
+     * NULL). stata_N is _N. */
     csql_source *stata;
-    int64_t stata_nobs;
+    int64_t stata_nobs, stata_N;
+    int32_t *stata_obs;
+    int *stata_cols;
+    size_t stata_ncols;
     int stata_binds; /* times a statement bound __csql_stata */
 
     /* Sources registered (the data in memory and every .dta opened). */
     csql_source *sources;
     int nused;
+    /* Parquet files with Stata metadata the script names (owned by the
+     * call), then frames copied into the session for this run (owned by
+     * the session): results take labels from them after the sources above. */
+    csql_source *files;
+    csql_source *frames;
+    int no_cancel; /* cleanup statements: do not poll for Break */
+    /* tests: the time (ctools_timer_seconds) from which the call acts as if
+     * Break had been pressed; 0 for none. Set from the global
+     * CTOOLS_csql_test_break (milliseconds after the call starts). */
+    double test_break_at;
+    int progress;  /* show the progress of long statements */
+    /* The statement whose rows are the result (not NUL-terminated), and the
+     * DuckDB version: the result's characteristics csql_query, csql_duckdb */
+    const char *query_text;
+    size_t query_len;
 
     /* strL service */
     pthread_mutex_t lock;
@@ -145,10 +194,17 @@ typedef struct csql_ctx
     void *pool;
     int pool_failed;
 
+    /* verbose: seconds csql_result_output spends fetching the rows, finding
+     * the column types, writing the .dta and showing the rows, and the size
+     * of the .dta it writes (csql_run saves them for the wrapper) */
+    double t_fetch, t_types, t_write, t_display, dta_bytes;
+
     char error[2048];
 } csql_ctx;
 
 uint64_t csql_thread_id(void);
+/* Break: pressed (polled on the Stata thread), or the test deadline passed */
+int csql_break_requested(const csql_ctx *ctx);
 int csql_on_main(const csql_ctx *ctx);
 
 /* Ask the Stata thread for strL values (from a worker), or read them
@@ -167,6 +223,25 @@ uint16_t csql_meta_type_code(const char *type, size_t len);
 /* csql_stata_scan.c: table function __csql_stata(). */
 int csql_stata_register(csql_ctx *ctx);
 
+/* csql_info.c: __csql_stata_vars(), __csql_stata_labels(), __csql_stata_chars(). */
+int csql_info_register(csql_ctx *ctx);
+
+/* csql_stata_fn.c: Stata's date arithmetic and its functions in SQL. Days
+ * of csql_days_from_civil count from 1970-01-01; a Stata day number from
+ * 1960-01-01; a period ('m', 'q', 'h', 'w') from 1960's first. */
+void csql_civil_from_days(int64_t z, int64_t *y, unsigned *m, unsigned *d);
+int64_t csql_days_from_civil(int64_t y, unsigned m, unsigned d);
+int64_t csql_period_of_day(int64_t stata_day, char period);
+int64_t csql_day_of_period(int64_t per, char period);
+/* 'm', 'q', 'h', 'w' for a %tm, %tq, %th or %tw format; else 0. */
+char csql_period_format(const char *format);
+int csql_stata_fn_register(csql_ctx *ctx);
+
+/* csql_meta_parquet.c: a source from the parqit.* keys of a Parquet file
+ * (JSON texts, any of them NULL); 0, or 920. */
+int csql_pq_source(const char *origin, const char *schema, size_t sl, const char *vallabs, size_t vl,
+                   const char *chars, size_t cl, const char *dtalabel, size_t dl, csql_source **out);
+
 /* csql_dta_scan.c: table function read_dta(path) and FROM 'file.dta'. */
 int csql_dta_register(csql_ctx *ctx);
 /* Unmap every .dta opened by this call (after the database is closed). */
@@ -179,6 +254,29 @@ int csql_type_supported(duckdb_type t);
 /* Byte range [*start, *end) of the last statement of script (without a
  * trailing semicolon); 0, or -1 when the script has no statement. */
 int csql_sql_last_statement(const char *sql, size_t *start, size_t *end);
+/* Ranges [starts[i], ends[i]) of every statement of the script (as
+ * csql_sql_last_statement finds the last); returns how many there are, at
+ * most max stored. */
+size_t csql_sql_statements(const char *sql, size_t *starts, size_t *ends, size_t max);
+/* fn(arg, text, len) for each '' string literal of sql[start, end), with ''
+ * undoubled. */
+void csql_sql_literals(const char *sql, size_t start, size_t end, void (*fn)(void *, const char *, size_t),
+                       void *arg);
+/* COPY <table | (query)> TO 'path' [(options)]: what csql needs to write it
+ * as a .dta file. */
+typedef struct
+{
+    int is_query;            /* COPY (query): the query is sql[src_start, src_end) */
+    size_t src_start, src_end;
+    char path[4096];
+    int format_dta, format_other;
+    char partition[1024];    /* PARTITION_BY columns, as written */
+    int overwrite;           /* OVERWRITE_OR_IGNORE */
+    int bad_option;          /* an option csql does not take for .dta */
+    char bad[64];
+} csql_copy_stmt;
+/* 1 when sql[start, end) is a COPY ... TO statement (parsed into c). */
+int csql_sql_copy(const char *sql, size_t start, size_t end, csql_copy_stmt *c);
 /* Append text to a growing buffer; 0 or 920. */
 typedef struct
 {
@@ -205,22 +303,41 @@ typedef enum
 {
     CSQL_OUT_DISPLAY = 0,
     CSQL_OUT_DTA,  /* write a .dta (loaded by the ado for clear) */
+    CSQL_OUT_STORE, /* into the data in memory by _n (generate, replace) */
+    CSQL_OUT_MATRIX /* a file of doubles for a Stata matrix */
 } csql_out_mode;
 
 typedef struct
 {
     csql_out_mode mode;
-    const char *path;    /* DTA */
+    const char *path;    /* DTA: the file; STORE: the plan for the ado */
     int temporary;       /* the file is the ado's tempfile */
     int labels;          /* carry variable and value labels */
     int64_t rows;        /* DISPLAY: rows to list */
     int linesize;
     int strl_min;        /* strings longer than this become strL (<= 2045) */
+    int replace;         /* STORE: existing variables may be replaced */
+    const char *vlnames; /* STORE: value labels in memory, space-separated */
+    int firstrow;        /* keep the first row for scalar() and local() */
+    int64_t maxrows;     /* MATRIX: rows and columns a Stata matrix holds */
 } csql_out_opts;
 
-/* Receive the rows of res (a query result) and send them to opts. */
+/* Receive the rows of res (a query result) and send them to opts. For
+ * CSQL_OUT_STORE, a materialized result: on success csql keeps it (and
+ * *res is emptied) until csql_store_values or csql_store_free. */
 int csql_result_output(csql_ctx *ctx, duckdb_result *res, int streaming, const csql_out_opts *opts,
                        int64_t *nrows, int64_t *ncols);
+
+/* The store kept by a STORE output: whether there is one; store its values
+ * into the variables passed to the plugin (the plan's targets, in order),
+ * writing strL values to strl_path for the ado; free it. */
+int csql_store_pending(void);
+/* The KV_METADATA option of a COPY to Parquet: the Stata metadata of the
+ * columns of stmt (prepared: its sources are bound) in parqit's keys,
+ * appended to kv; 0 or 920. */
+int csql_parquet_kv(csql_ctx *ctx, duckdb_prepared_statement stmt, int labels, csql_buf *kv);
+int csql_store_values(csql_ctx *ctx, const char *strl_path, int *nstrl);
+void csql_store_free(void);
 
 /* csql_install.c: verify and unpack a DuckDB release archive. */
 int csql_install_extract(const char *archive, const char *sha256_hex, const char *member,

@@ -111,24 +111,18 @@ details.
 {pstd}
 {cmd:ccollapse} converts the dataset in memory into a dataset of means, sums,
 medians, and other summary statistics, one observation per {opt by()} group. It
-takes the syntax of {helpb collapse} and produces the dataset {cmd:collapse}
-produces: the same observations in the same order, and the same variable names,
-storage types, display formats, variable labels and sort order. The statistics
-are computed in parallel in a C plugin.
+has the syntax of {helpb collapse} and gives the same dataset, except as noted
+in {help ccollapse##remarks:Remarks}. The statistics are computed in parallel.
 
 {pstd}
-Every statistic is computed before the dataset is changed. The observations are
-read once, in parallel; the groups are found without sorting the observations
-whenever the {opt by()} values allow it (data already in order, whole numbers
-in a small range, or few distinct values); and each group's sums are formed in
-the order of its observations, so that results do not depend on the number of
-threads.
+Every statistic is computed before the dataset is changed. Results do not
+depend on the number of threads.
 
 {pstd}
 If {it:clist} names a target twice, names a {opt by()} variable as a target, or
 asks for a statistic of a string variable other than {opt first}, {opt last},
-{opt firstnm} and {opt lastnm}, {cmd:ccollapse} stops with {cmd:collapse}'s
-message and return code, and the data are left as they were.
+{opt firstnm} and {opt lastnm}, {cmd:ccollapse} exits with {cmd:collapse}'s
+error message and return code.
 
 
 {marker options}{...}
@@ -151,29 +145,25 @@ missing.
 
 {marker fast}{...}
 {phang}
-{opt fast} is {cmd:collapse}'s request not to restore the original dataset
-should the user press {hi:Break}. {cmd:ccollapse} does not change the data until
-every statistic has been computed, so the original data are in memory after
-{hi:Break} or an error with or without {opt fast}, and no copy of the dataset is
-made. The option is accepted and has no effect.
+{opt fast} is accepted and has no effect. {cmd:ccollapse} changes the data only
+after every statistic has been computed, so the original data remain after
+{hi:Break} or an error, and no copy of the dataset is made.
 
 {phang}
 {opt clabel}, an undocumented option of {cmd:collapse}, labels each target
 "{it:stat} of {it:varname}" instead of "({it:stat}) {it:varname}".
 
 {phang}
-{opt frame(name)} is in the syntax of {cmd:collapse}, which does not use it.
-{cmd:ccollapse} accepts it in the same way.
+{opt frame(name)} is accepted and has no effect, as in {cmd:collapse}.
 
 {dlgtab:Advanced}
 
 {phang}
-{opt threads(#)} sets the maximum number of threads, from 1 to 256. Zero uses the default.
-The default follows the {help ctools##threads:ctools thread setting}.
+{opt threads(#)} sets the maximum number of threads, from 1 to 256. Omitting it
+or specifying zero uses the {help ctools##threads:ctools thread setting}.
 
 {phang}
-{opt verbose} displays the elapsed time of each step, the number of
-observations and groups, and how the groups were found.
+{opt verbose} displays a timing breakdown.
 
 
 {marker remarks}{...}
@@ -201,55 +191,56 @@ except that {opt sum} and {opt rawsum} are 0 and {opt count} is 0. {opt min} and
 {opt aweight}s, {opt count} is the number of observations and {cmd:ccollapse}
 displays {cmd:collapse}'s note to that effect; with the other weights it is the
 sum of the weights. {opt percent} uses the weights with every weight type.
-Negative weights are an error except with {opt iweight}s, and {opt fweight}s
+Negative weights are not allowed except with {opt iweight}s, and {opt fweight}s
 must be integers.
 
 {pstd}
-{ul:Agreement with collapse.} Counts, percentages, minimums, maximums, first and
-last values, percentiles and the interquartile range are those of
-{cmd:collapse} exactly, apart from weighted percentiles at an exact boundary
-(below). Sums and means are identical when the data are sorted
-by the {opt by()} variables, where {cmd:collapse} too adds each group's values
-in the order of the observations. On data in another order {cmd:collapse}
-arranges the observations of a group in an order of its own, which changes from
-run to run, so its sums of numbers that are not exactly representable vary in
-the last digits; {cmd:ccollapse} always adds in the order of the observations
-and gives the same result each time. Stata/MP computes the sum of squared
-deviations of a group in as many pieces as it has processors, so standard
-deviations and standard errors of the mean can differ from {cmd:collapse}'s in
-the last digit; with {cmd:set processors 1} they are identical for unweighted,
-{opt fweight}ed and {opt iweight}ed data.
+{ul:Agreement with collapse.} Results are those of {cmd:collapse}, with these
+exceptions. On data not sorted by the {opt by()} variables, sums and means of
+values that are not exactly representable can differ in the last digits:
+{cmd:collapse} then adds a group's values in an order that changes from run to
+run, while {cmd:ccollapse} always adds them in observation order. Standard
+deviations and standard errors of the mean can differ in the last digit from
+those of Stata/MP, which splits each group's sum of squared deviations across
+processors; with {cmd:set processors 1}, they are identical for unweighted,
+{opt fweight}ed and {opt iweight}ed data. Weighted percentiles can differ at
+an exact boundary (see below).
 
 {pstd}
 {ul:Weighted percentiles at an exact boundary.} When a weighted percentile
 falls exactly between two values and the weights are not exactly representable
-(0.1, 0.7, ...), {cmd:collapse}'s own result depends on the order of the
-observations and on {cmd:set processors}: it adds the weights of parts of the
-group whose make-up depends on that order, and the rounding of those sums
-decides the boundary. {cmd:ccollapse} adds the weights of the sorted group from
-the lowest value up, so its result does not change with the order or the
-threads, and at such a boundary it can be the other of {cmd:collapse}'s two
-answers. Weights whose sums are exact (integers, halves, {cmd:float} values)
-give identical results. Groups whose {opt iweight}s add to zero or less follow
-{cmd:collapse}'s rescaling of the weights to w*n/W; a total of exactly zero
-gives missing.
+(0.1, 0.7, ...), {cmd:collapse}'s result depends on the order of the
+observations and on {cmd:set processors}. {cmd:ccollapse}'s result depends on
+neither, nor on the number of threads, and at such a boundary it can be the
+other of the two values {cmd:collapse} can give. Weights whose sums are exact
+(integers, halves, {cmd:float} values) give identical results. Groups whose
+{opt iweight}s add to zero or less follow {cmd:collapse}'s rescaling of the
+weights to w*n/W; a total of exactly zero gives missing.
 
 {pstd}
-{ul:Differences from collapse.} {opt sepoisson} is computed for groups whose
-total reaches 2^31, where {cmd:collapse} stores a value that is not a number.
-A result that overflows past Stata's largest double (about 8.99e307), such as
-the {opt sum} or {opt iqr} of values near that limit, is stored as missing
-({cmd:.}), where {cmd:collapse} stores the raw IEEE value, which Stata lists as
-{cmd:.z_}. A {opt by()} variable may also be a source variable (under another target
-name), which {cmd:collapse} refuses. {opt fast} has no effect, as described
-above. The undocumented {opt graphbar()} option that {helpb graph bar} passes to
-{cmd:collapse} is not available.
+{ul:Differences from collapse.}
+
+{phang2}
+o  {opt sepoisson} is computed for groups whose total reaches 2^31;
+{cmd:collapse} stores a value that is not a number.
+
+{phang2}
+o  A result beyond Stata's largest double (about 8.99e307), such as the
+{opt sum} or {opt iqr} of values near that limit, is stored as missing
+({cmd:.}); {cmd:collapse} stores the raw IEEE value, which Stata lists as
+{cmd:.z_}.
+
+{phang2}
+o  A {opt by()} variable may also be a source variable under another target
+name; {cmd:collapse} does not allow this.
+
+{phang2}
+o  {opt graphbar()}, an undocumented option that {helpb graph bar} passes to
+{cmd:collapse}, is not available.
 
 {pstd}
-{ul:strL variables.} The plugin cannot write {cmd:strL} values, so when a
-{opt by()} or source variable is a {cmd:strL}, {cmd:ccollapse} calls
-{cmd:collapse}, and the result is {cmd:collapse}'s. The same holds under
-{help version} 4 or earlier, where {cmd:collapse} runs its old command.
+{ul:strL variables.} When a {opt by()} or source variable is a {cmd:strL}, or
+under {help version} 4 or earlier, {cmd:ccollapse} runs {cmd:collapse}.
 
 
 {marker examples}{...}
@@ -316,9 +307,8 @@ Michael Droste{break}
 {title:Acknowledgments}
 
 {pstd}
-{cmd:ccollapse} reimplements {cmd:collapse}, an official Stata command. Its
-syntax, statistics, weights, storage types, labels, messages, and return codes
-follow {cmd:collapse}.
+{cmd:ccollapse} reimplements {cmd:collapse}, an official Stata command. It
+follows the syntax and results of {cmd:collapse}.
 
 {pstd}
 {cmd:ccollapse} is pinned to this version of {cmd:collapse}:

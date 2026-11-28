@@ -2,10 +2,7 @@
 
 ctools adds the following features to the commands it replaces. See [Compatibility](COMPATIBILITY.md) for supported options and differences.
 
-Most ctools commands use C implementations with parallel processing. `cdecode`
-reads value labels directly from Stata and writes the text in C. It calls
-Stata's `decode` when the output requires `strL` or when `maxlength()` cuts
-through a multibyte character.
+Most ctools commands are written in C and run in parallel.
 
 ---
 
@@ -16,26 +13,28 @@ through a multibyte character.
 | `csort` | `sort` | Yes |
 | `cmerge` | `merge` | — |
 | `cjoinby` | `joinby` | Row order does not depend on the sort seed; stores `r()` results |
-| `cgeonear` | `geonear`, `geodist` | One command for nearest neighbors and distances; exact k-d tree search in parallel; the same results for any thread count; observations of one `baseid` keep their order |
+| `cgeonear` | `geonear`, `geodist` | One command for nearest neighbors and distances; parallel search; observations of one `baseid` keep their order |
 | `csql` | — (new) | SQL through DuckDB on the data in memory, `.dta`, Parquet, CSV and JSON files; results larger than memory saved as Parquet |
-| `cfuzzyjoin` | `reclink`, `matchit`, `strgroup` | One command for record linkage, similarity joins and string groups; the same results for any thread count; `link` and `group` store `r()` results |
-| `creshape` | `reshape` | `atwl()` in the basic syntax; a failed request leaves the data untouched; stores `r()` results |
+| `cfuzzyjoin` | `reclink`, `matchit`, `strgroup` | One command for record linkage, similarity joins and string groups; `link` and `group` store `r()` results |
+| `creshape` | `reshape` | `atwl()` in the basic syntax; a failed request leaves the data in their original order; stores `r()` results |
 | `cimport` | `import` file-format subcommands | Yes |
 | `cexport` | `export` file-format subcommands | Yes |
 | `cencode` | `encode` | Yes |
 | `cdecode` | `decode` | Yes |
 | `cdestring` | `destring` | — |
 | `cdistinct` | `distinct` | Counts each variable or joint combinations |
-| `cegen` | `egen` | `by()` without sorting; the same result on every run and for any thread count |
+| `cegen` | `egen`, and `egenmore`'s `xtile()` | `by()` without sorting; the same result on every run and for any thread count |
 | `chdfe` | `hdfe` | Removes categorical effects and group-specific slopes in C |
 | `cinterpolate` | `ipolate`, `cipolate` | Preserves input row order |
+| `ctsfill` | `tsfill` | `generate()` marks the added observations; `r(N_added)` |
 | `csplit` | `split` | — |
 | `crangejoin` | `rangejoin` | — |
 | `cwinsor` | `winsor2` | — |
 | `ccollapse` | `collapse` | A `by()` variable may also be a source; no copy of the data is made |
+| `cineq` | `ineqdeco`, `ineqdec0` | `by()` groups in one pass; any GE, Atkinson and percentile parameter; top and bottom shares, Lorenz ordinates, Palma and other share ratios; Gini decomposition; bootstrap standard errors; datasets of results |
 | `csample` | `sample` | Yes |
 | `cbsample` | `bsample` | — |
-| `crangestat` | `rangestat` | — |
+| `crangestat` | `rangestat` | Percentiles; `excludeby()` for leave-group-out statistics; `aweight`s, `fweight`s, `iweight`s and `pweight`s |
 | `creghdfe` | `reghdfe` | — |
 | `civreghdfe` | `ivreghdfe` | — |
 | `cppmlhdfe` | `ppmlhdfe` | — |
@@ -43,17 +42,13 @@ through a multibyte character.
 | `cpsmatch` | `psmatch2` | — |
 | `cbinscatter` | `binscatter` | Yes |
 
-`cinterpolate`, `csplit`, and `crangejoin` support `threads()` and `verbose` for
-setting the maximum number of threads and reporting time spent in each computation
-stage. Their full syntax, examples, and limits are in the
-[usage notes](USAGE.md#interpolation-cinterpolate).
-`cinterpolate` defaults to linear interpolation; `cubic` selects four-point local
-cubic interpolation as in SSC `cipolate`. Cubic mode does not extrapolate.
+See the [usage notes](USAGE.md#interpolation-cinterpolate) for the syntax,
+examples and limits of `cinterpolate`, `csplit` and `crangejoin`.
 
 By default, each command uses at most one thread per available CPU, up to 16
 threads. `ctools, threads(#)` changes this for the session and
 `ctools, threads(#) permanently` saves it for later sessions;
-`CTOOLS_NUM_THREADS` and `OMP_NUM_THREADS` are also honored. On Linux the usable
+the environment variables `CTOOLS_NUM_THREADS` and `OMP_NUM_THREADS` also set it. On Linux the usable
 CPUs follow taskset/Slurm affinity and container CPU limits. See `help ctools`.
 
 ---
@@ -66,6 +61,9 @@ Stata's native `encode` and `decode` commands only process one variable at a tim
 
 - **Varlist support**: Encode or decode multiple variables in a single command
 - **Replace option**: Modify variables in-place instead of creating new ones
+
+`cdecode` runs Stata's `decode` when the result needs a strL or when
+`maxlength()` truncates text that contains multibyte characters.
 
 ```stata
 * Encode three variables at once, replacing in-place
@@ -96,8 +94,9 @@ csort id, stream(4)
 ## cimport / cexport
 
 `cimport` and `cexport` use C code to read and write delimited text, XLS/XLSX,
-dBase, SAS7BDAT, SAS XPORT5/8, SPSS and ESRI shapefiles. Catalog and ZSAV import
-are supported; FRED, Haver, and Parquet are not. See
+Parquet, dBase, SAS7BDAT, SAS XPORT5/8, SPSS and ESRI shapefiles. `cimport` also reads
+SAS catalogs and ZSAV files, and passes FRED and Haver imports to
+Stata's own `import fred` and `import haver`. See
 [import and export formats](IO_PARITY.md) for details.
 
 **ctools adds:**
@@ -125,13 +124,13 @@ cexport excel using output.xlsx, replace
 
 ## ccollapse
 
-`ccollapse` takes the syntax of `collapse` and produces the same dataset: observations, order, names, storage types, formats, labels and sort order. Every statistic of `collapse` is available (`mean`, `median`, `p1`-`p99`, `sd`, `semean`, `sebinomial`, `sepoisson`, `sum`, `rawsum`, `count`, `percent`, `max`, `min`, `iqr`, `first`, `last`, `firstnm`, `lastnm`), with all four weight types, `if`, `in`, `by()` and `cw`.
+`ccollapse` takes the syntax of `collapse`, with all its statistics, weight types, `if`, `in`, `by()` and `cw`, and produces the same dataset.
 
 **ctools adds:**
 
-- **Parallel implementation**: the data are read once, groups are found without sorting the observations where possible, and statistics are computed by all threads
+- **Parallel implementation**: groups are found without sorting where possible, and statistics are computed in parallel
 - **No copy of the data**: nothing is changed until every statistic is computed, so `fast` is not needed for speed and an error or Break leaves the data as they were
-- **Reproducible sums**: each group is summed in the order of its observations, whatever the order of the data and the number of threads
+- **Reproducible sums**: each group is summed in observation order, so sums do not change between runs or with the number of threads (`collapse`'s can, on data not sorted by `by()`)
 - **`by()` variables as sources**: `ccollapse (count) n=id, by(id)` works, where `collapse` stops
 
 ```stata
@@ -144,13 +143,33 @@ ccollapse (mean) price (sd) sd_price=price (median) med_price=price (count) n=pr
 
 ---
 
+## cineq
+
+`cineq` computes, displays and stores what `ineqdeco` does: percentile ratios, generalized entropy indices GE(-1) to GE(2), the Gini coefficient and Atkinson indices, with `welfare` the equally-distributed-equivalent incomes and welfare indices, and with `bygroup()` the within-group and between-group decomposition and every subgroup's indices, under the same `r()` names. `nonpositive` keeps incomes of zero and below, as `ineqdec0` does.
+
+**ctools adds:**
+- **`by()`**: every statistic for every group of a panel (states and years, say) from one sort of each group
+- **More statistics**: any percentile and percentile ratio, GE(*a*) and Atkinson A(*e*) for any parameter, top and bottom income shares, shares between percentiles, Lorenz and generalized Lorenz ordinates, Palma and S80/S20 ratios, coefficient of variation, variance of logs, Hoover index
+- **Gini decomposition**: within-group, between-group and overlap terms beside the GE and Atkinson decompositions
+- **Bootstrap**: standard errors and normal or percentile intervals of every statistic and decomposition term, resampling observations or clusters within strata, reproducible on any number of threads
+- **Datasets of results**: `clear`, `saving()` or `frame()` keep one observation per group
+
+```stata
+cineq income [pw=weight], by(state year) stats(gini theil ge0 ge1 ge2 p90p10 top1 top10)
+cineq income, bygroup(race) welfare
+cineq income, stats(gini top10 palma) reps(500) seed(1) cluster(household)
+```
+
+---
+
 ## csample
 
 Both native `sample` and `csample` support `by()` for within-group sampling.
 
 **ctools adds:**
 
-- **Parallel implementation**: sample separately within groups; `csample` uses `count(#)` where native `sample` uses `# , count`
+- **Parallel implementation**: samples within groups in parallel
+- **`count(#)` option**: an alternative to `sample`'s `#, count` syntax, which `csample` also accepts
 
 ```stata
 * Draw a 50% sample within each foreign category

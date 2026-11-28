@@ -64,6 +64,15 @@ ST_retcode cppmlhdfe_read_input(cppmlhdfe_input *input)
         cluster_terms = (ST_int)val;
     if (vcetype == 2 && (cluster_terms < 1 || cluster_terms > 1023))
         return 198;
+    /* vce(conley): latitude, longitude, [time], [panel] in the cluster
+     * slots, __cppmlhdfe_conley_nvars of them */
+    if (vcetype == 4) {
+        if ((rc = read_required("__cppmlhdfe_conley_nvars", &val)))
+            return rc;
+        cluster_terms = (ST_int)val;
+        if (cluster_terms < 2 || cluster_terms > 4)
+            return 198;
+    }
 
     ST_int has_weights = 0, weight_type = 0;
     if (SF_scal_use("__cppmlhdfe_has_weights", &val) == 0)

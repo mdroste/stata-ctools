@@ -11,7 +11,7 @@
 [![Build](https://github.com/mdroste/stata-ctools/actions/workflows/build.yml/badge.svg)](https://github.com/mdroste/stata-ctools/actions/workflows/build.yml)
 ![Version](https://img.shields.io/badge/version-1.4.0-blue)
 
-**This is an initial release. Please report problems/suggestions on [Issues](https://github.com/mdroste/stata-ctools/issues).**
+**Please report problems and suggestions on [Issues](https://github.com/mdroste/stata-ctools/issues).**
 
 ## Overview
 
@@ -19,58 +19,50 @@
 
 Except for `csql`, each ctools command reimplements an existing Stata command and is pinned to one version of it. [Attribution](docs/ATTRIBUTION.md) lists each original command, its authors, and the pinned version. The same information appears in each command's help file.
 
-### Stata built-in commands
+### Commands
 
-| Stata command | Replaced with | Description | Approx. speedup¹ |
-| --- | --- | --- | ---: |
-| `import` | `cimport` | Import text, Excel, dBase, SAS, SPSS, and shapefiles | 20–30× |
-| `export` | `cexport` | Export text, Excel, dBase, SAS, SPSS, and shapefiles | 50–80× |
-| `sort` | `csort` | Sort dataset | 1.7–5× |
-| `merge` | `cmerge` | Merge (join) datasets | 3–8× |
-| `joinby` | [`cjoinby`](docs/commands/cjoinby.md) | Form all pairwise combinations within groups | 20–100× |
-| `reshape` | [`creshape`](docs/commands/creshape.md) | Convert data from wide to long form and vice versa | 20–40× |
-| `collapse` | [`ccollapse`](docs/commands/ccollapse.md) | Make dataset of summary statistics | 1.1–20× |
-| `egen` | [`cegen`](docs/commands/cegen.md) | Extensions to generate | 3–60× |
-| `sample` | `csample` | Resampling without replacement | 5–10× |
-| `bsample` | `cbsample` | Resampling with replacement | 3–4× |
-| `encode` | `cencode` | Recast string as labeled numeric | 20–110× |
-| `decode` | `cdecode` | Recast labeled numeric as string | 2–5× |
-| `destring` | `cdestring` | Recast string as numeric type | 20–50× |
-| `ipolate` | [`cinterpolate`](docs/USAGE.md#interpolation-cinterpolate) | Linear interpolation and extrapolation | 50–90× |
-| `split` | [`csplit`](docs/USAGE.md#string-fields-csplit) | Split strings into fields | 140–210× |
-| `qreg` | `cqreg` | Quantile regression | 20–50× |
+<p align="center"><img src="docs/benchmarks/readme_profile/speedups.svg" alt="Speedup of each ctools command over the commands it replaces" width="760"></p>
 
-### User-written commands
+<sub>Each bar spans the smallest to largest speedup over every case benchmarked for that command (different options, file formats and data shapes) on 1M, 10M and 25M observations of 20 mixed-type variables. Speedups above 1,000× are shown as >1,000×. The fuzzy-join commands were timed on their own workload of 1,000–5,000 observations, described on their command page, since they compare every pair of strings. Your mileage may vary. See [benchmark details and results](docs/performance/README.md).</sub>
 
-See [Attribution](docs/ATTRIBUTION.md#community-contributed-commands) for the authors of these commands and the versions ctools is pinned to. `binscatter2`, `fereg` and `feppml` are listed only as speed comparisons; ctools is not pinned to them.
+Each ctools command reimplements the commands next to it, except where marked †. See [Attribution](docs/ATTRIBUTION.md) for authors and pinned versions.
 
-| Stata command | Replaced with | Description | Approx. speedup¹ |
-| --- | --- | --- | ---: |
-| `distinct` | [`cdistinct`](docs/commands/cdistinct.md) | Report distinct values | 6–30× |
-| `cipolate` | [`cinterpolate, cubic`](docs/USAGE.md#interpolation-cinterpolate) | Local cubic interpolation | 40–70× |
-| `rangejoin` | [`crangejoin`](docs/USAGE.md#interval-joins-crangejoin) | Join observations within inclusive intervals | 10–30× |
-| `geonear`<br>`geodist` | [`cgeonear`](docs/commands/cgeonear.md) | Nearest neighbors and distances by geodetic distance | 440–470×<br>50–80× |
-| `winsor2`<br>`gstats winsor` | `cwinsor` | Winsorize variables | 20–60×<br>2–4× |
-| `rangestat` | `crangestat` | Range statistics of variables | 60–90× |
-| `binscatter`<br>`binscatter2`<br>`binsreg` | `cbinscatter` | Binned scatter plots | 5–30×<br>2–20×<br>2–30× |
-| `psmatch2` | `cpsmatch` | Propensity score matching | 4–7× |
-| `reghdfe`<br>`fereg` | `creghdfe` | OLS with multi-way fixed effects | 30–70×<br>1.7–3× |
-| `ivreghdfe` | `civreghdfe` | 2SLS/GMM with multi-way fixed effects | 30–60× |
-| `ppmlhdfe`<br>`feppml` | `cppmlhdfe` | PPML with multi-way fixed effects | 30–50×<br>2–3× |
-| `hdfe` | [`chdfe`](docs/commands/chdfe.md) | Remove fixed effects from variables | 20–100× |
-| `reclink`<br>`matchit`<br>`strgroup` | [`cfuzzyjoin`](docs/commands/cfuzzyjoin.md) | Fuzzy record linkage, similarity joins, and groups of similar strings | 480–780×<br>2,800–16,000×<br>84–450×² |
+| ctools | Replaces | What it does |
+| :--- | :--- | :--- |
+| [`cimport`](docs/commands/cimport.md) | `import`<br>[`pq`](https://github.com/jrothbaum/stata_parquet_io)† | Import text, Excel, Parquet, dBase, SAS, SPSS and shapefiles |
+| [`cexport`](docs/commands/cexport.md) | `export`<br>[`pq`](https://github.com/jrothbaum/stata_parquet_io)† | Export text, Excel, Parquet, dBase, SAS, SPSS and shapefiles |
+| [`csort`](docs/commands/csort.md) | `sort`<br>[`hashsort`](https://github.com/mcaceresb/gtools)†<br>[`fsort`](https://github.com/sergiocorreia/ftools)† | Sort the dataset |
+| [`cmerge`](docs/commands/cmerge.md) | `merge`<br>[`fmerge`](https://github.com/sergiocorreia/ftools)†<br>[`join`](https://github.com/sergiocorreia/ftools)† | Merge (join) datasets |
+| [`cjoinby`](docs/commands/cjoinby.md) | `joinby` | All pairwise combinations within groups |
+| [`crangejoin`](docs/commands/crangejoin.md) | [`rangejoin`](https://ideas.repec.org/c/boc/bocode/s458162.html) | Join observations within inclusive intervals |
+| [`creshape`](docs/commands/creshape.md) | `reshape`<br>[`greshape`](https://github.com/mcaceresb/gtools)†<br>[`fastreshape`](https://github.com/mdroste/stata-fastreshape)† | Wide to long and back |
+| [`ccollapse`](docs/commands/ccollapse.md) | `collapse`<br>[`gcollapse`](https://github.com/mcaceresb/gtools)†<br>[`fcollapse`](https://github.com/sergiocorreia/ftools)† | Dataset of summary statistics |
+| [`cegen`](docs/commands/cegen.md) | `egen`<br>[`gegen`](https://github.com/mcaceresb/gtools)†<br>[`fegen`](https://github.com/sergiocorreia/ftools)† | Extensions to `generate` |
+| [`crangestat`](docs/commands/crangestat.md) | [`rangestat`](https://ideas.repec.org/c/boc/bocode/s458161.html)<br>[`asrol`](https://ideas.repec.org/c/boc/bocode/s458075.html)† | Statistics over ranges of observations |
+| [`cdistinct`](docs/commands/cdistinct.md) | [`distinct`](https://doi.org/10.1177/1536867X231212454)<br>[`gdistinct`](https://github.com/mcaceresb/gtools)† | Report distinct values |
+| [`cencode`](docs/commands/cencode.md) | `encode` | String to labeled numeric |
+| [`cdecode`](docs/commands/cdecode.md) | `decode` | Labeled numeric to string |
+| [`cdestring`](docs/commands/cdestring.md) | `destring` | String to numeric |
+| [`csplit`](docs/commands/csplit.md) | `split` | Split strings into fields |
+| [`cinterpolate`](docs/commands/cinterpolate.md) | `ipolate`<br>[`cipolate`](https://ideas.repec.org/c/boc/bocode/s426202.html)<br>[`mipolate`](https://ideas.repec.org/c/boc/bocode/s458070.html)† | Linear and local cubic interpolation |
+| [`ctsfill`](docs/commands/ctsfill.md) | `tsfill` | Fill in gaps in time-series and panel data |
+| [`cwinsor`](docs/commands/cwinsor.md) | [`winsor2`](https://ideas.repec.org/c/boc/bocode/s457765.html)<br>[`gstats winsor`](https://github.com/mcaceresb/gtools) | Winsorize variables |
+| [`csample`](docs/commands/csample.md) | `sample` | Sample without replacement |
+| [`cbsample`](docs/commands/cbsample.md) | `bsample` | Sample with replacement |
+| [`cineq`](docs/commands/cineq.md) | [`ineqdeco`](https://ideas.repec.org/c/boc/bocode/s366002.html)<br>[`ineqdec0`](https://ideas.repec.org/c/boc/bocode/s366007.html) | Inequality measures, shares, Lorenz ordinates, decompositions |
+| [`cbinscatter`](docs/commands/cbinscatter.md) | [`binscatter`](https://github.com/michaelstepner/binscatter)<br>`binscatter2`†<br>[`binsreg`](https://github.com/nppackages/binsreg) | Binned scatter plots |
+| [`cqreg`](docs/commands/cqreg.md) | `qreg`<br>[`qrprocess`](https://ideas.repec.org/c/boc/bocode/s458763.html)† | Quantile regression |
+| [`creghdfe`](docs/commands/creghdfe.md) | [`reghdfe`](https://github.com/sergiocorreia/reghdfe)<br>`fereg`†<br>[`reghdfejl`](https://github.com/droodman/reghdfejl)†<br>[`gregress`](https://github.com/mcaceresb/gtools)† | OLS with multi-way fixed effects |
+| [`civreghdfe`](docs/commands/civreghdfe.md) | [`ivreghdfe`](https://github.com/sergiocorreia/ivreghdfe)<br>[`givregress`](https://github.com/mcaceresb/gtools)† | 2SLS/GMM with multi-way fixed effects |
+| [`cppmlhdfe`](docs/commands/cppmlhdfe.md) | [`ppmlhdfe`](https://github.com/sergiocorreia/ppmlhdfe)<br>`feppml`†<br>[`gpoisson`](https://github.com/mcaceresb/gtools)† | PPML with multi-way fixed effects |
+| [`chdfe`](docs/commands/chdfe.md) | [`hdfe`](https://ideas.repec.org/c/boc/bocode/s457985.html) | Partial fixed effects out of variables |
+| [`cpsmatch`](docs/commands/cpsmatch.md) | [`psmatch2`](https://ideas.repec.org/c/boc/bocode/s432001.html)<br>[`kmatch`](https://github.com/benjann/kmatch)† | Propensity score matching |
+| [`cgeonear`](docs/commands/cgeonear.md) | [`geonear`](https://ideas.repec.org/c/boc/bocode/s457146.html)<br>[`geodist`](https://ideas.repec.org/c/boc/bocode/s457147.html) | Nearest neighbors and geodetic distances |
+| [`cfuzzyjoin`](docs/commands/cfuzzyjoin.md) | [`reclink`](https://ideas.repec.org/c/boc/bocode/s456876.html)<br>[`matchit`](https://ideas.repec.org/c/boc/bocode/s457992.html)<br>[`strgroup`](https://ideas.repec.org/c/boc/bocode/s457151.html) | Fuzzy record linkage, similarity joins, groups of similar strings |
+| [`csql`](docs/commands/csql.md) | [`parqit`](https://github.com/reisportela/parqit)† | SQL through [DuckDB](https://duckdb.org) on data in memory, frames, and Parquet, CSV, JSON and `.dta` files |
 
-### New commands
-
-`csql` runs its queries in [DuckDB](https://duckdb.org); see [Attribution](docs/ATTRIBUTION.md#new-commands) for its authors and how to cite it.
-
-| Command | Description |
-| --- | --- |
-| [`csql`](docs/commands/csql.md) | SQL on the data in memory and on Parquet, CSV, JSON and `.dta` files, through DuckDB: filter, join and aggregate files larger than memory |
-
-¹ Approximate speedups from a small number of benchmarks on data with 1M, 10M, and 25M observations and 20 mixed-type variables; `collapse`, `egen` and `reshape` were timed on their own workloads, shown on their command pages. Where a ctools command replaces several commands, the speedups are in the same order. Below 1× means ctools was slower. Your mileage may vary. See [benchmark details and results](docs/performance/README.md).
-
-² `reclink`, `matchit` and `strgroup` compare every pair of strings, so they were timed at 1,000 to 5,000 observations on their own workload; see the [cfuzzyjoin guide](docs/commands/cfuzzyjoin.md#performance).
+Stata built-in commands are plain; community-contributed commands link to their source.
+† Alternative shown for comparison only; ctools does not reimplement it. `parqit` also runs DuckDB inside Stata, through Stata-style commands rather than SQL; the two have not been timed against each other.
 
 ## Installation
 
@@ -81,9 +73,6 @@ You can install the latest version of ctools from this GitHub repository within 
 ```stata
 net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace
 ```
-
-Once ctools is installed, `ctools, update` checks GitHub for the latest release
-and installs it if it is newer than your version.
 
 Alternatively, you can install a recent stable version from SSC:
 ```stata
@@ -97,6 +86,13 @@ and copy its contents into a directory on your Stata
 (for example, PERSONAL, whose location is shown by `sysdir`). The ZIP includes
 all ado and help files and all four platform plugins; Stata selects the right
 plugin automatically. Restart Stata after replacing an installed plugin.
+
+Once ctools is installed, you can update to the latest version by either reinstalling from GitHub or running the following command within Stata:
+```stata
+ctools, update
+```
+This checks GitHub for the latest release and installs it if it is newer than
+your version.
 
 ## Documentation
 
@@ -114,7 +110,7 @@ See the [documentation index](docs/README.md) for command guides, development an
 
 ## Thanks
 
-ctools reimplements commands written by the people below, and builds on their work. [Attribution](docs/ATTRIBUTION.md) lists the version of each command that ctools is pinned to, along with references to cite.
+ctools reimplements commands written by the people below, and builds on their work. See [Attribution](docs/ATTRIBUTION.md) for the references to cite.
 
 - Sergio Correia for [ftools](https://github.com/sergiocorreia/ftools), [reghdfe](https://github.com/sergiocorreia/reghdfe) (with Noah Constantine), [ivreghdfe](https://github.com/sergiocorreia/ivreghdfe) (with Lars Vilhuber), and [hdfe](https://ideas.repec.org/c/boc/bocode/s457985.html), as well as tons of helpful comments and suggestions
 - Sergio Correia, Paulo Guimarães, and Thomas Zylkin for [ppmlhdfe](https://github.com/sergiocorreia/ppmlhdfe)
@@ -131,11 +127,13 @@ ctools reimplements commands written by the people below, and builds on their wo
 - Julian Reif for [strgroup](https://ideas.repec.org/c/boc/bocode/s457151.html)
 - Edwin Leuven and Barbara Sianesi for [psmatch2](https://ideas.repec.org/c/boc/bocode/s432001.html)
 - Yujun Lian for [winsor2](https://ideas.repec.org/c/boc/bocode/s457765.html)
+- Stephen P. Jenkins for [ineqdeco](https://ideas.repec.org/c/boc/bocode/s366002.html) and [ineqdec0](https://ideas.repec.org/c/boc/bocode/s366007.html), and Ben Jann for `pshare` and `lorenz`, whose definitions of shares and Lorenz ordinates `cineq` follows
 - Michael Stepner and Jessica Laird for [binscatter](https://michaelstepner.com/binscatter/)
 - Matias D. Cattaneo, Richard K. Crump, Max H. Farrell, and Yingjie Feng for [binsreg](https://github.com/nppackages/binsreg)
 - StataCorp for the official Stata commands that ctools reimplements, including `sort`, `merge`, `joinby`, `reshape`, `collapse`, `egen`, `encode` and `decode`
-- Jeroen Weesie, whose enhancement of `reshape` (*Stata Technical Bulletin* dm48) Stata's `reshape` is based on in part, and David Clayton and Michael Hills for `egen`'s `cut()`, as the Stata manual credits them
+- Jeroen Weesie, on whose `reshape` enhancement (*Stata Technical Bulletin* dm48) Stata's `reshape` is partly based, and David Clayton and Michael Hills for `egen`'s `cut()`, as credited in the Stata manual
 - Mark Raasveldt, Hannes Mühleisen, and the DuckDB contributors for [DuckDB](https://duckdb.org), which runs the queries of `csql`
+- Miguel Portela, Rute Costa, Paulo Guimarães, and Marta Silva for [parqit](https://github.com/reisportela/parqit), which also runs DuckDB inside Stata and does much of what `csql` does
 - Michael Axtmann, Sascha Witt, Daniel Ferizovic, and Peter Sanders for the [In-place Parallel Super Scalar Samplesort (IPS⁴o)](https://github.com/SaschaWitt/ips4o) sorting algorithm.
 - Gene Myers, Heikki Hyyrö, and Esko Ukkonen for the edit-distance algorithms used in `cfuzzyjoin group`.
 

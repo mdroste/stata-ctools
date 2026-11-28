@@ -12,8 +12,8 @@ Linux and macOS have not been measured.
 
 ## Summary
 
-The plugin would write a complete format 118 (or 119) `.dta` to a
-`tempfile`, and the ado file would run `use, clear` on it. This gives the
+The plugin writes a complete format 118 (or 119) `.dta` to a `tempfile`, and
+the ado runs `use, clear` on it. This gives the
 plugin everything the SPI cannot do: strL values of any length (binary
 included), all storage types, new variables, variable and value labels,
 formats, characteristics, notes, the data label and a sort marker, all in one
@@ -55,9 +55,9 @@ The writer's design follows from three measured facts:
 | Every value is a double, and the plugin cannot create variables | the ado runs `set obs` and creates every output variable (`generate` or `st_addvar`) before the plugin fills them |
 | No value labels, characteristics or data label | separate plugin calls per label (`cio label`), a Mata-built empty 118 file for the data label (`_cio_label_stub`) |
 
-`cimport strldta` (`src/cimport/cimport_impl.c`, `cimport_strldta`) already
-proves the approach: it writes strL columns as a `.dta`, and the cimport ado
-loads it with `use`. The writer proposed here generalizes it.
+`cimport strldta` (`src/cimport/cimport_impl.c`, `cimport_strldta`) writes the
+strL columns as a `.dta` that the cimport ado loads with `use`. It was the first
+command to use this route and now runs on the writer (Rollout, step 2).
 
 ## Measurements
 
@@ -109,9 +109,6 @@ end of valid data are what cost time. Chunk size also matters: 1 MB and 8 MB
 writes ran at 3.6 to 3.9 GB/s, 32 MB writes at 1.9 GB/s.
 `FILE_ATTRIBUTE_TEMPORARY` did not change throughput; its benefit is keeping
 a short-lived file out of the lazy writer.
-
-`cimport strldta` currently presizes the file and writes blocks from several
-threads at their offsets, which is the slower pattern above.
 
 ### The writer itself (fresh files, best of 3)
 
@@ -458,7 +455,7 @@ capture erase `"`__ctools_out'"'
 | `cio` import (SAS, SPSS, XPORT, Excel) | variables created one at a time, `st_sstore` strLs, per-label plugin calls, a Mata-built stub for the data label | data, strLs, value labels, formats, variable labels and the data label in one file |
 | `csort` with any strL variable | native `sort` | keep native `sort`: it moves 8-byte strL references, and `use` of the result alone costs more (see Rollout) |
 | `cmerge` with kept strLs (merge refuses strL keys) | native `merge` | done, as option `tempdta`: plugin merge, output written with sharing by source row |
-| commands that expand or rebuild the dataset (`cbsample`, `crangejoin`) | per command | candidates once the writer exists |
+| commands that expand or rebuild the dataset (`cbsample`, `crangejoin`) | per command | candidates; not on the writer yet |
 | in-place numeric or `str#` updates (`cwinsor`, `cinterpolate`, predictions) | SPI | keep the SPI: 3.5 to 6 times faster |
 
 ## Rollout
@@ -474,7 +471,7 @@ capture erase `"`__ctools_out'"'
    way, and both produce the same `datasignature`. The single appender sets
    the pace here.
 3. **Write the whole cimport result**, as an option. Done (`tempdta`, see
-   [Ado-side integration](#ado-side-integration)), by the cimport session.
+   [Ado-side integration](#ado-side-integration)).
    On a 500 MB CSV of 75,784 rows × 131 columns (28 strL), it reported
    1.41 s for the old code, 1.14 s by default and 0.97 s with `tempdta`. The
    writer took about 0.24 s for about 640 MB, and `use`, about 0.5 s, is the

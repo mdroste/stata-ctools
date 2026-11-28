@@ -173,6 +173,10 @@ bool cimport_locale_active(void);
 
 bool cimport_parse_unquoted_number(const char *src, int len, double *value, double missing,
                                    char decimal, char group);
+/* Set (on the calling thread) when cimport_parse_unquoted_number returned
+ * false because a copy of the field could not be allocated, not because
+ * the field is non-numeric. Callers clear it and report r(920). */
+extern _Thread_local bool cimport_parse_out_of_memory;
 
 bool cimport_parse_number(const char *src, int len, double *value, double missing,
                           char decimal, char group);

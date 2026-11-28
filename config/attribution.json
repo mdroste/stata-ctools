@@ -8,6 +8,7 @@
     "Text fields use a small markup: `command`, *italic*, **bold**, [text](url)."
   ],
   "recorded": "November 25, 2026",
+  "recorded_detail": "November 25, 2026 (those of `cineq` on November 27, 2026)",
   "repository": "https://github.com/mdroste/stata-ctools",
   "issues": "https://github.com/mdroste/stata-ctools/issues",
   "document": "https://github.com/mdroste/stata-ctools/blob/main/docs/ATTRIBUTION.md",
@@ -19,7 +20,7 @@
   "commands": [
     {
       "command": "cdistinct",
-      "intro": "`cdistinct` reimplements `distinct`, written by Gary Longton (Fred Hutchinson Cancer Research Center) and Nicholas J. Cox (Durham University). Its syntax, options, output, and stored results follow `distinct`.",
+      "intro": "`cdistinct` reimplements `distinct`, written by Gary Longton (Fred Hutchinson Cancer Research Center) and Nicholas J. Cox (Durham University). It follows the syntax and results of `distinct`.",
       "originals": [
         {
           "name": "distinct",
@@ -35,11 +36,11 @@
           "channel": "*Stata Journal* 23(4), package dm0042_5",
           "install": "net install dm0042_5, from(http://www.stata-journal.com/software/sj23-4)",
           "distributed": "November 8, 2023",
-          "note": "This is the date of the package file in the *Stata Journal* software archive. The package does not state a distribution date. SSC distributes an older version, 1.2.1 (March 1, 2012)."
+          "note": "This is the date of the package file in the *Stata Journal* software archive. The package does not state a distribution date."
         }
       ],
       "later": [
-        "SSC distributes an older version of `distinct`, 1.2.1 (March 1, 2012). The authors have since published four versions in the *Stata Journal*: 1.3.0 (July 22, 2015; dm0042_2, 15(3)), 1.4.1 (October 10, 2020; dm0042_3, 20(4)), 1.4.2 (August 15, 2022; dm0042_4, 23(2)), and 1.4.3 (September 3, 2023; dm0042_5, 23(4)). `cdistinct` follows 1.4.3. Compared with the SSC copy, it displays a different table, uses different defaults for `abbrev()` and `minimum()`, and accepts `sort()` and `width()`. `search dm0042, entry` lists the *Stata Journal* versions. The same package contains the companion command `distinctgen`. ctools does not reimplement `distinctgen`."
+        "SSC distributes an older version of `distinct`, 1.2.1 (March 1, 2012). The authors have since published four versions in the *Stata Journal*: 1.3.0 (July 22, 2015; dm0042_2, 15(3)), 1.4.1 (October 10, 2020; dm0042_3, 20(4)), 1.4.2 (August 15, 2022; dm0042_4, 23(2)), and 1.4.3 (September 3, 2023; dm0042_5, 23(4)). `cdistinct` follows 1.4.3. Compared with the SSC copy, it displays a different table, uses different defaults for `abbrev()` and `minimum()`, and accepts `sort()` and `width()`. `search dm0042, entry` lists the *Stata Journal* versions. ctools does not reimplement `distinctgen`, the package's companion command."
       ],
       "credits": [
         "According to its help file, `distinct` grew out of a program that Patrick Royston posted to Statalist."
@@ -51,8 +52,58 @@
       ]
     },
     {
+      "command": "cineq",
+      "intro": "`cineq` reimplements `ineqdeco` and `ineqdec0`, written by Stephen P. Jenkins (London School of Economics). Without options it computes, displays, and stores what `ineqdeco` does, with the same definitions; its `nonpositive` option keeps incomes of zero and below as `ineqdec0` does. It adds statistics, `by()` groups, bootstrap inference, and datasets of results that `ineqdeco` does not have.",
+      "originals": [
+        {
+          "name": "ineqdeco",
+          "kind": "community",
+          "authors": "Stephen P. Jenkins",
+          "version": "2.2.0",
+          "date": "March 2024",
+          "header": "*! 2.2.0 SPJ March 2024. Change from using -gsort- (speedup suggested Caspar Kaiser)",
+          "url": "https://ideas.repec.org/c/boc/bocode/s366002.html",
+          "file": "ineqdeco.ado",
+          "sha256": "2ae1b0533f4420f436c8b5d98db09a0f90452ec1ecf590b241b0bff06aa5e755",
+          "current": true,
+          "channel": "SSC",
+          "install": "ssc install ineqdeco",
+          "distributed": "March 6, 2024",
+          "status": "Yes, as of November 27, 2026."
+        },
+        {
+          "name": "ineqdec0",
+          "kind": "community",
+          "authors": "Stephen P. Jenkins",
+          "version": "2.2.0",
+          "date": "March 2024",
+          "header": "*! 2.2.0 SPJ March 2024. Change from using -gsort- (speedup suggested Caspar Kaiser)",
+          "url": "https://ideas.repec.org/c/boc/bocode/s366007.html",
+          "file": "ineqdec0.ado",
+          "sha256": "50e5941b3ceed329ac818de03297a5792f6b3e725423db928951c320008461f7",
+          "current": true,
+          "channel": "SSC",
+          "install": "ssc install ineqdec0",
+          "distributed": "March 6, 2024",
+          "status": "Yes, as of November 27, 2026."
+        }
+      ],
+      "credits": [
+        "The percentiles are those of Stata's `summarize, detail` with weights, which `ineqdeco` uses. Income shares and Lorenz ordinates interpolate within the observation that crosses a percentile, as `pshare` 1.2.8 and `lorenz` 1.0.3 by Ben Jann (University of Bern; SSC, June 15, 2018) do; see Jann, B. 2016. Assessing inequality using percentile shares. *Stata Journal* 16(2): 264-300.",
+        "The decomposition of the Gini coefficient into within-group, between-group, and overlap terms follows Pyatt, G. 1976. On the interpretation and disaggregation of Gini coefficients. *Economic Journal* 86: 243-255, and Lambert, P. J., and J. R. Aronson. 1993. Inequality decomposition analysis and the Gini coefficient revisited. *Economic Journal* 103: 1221-1227.",
+        "Its `sumdist()` table reproduces `sumdist` 2.1.0 by Stephen P. Jenkins (SSC, February 2021): the groups of `xtile`, each group's largest value, share, cumulative share and generalized Lorenz ordinate.",
+        "The S-Gini of `sgini()` is the extended Gini of Donaldson, D., and J. A. Weymark. 1980. A single-parameter generalization of the Gini indices of inequality. *Journal of Economic Theory* 22: 67-86, and Yitzhaki, S. 1983. On an extension of the Gini inequality index. *International Economic Review* 24: 617-628, as `sgini` by Philippe Van Kerm (SSC) computes it.",
+        "The decomposition by income source of `sources()` follows Lerman, R. I., and S. Yitzhaki. 1985. Income inequality effects by income source: A new approach and applications to the United States. *Review of Economics and Statistics* 67: 151-156, as `descogini` by Alejandro Lopez-Feldman (SSC) computes it, and Shorrocks, A. F. 1982. Inequality decomposition by factor components. *Econometrica* 50: 193-211, as `ineqfac` by Stephen P. Jenkins (SSC) computes it."
+      ],
+      "references": [
+        "Jenkins, S. P. 1999. INEQDECO: Stata module to calculate inequality indices with decomposition by subgroup. Statistical Software Components S366002, Boston College Department of Economics. Revised March 6, 2024.",
+        "Jenkins, S. P. 1999. INEQDEC0: Stata module to calculate inequality indices with decomposition by subgroup. Statistical Software Components S366007, Boston College Department of Economics. Revised March 6, 2024.",
+        "Jenkins, S. P. 1999. sg104: Analysis of income distributions. *Stata Technical Bulletin* 48."
+      ]
+    },
+    {
       "command": "crangestat",
-      "intro": "`crangestat` reimplements `rangestat`, written by Robert Picard, Nicholas J. Cox (Durham University), and Roberto Ferrer. Its syntax, interval specification, statistics, and stored results follow `rangestat`. The percentile statistics (`p1` to `p99`, `iqr`) are additions in ctools.",
+      "intro": "`crangestat` reimplements `rangestat`, written by Robert Picard, Nicholas J. Cox (Durham University), and Roberto Ferrer. It follows the syntax, interval specification, and results of `rangestat`. The percentile statistics (`p1` to `p99`, `iqr`) are additions in ctools.",
       "originals": [
         {
           "name": "rangestat",
@@ -76,7 +127,7 @@
     },
     {
       "command": "crangejoin",
-      "intro": "`crangejoin` reimplements `rangejoin`, written by Robert Picard. Its syntax, interval specification, and output follow `rangejoin`. `rangejoin` itself requires `rangestat`, written by Robert Picard, Nicholas J. Cox, and Roberto Ferrer.",
+      "intro": "`crangejoin` reimplements `rangejoin`, written by Robert Picard. It follows the syntax, interval specification, and results of `rangejoin`. `rangejoin` itself requires `rangestat`, written by Robert Picard, Nicholas J. Cox, and Roberto Ferrer.",
       "originals": [
         {
           "name": "rangejoin",
@@ -100,7 +151,7 @@
     },
     {
       "command": "cgeonear",
-      "intro": "`cgeonear` reimplements two commands written by Robert Picard. Given a using file it follows `geonear`, and given four coordinates it follows `geodist`: their syntax, options, distance formulas, messages, and results.",
+      "intro": "`cgeonear` reimplements two commands written by Robert Picard. With a using file it follows `geonear`, and with four coordinates `geodist`.",
       "originals": [
         {
           "name": "geonear",
@@ -173,6 +224,22 @@
       ],
       "references": [
         "Cox, N. J. 2002. CIPOLATE: Stata module for cubic interpolation. Statistical Software Components S426202, Boston College Department of Economics. Revised October 16, 2005."
+      ]
+    },
+    {
+      "command": "ctsfill",
+      "intro": "`ctsfill` reimplements `tsfill`, an official Stata command. It follows the syntax, results and error messages of `tsfill`; its `generate()` option is a ctools extension.",
+      "originals": [
+        {
+          "name": "tsfill",
+          "kind": "official",
+          "authors": "StataCorp LLC",
+          "version": "6.2.1",
+          "date": "May 2, 2007",
+          "header": "*! version 6.2.1  02may2007",
+          "file": "tsfill.ado",
+          "sha256": "610926dfd1a15ad8bfd5d3e2502ac07be2d7ca40ab1430a5cb6a5e1fad9aa34a"
+        }
       ]
     },
     {
@@ -270,7 +337,7 @@
     },
     {
       "command": "cpsmatch",
-      "intro": "`cpsmatch` reimplements `psmatch2`, written by Edwin Leuven and Barbara Sianesi. Its syntax, options, output, generated variables, and stored results follow `psmatch2`.",
+      "intro": "`cpsmatch` reimplements `psmatch2`, written by Edwin Leuven and Barbara Sianesi. It follows the syntax and results of `psmatch2`.",
       "originals": [
         {
           "name": "psmatch2",
@@ -297,7 +364,7 @@
     },
     {
       "command": "creghdfe",
-      "intro": "`creghdfe` reimplements `reghdfe`, written by Sergio Correia and Noah Constantine (Board of Governors of the Federal Reserve System). Its syntax, options, output, degrees-of-freedom adjustments, and stored results follow `reghdfe`.",
+      "intro": "`creghdfe` reimplements `reghdfe`, written by Sergio Correia and Noah Constantine (Board of Governors of the Federal Reserve System). It follows the syntax, degrees-of-freedom adjustments, and results of `reghdfe`.",
       "originals": [
         {
           "name": "reghdfe",
@@ -318,11 +385,16 @@
       ],
       "supporting": [
         "ftools",
-        "boottest"
+        "boottest",
+        "acreg",
+        "ols_spatial_HAC"
       ],
       "references": [
         "Correia, S. 2014. REGHDFE: Stata module to perform linear or instrumental-variable regression absorbing any number of high-dimensional fixed effects. Statistical Software Components S457874, Boston College Department of Economics. Revised January 11, 2026.",
-        "Correia, S. 2016. Linear Models with High-Dimensional Fixed Effects: An Efficient and Feasible Estimator. Working paper. http://scorreia.com/research/hdfe.pdf"
+        "Correia, S. 2016. Linear Models with High-Dimensional Fixed Effects: An Efficient and Feasible Estimator. Working paper. http://scorreia.com/research/hdfe.pdf",
+        "Conley, T. G. 1999. GMM estimation with cross sectional dependence. Journal of Econometrics 92: 1-45.",
+        "Hsiang, S. M. 2010. Temperatures and cyclones strongly associated with economic production in the Caribbean and Central America. Proceedings of the National Academy of Sciences 107: 15367-15372.",
+        "Colella, F., R. Lalive, S. O. Sakalli, and M. Thoenig. 2019. Inference with arbitrary clustering. IZA Discussion Paper 12584."
       ]
     },
     {
@@ -364,7 +436,8 @@
       "supporting": [
         "reghdfe",
         "ranktest",
-        "boottest"
+        "boottest",
+        "acreg"
       ],
       "credits": [
         "`ivreghdfe` 1.1.4 is built on `ivreg2` 4.1.11 (November 22, 2019), according to its header."
@@ -374,12 +447,15 @@
         "Correia, S. 2014. REGHDFE: Stata module to perform linear or instrumental-variable regression absorbing any number of high-dimensional fixed effects. Statistical Software Components S457874, Boston College Department of Economics. Revised January 11, 2026.",
         "Baum, C. F., M. E. Schaffer, and S. Stillman. 2002. IVREG2: Stata module for extended instrumental variables/2SLS and GMM estimation. Statistical Software Components S425401, Boston College Department of Economics. Revised August 14, 2024.",
         "Baum, C. F., M. E. Schaffer, and S. Stillman. 2003. Instrumental variables and GMM: Estimation and testing. *Stata Journal* 3(1): 1-31.",
-        "Baum, C. F., M. E. Schaffer, and S. Stillman. 2007. Enhanced routines for instrumental variables/generalized method of moments estimation and testing. *Stata Journal* 7(4): 465-506."
+        "Baum, C. F., M. E. Schaffer, and S. Stillman. 2007. Enhanced routines for instrumental variables/generalized method of moments estimation and testing. *Stata Journal* 7(4): 465-506.",
+        "Conley, T. G. 1999. GMM estimation with cross sectional dependence. Journal of Econometrics 92: 1-45.",
+        "Hsiang, S. M. 2010. Temperatures and cyclones strongly associated with economic production in the Caribbean and Central America. Proceedings of the National Academy of Sciences 107: 15367-15372.",
+        "Colella, F., R. Lalive, S. O. Sakalli, and M. Thoenig. 2019. Inference with arbitrary clustering. IZA Discussion Paper 12584."
       ]
     },
     {
       "command": "cppmlhdfe",
-      "intro": "`cppmlhdfe` reimplements `ppmlhdfe`, written by Sergio Correia, Paulo Guimarães, and Thomas Zylkin. Its syntax, options, output, treatment of separation, and stored results follow `ppmlhdfe`.",
+      "intro": "`cppmlhdfe` reimplements `ppmlhdfe`, written by Sergio Correia, Paulo Guimarães, and Thomas Zylkin. It follows the syntax, treatment of separation, and results of `ppmlhdfe`.",
       "originals": [
         {
           "name": "ppmlhdfe",
@@ -404,12 +480,15 @@
       ],
       "references": [
         "Correia, S., P. Guimarães, and T. Zylkin. 2020. Fast Poisson estimation with high-dimensional fixed effects. *Stata Journal* 20(1): 95-115.",
-        "Correia, S., P. Guimarães, and T. Zylkin. 2019. PPMLHDFE: Stata module for Poisson pseudo-likelihood regression with multiple levels of fixed effects. Statistical Software Components S458622, Boston College Department of Economics. Revised January 11, 2026."
+        "Correia, S., P. Guimarães, and T. Zylkin. 2019. PPMLHDFE: Stata module for Poisson pseudo-likelihood regression with multiple levels of fixed effects. Statistical Software Components S458622, Boston College Department of Economics. Revised January 11, 2026.",
+        "Conley, T. G. 1999. GMM estimation with cross sectional dependence. Journal of Econometrics 92: 1-45.",
+        "Hsiang, S. M. 2010. Temperatures and cyclones strongly associated with economic production in the Caribbean and Central America. Proceedings of the National Academy of Sciences 107: 15367-15372.",
+        "Colella, F., R. Lalive, S. O. Sakalli, and M. Thoenig. 2019. Inference with arbitrary clustering. IZA Discussion Paper 12584."
       ]
     },
     {
       "command": "chdfe",
-      "intro": "`chdfe` reimplements `hdfe`, written by Sergio Correia. Its syntax, options, and stored results follow `hdfe`.",
+      "intro": "`chdfe` reimplements `hdfe`, written by Sergio Correia. It follows the syntax and results of `hdfe`.",
       "originals": [
         {
           "name": "hdfe",
@@ -425,7 +504,7 @@
           "channel": "SSC",
           "install": "ssc install hdfe",
           "distributed": "August 6, 2016",
-          "note": "The header of `hdfe.ado` reports the `reghdfe` version it was built from. The tested file differs from the SSC copy of November 25, 2026 by one blank line.",
+          "note": "The header of `hdfe.ado` reports the `reghdfe` version it was built from.",
           "short": "3.2.9 (February 21, 2016; SSC distribution of August 6, 2016)"
         }
       ],
@@ -481,7 +560,7 @@
     },
     {
       "command": "cmerge",
-      "intro": "`cmerge` reimplements `merge`, an official Stata command. Its syntax, options, `_merge` variable, result table, and messages follow `merge`.",
+      "intro": "`cmerge` reimplements `merge`, an official Stata command. It follows the syntax and results of `merge`.",
       "originals": [
         {
           "name": "merge",
@@ -497,7 +576,7 @@
     },
     {
       "command": "cjoinby",
-      "intro": "`cjoinby` reimplements `joinby`, an official Stata command. Its syntax, options, `_merge` variable, value label, and messages follow `joinby`.",
+      "intro": "`cjoinby` reimplements `joinby`, an official Stata command. It follows the syntax and results of `joinby`.",
       "originals": [
         {
           "name": "joinby",
@@ -513,7 +592,7 @@
     },
     {
       "command": "creshape",
-      "intro": "`creshape` reimplements `reshape`, an official Stata command. Its syntax, options, messages, summary table, and the characteristics it records with the data follow `reshape`. The subcommands that only declare, show or clear the settings (`creshape i`, `j`, `xij`, `xi`, `query`, `clear`), and `creshape error`, are carried out by `reshape` itself.",
+      "intro": "`creshape` reimplements `reshape`, an official Stata command. It follows the syntax and results of `reshape`. The subcommands that only declare, show or clear the settings (`creshape i`, `j`, `xij`, `xi`, `query`, `clear`), and `creshape error`, are carried out by `reshape` itself.",
       "originals": [
         {
           "name": "reshape",
@@ -535,7 +614,7 @@
     },
     {
       "command": "cfuzzyjoin",
-      "intro": "`cfuzzyjoin` reimplements three community commands: `reclink`, written by Michael Blasnik, as `cfuzzyjoin link`; `matchit`, written by Julio D. Raffo (World Intellectual Property Organization), as `cfuzzyjoin match`; and `strgroup`, written by Julian Reif (University of Illinois), as `cfuzzyjoin group`. The syntax, options, scores, results, and messages of each subcommand follow its original.",
+      "intro": "`cfuzzyjoin` reimplements three community commands: `reclink`, written by Michael Blasnik, as `cfuzzyjoin link`; `matchit`, written by Julio D. Raffo (World Intellectual Property Organization), as `cfuzzyjoin match`; and `strgroup`, written by Julian Reif (University of Illinois), as `cfuzzyjoin group`. Each subcommand follows the syntax and results of its original.",
       "originals": [
         {
           "name": "reclink",
@@ -676,7 +755,7 @@
     },
     {
       "command": "ccollapse",
-      "intro": "`ccollapse` reimplements `collapse`, an official Stata command. Its syntax, statistics, weights, storage types, labels, messages, and return codes follow `collapse`.",
+      "intro": "`ccollapse` reimplements `collapse`, an official Stata command. It follows the syntax and results of `collapse`.",
       "originals": [
         {
           "name": "collapse",
@@ -727,7 +806,7 @@
     },
     {
       "command": "cegen",
-      "intro": "`cegen` reimplements `egen`, an official Stata command, and the `egen` functions that ship with Stata. Its syntax, functions, options, storage types, labels, and messages follow `egen`. The `threads()` and `verbose` options are additions in ctools.",
+      "intro": "`cegen` reimplements `egen`, an official Stata command, and the `egen` functions that ship with Stata, and the `xtile()` function of `egenmore`, written by Ulrich Kohler and Nicholas J. Cox. It follows the syntax and results of `egen`, and of `egenmore` for `xtile()`; the `cutpoints()` option of `xtile()` follows Stata's `xtile` command. The `threads()` and `verbose` options, and the `altdef` and `weights()` options of `pctile()`, are additions in ctools.",
       "originals": [
         {
           "name": "egen",
@@ -738,15 +817,34 @@
           "header": "*! version 3.4.2  13apr2020",
           "file": "egen.ado",
           "sha256": "1aa7183ff63798fa6022a3d9ac1ec8f2854a6fb952fd72a4b04731a74c32d8dd"
+        },
+        {
+          "name": "egen xtile()",
+          "label": "xtile() (egenmore)",
+          "which": "_gxtile",
+          "kind": "community",
+          "authors": "Ulrich Kohler and Nicholas J. Cox",
+          "version": "2.1",
+          "date": "January 14, 2019",
+          "short": "2.1 (January 14, 2019) from egenmore",
+          "header": "*! 2.1 UK/NJC 14 Jan 2019",
+          "file": "_gxtile.ado",
+          "channel": "SSC",
+          "distributed": "January 24, 2019",
+          "current": true,
+          "install": "ssc install egenmore",
+          "url": "https://ideas.repec.org/c/boc/bocode/s386401.html",
+          "sha256": "dfebedc3013ca41d9d4c9cae628e84bbdf8fdb53a1ef9b8527f381bc35754450"
         }
       ],
       "credits": [
         "Several `egen` functions began as contributions by Stata users, and their files in Stata say so: `anyvalue()`, `mad()`, and `mdev()` are based on programs by Nicholas J. Cox (*Stata Technical Bulletin* 50, insert dm70), and `mtr()` is an update of a program by Timothy J. Schmidt (*Stata Technical Bulletin* 22, insert sss1.1). The Acknowledgments of [D] egen in the Stata manuals also credit David Clayton and Michael Hills with `cut()` and Nicholas J. Cox with many of the other functions.",
-        "`cegen` does not copy the tax tables of `mtr()` and does not reimplement functions that ship outside Stata, such as those of `egenmore`: it passes these calls to `egen` itself."
+        "`cegen` passes `mtr()` and other functions that ship outside Stata, such as the other functions of `egenmore`, to `egen`."
       ],
       "references": [
         "Cox, N. J. 1999. dm70: Extensions to generate, extended. *Stata Technical Bulletin* 50: 9-17.",
-        "Schmidt, T. J. 1994. sss1.1: Updated U.S. marginal income tax rate function. *Stata Technical Bulletin* 22: 29."
+        "Schmidt, T. J. 1994. sss1.1: Updated U.S. marginal income tax rate function. *Stata Technical Bulletin* 22: 29.",
+        "Cox, N. J. 2000. EGENMORE: Stata modules to extend the generate function. Statistical Software Components S386401, Boston College Department of Economics. Revised January 24, 2019."
       ]
     },
     {
@@ -773,7 +871,7 @@
     },
     {
       "command": "cqreg",
-      "intro": "`cqreg` replaces `qreg`, an official Stata command, and uses its syntax, options, output, and stored results. The solver, clustered standard errors, and check for non-unique solutions are implemented in ctools, based on the references in its help file.",
+      "intro": "`cqreg` replaces `qreg`, an official Stata command, and follows its syntax and results. The solver, clustered standard errors, and check for non-unique solutions are implemented in ctools, based on the references in its help file.",
       "originals": [
         {
           "name": "qreg",
@@ -840,6 +938,32 @@
       "role": "Reference for the wild bootstrap p-values in `creghdfe` and `civreghdfe`",
       "distributed": "October 28, 2026",
       "channel": "SSC"
+    },
+    {
+      "name": "acreg",
+      "authors": "Fabrizio Colella, Rafael Lalive, Seyhun Orcan Sakalli, and Mathias Thoenig",
+      "version": "December 2020",
+      "date": "December 20, 2020",
+      "header": "Beta Version ... This Version: December 2020",
+      "url": "http://fmwww.bc.edu/repec/bocode/a/acreg.pkg",
+      "file": "acreg.ado",
+      "sha256": "588978790e7317472664edaa905fd3cff04188f9c2b6ab696f046da6a551cf0d",
+      "role": "Reference for the `acreg` convention of `vce(conley)` in the HDFE estimators",
+      "distributed": "December 20, 2020",
+      "channel": "SSC"
+    },
+    {
+      "name": "ols_spatial_HAC",
+      "authors": "Solomon Hsiang",
+      "version": "3",
+      "date": "June 2018",
+      "header": "*! S. HSIANG 6/2010: PROGRAM TO ESTIMATE SPATIAL HAC ERRORS FOR OLS REGRESSION MODEL [V3 UPDATE 6/2018]",
+      "url": "https://github.com/brycewang-stanford/QJE2023-Web-of-Power/blob/main/Program/ado/ols_spatial_HAC.ado",
+      "file": "ols_spatial_HAC.ado",
+      "sha256": "4c25e0d8d67bd1f32f0fd81ebd9e9c266ad69cef5c6bcbdae3e3074827f60172",
+      "role": "Reference for the default convention of `vce(conley)` in the HDFE estimators (the variance that Thiemo Fetzer's `reg2hdfespatial` computes after demeaning)",
+      "distributed": "a copy vendored in a public replication package; the author's site no longer serves it",
+      "channel": "GitHub"
     }
   ],
   "new_commands": [
@@ -858,7 +982,8 @@
         }
       ],
       "credits": [
-        "ctools ships DuckDB's C API header (`duckdb.h`). The library itself is not part of ctools: `csql, install` downloads it from DuckDB's own releases, and `library()` loads another DuckDB release (1.1 or later). [help ctools_licenses](help:ctools_licenses) reproduces the DuckDB license."
+        "ctools ships DuckDB's C API header (`duckdb.h`). The library itself is not part of ctools: `csql, install` downloads it from DuckDB's own releases, and `library()` loads another DuckDB release (1.1 or later). [help ctools_licenses](help:ctools_licenses) reproduces the DuckDB license.",
+        "[parqit](https://github.com/reisportela/parqit), by Miguel Portela, Rute Costa, Paulo Guimarães, and Marta Silva, also runs DuckDB inside Stata and does much of what `csql` does: it filters, joins, aggregates, and reshapes Parquet and other files larger than memory and loads the result into Stata. Its commands follow Stata's (`keep`, `generate`, `collapse`, `merge`) rather than SQL, and it keeps Stata labels and formats in the Parquet files it writes. `csql` is not a reimplementation of `parqit` and is not tested against it."
       ],
       "references": [
         "Raasveldt, M., and H. Mühleisen. 2019. DuckDB: An embeddable analytical database. In *Proceedings of the 2019 International Conference on Management of Data (SIGMOD '19)*, 1981-1984. New York: ACM. [https://doi.org/10.1145/3299869.3320212](https://doi.org/10.1145/3299869.3320212)."
@@ -868,6 +993,7 @@
   "algorithms": [
     "Michael Axtmann, Sascha Witt, Daniel Ferizovic, and Peter Sanders for the In-place Parallel Super Scalar Samplesort ([IPS4o](https://github.com/SaschaWitt/ips4o)) algorithm used in `csort`.",
     "Sergio Correia for [ftools](https://github.com/sergiocorreia/ftools) and Mauricio Caceres Bravo for [gtools](https://github.com/mcaceresb/gtools).",
+    "Miguel Portela, Rute Costa, Paulo Guimarães, and Marta Silva for [parqit](https://github.com/reisportela/parqit), which also runs DuckDB inside Stata and does much of what `csql` does.",
     "Lars Vilhuber for contributions to `ivreghdfe`.",
     "The authors of the libraries compiled into the ctools plugins, listed in `help ctools_licenses`."
   ]

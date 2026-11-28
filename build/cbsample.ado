@@ -17,13 +17,13 @@ program define cbsample
         exit 920
     }
 
-    local __ct_elapsed90 = 0
-    if "`__ct_elapsed90'" == "" local __ct_elapsed90 = 0
-    quietly _ctools_clock __ct_start90
-
     * Parse syntax to match bsample exactly:
     * bsample [exp] [if] [in], [strata(varlist) cluster(varlist) idcluster(newvar) weight(varname)]
     syntax [anything(name=n)] [if] [in], [STRata(varlist) CLuster(varlist) IDcluster(string) Weight(varname) Verbose THReads(integer 0)]
+    * verbose: wall-clock stamps around the plugin call (shown by
+    * _cbsample_timing)
+    local __timing = "`verbose'" != ""
+    if `__timing' quietly _ctools_clock __ct_start
     local __wgtvar `weight'
     local weight
     _ctools_cleanup cbsample
@@ -31,8 +31,6 @@ program define cbsample
         di as error "threads() must be between 0 and 256"
         exit 198
     }
-
-    local __do_timing = ("`verbose'" != "")
 
     * With no rows, native bsample distinguishes its fast no-option path
     * from explicit count/if/strata/cluster syntax. Let it validate those
@@ -244,25 +242,11 @@ program define cbsample
         local threads_opt "threads(`threads')"
     }
 
-    * Record pre-plugin time
-    quietly _ctools_clock __ct_now
-    local __ct_elapsed90 = `__ct_elapsed90' + (`__ct_now' - `__ct_start90')
-    * Elapsed seconds are held in caller-local timing state.
-    local __time_preplugin = `__ct_elapsed90'
-    if "`__ct_elapsed90'" == "" local __ct_elapsed90 = 0
-    quietly _ctools_clock __ct_start90
-
     * Call plugin with ALL variables
+    if `__timing' quietly _ctools_clock __ct_call
     plugin call ctools_plugin `allvars' `touse', ///
         "cbsample `threads_opt' `freq_idx' `ncluster' `nstrata' `cluster_indices' `strata_indices' `opts'"
-
-    * Record post-plugin time
-    quietly _ctools_clock __ct_now
-    local __ct_elapsed90 = `__ct_elapsed90' + (`__ct_now' - `__ct_start90')
-    * Elapsed seconds are held in caller-local timing state.
-    local __time_postplugin_start = `__ct_elapsed90'
-    if "`__ct_elapsed90'" == "" local __ct_elapsed90 = 0
-    quietly _ctools_clock __ct_start90
+    if `__timing' quietly _ctools_clock __ct_post
 
     * Handle output based on weight option (match bsample behavior exactly)
     if "`__wgtvar'" != "" {
@@ -305,47 +289,49 @@ program define cbsample
         }
     }
 
-    * Finish timing
-    quietly _ctools_clock __ct_now
-    local __ct_elapsed90 = `__ct_elapsed90' + (`__ct_now' - `__ct_start90')
-
-    if `__do_timing' {
-        * Elapsed seconds are held in caller-local timing state.
-        local __time_total = `__ct_elapsed90'
-        local __time_postplugin = `__time_total' - `__time_postplugin_start'
-
-        di as text ""
-        di as text "{hline 60}"
-        di as text "cbsample timing breakdown:"
-        di as text "{hline 60}"
-        di as text "  Stata pre-plugin:         " as result %8.4f `__time_preplugin' " sec"
-        di as text "  {hline 58}"
-        di as text "  C plugin phases:"
-        di as text "    Data load:              " as result %8.4f scalar(_cbsample_time_load) " sec"
-        if `ncluster' > 0 | `nstrata' > 0 {
-            di as text "    Sort groups:            " as result %8.4f scalar(_cbsample_time_sort) " sec"
-        }
-        di as text "    Sampling:               " as result %8.4f scalar(_cbsample_time_sample) " sec"
-        di as text "    Data store:             " as result %8.4f scalar(_cbsample_time_store) " sec"
-        di as text "  {hline 58}"
-        di as text "    C plugin total:         " as result %8.4f scalar(_cbsample_time_total) " sec"
-        di as text "  {hline 58}"
-        di as text "  Stata post-plugin:        " as result %8.4f `__time_postplugin' " sec"
-        if "`__wgtvar'" == "" {
-            di as text "    (drop zeros + expand)"
-        }
-        di as text "{hline 60}"
-        di as text "    Wall clock total:       " as result %8.4f `__time_total' " sec"
-        di as text "{hline 60}"
-        di as text ""
-        di as text "  Original obs: " as result `nobs_sample'
-        di as text "  Selected:     " as result %8.0f scalar(_cbsample_n_selected)
-        di as text "  Total weight: " as result %8.0f scalar(_cbsample_total_weight)
-        di as text "  Clusters:     " as result %8.0f scalar(_cbsample_nclusters)
-        di as text "  Strata:       " as result %8.0f scalar(_cbsample_nstrata)
-        di as text "  Threads:      " as result %8.0f scalar(_cbsample_threads)
-        di as text "{hline 60}"
+    if `__timing' {
+        local note "(copy weights)"
+        if "`__wgtvar'" == "" local note "(drop zeros + expand)"
+        if "`__wgtvar'" == "" & `"`idcluster'"' != "" local note "(drop zeros, expand, ids)"
+        _cbsample_timing `__ct_start' `__ct_call' `__ct_post' `=`ncluster' + `nstrata'' "`note'"
     }
+end
+
+* verbose: the timing breakdown (_ctools_timing). The C rows are the
+* plugin's phases (the sort only with cluster() or strata()); the Stata rows
+* are the setup up to the plugin call, the call beyond the plugin's own
+* time, and the steps after it (with idcluster(), a second plugin call that
+* numbers the clusters). The stored counts and times stay; the scalars saved
+* for verbose alone are dropped. Not rclass.
+program define _cbsample_timing
+    version 14.1
+    args start call post ngroupvars note
+    quietly _ctools_clock now
+    foreach p in load sort sample store total {
+        local `p' = scalar(_cbsample_time_`p')
+    }
+    * (saved for verbose only: a plugin older than this ado saves none)
+    foreach s in time_parse time_cleanup threads_max openmp_enabled {
+        local `s' = cond(substr("`s'", 1, 5) == "time_", "0", "")
+        capture confirm scalar _cbsample_`s'
+        if !_rc {
+            local `s' = scalar(_cbsample_`s')
+            scalar drop _cbsample_`s'
+        }
+    }
+    local rows `""Argument parsing" `time_parse' "Data load" `load'"'
+    if `ngroupvars' local rows `"`rows' "Sort groups" `sort'"'
+    local rows `"`rows' "Sampling" `sample' "Data store" `store' "Counts and cleanup" `time_cleanup'"'
+    _ctools_timing cbsample, c(`rows') ctotal(`total') ///
+        stata("Pre-plugin setup" `=`call' - `start'' ///
+        "Plugin call overhead" `=`post' - `call' - `total'' ///
+        "Post-plugin cleanup" `=`now' - `post'' `"`note'"') wall(`=`now' - `start'') ///
+        info("Eligible obs" `=scalar(_cbsample_nobs)' ///
+        "Selected" `=scalar(_cbsample_n_selected)' ///
+        "Total weight" `=scalar(_cbsample_total_weight)' ///
+        "Clusters" `=scalar(_cbsample_nclusters)' "Strata" `=scalar(_cbsample_nstrata)' ///
+        "Threads used" `=scalar(_cbsample_threads)') ///
+        threads(`threads_max') openmp(`openmp_enabled')
 end
 
 * bsample_7, without the ctools-only options
@@ -679,5 +665,115 @@ program define _ctools_strlkey_rank, sortpreserve
     quietly by `v': generate long `id' = _n == 1
     quietly replace `id' = sum(`id')
     if "`missing'" != "" quietly replace `id' = . if `v' == ""
+end
+
+* ctools: the timing breakdown that verbose displays
+* _ctools_timing <title> [, C(rows) CTOTal(#) STata(rows) WALL(#) INFO(rows)
+*     THReads(#) OPENmp(#)]
+* draws the layout every ctools command uses for verbose:
+*
+*     -------------------------------------------------------
+*     <title> timing breakdown:
+*     -------------------------------------------------------
+*       C plugin internals:
+*         Data load:                0.0012 sec
+*       -----------------------------------------------------
+*         C plugin total:           0.0012 sec
+*
+*       Stata overhead:
+*         Pre-plugin setup:         0.0010 sec
+*       -----------------------------------------------------
+*         Stata overhead total:     0.0010 sec
+*     -------------------------------------------------------
+*         Wall clock total:         0.0022 sec
+*     -------------------------------------------------------
+*
+*       Observations:             2000
+*
+*       Thread diagnostics:
+*         OpenMP enabled:                1
+*         Max threads available:        16
+*     -------------------------------------------------------
+*
+* c() and stata() hold "label" seconds pairs; each seconds is one number
+* (empty or missing shows as 0), optionally followed by a note in
+* parentheses shown after it, as in "IRLS loop" 0.31 "(5 iterations)". A
+* label that starts with spaces is part of the row above it: it is indented
+* by those spaces and left out of the section total. ctotal() defaults to the sum of the C rows and wall() to the
+* two totals; give them when the rows do not add up to the measured total.
+* The C section is shown when c() or ctotal() is given, the Stata section
+* when stata() is. info() holds "label" "value" pairs shown below the totals,
+* and threads() (with openmp()) adds the thread diagnostics. Display only:
+* r(), s() and e() are left alone.
+program define _ctools_timing
+    version 14.1
+    syntax anything(name=title) [, C(string asis) CTOTal(string) STata(string asis) ///
+        WALL(string) INFO(string asis) THReads(string) OPENmp(string)]
+    local csum 0
+    local ssum 0
+    di as text ""
+    di as text "{hline 55}"
+    di as text `"`title' timing breakdown:"'
+    di as text "{hline 55}"
+    local hasc = `"`c'"' != "" | "`ctotal'" != ""
+    if `hasc' {
+        di as text "  C plugin internals:"
+        _ctools_timing_rows csum `c'
+        if "`ctotal'" == "" local ctotal `csum'
+        di as text "  {hline 53}"
+        _ctools_timing_rows csum "C plugin total" `ctotal'
+    }
+    if `"`stata'"' != "" {
+        if `hasc' di as text ""
+        di as text "  Stata overhead:"
+        _ctools_timing_rows ssum `stata'
+        di as text "  {hline 53}"
+        _ctools_timing_rows ssum "Stata overhead total" `ssum'
+    }
+    if "`wall'" == "" local wall = `csum' + `ssum'
+    di as text "{hline 55}"
+    _ctools_timing_rows wall "Wall clock total" `wall'
+    di as text "{hline 55}"
+    if `"`info'"' != "" {
+        di as text ""
+        while `"`info'"' != "" {
+            gettoken label info : info
+            gettoken value info : info
+            di as text `"  `label':"' _col(29) as result `"`value'"'
+        }
+    }
+    if "`threads'" != "" {
+        di as text ""
+        di as text "  Thread diagnostics:"
+        if "`openmp'" != "" di as text "    OpenMP enabled:" _col(29) as result %8.0f `openmp'
+        di as text "    Max threads available:" _col(29) as result %8.0f `threads'
+        di as text "{hline 55}"
+    }
+end
+
+* _ctools_timing_rows <total> ["label" seconds ["(note)"] ...] shows the rows
+* of one section and puts the sum of its top-level seconds in the caller's
+* <total>.
+program define _ctools_timing_rows
+    version 14.1
+    gettoken total 0 : 0
+    local sum 0
+    while `"`0'"' != "" {
+        gettoken label 0 : 0
+        gettoken value 0 : 0
+        if "`value'" == "" | "`value'" == "." local value 0
+        local note
+        gettoken next rest : 0
+        if substr(`"`next'"', 1, 1) == "(" {
+            local note `"  `next'"'
+            local 0 `"`rest'"'
+        }
+        local name = strltrim(`"`label'"')
+        local indent = strlen(`"`label'"') - strlen(`"`name'"')
+        if !`indent' local sum = `sum' + `value'
+        di as text _col(`=5 + `indent'') `"`name':"' _col(29) as result %8.4f `value' ///
+            " sec" as text `"`note'"'
+    }
+    c_local `total' `sum'
 end
 * ctools-helpers:end

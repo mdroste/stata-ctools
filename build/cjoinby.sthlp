@@ -68,14 +68,14 @@ extension {cmd:.dta} is assumed when none is given.
 
 {pstd}
 If {varlist} is not specified, {cmd:cjoinby} joins on the variables common to
-both datasets and names them. Missing values of the key variables form groups
-like any other value, and each extended missing value is a value of its own.
+both datasets and displays their names. Missing values of the key variables
+form groups like any other value, and each extended missing value is a value
+of its own.
 
 {pstd}
-Observations that only one of the datasets has are left out unless
-{opt unmatched()} says otherwise. Variables that both datasets have, other
-than the key variables, keep the master's values unless {opt update} is
-specified.
+Observations found in only one dataset are dropped unless {opt unmatched()} is
+specified. For variables found in both datasets, other than the keys, the
+master's values are kept unless {opt update} is specified.
 
 
 {marker options}{...}
@@ -84,10 +84,8 @@ specified.
 {dlgtab:When observations match}
 
 {phang}
-{opt update} changes what happens to the variables, other than the key
-variables, that both datasets have. By default the master's values stand. With
-{opt update}, a missing value in the master data takes the value from the using
-data.
+{opt update} replaces missing values in the master data with values from the
+using data, for variables in both datasets other than the keys.
 
 {phang}
 {opt replace}, allowed with {opt update} only, also replaces nonmissing values
@@ -114,8 +112,8 @@ data only, and 3 from both. The default name is {cmd:_merge}. As in
 
 {phang}
 {opt nolabel} prevents copying the value-label definitions of {it:filename}.
-Without it they are copied, and a definition the master data already have
-under the same name stands. As in {cmd:joinby}, the value labels attached to
+Without {opt nolabel}, they are copied, but a definition with the same name in
+the master data is kept. As in {cmd:joinby}, the value labels attached to
 the key variables of {it:filename} are copied even with {opt nolabel}.
 
 {dlgtab:Data recovery}
@@ -132,8 +130,8 @@ leave a partially joined dataset. It cannot be combined with {opt snapshot}.
 {dlgtab:Reporting}
 
 {phang}
-{opt verbose} displays the time spent reading the using data, indexing its
-keys, matching the master's keys, and writing the joined data.
+{opt verbose} displays a timing breakdown after the join. It also stores the
+elapsed time in {cmd:r(time)}.
 
 {phang}
 {opt threads(#)} sets the maximum number of threads, from 1 to 256. The
@@ -144,45 +142,38 @@ default follows the {help ctools##threads:ctools thread setting}.
 {title:Remarks}
 
 {pstd}
-{bf:Order of the observations.} Each master observation is followed by its
-pairings, in the order of the observations in {it:filename}; the master
-observations keep their order. Observations kept from the using data only
-come after them, in the order of the key variables. When the master data are
-sorted, the result is sorted the same way, as {cmd:joinby} leaves it: the
-using-only observations are then placed by their values of the sort variables
-(they hold their key values, and missing values in the master's other
-variables), after the master observations they tie with. {cmd:joinby} leaves
-observations that tie in an order that depends on {help set sortseed};
-{cmd:cjoinby}'s order does not vary from run to run.
+{bf:Order of the observations.} The pairings of each master observation appear
+together, in the order of the observations in {it:filename}, and the master
+observations keep their order. Using-only observations come last, in the order
+of the key variables. If the master data are sorted, the result is sorted the
+same way, as with {cmd:joinby}: the using-only observations are placed by their
+values of the sort variables (their key values, and missing values in the
+master's other variables), after the master observations they tie with. Within
+ties, {cmd:joinby}'s order depends on {help set sortseed}; {cmd:cjoinby}'s
+order is the same in every run.
 
 {pstd}
-{bf:Variables.} The master's variables come first, then the {cmd:_merge}
-variable if there is one, then the variables that only {it:filename} has, with
-their formats, labels, notes, and characteristics. The key variables and the
-other variables that both datasets have take the wider of the two storage
-types; a {cmd:long}/{cmd:float} pair becomes {cmd:double}. They also gain the
-notes of {it:filename}'s variables and the characteristics the master's
-variables lack, and with {opt update} the variable label and value label of
-{it:filename}'s variable where the master's has none. A variable that is a
-string in one dataset and a number in the other, and is not a key, keeps the
-master's values whatever the options. Under {opt unmatched(using)} and
-{opt unmatched(both)}, the using-only observations hold missing values in the
-variables both datasets have unless {opt update} is specified; this, too, is
-{cmd:joinby}'s behavior.
+{bf:Variables.} The master's variables come first, then {cmd:_merge} (if it is
+created), then the variables found only in {it:filename}, with their formats,
+labels, notes, and characteristics. Variables found in both datasets,
+including the keys, are promoted to the wider storage type; a
+{cmd:long}/{cmd:float} pair becomes {cmd:double}. They also get the notes of
+{it:filename}'s variables and any characteristics the master's variables do
+not have. With {opt update}, they also get {it:filename}'s variable label and
+value label when the master's variable has none. A nonkey variable that is
+string in one dataset and numeric in the other keeps the master's values
+regardless of the options. As with {cmd:joinby}, under {opt unmatched(using)}
+or {opt unmatched(both)}, the using-only observations are missing on the
+variables found in both datasets unless {opt update} is specified.
 
 {pstd}
-{bf:strL variables} are supported everywhere but in {varlist}: the plugin
-carries the observation numbers of each pairing and the values are copied in
-afterwards.
-
-{pstd}
-{bf:Differences from joinby.} The order of observations within ties is
-fixed, as described above. Without {varlist}, the common variables are found
-by their exact names. An empty {it:filename} (no observations) gives the
-result of a join without matches, where {cmd:joinby} stops with an error. A
-key variable that is a frame alias in the master data is an error (r(106));
-use {help frunalias} first. {cmd:e(sample)} stays with the first pairing of
-each master observation, where {cmd:joinby} leaves it with one of them.
+{bf:Differences from joinby.} Within ties, the order of observations is the
+same in every run. Without {varlist}, the common variables are found by their
+exact names. If {it:filename} has no observations, {cmd:cjoinby} gives the
+result of a join with no matches; {cmd:joinby} exits with an error. If a key
+variable is a frame alias in the master data, {cmd:cjoinby} exits with error
+106; use {help frunalias} first. {cmd:e(sample)} is kept on the first pairing
+of each master observation; {cmd:joinby} keeps it on one of the pairings.
 {cmd:cjoinby} stores results in {cmd:r()}.
 
 {marker failure}{...}
@@ -208,13 +199,23 @@ the result are limited to 2,147,483,647 observations.
 
 {pstd}Join on two keys, filling in missing values of the other variables both
 datasets have from the using data:{p_end}
-{phang2}{cmd:. cjoinby firm year using deals.dta, update}{p_end}
+{phang2}{cmd:. sysuse auto, clear}{p_end}
+{phang2}{cmd:. collapse (mean) price weight, by(foreign rep78)}{p_end}
+{phang2}{cmd:. save means}{p_end}
+{phang2}{cmd:. sysuse auto, clear}{p_end}
+{phang2}{cmd:. keep make foreign rep78 price}{p_end}
+{phang2}{cmd:. replace price = . if mod(_n, 4) == 0}{p_end}
+{phang2}{cmd:. cjoinby foreign rep78 using means, update}{p_end}
 
-{pstd}Join on every variable the datasets have in common:{p_end}
-{phang2}{cmd:. cjoinby using deals.dta}{p_end}
+{pstd}Join on every variable the datasets have in common (here {cmd:foreign} and {cmd:rep78}):{p_end}
+{phang2}{cmd:. sysuse auto, clear}{p_end}
+{phang2}{cmd:. keep make foreign rep78 mpg}{p_end}
+{phang2}{cmd:. cjoinby using means}{p_end}
 
 {pstd}Report where the time goes, using at most four threads:{p_end}
-{phang2}{cmd:. cjoinby firm using deals.dta, verbose threads(4)}{p_end}
+{phang2}{cmd:. sysuse auto, clear}{p_end}
+{phang2}{cmd:. keep make foreign rep78}{p_end}
+{phang2}{cmd:. cjoinby foreign using means, verbose threads(4)}{p_end}
 
 
 {marker results}{...}
@@ -248,9 +249,8 @@ Michael Droste{break}
 {title:Acknowledgments}
 
 {pstd}
-{cmd:cjoinby} reimplements {cmd:joinby}, an official Stata command. Its
-syntax, options, {cmd:_merge} variable, value label, and messages follow
-{cmd:joinby}.
+{cmd:cjoinby} reimplements {cmd:joinby}, an official Stata command. It follows
+the syntax and results of {cmd:joinby}.
 
 {pstd}
 {cmd:cjoinby} is pinned to this version of {cmd:joinby}:

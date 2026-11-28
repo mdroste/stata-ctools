@@ -283,6 +283,8 @@ static ST_retcode thread_settings_call(const char *args)
 #include "cfuzzyjoin/cfuzzyjoin_impl.h"
 #include "csql/csql_impl.h"
 #include "cgeonear/cgeonear_impl.h"
+#include "cineq/cineq_impl.h"
+#include "ctsfill/ctsfill_impl.h"
 #include "formats/ctools_dta.h"
 #include "hdfe/hdfe_missing.h"
 

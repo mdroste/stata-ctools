@@ -9,46 +9,34 @@ cppmlhdfe y x1 x2, absorb(firm year) vce(cluster firm year) d(fe_sum)
 predict double fitted, mu
 cppmlhdfe y x, absorb(firm##c.trend region#year) exposure(population)
 cppmlhdfe y x, vce(robust)
+cppmlhdfe y x1 x2, absorb(county year) vce(conley 500, latitude(lat) longitude(lon) lagcutoff(2))
 ```
 
 Numeric and string fixed effects and clusters, categorical interactions,
 heterogeneous slopes (`g#c.z`, `g##c.z`, `g##c.(z t)`, and `g##(c.z c.t)` as in ppmlhdfe), factor regressors,
 frequency/probability/analytic weights, and offset/exposure are supported.
-The current implementation permits ten expanded FE terms and ten cluster
-dimensions. Each cluster dimension must retain at least two clusters.
+At most ten absorbed terms (after expansion) and ten cluster variables are
+allowed; each cluster variable must have at least two clusters in the sample.
 
 ## Separation and estimation
 
-The default `separation(fe simplex relu)` screens all-zero FE groups and
-singleton chains, runs a native homogeneous simplex check, then uses an
-iterated-rectifier (ReLU) check for separation from regressors and fixed effects,
-including heterogeneous slopes. The separation checks are implemented in C. ReLU
-uses weighted QR and follows `ppmlhdfe`'s projection and stopping rules.
-`separation(mu)` enables `ppmlhdfe`'s fitted-mean screening and refitting rule;
-`separation(all)` includes all four methods. `separation(none)` disables them. After removing separated observations, the
-estimator rebuilds the sample, removes resulting singletons, and checks
-collinearity again. The original regressor standardization is retained across
-this refit, which matters for multiway covariance corrections.
+The default, `separation(fe simplex relu)`, drops singleton chains and
+fixed-effect groups whose outcomes are all zero, runs the simplex check, and
+then runs the iterated-rectifier (ReLU) check for separation by the regressors
+and fixed effects, including heterogeneous slopes, as `ppmlhdfe` does.
+`separation(mu)` uses `ppmlhdfe`'s fitted-mean screening and refitting rule,
+`separation(all)` uses all four methods, and `separation(none)` turns the
+checks off. After separated observations are removed, singletons are removed
+again and collinearity is checked again.
 
-IRLS preserves relative weights, including very small probability weights.
-Response standardization uses centered variance. At tighter tolerances, convergence
-also requires sufficiently small changes in the fitted log-means. Projection failure or exhausted IRLS
-iterations returns 430 instead of posting a converged fit.
-
-Fitted means are floored at 2^-46 (in units of sd(y)) for the IRLS weights
-only, as in `ppmlhdfe`, and never capped. An IRLS step that would overflow a
-fitted mean is halved until every mean is finite, as in `glm`'s IRLS; a
-non-finite linear predictor stops the fit with error 430. When X'WX is
-numerically singular far from the optimum, the step comes from a rank-revealing
-QR of the partialled data. While some positive outcomes have fitted means
-below the floor, the convergence test uses the deviance at the refitted linear
-predictor (below) and also requires the fitted log-means to have settled to
-the square root of `tolerance()`. The log likelihood and deviance are evaluated
-from the linear predictor of the posted coefficients, with the fixed effects
-recovered by one extra projection, the unit deviance in its cancellation-free
-form and the saturated part by Stirling's series. When offsets or exposures vary greatly, the commands can differ in log likelihood,
-deviance, and occasionally coefficients because of rounding in calculations
-involving very small fitted means.
+If the fixed-effect projection fails, or IRLS reaches its iteration limit
+without converging, `cppmlhdfe` exits with error 430; so does a fit whose
+linear predictor becomes infinite. With an IRLS tolerance below 1e-10,
+convergence also requires the fitted log-means to change by less than 1e-8.
+As in `ppmlhdfe`, fitted means are floored at 2^-46 (in units of sd(y)) in the
+IRLS weights only. When offsets or exposures vary greatly, `cppmlhdfe` and
+`ppmlhdfe` can differ in the log likelihood, the deviance and occasionally the
+coefficients, because of rounding in very small fitted means.
 
 ## Advanced controls
 
@@ -66,72 +54,59 @@ involving very small fitted means.
 | ppmlhdfe's GLM properties | `target_inner_tol(#)` (= `itolerance()`), `relu_debug(0)`, `relu_report_r2(0)` (= `r2`); all the properties above may also be given inside `absorb(..., )` by their full names |
 | Column pools and LSMR | `poolsize(0)` (all columns), `btol(1e-8)`, `conlim(1e8)` |
 
-`use_exact_partial(1)` (the default) projects the working response and the
-original regressors each iteration. From the second iteration the projected
-response is the working response less the previous iteration's fitted effects:
-the residual is the same, but the projection tolerance applies to that
-difference. Subtracting the previous iteration's fitted effects before projection reduces
-projection error for zero outcomes whose fitted means approach zero. While a positive outcome has
-its mean at the floor, whose working value is near y/floor, the working
-response itself is projected. `use_exact_partial(0)` reuses the preceding
-partialled working response and regressors. `use_exact_solver(1)` uses weighted pivoted QR. `min_ok()` requires
-repeated qualifying convergence checks. Strict ReLU returns error 9010 if
-it reaches the iteration limit without establishing separation. `tagsep(name)` switches
-to a diagnostic-only ReLU run, overrides the requested separation methods, and
-saves an indicator of separated observations without estimating a PPML model.
-`zvarname(name)` saves the values used to establish separation. Rows excluded
-from the diagnostic sample remain missing. These values may use a different
-normalization from `ppmlhdfe`. With `r2`, as in `ppmlhdfe`, the certificate is
-then regressed on the regressors and absorbed effects (with `creghdfe`, where
-`ppmlhdfe` runs `reghdfe`) when observations were separated; its R-squared of 1
-verifies it.
+`use_exact_partial(1)` (the default) partials the fixed effects out of the
+working response and the original regressors in every iteration;
+`use_exact_partial(0)` reuses the partialled values of the previous iteration.
+`use_exact_solver(1)` uses weighted pivoted QR. `min_ok(#)` sets how many
+convergence checks must pass. With `relu_strict(1)`, the ReLU check exits with
+error 9010 if it reaches its iteration limit without establishing separation.
+`tagsep(newvar)` runs only the ReLU check, ignoring `separation()`, and saves
+an indicator of separated observations; no model is estimated.
+`zvarname(newvar)` saves the ReLU certificate (the values that establish
+separation), missing outside the sample checked; its normalization may differ
+from `ppmlhdfe`'s. With `r2`, as in `ppmlhdfe`, when observations were
+separated, the certificate is regressed on the regressors and absorbed effects
+(with `creghdfe` instead of `reghdfe`); an R-squared of 1 confirms the
+separation.
 
 Individual effects can be saved with `absorb(firm_fe=firm year_fe=year)` or
-`absorb(firm year, savefe)`. The latter creates `__hdfe1__`, `__hdfe2__`, etc.
-For `trend_fe=firm##c.trend`, the slope is saved as `trend_feSlope1`; multiple
-slopes use successive numbers. Their contributions reconstruct the saved
-sum of effects. They are the IRLS-weighted least-squares fit of the saved sum on
-the absorbed effects, solved by conjugate gradients from zero (minimum-norm
-coefficients); `iterate()` bounds the iterations, and the stopping rule is
-reghdfe's for saved effects, with the weighted root mean square of the sum in
-place of its unit scale. If an automatically generated output name (`_ppmlhdfe_d` for `d2`,
-`__hdfe1__` etc. for `savefe`) conflicts with a variable used by the model
-(regressor, weight, offset, exposure, cluster or absorbed variable), the command
-returns error 198 without changing the dataset. Individual coefficients are not uniquely identified and can
-use a different normalization from the reference. Absorb suboptions also accept
-`generate`, `keepsingletons`, `tolerance`, `iterate` (or reghdfe's
+`absorb(firm year, savefe)`; the latter creates `__hdfe1__`, `__hdfe2__`, ....
+For `trend_fe=firm##c.trend`, the slope is saved as `trend_feSlope1`, and
+further slopes get successive numbers. The saved effects add up to the saved
+sum of effects: they are the least-squares fit of that sum on the absorbed
+effects, weighted by the IRLS weights, with minimum-norm coefficients;
+`iterate()` limits its iterations. Individual effects are not uniquely
+identified, and their normalization can differ from `ppmlhdfe`'s. If an
+automatic name (`_ppmlhdfe_d` for `d2`, `__hdfe1__` and so on for `savefe`) is
+already used by the model (as a regressor, weight, offset, exposure, cluster or
+absorbed variable), `cppmlhdfe` exits with error 198 and the data are not
+changed.
+
+As `ppmlhdfe` passes its remaining options to `reghdfe`, `absorb()` also
+accepts the suboptions `generate`, `keepsingletons`, `tolerance`, `iterate` (or
 `maxiterations`), `dofadjustments`, `acceleration`, `transform`, `poolsize`,
-`verbose(#)` (the fixed-effects object's verbosity: `verbose(-1)` hides the note
-on dropped singletons), `prune`, `condition`, `rre()`, `algorithm()`,
-`slopemethod()`, and the GLM properties by their full names, as `ppmlhdfe`
-passes its remaining options to `reghdfe`. These partialling options leave the
-estimates unchanged: `algorithm()` and `slopemethod()` are unused (as in
-reghdfe 5's parser), `rre()` is accepted, `prune` is accepted without
-`e(pruned)` (`ppmlhdfe`'s needs moremata), and `condition` (two absorbed effects
-required) posts `e(finite_condition)` = -1, as `ppmlhdfe` does.
-`precondition` and `residuals()` are refused, as by `ppmlhdfe` (which reports
-Mata's code r(3498) for the first, where `cppmlhdfe` gives r(198), as for other
-values reghdfe's parser rejects with r(3598)); `groupvar()`, which `ppmlhdfe`
-accepts, is not supported.
+`verbose(#)` (`verbose(-1)` hides the note on dropped singletons), `prune`,
+`condition`, `rre()`, `algorithm()`, `slopemethod()`, and the GLM properties by
+their full names. `algorithm()`, `slopemethod()`, `rre()`, `prune` and
+`condition` do not change the estimates; `prune` does not store `e(pruned)`,
+and `condition` (which requires two absorbed effects) stores
+`e(finite_condition)` = -1, as `ppmlhdfe` does. As in `ppmlhdfe`,
+`precondition` and `residuals()` are not allowed; `cppmlhdfe` exits with error
+198 for them and for the other values `reghdfe` rejects (`ppmlhdfe` gives Mata
+error 3498 for `precondition`, and `reghdfe` error 3598). `groupvar()` is not
+supported, although `ppmlhdfe` accepts it.
 
 ## Output and replay
 
-The output follows `ppmlhdfe`: the notes on dropped singletons and on
-observations separated by a fixed effect (`(dropped N observations that are
-either singletons or separated by a fixed effect)`), on the separated
-observations each method drops (`(simplex method dropped ...)`, `(ReLU method
-dropped ... in N iterations)`, `(IRLS step detected ...)`), the warnings for
-`keepsingletons` and for an outcome with very low values after standardizing,
-the IRLS log, `ppmlhdfe`'s header (observations, residual df, Wald test,
-deviance, log pseudolikelihood, pseudo R2, `e(title3)` and the clusters per
-dimension), the coefficient table, and reghdfe's table of absorbed degrees of
-freedom (not without absorbed effects). `cppmlhdfe` without a variable list
-replays the last fit with the same parts; `eform` (or its synonym `irr`, both
-shown as exp(b)), `noheader`, `notable` and the display options apply, and the
-replay returns `_coef_table`'s `r()`. `cppmlhdfe, version` shows the command's
-location and version and the ctools plugin; `cppmlhdfe, reload` tells how to
-reinstall ctools (`ctools, update force`), where `ppmlhdfe`'s reinstalls from its
-author's working copy.
+The output is that of `ppmlhdfe`: its notes on dropped and separated
+observations and its warnings, the IRLS log, the header, the coefficient table,
+and, with absorbed effects, the table of absorbed degrees of freedom.
+`cppmlhdfe` without a variable list replays the last fit with the same parts;
+`eform` (or its synonym `irr`, both shown as exp(b)), `noheader`, `notable` and
+the display options apply, and the replay returns `_coef_table`'s `r()`.
+`cppmlhdfe, version` shows the command's location and version and the ctools
+plugin; `cppmlhdfe, reload` displays the command that reinstalls ctools
+(`ctools, update force`).
 
 ## Covariance, inference, and prediction
 
@@ -139,58 +114,142 @@ Robust and clustered covariance include the reported constant. Multiway
 clustering uses inclusion-exclusion over all nonempty cluster subsets, with a
 multiplier based on the minimum marginal cluster count. Negative eigenvalues of
 the full standardized covariance are set to zero before rescaling, as in
-`ppmlhdfe`. Cost grows as `2^Q - 1`. Single-way calculations use a centered slope
-system to avoid cancellation when regressor means are large.
+`ppmlhdfe`. Cost grows as `2^Q - 1`.
 
-`vce(bootstrap [, bootopts])` gives pairs-bootstrap standard errors, computed
-in the plugin (ppmlhdfe has no such option), and posts what `vce(bootstrap)`
-posts after official commands, so `estat bootstrap` works; the fit's robust
-covariance is `e(V_modelbased)`. The options are creghdfe's: `reps(#)` (50),
-`seed(#)`, `cluster(clustvar)`, `strata(varlist)`, `draws(stata|fast)` (default `stata`), `mse`,
-`level(#)`, `nodots`/`dots(#)` and `saving()`; `e(p)` is the p-value of the Wald `e(chi2)`,
-and `mse` and `level()` behave as in creghdfe. Each replicate refits PPML on the drawn rows
-weighted by their multiplicities: screening on the draws, the separation checks
-again (rows they find leave the replicate, which is refit), and IRLS started
-from the full fit. With `draws(stata)` the results reproduce
+### Conley standard errors
+
+`vce(conley #, latitude(var) longitude(var) [options])` allows correlation
+between observations up to `#` km apart (coordinates in degrees) and, with
+`lagcutoff()`, within a panel unit over time. `ppmlhdfe` has no such option.
+The covariance is the robust sandwich of the PPML fit with a spatial meat:
+observation i's score is s_i = w_i x~_i (y_i - mu_i), x~ the regressors
+partialled out of the absorbed effects with the IRLS weights w mu (the scores
+of `vce(robust)`), the bread is the inverse of x~' diag(w mu) x~, and the meat
+is sum_ij k_ij s_i s_j' with the kernel weights k_ij. No small-sample factor is
+applied (as in the linear references), and `e(df)` follows `vce(robust)`. A
+word starting with `conl`, in any case, means `conley`; `vce(con)` and `vce(conv)` exit with
+error 9 as before, and `vce(conventional)` is still `unadjusted`.
+
+| Option | Description |
+|--------|-------------|
+| `latitude(var)`, `longitude(var)` | Coordinates in degrees (required) |
+| `distcutoff(#)` | The cutoff, if not given after `conley` |
+| `time(var)`, `panel(var)` (or `id()`) | Period (in its own units) and panel unit; default the `tsset`/`xtset` variables, the time in periods of its delta |
+| `notime`, `nopanel` | Do not use the `tsset`/`xtset` variables |
+| `lagcutoff(#)` | Serial correlation within a unit up to `#` periods apart (default 0) |
+| `bartlett` | Bartlett spatial kernel, 1 - d/`#` (default uniform) |
+| `acreg` | `acreg`'s conventions instead of `ols_spatial_HAC`'s |
+| `lagdistcutoff(#)` | With `acreg`: spatial pairs up to `#` periods apart |
+| `hac` | With `acreg`: Bartlett weights in time |
+
+Default (Hsiang's `ols_spatial_HAC` 3, which `reg2hdfespatial` calls): pairs
+in the same period within the cutoff get weight 1 (or 1 - d/`#`), with d the
+distance in a plane around the first observation,
+sqrt((111 dlat)^2 + (111 cos(lat1) dlon)^2); pairs of one unit in different
+periods up to `lagcutoff()` apart get 1 - |dt|/(lag + 1); V is averaged with
+its transpose. With `acreg` (Colella et al. 2019): a unit sits at its first
+observation; pairs of different units within the cutoff and at most
+`lagdistcutoff()` periods apart get weight 1 (times 1 - |d/`#`| with
+`bartlett`, times 1 - |dt|/(lagdist + 1) with `hac`); pairs of one unit up to
+`lagcutoff()` periods apart get 1 (Bartlett in time with `hac`), or with
+`lagcutoff(0)` only those of the same period; V takes the lower triangle of
+acreg's product. Without a panel variable each observation is its own unit.
+With the `tsset`/`xtset` time variable (no `time()`) the time values are divided by its delta, so that
+`lagcutoff()` and `lagdistcutoff()` count periods (weekly dates with `delta(7)`: `lagcutoff(2)` is two weeks;
+`e(conley_tdelta)` holds the delta when it is not 1); with `time()` they are in the units of that variable, as
+in both references. Longitudes are not wrapped at +/-180: two points on either side of the date line are as
+far apart as their longitudes say (as in both references).
+
+Both references are linear estimators; for PPML this is their natural
+extension, and there is no published implementation to compare it with. It is
+validated by identities and an independent computation: with a cutoff below
+every distance (`notime nopanel`) it equals `vce(robust)` without its N/(N-1);
+with each cluster's observations at one point, farther apart than the cutoff,
+it equals one-way `vce(cluster)` without its G/(G-1) (both conventions, with
+and without weights; within 4e-15 relative); and a sandwich computed directly
+in Mata from the fit's means agreed within 2e-14 for both conventions, both
+kernels, serial lags and aweights, pweights and fweights. The pairs are found
+with a latitude-band grid, so the cost grows with the number of pairs within
+the cutoff, not with N squared.
+
+With fweights the copies of an observation share its location and are
+correlated with each other, as on the expanded data (so a tiny cutoff gives
+the cluster-by-row VCE, not `vce(robust)`). No eigenvalue adjustment is made
+(the uniform kernel need not give a positive semidefinite covariance).
+Observations with missing coordinates, time or panel are left out.
+`vce(conley)` cannot be combined with `fevce(bootstrap)` or `wildbootstrap()`.
+Stored results: `e(vce)` `conley`, `e(vcetype)` `Conley`, `e(title4)`,
+`e(conley_lat)`, `e(conley_lon)`, `e(conley_time)`, `e(conley_panel)`,
+`e(conley_kernel)`, `e(conley_method)`, `e(conley_cutoff)`, `e(conley_lag)`
+(and `e(conley_lagdist)`, `e(conley_hac)` with `acreg`), `e(conley_pairs)`,
+`e(conley_periods)`, `e(conley_units)` and, when the delta is not 1, `e(conley_tdelta)`. The header shows the cutoffs.
+
+References: Conley, T. G. 1999. GMM estimation with cross sectional
+dependence. *Journal of Econometrics* 92: 1-45. Hsiang, S. M. 2010.
+Temperatures and cyclones strongly associated with economic production in the
+Caribbean and Central America. *Proceedings of the National Academy of
+Sciences* 107: 15367-15372. Colella, F., R. Lalive, S. O. Sakalli, and
+M. Thoenig. 2019. Inference with arbitrary clustering. IZA Discussion Paper
+12584.
+
+`vce(bootstrap [, bootopts])` gives pairs-bootstrap standard errors (`ppmlhdfe`
+has no such option) and stores what `vce(bootstrap)` stores after official
+commands, so `estat bootstrap` works; the robust covariance of the fit is
+stored in `e(V_modelbased)`. The options are those of `creghdfe`: `reps(#)`
+(default 50), `seed(#)`, `cluster(clustvar)`, `strata(varlist)`,
+`draws(stata|fast)` (default `stata`), `mse`, `level(#)`, `nodots`/`dots(#)`
+and `saving()`. `e(p)` is the p-value of the Wald test `e(chi2)`. Each
+replicate refits the model on the drawn observations, weighted by the number
+of times each was drawn; the separation checks are repeated, separated
+observations are dropped from that replicate, and heterogeneous slopes are
+re-estimated. With `draws(stata)`, the results reproduce
 `bootstrap _b, reps(#) seed(#): cppmlhdfe ...` to the IRLS tolerance. Weights
-are allowed: aweights and pweights multiply the resampled rows; with
-`cluster()` each drawn copy of an fweighted row keeps its weight; without it,
-fweights are resampled as the observations they stand for, as in `creghdfe`
-(with `draws(stata)`, the prefix's draws on the expanded data). Heterogeneous
-slopes are re-estimated in each replicate. Not with `tagsep()` or without
-regressors.
+are allowed: aweights and pweights weight the resampled observations; with
+`cluster()`, each drawn copy of an fweighted observation keeps its weight;
+without `cluster()`, fweights are resampled as the observations they
+represent, as in `creghdfe` (with `draws(stata)`, as the prefix draws them on
+the expanded data). `vce(bootstrap)` is not allowed with `tagsep()` or in a
+model without regressors.
 
 `fevce(bootstrap [, feopts])` gives bootstrap standard errors of the saved
 fixed effects (`savefe`, `newvar=`) and of `d()`. Each replicate recovers its
-effects as the fit does (minimum-norm coefficients of its d); a level's SE is
-the standard deviation over the replicates in which it is estimable (drawn,
-and its full-sample connected set over all effects not split). Names:
-`newvar_se`, `__fese#__` for `__hdfe#__` (replaced on reruns), and `d_se` for
-`d()` unless `dse()` names it; `sestub()`, `nreps` (`..._nrep`,
-`__fenrep#__`) and `ci` (`..._lb`/`..._ub`, `__felb#__`/`__feub#__`) as in
-creghdfe. A slope saved in `__hdfe#__Slope1` has its SE in `__fese#__Slope1`;
-it is estimable where the replicate's slope variable varies (and where the
-full fit estimates the slope but a replicate cannot, that replicate does not
-estimate the level's intercept either). With `vce(bootstrap)` both share the
-replicates, and `level()`, `mse` and `dots()` are those of `vce()`. With two or more absorbed
-intercepts a normalization warning is shown and `e(fe_norm_warning)` is 1.
-Results: `e(fevce)`, `e(fe_se)`, `e(fe_nrep)`, `e(fe_lb)`, `e(fe_ub)`,
-`e(fe_dse)`, `e(fe_bs_table)`, `e(fe_N_reps)`, `e(fe_split_reps)`,
-`e(fe_rngstate)`.
+effects as the fit does (minimum-norm coefficients of its d). The standard
+error of a level is the standard deviation over the replicates in which the
+level is estimable: it was drawn, and its connected set in the full sample
+(over all effects) was not split.
+
+- The standard errors are saved in `newvar_se`, in `__fese#__` for
+  `__hdfe#__` (replaced on reruns), and in `name_se` for `d(name)` unless
+  `dse()` gives another name. `sestub()`, `nreps` (`..._nrep`,
+  `__fenrep#__`) and `ci` (`..._lb`/`..._ub`, `__felb#__`/`__feub#__`) work as
+  in `creghdfe`.
+- A slope saved in `__hdfe#__Slope1` has its standard error in
+  `__fese#__Slope1`. It is estimable in replicates where the slope variable
+  varies; a replicate that cannot estimate a slope the full fit estimates does
+  not estimate that level's intercept either.
+- With `vce(bootstrap)`, both use the same replicates, and `level()`, `mse` and
+  `dots()` are those of `vce()`.
+- With two or more absorbed intercepts, a normalization warning is shown and
+  `e(fe_norm_warning)` is 1.
+- Stored results: `e(fevce)`, `e(fe_se)`, `e(fe_nrep)`, `e(fe_lb)`,
+  `e(fe_ub)`, `e(fe_dse)`, `e(fe_bs_table)`, `e(fe_N_reps)`,
+  `e(fe_split_reps)`, `e(fe_rngstate)`.
 
 `wildbootstrap[(wildopts)]` adds score bootstrap p-values (Kline and Santos,
 as boottest computes them for ML): per tested coefficient the model is refit
 under H0: b = 0 (the regressor moves into the offset), and each replicate
 perturbs the clusters' efficient score contributions and studentizes them,
-recentered by cluster shares. e(b), e(V) and the analytic table stay. It needs
+recentered by cluster shares. `e(b)`, `e(V)` and the coefficient table are not
+changed. It needs
 `vce(robust)` or one-way `vce(cluster)`. Options as in creghdfe, plus `ci` for
 intervals by test inversion (a refit per trial value, about 30-50 per
 coefficient); `nonull` is not available. Unweighted, the p-values equal
-boottest's after `poisson` with dummies for the same seed. With weights the
-score contributions are weighted (boottest leaves them unweighted, and its
-fweighted results then differ from its results on the expanded data, which
-cppmlhdfe reproduces). Combines with `fevce(bootstrap)`, not with
-`vce(bootstrap)`; `nowildtable` hides the table. Results: `e(wb_method)` =
+boottest's after `poisson` with dummies for the same seed. With weights, the
+score contributions are weighted. `boottest` leaves them unweighted, so its
+results with fweights differ from its results on the expanded data;
+`cppmlhdfe` gives the expanded-data results. `wildbootstrap` can be combined
+with `fevce(bootstrap)` but not with `vce(bootstrap)`; `nowildtable` hides the
+table. Results: `e(wb_method)` =
 `score`, `e(wb_t)` (Wald z), `e(wb_score)` (the score statistic the bootstrap
 studentizes, shown in the table), `e(wb_p)`, `e(wb_fail)`, `e(wb_ci)` and `e(wb_cistatus)`
 with `ci`, `e(wb_reps)`, `e(wb_misreps)`, `e(wb_enumerated)`, `e(wb_N_clust)`,
@@ -209,69 +268,30 @@ subiterations of the IRLS; it equals `ppmlhdfe`'s with one absorbed effect or
 none, and differs with several because the projection algorithms differ.
 `e(title2)` and `e(N_hdfe)` count the `absorb()` terms, as `ppmlhdfe`
 (`absorb(id##c.x year)` is two); `e(title3)` is `Statistics robust to
-heteroskedasticity` with clustering; `e(indepvars)` lists the estimated
+heteroskedasticity` with clustering or `vce(conley)`; `e(indepvars)` lists the estimated
 regressors as `ppmlhdfe` does (factor levels in `#bn.` form, without base levels
 and omitted terms) followed by `_cons`. `e(footnote)` and `e(estat_cmd)` name
-`_cppmlhdfe_footnote` and `_cppmlhdfe_estat` (`ppmlhdfe` names `reghdfe`'s
-programs, which refuse other commands); `estat` offers the same subcommands,
+`_cppmlhdfe_footnote` and `_cppmlhdfe_estat`; `estat` offers the same subcommands,
 `summarize`, `vce` and `ic` with `e(df_m) + 1` degrees of freedom. With a
-constant outcome, the omitted
-regressors keep their names in `e(b)` where `ppmlhdfe` prefixes them with `o.`;
-`e(V)` and the output agree.
+constant outcome, omitted regressors keep their names in `e(b)` (`ppmlhdfe`
+adds the `o.` prefix); `e(V)` and the output are the same as `ppmlhdfe`'s.
 
-`d(name)` saves the sum of fixed effects; bare `d` uses `_ppmlhdfe_d`.
+`d(name)` saves the sum of fixed effects; `d2` saves it in `_ppmlhdfe_d`.
 `predict` supports `xb`, `mu` (default, with `ppmlhdfe_p`'s note "(option mu
 assumed; predicted mean of depvar)"), `eta`/`xbd`, `d`, `stdp`, `response`,
 `scores`, `pearson`, `deviance`, `anscombe`, and `working`, including after
-`estimates store`/`estimates restore`. As in the reference, absorbed models need
-`d()` for predictions other than `xb`. `xb` includes the constant and offset or
+`estimates store`/`estimates restore`. As in `ppmlhdfe`, models with absorbed
+effects need `d()` for predictions other than `xb`. `xb` includes the constant and offset or
 log exposure, and excludes the absorbed effects. The new variables carry
 `ppmlhdfe_p`'s labels (`Predicted mean of y`, `Linear prediction: xb + d[...]`,
 `Pearson residual`, ...). Without absorbed effects, `d` gives 0 (`ppmlhdfe_p`
 fails there).
 
-## Validation and compatibility limits
+## Limitations
 
-`validation/stata/cppmlhdfe.do` includes the original examples,
-the named cases `cppmlhdfe_precision_cases`, `cppmlhdfe_compatibility_cases`,
-`cppmlhdfe_upstream_cases`, and `cppmlhdfe_advanced_cases` in that same file. These compare
-actual retained rows, coefficient
-names, full covariance including the constant, standard errors, inference,
-absorbed degrees of freedom, and predictions. Coverage includes randomized
-weights/clusters/offsets, disconnected FE graphs, separation, string groups,
-response/weight scaling, heterogeneous slopes, and upstream difficult examples.
-
-Default fits require relative SE error below `1e-5`. Precision comparisons use
-`tolerance(1e-14)` and exact partialling/solves in the reference, with six
-significant digits required. Prediction comparisons use three converged reference
-iterations because its saved FE predictions can otherwise lag the coefficient
-solution. Native separation/projection tests run under ASan and UBSan.
-
-Run `python3 validation/run.py cppmlhdfe` for the current Stata checks.
-The suite covers randomized default fits, comparisons of coefficients, standard errors, and covariance matrices
-using the tolerances stated above, weighted heterogeneous slopes, saved-effect reconstruction,
-diagnostic-only ReLU, initialization, and alternative solvers. Native checks run
-through `python3 validation/run.py --native`; set
-`CTOOLS_SANITIZERS=address,undefined` to check memory and undefined behavior.
-
-The upstream `slopes4` regression check requires the reference's default
-sample: 14 retained observations, three separated rows, and ten singletons.
-The implementation uses joint intercept/slope projection, warm residual
-reuse, and tolerance-dependent stopping rules. For a saturated upstream model,
-the reference is initialized at its exact mean to avoid premature convergence
-from rounded zero deviance. Multiple absorbed slopes are checked against the
-equivalent explicit-regressor reference model because the installed release's
-absorbed-slope preconditioner errors on that fixture. Alternative native solvers
-are also checked against the reference CG solution; the installed reference's
-hybrid solver fails internally on the separated test sample.
-
-The tests compare final results for the listed models. Intermediate calculations
-may differ. Unsupported `ppmlhdfe` options are listed below.
-Mobility-group output (`groupvar`) and hidden acceleration scheduling controls
-are not implemented. Unsupported options produce an explicit error. Legacy
-`septolerance()` is accepted but does not set the `mu` screening threshold;
-use `mu_tol()` when explicitly enabling that method.
-
-Run the Stata tests separately on each supported platform. CI builds all four
-plugins and runs C tests, but does not run Stata. Keep ado files and plugins together; the command
-rejects an older plugin API.
+- `groupvar()` and `ppmlhdfe`'s hidden acceleration-scheduling controls are
+  not available; unsupported options exit with an error.
+- `septolerance()` is accepted and has no effect; use `mu_tol()` with
+  `separation(mu)` to control fitted-mean screening.
+- The ado-files and the plugin must come from the same ctools release;
+  `cppmlhdfe` exits with an error with an older plugin.

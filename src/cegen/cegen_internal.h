@@ -9,6 +9,7 @@
     cegen_rows.c     functions across the variables of one observation
     cegen_keys.c     group(), tag(), cut(), fill(), seq(), ma()
     cegen_strings.c  concat(), ends()
+    cegen_xtile.c    xtile(), and pctile() with altdef or weights()
     cegen_store.c    storage types and the store phase
 
     Indices: rows are zero-based positions in the loaded sample (load order
@@ -54,6 +55,8 @@ typedef enum
     CEGEN_FN_IQR,
     CEGEN_FN_MAD,
     CEGEN_FN_SEQ,
+    /* categories by quantiles within by-groups (cegen_xtile.c) */
+    CEGEN_FN_XTILE,
     /* functions of the sorted values within by-groups (cegen_order.c) */
     CEGEN_FN_RANK,
     CEGEN_FN_MODE,
@@ -118,11 +121,15 @@ typedef struct
     double p;     /* pctile, rowpctile */
     double std_mean, std_sd; /* std */
     double seq_from, seq_to, seq_block; /* seq */
-    long long nq; /* cut: group(#), 0 with at() */
+    long long nq; /* cut: group(#), 0 with at(); xtile: nquantiles() */
+    int altdef;   /* xtile, pctile: _pctile's altdef */
+    int weighted; /* xtile, pctile: source 2 holds aweights */
+    int cutvar;   /* xtile: plugin variable of cutpoints(), 0 when none */
+    int verbose;  /* the timing breakdown wants the number of groups */
     long long window; /* ma: t() */
     double nobs_total; /* _N */
 
-    double *list; /* values(), at(), fill(): owned */
+    double *list; /* values(), at(), fill(), xtile percentiles(): owned */
     size_t nlist;
     char *punct; /* concat, ends: owned, never NULL after parsing */
     size_t punct_len;
@@ -134,11 +141,14 @@ typedef struct
     size_t ngroups;
     size_t strlen_max; /* string result: bytes the new variable needs */
     /* mode() */
-    int all_missing;   /* every value of the sample is missing */
+    int all_missing;   /* every value of the sample is missing; xtile with
+                          cutpoints(): 1 when that variable is, 2 when the
+                          sample has no nonmissing value of the source */
     int group_missing; /* some group has only missing values */
     int multiple;      /* some group has no single mode */
     size_t max_modes;  /* most modes in a group */
-    size_t bad_groups; /* groups with fewer than nummode() modes */
+    size_t bad_groups; /* groups with fewer than nummode() modes; xtile and
+                          pctile: 1 when a weight is negative */
     /* concat(): numeric sources Stata must format, as a 0/1 text per source */
     char *needfmt;
     /* cut(): the cut points used (owned) */
@@ -232,6 +242,9 @@ stata_retcode cegen_rows_run(const cegen_job *job, stata_data *data, cegen_resul
                              cegen_report *report);
 stata_retcode cegen_keys_run(const cegen_job *job, stata_data *data, const perm_idx_t *obs_map,
                              cegen_result *result, cegen_report *report);
+/* xtile(), and pctile() with altdef or weights (_pctile's rules per group) */
+stata_retcode cegen_xtile_run(const cegen_job *job, stata_data *data, cegen_result *result,
+                              cegen_report *report);
 stata_retcode cegen_strings_run(const cegen_job *job, stata_data *data, cegen_result *result,
                                 cegen_report *report);
 

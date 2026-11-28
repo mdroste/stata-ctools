@@ -912,14 +912,6 @@ static ST_retcode do_compute_bins(void) {
             }
         }
 
-        if (config.verbose) {
-            if (config.method == 1) {
-                SF_display("cbinscatter: using binsreg method (bin on raw X, regression adjustment)\n");
-            } else {
-                SF_display("cbinscatter: using classic method (residualize both X and Y)\n");
-            }
-        }
-
         /*
          * Method 0 (classic): Residualize both Y and X, bin on residualized X
          * Method 1 (binsreg): Bin on raw X, use regression Y ~ bins + controls
@@ -998,13 +990,6 @@ static ST_retcode do_compute_bins(void) {
 
         results.obs_dropped += dropped;
         t_resid = ctools_timer_seconds();
-
-        if (config.verbose) {
-            char msg[256];
-            snprintf(msg, sizeof(msg), "cbinscatter: residualization complete (%.3f sec)\n",
-                     t_resid - t_load);
-            SF_display(msg);
-        }
     }
 
     /* Count by-groups */

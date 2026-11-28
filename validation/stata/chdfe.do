@@ -294,6 +294,16 @@ foreach wt in "" "[aw=w]" {
 }
 test_pass "constant slopes retain exact redundancy at extreme scale"
 do "validation/support/audit_four_regressions.do" chdfe
+* Rejected options say why
+do "validation/support/message_helpers.do"
+sysuse auto, clear
+_ct_says "options clear and sample() may not be combined" 198 : chdfe price, absorb(rep78) clear sample(used)
+_ct_says "options keepids and keepvars() require clear" 198 : chdfe price, absorb(rep78) generate(r_) keepids
+_ct_says "threads() must be between 0 and 256" 198 : chdfe price, absorb(rep78) generate(r_) threads(999)
+_ct_says "transform() must be" 198 : chdfe price, absorb(rep78) generate(r_) transform(foo)
+_ct_says "acceleration() must be" 198 : chdfe price, absorb(rep78) generate(r_) acceleration(foo)
+_ct_says "tolerance() must be" 198 : chdfe price, absorb(rep78) generate(r_) tolerance(2)
+_ct_says "needs a categorical variable" 198 : chdfe price, absorb(c.weight) generate(r_)
 noisily print_summary "chdfe"
 global CTOOLS_CASE_COMPLETE "chdfe"
 }

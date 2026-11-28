@@ -50,7 +50,7 @@
 {syntab:Optimization}
 {synopt:{opt tol:erance(#)}}convergence tolerance in normalized response units; default is {cmd:tolerance(1e-12)}{p_end}
 {synopt:{opt max:iter(#)}}maximum iterations; default is {cmd:maxiter(200)}{p_end}
-{synopt:{opt wls:iter(#)}, {opt iter:ate(#)}, {opt trace}}{cmd:qreg}'s options, checked as there; see {help cqreg##qregopts:below}{p_end}
+{synopt:{opt wls:iter(#)}, {opt iter:ate(#)}, {opt trace}}{cmd:qreg}'s options, checked as in {cmd:qreg}; see {help cqreg##qregopts:below}{p_end}
 {synopt:{opt nopreprocess(#)}}# > 0 turns off the preprocessing of large samples; default is {cmd:nopreprocess(0)}{p_end}
 {synoptline}
 {p 4 6 2}
@@ -103,7 +103,7 @@ to 99 ({cmd:quantile(25)} is {cmd:quantile(.25)}). The default is
 {cmd:quantile(0.5)}, which corresponds to the median.
 
 {pstd}
-As {cmd:qreg}, {cmd:cqreg} allows the {cmd:by} prefix and can be used with
+As with {cmd:qreg}, {cmd:cqreg} allows the {cmd:by} prefix and can be used with
 {cmd:bootstrap}, {cmd:statsby}, {cmd:stepwise}, {cmd:nestreg} and
 {cmd:mi estimate}.
 
@@ -116,7 +116,7 @@ weights. {opt pweight}s are fitted as {opt iweight}s and imply
 {cmd:vce(robust)}; {cmd:vce(iid)} and {cmd:denmethod(residual)} are not
 allowed with them (error 404). {cmd:qreg} also accepts negative
 {opt iweight}s, for which the weighted quantile loss is not convex;
-{cmd:cqreg} rejects them (error 402). Observations with zero weight are
+{cmd:cqreg} does not allow them (error 402). Observations with zero weight are
 excluded, as in {cmd:qreg}.
 
 
@@ -145,7 +145,7 @@ Powell sandwich estimator.
 {phang2}
 {cmd:vce(cluster} {it:clustvar}{cmd:)} computes cluster-robust standard errors
 clustered on {it:clustvar}. With a single cluster the covariance is undefined:
-as {cmd:qreg}, {cmd:cqreg} posts a zero {cmd:e(V)} with {cmd:e(rank)} 0 and
+as with {cmd:qreg}, {cmd:cqreg} posts a zero {cmd:e(V)} with {cmd:e(rank)} 0 and
 displays no standard errors.
 
 {phang}
@@ -191,7 +191,7 @@ density estimation used in computing standard errors.
 so the standard errors, through alpha = 1 - {it:#}/100.
 
 {phang}
-{opt verbose} displays progress and elapsed times.
+{opt verbose} displays a timing breakdown after the results.
 
 {phang}
 {opt threads(#)} sets the maximum number of threads, from 1 to 256.
@@ -200,24 +200,15 @@ The default follows the {help ctools##threads:ctools thread setting}.
 {dlgtab:Optimization}
 
 {phang}
-{opt tolerance(#)} specifies the convergence tolerance for the IPM solver. The
-default is {cmd:tolerance(1e-12)}; allowed values are greater than zero and
-at most one. The response is centered at its median and
-scaled by a power of two before fitting, so its median absolute deviation is
-between 1 and 2 (the mean absolute deviation when most values are tied). Data
-whose spread is already in that range are only centered. Centering reduces
-rounding error when the dependent variable has a large level relative to its
-variation. Convergence is assessed in these normalized units. Coefficients,
-covariance, sparsity and deviation statistics are returned in the original
-response units. If covariance values are too small or too large to calculate
-or store in Stata, {cmd:cqreg} returns error 498 without storing new
-estimates. Regressors are also centered and scaled before fitting and VCE
-calculation, with the full coefficient and covariance transformation undone
-on return. Indicator columns retain their zero origin for rank-deficient
-density estimates. A common weight factor is removed for numerical solving;
-reported weight sums and weight-specific VCE definitions retain their original
-units. Inputs whose range or resulting covariance cannot be represented are
-rejected with error 498. Rescale the affected variables and estimate again.
+{opt tolerance(#)} specifies the convergence tolerance for the interior-point
+solver; {it:#} must be greater than 0 and at most 1. The default is
+{cmd:tolerance(1e-12)}. Convergence is assessed after the response is centered
+at its median and scaled by a power of two so that its median absolute
+deviation is between 1 and 2 (the mean absolute deviation when most values are
+tied). All results are reported in the original units. If the inputs or the
+resulting covariance are too small or too large to represent, {cmd:cqreg}
+exits with error 498 without storing new estimates. Rescale the affected
+variables and estimate again.
 
 {phang}
 {opt maxiter(#)} sets the maximum number of iterations of the interior-point
@@ -232,7 +223,7 @@ main fit and the auxiliary fits are then solved on all observations at every
 sample size. The default, {cmd:nopreprocess(0)}, leaves the preprocessing on.
 Both solve the same linear program, so where its solution is unique the
 coefficients are the same; the option is for checking and for timing. Negative
-values are an error.
+values are not allowed.
 
 {marker qregopts}{...}
 {phang}
@@ -323,18 +314,11 @@ cluster, or zero sparsity), as in {cmd:qreg}{p_end}
 {synoptset 20 tabbed}{...}
 {p2col 5 20 24 2: Macros}{p_end}
 {synopt:{cmd:e(cmd)}}{cmd:cqreg}{p_end}
+{synopt:{cmd:e(cmdline)}}command as typed{p_end}
 {synopt:{cmd:e(depvar)}}name of dependent variable{p_end}
 {synopt:{cmd:e(vce)}}variance estimation method{p_end}
 {synopt:{cmd:e(vcetype)}}{cmd:Robust} with {cmd:vce(robust)} or {cmd:vce(cluster)}{p_end}
 {synopt:{cmd:e(basis)}}(hidden, as in {cmd:qreg}) observation numbers of the linear programming basis, empty if the solver identified none{p_end}
-
-{pstd}
-As {cmd:qreg}, {cmd:cqreg} also posts the hidden scalar {cmd:e(tolerance)} (here
-its {opt tolerance()}; {cmd:qreg}'s simplex reports its own, 1e-10) and sets the
-legacy globals {cmd:$S_E_mdf}, {cmd:$S_E_tdf}, {cmd:$S_E_rd}, {cmd:$S_E_nobs},
-{cmd:$S_E_q}, {cmd:$S_E_rq}, {cmd:$S_E_rsd}, {cmd:$S_E_msd}, {cmd:$S_E_vl} (the
-dependent variable and the coefficients' names), {cmd:$S_E_frc} and
-{cmd:$S_E_cmd} ({cmd:cqreg}).
 {synopt:{cmd:e(denmethod)}}density estimation method{p_end}
 {synopt:{cmd:e(kernel)}}kernel function (kernel method){p_end}
 {synopt:{cmd:e(bwmethod)}}bandwidth selection method{p_end}
@@ -342,6 +326,7 @@ dependent variable and the coefficients' names), {cmd:$S_E_frc} and
 {synopt:{cmd:e(wtype)}}weight type{p_end}
 {synopt:{cmd:e(wexp)}}weight expression{p_end}
 {synopt:{cmd:e(predict)}}program used to implement {cmd:predict}{p_end}
+{synopt:{cmd:e(marginsnotok)}}predictions disallowed by {cmd:margins}{p_end}
 
 {synoptset 20 tabbed}{...}
 {p2col 5 20 24 2: Matrices}{p_end}
@@ -351,6 +336,14 @@ dependent variable and the coefficients' names), {cmd:$S_E_frc} and
 {synoptset 20 tabbed}{...}
 {p2col 5 20 24 2: Functions}{p_end}
 {synopt:{cmd:e(sample)}}marks estimation sample{p_end}
+
+{pstd}
+As with {cmd:qreg}, {cmd:cqreg} also posts the hidden scalar {cmd:e(tolerance)}
+(here its {opt tolerance()}; {cmd:qreg}'s simplex reports its own, 1e-10) and sets
+the legacy globals {cmd:$S_E_mdf}, {cmd:$S_E_tdf}, {cmd:$S_E_rd}, {cmd:$S_E_nobs},
+{cmd:$S_E_q}, {cmd:$S_E_rq}, {cmd:$S_E_rsd}, {cmd:$S_E_msd}, {cmd:$S_E_vl} (the
+dependent variable and the coefficients' names), {cmd:$S_E_frc} and
+{cmd:$S_E_cmd} ({cmd:cqreg}).
 
 
 {marker methods}{...}
@@ -396,9 +389,7 @@ rate at which the objective changes along each edge (the reduced costs) and,
 when a rate is zero to rounding, sets {cmd:e(nonunique)} to 1 and notes that
 other coefficients attain the same minimum. {cmd:qreg} and {cmd:cqreg} can
 then report different, equally optimal coefficients. The check can miss
-alternative solutions when additional observations have zero residuals. A
-finding of nonuniqueness identifies an alternative solution; failure to find
-one does not establish uniqueness.
+alternative solutions when additional observations have zero residuals.
 
 {pstd}
 Standard errors follow {cmd:qreg}. The IID variance formula is:
@@ -429,10 +420,6 @@ and the weighted mean of the kernel values; the {opt residual} method uses
 weighted percentiles, removing one copy of each basis observation under
 {opt fweight}s and the basis observations themselves otherwise; and the
 cluster scores are weighted by w_i.
-
-{pstd}
-Fixed effects must enter as explicit indicators in the quantile objective;
-least-squares partialling is not used.
 
 
 {marker references}{...}
@@ -468,10 +455,10 @@ Michael Droste{break}
 {title:Acknowledgments}
 
 {pstd}
-{cmd:cqreg} replaces {cmd:qreg}, an official Stata command, and uses its
-syntax, options, output, and stored results. The solver, clustered standard
-errors, and check for non-unique solutions are implemented in ctools, based on
-the references in its help file.
+{cmd:cqreg} replaces {cmd:qreg}, an official Stata command, and follows its
+syntax and results. The solver, clustered standard errors, and check for
+non-unique solutions are implemented in ctools, based on the references in its
+help file.
 
 {pstd}
 {cmd:cqreg} is pinned to this version of {cmd:qreg}:

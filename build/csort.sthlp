@@ -59,71 +59,60 @@ variables in {varlist}. The sort is {it:stable}, meaning observations with
 equal key values maintain their relative order.
 
 {pstd}
-{cmd:csort} keeps no copy of the dataset while it sorts, so a sort needs no
-{cmd:preserve} memory or disk space. Break is held until the sorted
-observations, the sort marker and the active estimation sample agree. If a
-sorted value cannot be written back, the ordinary mode puts the original
-observations back; streaming mode ({opt stream()}, or chosen automatically for
-large, wide data) cannot, and leaves the columns moved so far in their new
-order.
+{cmd:csort} makes no copy of the dataset, so it needs no memory or disk space
+for {cmd:preserve}. Pressing Break takes effect only once the data, the sort
+order, and {cmd:e(sample)} are consistent. If writing the sorted data back
+fails, {cmd:csort} puts every variable back in its original order, leaves the
+sort marker as it was, and exits with the error. This includes streaming mode
+({opt stream()}, or chosen automatically for large datasets with many
+variables), which writes the variables back a few at a time: when a read,
+write, or memory allocation fails after some variables were reordered,
+{cmd:csort} moves those variables back as well. The memory this needs is set
+aside before anything is written. Should restoring the order fail too,
+{cmd:csort} says that the data may be inconsistent; reload the dataset then.
 
 
 {pstd}
-Like native {cmd:sort}, {cmd:csort} rejects {cmd:if} and accepts {cmd:in}:
-{cmd:csort} {varlist} {cmd:in} {it:range} orders only the observations in the
-range and leaves the others in place. This is done by {cmd:sort, stable} itself,
-which sets the sort marker only when the range covers the whole dataset. Fixed-width
-strings are supported. The plugin cannot write {cmd:strL} values, so a dataset
-containing a {cmd:strL} variable, as a key or not, is sorted by {cmd:sort, stable}
-itself: the same order, still stable. {opt nosortedby} then drops the sort
-marker; the timing results are missing.
+{cmd:csort} {varlist} {cmd:in} {it:range} sorts only the observations in the
+range and leaves the others in place. This is done by {cmd:sort, stable},
+which marks the data as sorted only when the range covers the whole dataset.
+A dataset that contains a {cmd:strL} variable, whether or not it is a sort
+variable, is also sorted by {cmd:sort, stable}. In both cases, the timing
+results are missing, and {opt nosortedby} clears the sort marker.
 
 {marker options}{...}
 {title:Options}
 
 {phang}
-{opt algorithm(name)} specifies which sorting algorithm to use. The default is
-{opt auto}, which selects an algorithm from the key types and ranges:
-numeric variables use counting sort (with automatic fallback to LSD radix for
-large ranges), string variables of up to 16 bytes, alone or with numeric
-variables, use LSD radix sort, and wider string variables use MSD radix sort.
-See
-{help csort##algorithms:Algorithms} for details on manual algorithm selection.
+{opt algorithm(name)} specifies the sorting algorithm. The default, {opt auto},
+chooses one from the types and ranges of the sort variables; see
+{help csort##algorithms:Algorithms}.
 
 {phang}
-{opt stream(#)} enables streaming mode, which reduces memory usage for wide
-datasets. In streaming mode, {cmd:csort} first loads the sorting variables. It
-then reorders the remaining variables in groups of up to {it:#} variables,
-reducing memory use for datasets with many variables.
-
-{pmore}
-The argument {it:#} specifies how many variables to process at a time (1-16).
-Values above 16 are capped at 16.
-Higher values use more memory but may improve performance by allowing better
-parallelization. For example, {cmd:stream(4)} processes 4 variables simultaneously,
-using approximately 4× the buffer memory of {cmd:stream(1)}.
+{opt stream(#)} enables streaming mode, which reduces memory use for datasets
+with many variables. {cmd:csort} sorts on the sort variables and then reorders
+the other variables {it:#} at a time. {it:#} may be 1 to 16; larger values are
+treated as 16. Higher values of {it:#} use more memory but can be faster;
+{cmd:stream(4)} uses about four times the buffer memory of {cmd:stream(1)}.
 
 {phang}
 {opt nostream} disables automatic streaming mode. By default, {cmd:csort}
 automatically enables streaming for datasets with many variables to reduce
-memory usage. Use {opt nostream} to force all variables to be loaded into C
-memory simultaneously.
+memory usage. With {opt nostream}, all variables are loaded at once, which
+uses more memory.
 
 {phang}
 {opt threads(#)} sets the maximum number of threads, from 1 to 256.
 The default follows the {help ctools##threads:ctools thread setting}.
 
 {phang}
-{opt nosortedby} prevents {cmd:csort} from setting Stata's internal {it:sortedby}
-attribute after sorting. Normally, {cmd:csort} calls Stata's {cmd:sort} command
-at the end to register the sort order. With {opt nosortedby}, this step is
-skipped, which can be faster when Stata does not need to recognize the data as
-sorted (e.g., for intermediate operations). Any previous sort order is cleared,
-so commands that rely on Stata's {it:sortedby} attribute (like {cmd:by:}) will
-not treat the data as sorted.
+{opt nosortedby} sorts the data without marking them as sorted. This is faster
+when no later command needs to know the sort order. Any previous sort order is
+cleared, so commands that rely on Stata's {it:sortedby} attribute (like
+{cmd:by:}) will not treat the data as sorted.
 
 {phang}
-{opt verbose} displays progress and elapsed times.
+{opt verbose} displays a timing breakdown after the sort.
 
 
 {marker algorithms}{...}
@@ -142,16 +131,10 @@ the value range is small (common for dates, years, categories). Automatically
 falls back to LSD radix sort for larger ranges.{p_end}
 
 {p 8 12 2}- {bf:String variables of up to 16 bytes} ({cmd:str1}-{cmd:str16}), alone
-or with numeric variables: Uses LSD radix sort, which reads each string as one or
-two 8-byte words and sorts them together with the numeric keys, comparing later
-keys only for observations tied on the earlier ones.{p_end}
+or with numeric variables: Uses LSD radix sort.{p_end}
 
 {p 8 12 2}- {bf:Wider string variables}: Uses MSD radix sort, which compares
 string bytes from the beginning of each string.{p_end}
-
-{pstd}
-Sorting time depends on the values being sorted, the number of observations
-and variables, and the computer.
 
 {dlgtab:Manual Algorithm Selection}
 
@@ -185,6 +168,18 @@ Both numeric and string variables are supported. Numeric variables are sorted
 in ascending numerical order. String variables are sorted in ascending
 byte order. Numeric missing values sort after finite numbers, in the order
 {cmd:.}, {cmd:.a}, ..., {cmd:.z}; empty strings sort first.
+
+{pstd}
+Stata records a dataset as sorted only through {cmd:sort}, which passes over
+the keys of every observation even when they are already in order. Where that
+pass costs more than rewriting the dataset (from 100,000 observations, with a
+string key and observations up to 1,024 bytes wide, two or more numeric keys
+up to 256 bytes, or one numeric key from 1 million observations up to 128
+bytes), {cmd:csort} keeps the sorted observations, drops them, runs
+{cmd:sort, stable} on the empty dataset, restores the observation count with
+{cmd:set obs}, and writes them back. Otherwise it calls {cmd:sort, stable} on
+the sorted data. Both give the same data, sort marker, and
+{cmd:c(sortrngstate)}.
 
 {pstd}
 {bf:Limitations:} {cmd:csort} does not support datasets exceeding 2^31 - 1

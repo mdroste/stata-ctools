@@ -1843,6 +1843,249 @@ quietly {
         }
     }
 }
+/* csort keeps no copy of the data, so a failed store must put every variable
+   back itself, in every mode. The plugin's validation hook fault=<var>:<row>
+   fails a store once <row> sorted rows are written: in streaming mode only
+   the store of plugin variable <var> (any variable of its group when rows
+   are staged), otherwise the one store of every variable. str2045 cannot be
+   staged, so it forces the column transport (and the column stream). */
+capture program drop _csort_fault_case
+program define _csort_fault_case
+    syntax, MODE(string) LAYOUT(string) VAR(integer) ROW(string) THReads(integer)
+    clear
+    quietly set obs 3000
+    generate long id = _n
+    generate double key = mod(_n * 7919, 3001) + (_n == 17) * .5
+    generate str8 label = "r" + string(_n)
+    generate double y = sin(_n)
+    generate int code = mod(_n, 17)
+    if "`layout'" == "column" generate str2045 text = "t" + string(_n)
+    else generate str12 text = "t" + string(_n)
+    generate float z = _n / 3
+    sort id
+    local marked : sortedby
+    tempfile before
+    quietly save `before'
+    local options
+    if "`mode'" == "standard" local options nostream
+    if "`mode'" == "stream" local options stream(2)
+    if "`row'" == "last" local row = _N - 1
+    unab allvars : *
+    local strw
+    foreach v of local allvars {
+        local t : type `v'
+        local w = cond(substr("`t'", 1, 3) == "str", substr("`t'", 4, .), "0")
+        local strw = cond("`strw'" == "", "`w'", "`strw',`w'")
+    }
+    _ctools_load
+    capture program ctools_plugin, plugin using("`__ctools_plugin'")
+    if _rc != 0 & _rc != 110 exit 601
+    capture plugin call ctools_plugin `allvars', ///
+        "csort threads(`threads') 2 `options' strw:`strw' fault=`var':`row'"
+    local rc = _rc
+    assert `rc' == 459
+    assert id == _n
+    cf _all using `before'
+    local after : sortedby
+    assert `"`after'"' == `"`marked'"'
+    * Without the hook the same call sorts
+    plugin call ctools_plugin `allvars', "csort threads(`threads') 2 `options' strw:`strw'"
+    assert key[_n - 1] <= key if _n > 1
+    assert label == "r" + string(id) & code == mod(id, 17) & z == float(id / 3)
+end
+
+quietly {
+    foreach mode in auto standard stream {
+        foreach layout in staged column {
+            foreach var in 1 2 4 7 {
+                foreach row in 0 1500 last {
+                    foreach threads in 1 4 {
+                        capture noisily _csort_fault_case, mode(`mode') layout(`layout') ///
+                            var(`var') row(`row') threads(`threads')
+                        local label "failed store: `mode' `layout' var `var' row `row' threads(`threads')"
+                        if _rc test_fail "`label'" "r(`=_rc')"
+                        else test_pass "`label'"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* The sort marker set on zero observations. Where csort.ado's rule takes
+   that route, the plugin holds the sorted observations ("hold"), the ado
+   drops them, sorts the empty dataset, grows it back with set obs and the
+   plugin writes them ("put"). The result must be what sort, stable gives:
+   data in the same order, the same marker, e(sample), labels, formats,
+   characteristics, notes and xtset settings; and c(sortrngstate) must be
+   left alone, as the final sort of ordered data leaves it. */
+capture program drop _csort_marker_data
+program define _csort_marker_data
+    args n
+    clear
+    set seed 20261127
+    quietly set obs `n'
+    generate double x = floor(runiform() * 50) / 7
+    quietly replace x = .a in 3
+    quietly replace x = .b in 5
+    quietly replace x = . in 7
+    generate str6 s = substr("abcdefghij", 1 + floor(runiform() * 5), 1 + floor(runiform() * 3))
+    quietly replace s = "" in 2
+    generate byte b = floor(runiform() * 4)
+    generate int i = floor(runiform() * 300) - 150
+    generate long id = _n
+    generate float f = rnormal()
+    generate str12 t = "row" + string(floor(runiform() * 1e6))
+    label define _csort_bl 0 "zero" 1 "one" 2 "two", replace
+    label values b _csort_bl
+    label variable x "the x key"
+    format f %9.3f
+    char x[note] "key char"
+    char _dta[who] "marker test"
+    notes x: a variable note
+    generate int t2 = mod(_n - 1, 20) + 1
+    generate long pan = ceil(_n / 20)
+end
+
+capture program drop _csort_marker_arm
+program define _csort_marker_arm
+    syntax, N(integer) KEYS(string) ARM(string) SAVING(string) [ESAMPLE XTSET]
+    * (generated in id order, with no marker)
+    _csort_marker_data `n'
+    if "`xtset'" != "" quietly xtset pan t2
+    if "`esample'" != "" quietly regress f i if b > 0
+    set sortseed 7
+    local rng0 "`c(sortrngstate)'"
+    capture scalar drop _csort_held
+    if "`arm'" == "sort" sort `keys', stable
+    else csort `keys'
+    * (sort, stable on unordered data with ties draws from the sort RNG;
+    * csort, by either route, sorts only ordered data and draws nothing)
+    if "`arm'" == "csort" assert "`c(sortrngstate)'" == "`rng0'"
+    local held 0
+    capture local held = scalar(_csort_held)
+    local marker : sortedby
+    if "`esample'" != "" generate byte __es = e(sample)
+    * (xtset with no arguments could sort the data again)
+    local panel "`_dta[_TSpanel]' `_dta[_TStvar]'"
+    c_local marker "`marker'"
+    c_local held "`held'"
+    c_local panel "`panel'"
+    quietly save `"`saving'"', replace
+end
+
+capture program drop _csort_marker_case
+program define _csort_marker_case
+    syntax, N(integer) KEYS(string) EXPect(integer) [ESAMPLE XTSET]
+    tempfile ref got
+    _csort_marker_arm, n(`n') keys(`keys') arm(sort) saving(`ref') `esample' `xtset'
+    local marker0 "`marker'"
+    local panel0 "`panel'"
+    _csort_marker_arm, n(`n') keys(`keys') arm(csort) saving(`got') `esample' `xtset'
+    * the rule chose (or skipped) the route as expected
+    assert `held' == `expect'
+    assert "`marker'" == "`marker0'" & "`marker'" == "`keys'"
+    assert "`panel'" == "`panel0'"
+    use `ref', clear
+    cf _all using `got'
+    use `got', clear
+    assert `"`: variable label x'"' == "the x key"
+    assert "`: value label b'" == "_csort_bl"
+    assert "`: format f'" == "%9.3f"
+    assert `"`x[note]'"' == "key char"
+    assert `"`x[note1]'"' == "a variable note"
+    assert `"`_dta[who]'"' == "marker test"
+end
+
+quietly {
+    * string key, two numeric keys, a repeated key, one numeric key from 1
+    * million observations: held; one numeric key below 1 million, keys
+    * already in order: sort, stable. Each case: keys|N|held|options
+    foreach spec in "s x|120000|1|" "t|120000|1|esample xtset" "i x|120000|1|" ///
+        "x x b|120000|1|esample" "f|1000000|1|xtset" "f|120000|0|" "id|1000000|0|" {
+        tokenize "`spec'", parse("|")
+        local keys "`1'"
+        local n "`3'"
+        local expect "`5'"
+        local opts "`7'"
+        capture noisily _csort_marker_case, n(`n') keys(`keys') expect(`expect') `opts'
+        local label "sort marker on zero observations: `keys' N=`n' `opts'"
+        if _rc test_fail "`label'" "r(`=_rc')"
+        else test_pass "`label'"
+    }
+}
+
+/* put: writes only what hold kept, into a dataset of the held size. A store
+   that fails writes the observations back in their original order. */
+capture program drop _csort_put_case
+program define _csort_put_case
+    syntax, WHAT(string) THReads(integer)
+    _csort_marker_data 150000
+    tempfile before
+    quietly save `before'
+    unab allvars : *
+    local strw
+    foreach v of local allvars {
+        local t : type `v'
+        local w = cond(substr("`t'", 1, 3) == "str", substr("`t'", 4, .), "0")
+        local strw = cond("`strw'" == "", "`w'", "`strw',`w'")
+    }
+    _ctools_load
+    capture program ctools_plugin, plugin using("`__ctools_plugin'")
+    if _rc != 0 & _rc != 110 exit 601
+    if "`what'" == "nothing held" {
+        capture plugin call ctools_plugin `allvars', "csort put"
+        assert _rc == 198
+        cf _all using `before'
+        exit
+    }
+    * key s (plugin variable 2)
+    plugin call ctools_plugin `allvars', "csort threads(`threads') hold 2 strw:`strw'"
+    assert scalar(_csort_held) == 1
+    cf _all using `before'
+    if "`what'" == "freed by another call" {
+        plugin call ctools_plugin `allvars', "csort threads(`threads') 5 strw:`strw'"
+        capture plugin call ctools_plugin `allvars', "csort put"
+        assert _rc == 198
+        assert id[_n - 1] <= id if _n > 1
+        exit
+    }
+    local N = _N
+    quietly drop in 1/l
+    sort s, stable
+    if "`what'" == "count changed" quietly set obs `=`N' + 1'
+    else quietly set obs `N'
+    if "`what'" == "count changed" {
+        capture plugin call ctools_plugin `allvars', "csort put"
+        assert _rc == 198
+        exit
+    }
+    if "`what'" == "write fails" {
+        capture plugin call ctools_plugin `allvars', "csort put fault=1:70000"
+        assert _rc == 459
+        * the original order, every variable
+        assert id == _n
+        cf _all using `before'
+        exit
+    }
+    plugin call ctools_plugin `allvars', "csort put"
+    local marked : sortedby
+    assert "`marked'" == "s"
+    assert s[_n - 1] <= s if _n > 1
+    sort id
+    cf _all using `before'
+end
+
+quietly {
+    foreach what in "nothing held" "freed by another call" "count changed" "write fails" "writes" {
+        foreach threads in 1 4 {
+            capture noisily _csort_put_case, what(`what') threads(`threads')
+            local label "csort put: `what' threads(`threads')"
+            if _rc test_fail "`label'" "r(`=_rc')"
+            else test_pass "`label'"
+        }
+    }
+}
 print_summary "csort_identity"
 global CTOOLS_COMPONENT_COMPLETE "csort_identity"
     global CTOOLS_CASE_COMPLETE "csort_identity"

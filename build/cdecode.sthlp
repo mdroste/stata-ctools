@@ -45,15 +45,13 @@
 {* ctools-credit:end}{...}
 
 {pstd}
-{cmd:cdecode} extends Stata's {help decode:decode} command to multiple variables
-and in-place replacement. It converts numeric variables with value labels
-to string variables containing the label text, and produces the same values and
-storage types as {cmd:decode}, including literal text and labeled extended
-missing values.
+{cmd:cdecode} converts numeric variables with value labels to string variables
+containing the label text. Unlike {help decode:decode}, it accepts several
+variables and the {opt replace} option. Labeled extended missing values are
+decoded, and label text is copied literally.
 
 {pstd}
-Label text is read directly from Stata and written by the ctools plugin in
-parallel. {cmd:cdecode} uses Stata's {cmd:decode} when the result requires
+{cmd:cdecode} uses Stata's {cmd:decode} when the result requires
 {cmd:strL} storage (label text longer than 2,045 bytes), when
 {opt maxlength()} truncates text containing multibyte characters, or when the
 ctools plugin is unavailable. {cmd:r(N_plugin)} reports how many variables the
@@ -95,10 +93,10 @@ You must specify either {opt generate()} or {opt replace}, but not both.
 {dlgtab:Options}
 
 {phang}
-{opth maxlength(#)} specifies the maximum string length for the new variables.
-By default, the output type follows {cmd:decode}, including strL for
-long labels. {cmd:maxlength()} follows {cmd:decode}'s length and truncation rules: {it:#} is an integer
-from 1 to 32,000. Use this option to truncate labels to a specific length.
+{opth maxlength(#)} truncates the decoded strings to a length of at most
+{it:#}, following {cmd:decode}'s rules; {it:#} is an integer from 1 to 32,000.
+By default, the storage type is the one {cmd:decode} chooses, which is
+{cmd:strL} for long labels.
 
 {phang}
 {opt threads(#)} limits the number of threads the ctools plugin uses. The
@@ -107,8 +105,7 @@ argument is an integer from 1 to 256. The default follows the
 {cmd:decode} itself.
 
 {phang}
-{opt verbose} reports the number of variables decoded by the ctools plugin and
-by {cmd:decode}.
+{opt verbose} displays a timing breakdown.
 
 
 {marker examples}{...}
@@ -145,8 +142,8 @@ by {cmd:decode}.
 {title:Stored results}
 
 {pstd}
-{cmd:decode} leaves {cmd:r()} as it was. {cmd:cdecode} keeps the results
-already in {cmd:r()} too, also when it fails, and adds the following:
+Like {cmd:decode}, {cmd:cdecode} leaves existing results in {cmd:r()} in
+place, even when it fails. It adds the following:
 
 {synoptset 24 tabbed}{...}
 {p2col 5 24 28 2: Scalars}{p_end}

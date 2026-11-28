@@ -119,12 +119,11 @@ details.
            {c BLC}{hline 15}{c BRC}
 
 {pstd}
-It takes the syntax of {help reshape} and gives the same data: the same
-observations in the same order, the same variables with the same storage
-types, display formats, labels, notes and characteristics, and the same
-settings recorded with the data, so {cmd:reshape} and {cmd:creshape} can be
-mixed freely on one dataset. The observations are moved by the ctools plugin,
-on several threads, which makes {cmd:creshape} many times faster than
+{cmd:creshape} has the syntax of {help reshape} and gives the same result,
+except as listed under {bf:Differences from reshape} in
+{help creshape##remarks:Remarks}. It records the same settings with the data,
+so {cmd:reshape} and {cmd:creshape} can be mixed on one dataset. The data are
+moved in parallel, which makes {cmd:creshape} many times faster than
 {cmd:reshape} on large data.
 
 
@@ -159,8 +158,7 @@ in {cmd:_dta[ReS_favor]}, where a later {cmd:reshape} finds it;
 {cmd:creshape} has one method and does not use it.
 
 {phang}
-{opt verbose} displays the time spent in each step: copying the data into the
-plugin, ordering and checking them, describing the result, and writing it.
+{opt verbose} displays a timing breakdown after the reshape table.
 
 {phang}
 {opt threads(#)} sets the maximum number of threads, from 1 to 256. Omitting
@@ -171,35 +169,27 @@ it or specifying zero uses the {help ctools##threads:ctools setting}.
 {title:Remarks}
 
 {pstd}
-{bf:What is checked.} As {cmd:reshape} does, {cmd:creshape} refuses a request
-that would lose information, with the same messages and return codes: in the
-wide form the {cmd:i} variables must identify the observations; in the long
-form {cmd:i} and {cmd:j} together must, {cmd:j} may not be missing, and every
-variable that is not reshaped must be constant within {cmd:i}. These checks
-run before the data are changed. {cmd:creshape error} then lists the
-problem observations.
+{bf:What is checked.} As with {cmd:reshape}, {cmd:creshape} exits with
+{cmd:reshape}'s error message and return code when the result would lose
+information: in the wide form the {cmd:i} variables must identify the
+observations; in the long form {cmd:i} and {cmd:j} together must, {cmd:j} may
+not be missing, and every variable that is not reshaped must be constant within
+{cmd:i}. These checks run before the data are changed. {cmd:creshape error}
+then lists the problem observations.
 
 {pstd}
 {bf:Settings.} The names given in the basic syntax are recorded as
 characteristics of the dataset ({cmd:_dta[ReS_i]}, {cmd:_dta[ReS_j]},
 {cmd:_dta[ReS_Xij]} and the others listed under
-{help creshape##results:Stored results}). They are what makes
-{cmd:creshape long} and {cmd:creshape wide} work without arguments, and they
-are the same characteristics {cmd:reshape} uses. The subcommands that only
-declare, show or clear these settings ({cmd:creshape i}, {cmd:j}, {cmd:xij},
-{cmd:xi}, {cmd:query}, {cmd:clear}), and {cmd:creshape error}, are carried out
-by {cmd:reshape} itself.
+{help creshape##results:Stored results}). They let {cmd:creshape long} and
+{cmd:creshape wide} run without arguments, and {cmd:reshape} uses the same
+characteristics. {cmd:creshape i}, {cmd:j}, {cmd:xij}, {cmd:xi}, {cmd:query},
+{cmd:clear} and {cmd:error} run {cmd:reshape}.
 
 {pstd}
-{bf:How the data are moved.} The plugin copies every observation into its own
-memory, checks the request there, and orders the observations by {cmd:i}
-(data that are already in order are not sorted again). Stata then saves the
-dataset without observations to a temporary file; the plugin reads that
-description (storage types, formats, labels, notes, characteristics and
-value labels), rewrites it for the new form, and Stata loads it and sets the
-number of observations. Finally the plugin writes the values, a block of
-observations at a time on each thread. The result is marked as sorted by
-{cmd:i} (and {cmd:j} in long form), as {cmd:reshape} leaves it.
+The result is sorted by {cmd:i} (and {cmd:j} in long form), as with
+{cmd:reshape}. To build the result, Stata saves the dataset without its
+observations to a temporary file.
 
 {pstd}
 {bf:Memory.} While it runs, {cmd:creshape} holds the original data in the
@@ -207,21 +197,18 @@ plugin (8 bytes for each numeric value, the declared width plus one for each
 string) next to the reshaped data in Stata.
 
 {pstd}
-{bf:If something fails.} Between the check and the end of the command the
-plugin holds the only copy of the observations, so {cmd:creshape} does not
-respond to Break during that time. If Stata cannot build the new form (for
-lack of memory, say), the original data are put back exactly: values, order,
-sort order, labels and characteristics.
+{bf:If something fails.} {cmd:creshape} does not respond to Break once its
+checks have run. If Stata cannot build the new form (for lack of memory, say),
+the original data are restored.
 
 {pstd}
-{bf:strL variables.} A plugin cannot write {cmd:strL} values. When the
-dataset holds a {cmd:strL} variable, a {cmd:str2045} variable, or a string
-variable whose values would take more than 2 GB, {cmd:creshape} runs
-{cmd:reshape} itself; the result is the same and only the speed is lost.
-{cmd:verbose} says when this happens.
+{bf:strL variables.} When the dataset holds a {cmd:strL} or {cmd:str2045}
+variable, or a string variable whose values would take more than 2 GB,
+{cmd:creshape} runs {cmd:reshape}. The {opt verbose} breakdown says when this
+happens.
 
 {pstd}
-{bf:Differences from reshape.} They are few and deliberate:
+{bf:Differences from reshape.}
 
 {phang2}
 o  A new {cmd:j} variable is stored in the smallest type that holds its
@@ -235,19 +222,19 @@ has no observations, and leaves out their variables. {cmd:creshape} leaves
 out only the values that have no observations.
 
 {phang2}
-o  When a request is refused, {cmd:reshape} leaves the data sorted by
-{cmd:i}; {cmd:creshape} leaves them as they were.
+o  When a check fails, {cmd:reshape} leaves the data sorted by
+{cmd:i}; {cmd:creshape} leaves them unchanged.
 
 {phang2}
 o  {cmd:creshape wide} on data that are already wide displays
 "(data are already wide)" and returns 0, as {cmd:reshape} with
 {cmd:favor(memory)} does; {cmd:reshape} with {cmd:favor(speed)}, the default,
-stops with r(111).
+exits with error 111.
 
 {phang2}
-o  {cmd:if}, {cmd:in} and weights are refused with r(101) before any setting
-is recorded. {cmd:reshape} records them in {cmd:_dta[ReS_Xij]} as if they
-were stubs and then stops with r(110) or r(101).
+o  {cmd:if}, {cmd:in} and weights are not allowed (error 101), and no setting
+is recorded. {cmd:reshape} records them in {cmd:_dta[ReS_Xij]} as stubs and
+then exits with error 110 or 101.
 
 {phang2}
 o  Value labels that are not attached to any variable are kept;
@@ -297,6 +284,7 @@ declared in that syntax.
 {synopt:{cmd:r(k_before)}}number of variables before{p_end}
 {synopt:{cmd:r(time_load)}}seconds copying the data into the plugin{p_end}
 {synopt:{cmd:r(time_plan)}}seconds ordering and checking the data{p_end}
+{synopt:{cmd:r(time_levels)}, {cmd:r(time_sort)}, {cmd:r(time_groups)}}parts of {cmd:r(time_plan)} with {cmd:wide}: finding the values of {it:j}, ordering by {it:i} and {it:j}, and finding the groups and cells{p_end}
 {synopt:{cmd:r(time_schema)}}seconds describing the result{p_end}
 {synopt:{cmd:r(time_store)}}seconds writing the result{p_end}
 {synopt:{cmd:r(threads_max)}}maximum number of threads{p_end}
@@ -331,17 +319,23 @@ the variable labels of the long variables are kept in
 {cmd:reshape long}) restores them.
 
 
+{title:Author}
+
+{pstd}
+Michael Droste{break}
+{browse "https://github.com/mdroste/stata-ctools":github.com/mdroste/stata-ctools}
+
+
 {* ctools-attribution:begin (generated by scripts/sync_attribution.py; edit config/attribution.json)}{...}
 {marker acknowledgments}{...}
 {title:Acknowledgments}
 
 {pstd}
-{cmd:creshape} reimplements {cmd:reshape}, an official Stata command. Its
-syntax, options, messages, summary table, and the characteristics it records
-with the data follow {cmd:reshape}. The subcommands that only declare, show or
-clear the settings ({cmd:creshape i}, {cmd:j}, {cmd:xij}, {cmd:xi},
-{cmd:query}, {cmd:clear}), and {cmd:creshape error}, are carried out by
-{cmd:reshape} itself.
+{cmd:creshape} reimplements {cmd:reshape}, an official Stata command. It
+follows the syntax and results of {cmd:reshape}. The subcommands that only
+declare, show or clear the settings ({cmd:creshape i}, {cmd:j}, {cmd:xij},
+{cmd:xi}, {cmd:query}, {cmd:clear}), and {cmd:creshape error}, are carried out
+by {cmd:reshape} itself.
 
 {pstd}
 {cmd:creshape} is pinned to this version of {cmd:reshape}:

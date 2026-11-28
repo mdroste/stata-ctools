@@ -736,6 +736,8 @@ def main(argv=None):
         "summarize-commands": command_main,
         "summarize-readme": bench_profiles.readme_summary_main,
         "summarize-profile": bench_profiles.profile_main,
+        "chart-profile": bench_profiles.profile_chart_main,
+        "refresh-profile": bench_profiles.profile_refresh_main,
     }
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workload", choices=[*actions, "do", "summarize-transport"])

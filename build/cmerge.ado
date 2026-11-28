@@ -536,6 +536,18 @@ program define _cmerge_impl, rclass
         }
     }
 
+    * verbose: wall-clock timers for the timing breakdown, from here
+    local __do_timing = ("`verbose'" != "")
+    if `__do_timing' {
+        local __ct_elapsed91 = 0
+        local __ct_elapsed92 = 0
+        local __ct_elapsed93 = 0
+        local __ct_elapsed94 = 0
+        local __ct_elapsed95 = 0
+        quietly _ctools_clock __ct_start90
+        quietly _ctools_clock __ct_start91
+    }
+
     * The C join checks the key order promised by sorted (r(5)) and the
     * uniqueness of every key group, unmatched keys included (r(459)), so
     * neither is checked here with isid, which costs a pass and a sort check
@@ -682,44 +694,6 @@ program define _cmerge_impl, rclass
         local master_sorted = 1
     }
 
-    * Display header if verbose
-    if "`verbose'" != "" {
-        di as text ""
-        di as text "{hline 60}"
-        di as text "cmerge: Optimized C-Accelerated Merge"
-        di as text "{hline 60}"
-        di as text "Merge type:  " as result "`merge_type'"
-        if `merge_by_n' {
-            di as text "Key vars:    " as result "_n (observation number)"
-        }
-        else {
-            di as text "Key vars:    " as result "`keyvars'"
-        }
-        di as text "Using file:  " as result `"`using'"'
-        di as text "Master obs:  " as result `master_nobs'
-        di as text "Master vars: " as result `master_nvars'
-        if `master_sorted' {
-            di as text "Master sort: " as result "already sorted on keys - skipping sort"
-        }
-        di as text "{hline 60}"
-        di ""
-    }
-
-    * Initialize timing (like csort)
-    local __do_timing = ("`verbose'" != "")
-    if `__do_timing' {
-        local __ct_elapsed90 = 0
-        local __ct_elapsed91 = 0
-        local __ct_elapsed92 = 0
-        local __ct_elapsed93 = 0
-        local __ct_elapsed94 = 0
-        local __ct_elapsed95 = 0
-        if "`__ct_elapsed90'" == "" local __ct_elapsed90 = 0
-        quietly _ctools_clock __ct_start90
-        if "`__ct_elapsed91'" == "" local __ct_elapsed91 = 0
-        quietly _ctools_clock __ct_start91
-    }
-
     * Load the platform-appropriate ctools plugin (cached after first load)
     _ctools_load
     * Stata scopes plugin registrations to the calling ado program.
@@ -732,10 +706,6 @@ program define _cmerge_impl, rclass
     * =========================================================================
     * Phase 1: Load using dataset - ONLY key + keepusing vars
     * =========================================================================
-
-    if "`verbose'" != "" {
-        di as text "Phase 1: Loading using dataset (keys + keepusing only)..."
-    }
 
     * Use frames (Stata 16+) for faster context switching vs preserve/restore
     * Frames avoid copying the entire master dataset twice
@@ -1016,18 +986,6 @@ program define _cmerge_impl, rclass
         local using_sorted = 1
     }
 
-    if "`verbose'" != "" {
-        if `merge_by_n' {
-            di as text "  Using: " as result `using_nobs' as text " obs, keeping " as result `keepusing_count' as text " keepusing vars (merge by _n)"
-        }
-        else {
-            di as text "  Using: " as result `using_nobs' as text " obs, keeping " as result `nkeys' as text " keys + " as result `keepusing_count' as text " keepusing vars"
-            if `using_sorted' {
-                di as text "  Using data already sorted on keys - skipping sort"
-            }
-        }
-    }
-
     * =========================================================================
     * Special handling for empty datasets (handle entirely in Stata)
     * =========================================================================
@@ -1209,6 +1167,17 @@ program define _cmerge_impl, rclass
         * merge marks the data changed even when nothing changed
         mata: st_updata(1)
 
+        * verbose: the timing breakdown (_ctools_timing); no plugin ran
+        if `__do_timing' {
+            quietly _ctools_clock __ct_now
+            local __keys `keyvars'
+            if `merge_by_n' local __keys _n
+            _ctools_timing cmerge, stata("Merge in Stata" `=`__ct_now' - `__ct_start90'') ///
+                info("Mode" "in Stata (an empty dataset)" "Merge type" "`merge_type'" ///
+                "Key variables" "`__keys'" "Master observations" "`master_nobs'" ///
+                "Using observations" "`using_nobs'")
+        }
+
         * Return results for empty datasets
         return scalar N = _N
         return scalar N_1 = `merge_master'
@@ -1328,11 +1297,6 @@ program define _cmerge_impl, rclass
     * =========================================================================
     * Phase 2: Execute merge with streaming
     * =========================================================================
-
-    if "`verbose'" != "" {
-        di as text ""
-        di as text "Phase 2: Executing merge with streaming..."
-    }
 
     * Sub-timers for inter-plugin breakdown
     if `__do_timing' {
@@ -1800,16 +1764,13 @@ program define _cmerge_impl, rclass
         nobreak _cmerge_clear_sortedby
     }
 
-    * End all timers
+    * End the post-plugin timer (the wall clock runs on to the breakdown)
     if `__do_timing' {
         quietly _ctools_clock __ct_now
         local __ct_elapsed95 = `__ct_elapsed95' + (`__ct_now' - `__ct_start95')
-        quietly _ctools_clock __ct_now
-        local __ct_elapsed90 = `__ct_elapsed90' + (`__ct_now' - `__ct_start90')
+        local __ct_post_end = `__ct_now'
 
         * Extract ado-file timer values
-        * Elapsed seconds are held in caller-local timing state.
-        local __time_total = `__ct_elapsed90'
         * Elapsed seconds are held in caller-local timing state.
         local __time_preplugin1 = `__ct_elapsed91'
         * Elapsed seconds are held in caller-local timing state.
@@ -1869,68 +1830,44 @@ program define _cmerge_impl, rclass
             `=`merge_conflict'*`kept5'' "`generate'"
     }
 
-    * Display comprehensive timing breakdown
+    * The timing breakdown (_ctools_timing): one C section, the using load
+    * and the merge with their steps indented under them; Stata's steps around
+    * and between the plugin calls, then the merge table
     if `__do_timing' {
-        di as text ""
-        di as text "{hline 55}"
-        di as text "cmerge timing breakdown:"
-        di as text "{hline 55}"
-        di as text "  C plugin internals (Phase 1: Load using data):"
-        di as text "    Load keys:              " as result %8.4f `__p1_load_keys' " sec"
-        di as text "    Load keepusing:         " as result %8.4f `__p1_load_keepusing' " sec"
-        di as text "    Sort using:             " as result %8.4f `__p1_sort' " sec"
-        di as text "    Apply permutation:      " as result %8.4f `__p1_apply_perm' " sec"
-        di as text "  {hline 53}"
-        di as text "    Phase 1 C total:        " as result %8.4f `__p1_total' " sec"
-        di as text "  {hline 53}"
-        di as text "  C plugin internals (Phase 2: Plan and execute merge):"
-        di as text "    Load master:            " as result %8.4f `__p2_load_master' " sec"
-        di as text "    Sort master:            " as result %8.4f `__p2_sort_master' " sec"
-        di as text "    Merge join:             " as result %8.4f `__p2_merge_join' " sec"
-        di as text "    Reorder output:         " as result %8.4f `__p2_reorder' " sec"
-        di as text "    Permute data:           " as result %8.4f `__p2_permute' " sec"
-        di as text "    Store to Stata:         " as result %8.4f `__p2_store' " sec"
-        di as text "    Write metadata:         " as result %8.4f `__p2_write_meta' " sec"
-        di as text "    Cleanup:                " as result %8.4f `__p2_cleanup' " sec"
-        di as text "  {hline 53}"
-        di as text "    Phase 2 C total:        " as result %8.4f `__p2_total' " sec"
-        di as text "  {hline 53}"
-        di as text "    C plugin total:         " as result %8.4f `__c_total' " sec"
-        di as text "  {hline 53}"
-        di as text "  Stata overhead:"
-        di as text "    Pre-plugin1 parsing:    " as result %8.4f `__time_preplugin1' " sec"
-        di as text "    Plugin1 call overhead:  " as result %8.4f `__p1_overhead' " sec"
-        di as text "    Inter-plugin work:      " as result %8.4f `__time_interplugin' " sec"
-        di as text "    Plugin2 call overhead:  " as result %8.4f `__p2_overhead' " sec"
-        di as text "    Post-plugin cleanup:    " as result %8.4f `__time_postplugin' " sec"
-        di as text "  {hline 53}"
-        di as text "    Stata overhead total:   " as result %8.4f (`__ado_total' + `__overhead_total') " sec"
-        di as text "{hline 55}"
-        di as text "    Wall clock total:       " as result %8.4f `__time_total' " sec"
-        di as text "{hline 55}"
-
-        * Display thread diagnostics
-        capture local __threads_max = _cmerge_threads_max
-        if _rc == 0 {
-            capture local __openmp_enabled = _cmerge_openmp_enabled
-            if _rc != 0 local __openmp_enabled = 0
-            di as text ""
-            di as text "  Thread diagnostics:"
-            di as text "    OpenMP enabled:         " as result %8.0f `__openmp_enabled'
-            di as text "    Max threads available:  " as result %8.0f `__threads_max'
-            di as text "{hline 55}"
+        quietly _ctools_clock __ct_now
+        local __time_display = `__ct_now' - `__ct_post_end'
+        local __time_total = `__ct_now' - `__ct_start90'
+        local __c `""Load using data" `__p1_total' "  Load keys" `__p1_load_keys'"'
+        local __c `"`__c' "  Load keepusing" `__p1_load_keepusing' "  Sort using" `__p1_sort'"'
+        local __c `"`__c' "  Apply permutation" `__p1_apply_perm'"'
+        local __c `"`__c' "Plan and execute merge" `__p2_total' "  Load master" `__p2_load_master'"'
+        local __c `"`__c' "  Sort master" `__p2_sort_master' "  Merge join" `__p2_merge_join'"'
+        local __c `"`__c' "  Reorder output" `__p2_reorder' "  Permute data" `__p2_permute'"'
+        local __c `"`__c' "  Store to Stata" `__p2_store' "  Write metadata" `__p2_write_meta'"'
+        local __c `"`__c' "  Cleanup" `__p2_cleanup'"'
+        local __stata `""Pre-plugin parsing" `__time_preplugin1'"'
+        local __stata `"`__stata' "Plugin call overhead" `__overhead_total'"'
+        local __stata `"`__stata' "  Load using data" `__p1_overhead' "  Plan and execute" `__p2_overhead'"'
+        local __stata `"`__stata' "Inter-plugin work" `__time_interplugin'"'
+        local __stata `"`__stata' "Post-plugin cleanup" `__time_postplugin' "Display output" `__time_display'"'
+        local __keys `keyvars'
+        if `merge_by_n' local __keys _n
+        local __info `""Merge type" "`merge_type'" "Key variables" "`__keys'""'
+        local __info `"`__info' "Master observations" "`master_nobs'" "Using observations" "`using_nobs'""'
+        local __info `"`__info' "Using variables kept" "`keepusing_count'""'
+        if !`merge_by_n' {
+            local __info `"`__info' "Master sorted on keys" "`=cond(`master_sorted', "yes", "no")'""'
+            local __info `"`__info' "Using sorted on keys" "`=cond(`using_sorted', "yes", "no")'""'
         }
-
-        * Clear timers
-        local __ct_elapsed90 = 0
-        local __ct_elapsed91 = 0
-        local __ct_elapsed92 = 0
-        local __ct_elapsed93 = 0
-        local __ct_elapsed94 = 0
-        local __ct_elapsed95 = 0
-        local __ct_elapsed96 = 0
-        local __ct_elapsed97 = 0
-        local __ct_elapsed98 = 0
+        local __threads
+        local __openmp
+        capture confirm scalar _cmerge_threads_max
+        if !_rc {
+            local __threads = scalar(_cmerge_threads_max)
+            local __openmp = scalar(_cmerge_openmp_enabled)
+        }
+        _ctools_timing cmerge, c(`__c') ctotal(`__c_total') stata(`__stata') ///
+            wall(`__time_total') info(`__info') threads(`__threads') openmp(`__openmp')
     }
 
     * merge marks the data changed even when nothing changed; plugin stores
@@ -1981,8 +1918,8 @@ end
 * merge's value and variable labels for the generated _merge variable
 
 * Run the merge with merge itself (strL variables are involved), passing the
-* options merge accepts; cmerge-only options (threads, verbose,
-* preserve_order) do not apply.
+* options merge accepts; threads and verbose do not apply, and the caller
+* restores the order preserve_order() asks for afterwards.
 
 * r(sorted) = 1 when the observations are in ascending order of varlist
 * (Stata's sort order: strings bytewise, missing values above numbers)
@@ -2011,8 +1948,8 @@ program define _cmerge_native, rclass
     if "`assert'" != "" local opts `opts' assert(`assert')
     if "`generate'" != "" local opts `opts' generate(`generate')
     if "`keepusing'" != "" local opts `opts' keepusing(`keepusing')
-    * merge prints what it prints; the note only with verbose
-    if "`verbose'" != "" di as txt "(note: strL variables are involved; cmerge runs {bf:merge})"
+    * merge prints what it prints; verbose adds the timing breakdown below
+    if "`verbose'" != "" quietly _ctools_clock __ct_start
     local caller = cond("$CTOOLS_cmerge_caller" != "", "$CTOOLS_cmerge_caller", "`c(stata_version)'")
     * merge can fail after sorting the master, so by default this path keeps
     * a snapshot: a frame in memory, which cmerge restores after a failure
@@ -2033,8 +1970,10 @@ program define _cmerge_native, rclass
         tempvar master_order
         quietly gen double `master_order' = _n
     }
+    if "`verbose'" != "" quietly _ctools_clock __ct_merge
     capture noisily version `caller': merge `mtype' `anything' using `"`using'"', `opts'
     local rc = _rc
+    if "`verbose'" != "" quietly _ctools_clock __ct_merged
     if `preserve_order' & inlist(`rc', 0, 9) {
         sort `master_order', stable
         drop `master_order'
@@ -2059,6 +1998,15 @@ program define _cmerge_native, rclass
         quietly keep if inlist(`mvar', `keep_list')
     }
     if "`nogenerate'" != "" drop `mvar'
+    * verbose: the timing breakdown (_ctools_timing); no plugin ran
+    if "`verbose'" != "" {
+        quietly _ctools_clock __ct_now
+        _ctools_timing cmerge, stata("Pre-merge setup" `=`__ct_merge' - `__ct_start'' ///
+            "Stata's merge" `=`__ct_merged' - `__ct_merge'' ///
+            "Post-merge counts" `=`__ct_now' - `__ct_merged'') ///
+            info("Mode" "merge (strL variables)" "Merge type" "`mtype'" ///
+            "Key variables" "`anything'")
+    }
     return scalar N = _N
     forvalues c = 1/5 {
         return scalar N_`c' = `count`c''
@@ -2398,5 +2346,115 @@ program define _ctools_strw
         local __sep ","
     }
     c_local __ctools_strw `__strw'
+end
+
+* ctools: the timing breakdown that verbose displays
+* _ctools_timing <title> [, C(rows) CTOTal(#) STata(rows) WALL(#) INFO(rows)
+*     THReads(#) OPENmp(#)]
+* draws the layout every ctools command uses for verbose:
+*
+*     -------------------------------------------------------
+*     <title> timing breakdown:
+*     -------------------------------------------------------
+*       C plugin internals:
+*         Data load:                0.0012 sec
+*       -----------------------------------------------------
+*         C plugin total:           0.0012 sec
+*
+*       Stata overhead:
+*         Pre-plugin setup:         0.0010 sec
+*       -----------------------------------------------------
+*         Stata overhead total:     0.0010 sec
+*     -------------------------------------------------------
+*         Wall clock total:         0.0022 sec
+*     -------------------------------------------------------
+*
+*       Observations:             2000
+*
+*       Thread diagnostics:
+*         OpenMP enabled:                1
+*         Max threads available:        16
+*     -------------------------------------------------------
+*
+* c() and stata() hold "label" seconds pairs; each seconds is one number
+* (empty or missing shows as 0), optionally followed by a note in
+* parentheses shown after it, as in "IRLS loop" 0.31 "(5 iterations)". A
+* label that starts with spaces is part of the row above it: it is indented
+* by those spaces and left out of the section total. ctotal() defaults to the sum of the C rows and wall() to the
+* two totals; give them when the rows do not add up to the measured total.
+* The C section is shown when c() or ctotal() is given, the Stata section
+* when stata() is. info() holds "label" "value" pairs shown below the totals,
+* and threads() (with openmp()) adds the thread diagnostics. Display only:
+* r(), s() and e() are left alone.
+program define _ctools_timing
+    version 14.1
+    syntax anything(name=title) [, C(string asis) CTOTal(string) STata(string asis) ///
+        WALL(string) INFO(string asis) THReads(string) OPENmp(string)]
+    local csum 0
+    local ssum 0
+    di as text ""
+    di as text "{hline 55}"
+    di as text `"`title' timing breakdown:"'
+    di as text "{hline 55}"
+    local hasc = `"`c'"' != "" | "`ctotal'" != ""
+    if `hasc' {
+        di as text "  C plugin internals:"
+        _ctools_timing_rows csum `c'
+        if "`ctotal'" == "" local ctotal `csum'
+        di as text "  {hline 53}"
+        _ctools_timing_rows csum "C plugin total" `ctotal'
+    }
+    if `"`stata'"' != "" {
+        if `hasc' di as text ""
+        di as text "  Stata overhead:"
+        _ctools_timing_rows ssum `stata'
+        di as text "  {hline 53}"
+        _ctools_timing_rows ssum "Stata overhead total" `ssum'
+    }
+    if "`wall'" == "" local wall = `csum' + `ssum'
+    di as text "{hline 55}"
+    _ctools_timing_rows wall "Wall clock total" `wall'
+    di as text "{hline 55}"
+    if `"`info'"' != "" {
+        di as text ""
+        while `"`info'"' != "" {
+            gettoken label info : info
+            gettoken value info : info
+            di as text `"  `label':"' _col(29) as result `"`value'"'
+        }
+    }
+    if "`threads'" != "" {
+        di as text ""
+        di as text "  Thread diagnostics:"
+        if "`openmp'" != "" di as text "    OpenMP enabled:" _col(29) as result %8.0f `openmp'
+        di as text "    Max threads available:" _col(29) as result %8.0f `threads'
+        di as text "{hline 55}"
+    }
+end
+
+* _ctools_timing_rows <total> ["label" seconds ["(note)"] ...] shows the rows
+* of one section and puts the sum of its top-level seconds in the caller's
+* <total>.
+program define _ctools_timing_rows
+    version 14.1
+    gettoken total 0 : 0
+    local sum 0
+    while `"`0'"' != "" {
+        gettoken label 0 : 0
+        gettoken value 0 : 0
+        if "`value'" == "" | "`value'" == "." local value 0
+        local note
+        gettoken next rest : 0
+        if substr(`"`next'"', 1, 1) == "(" {
+            local note `"  `next'"'
+            local 0 `"`rest'"'
+        }
+        local name = strltrim(`"`label'"')
+        local indent = strlen(`"`label'"') - strlen(`"`name'"')
+        if !`indent' local sum = `sum' + `value'
+        di as text _col(`=5 + `indent'') `"`name':"' _col(29) as result %8.4f `value' ///
+            " sec" as text `"`note'"'
+    }
+    c_local `total' `sum'
 end
 * ctools-helpers:end

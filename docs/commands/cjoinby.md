@@ -1,6 +1,6 @@
 # cjoinby
 
-Form all pairwise combinations within groups, with the syntax, options and
+Form all pairwise combinations within groups. `cjoinby` has the syntax and
 results of Stata's `joinby`.
 
 `cjoinby` is pinned to `joinby.ado` 2.1.0 (December 22, 2022). See
@@ -21,7 +21,7 @@ cjoinby [varlist] using filename [, unmatched(none|both|master|using) update rep
 ```
 
 Without a varlist, the join is on the variables the two datasets have in
-common, which `cjoinby` names. Missing key values form groups like any other
+common; `cjoinby` displays their names. Missing key values form groups like any other
 value, and each extended missing value (`.a`, `.b`, …) is a value of its own.
 Numeric keys compare as doubles, strings by their bytes. Key variables cannot
 be `strL`.
@@ -39,7 +39,7 @@ be `strL`.
 | `_merge(varname)` | Name of the variable marking each observation's source (default `_merge`) |
 | `nolabel` | Do not copy value-label definitions from the using file |
 | `threads(#)` | Maximum threads; zero uses the ctools thread setting |
-| `verbose` | Display where the time went |
+| `verbose` | Display a timing breakdown after the join; also sets `r(time)` |
 | `snapshot` | Restore the master after a failure from a `preserve` snapshot (written to disk above `c(max_preservemem)`) |
 | `fast` | Keep no copy of the master; a failure or Break can leave the data partly joined |
 
@@ -73,9 +73,8 @@ cjoinby firm year using deals.dta, threads(4) verbose
 order of the observations in the using file, and the master observations keep
 their order. Observations kept from the using file only come after them, in
 key order. When the master is sorted, the result is sorted the same way, as
-`joinby` (a `sortpreserve` program) leaves it: the using-only observations are
-then placed by their values of the sort variables, after the master
-observations they tie with. A using-only observation holds its key values and
+with `joinby`; using-only observations are placed by their values of the sort
+variables, after the master observations they tie with. A using-only observation holds its key values and
 missing values in the master's other variables.
 
 `joinby` leaves tied observations in an order that depends on
@@ -91,7 +90,7 @@ notes and characteristics.
 | Key variables | The wider of the two storage types; a string's display format widens with it |
 | Other variables both datasets have | The wider storage type; the master's values, unless `update` |
 | … of using-only observations | Missing, unless `update` (this is `joinby`'s behavior) |
-| … string in one dataset, numeric in the other | The master's variable, untouched |
+| … string in one dataset, numeric in the other | The master's variable and values, whatever the options |
 | Variables only the using file has | Added after the master's |
 
 `long` with `float` gives `double`. Key and shared variables gain the using
@@ -136,49 +135,27 @@ them).
 - Without a varlist, the common variables are found by their exact names;
   `joinby` accepts a master variable name that abbreviates a using variable.
 - A using file without observations gives the result of a join without
-  matches. `joinby` stops with r(111).
-- A key that is a frame alias in the master data is refused with r(106); run
-  `frunalias` first. Alias variables that are not keys follow their link
+  matches. `joinby` exits with error 111.
+- A key variable that is a frame alias in the master data is not allowed
+  (error 106); use `frunalias` first. Alias variables that are not keys follow their link
   variable, as in `joinby`.
 - An error or Break leaves the master as it was. `joinby` can leave a
   half-joined dataset (for example after `replace` without `update`).
 - `e(sample)` stays with the first pairing of each master observation;
   `joinby` leaves it with one of them.
-- `cjoinby` stores `r()` results.
 
 ## strL variables
 
-`strL` variables are supported everywhere except as keys. The plugin cannot
-write `strL` values, so it writes the master and using observation number of
-each output row and the values are copied in Stata afterwards. That step runs
-at Stata's speed; joins without `strL` variables do not pay for it.
+`strL` variables are supported except as keys. Their values are copied by
+Stata after the join, which is slower than the rest of the join.
 
 ## Performance
 
-A join is three plugin calls:
-
-1. **Index the using data.** The using file is read into a frame of its own
-   (Stata 16 or later) and staged row-major in one pass over its
-   observations. When the keys are integers with a small combined range, each
-   key tuple is a position in a table of groups: one radix sort of 8-byte
-   (position, row) words gives the key order, the groups and the table, and
-   keys already in order are only checked. Other keys (non-integer numbers,
-   sparse identifiers, strings) are put in stable order by csort's radix
-   sorts and indexed by a hash table built in parallel.
-2. **Plan the join in the untouched master.** Only the master's key variables
-   are read. Every master observation is looked up in parallel; runs of one
-   key look up once. The counts give the size and layout of the output, so
-   errors stop here with nothing to undo.
-3. **Write the output.** The master observations that move are staged
-   row-major (observations before the first one that moves stay where they
-   are and are never read). Workers then write tiles of output rows, every
-   variable of a tile before the next tile, so each Stata observation is
-   touched once.
-
-Memory: the staged using data and the staged master observations that move,
-at 8 bytes per numeric variable and width + 1 per string, plus 8 bytes per
-master observation for the layout. `fast` releases the staged master rows
-right after the write instead of keeping them for a rollback.
+Memory: a copy of the using data and of the master observations whose position
+changes, at 8 bytes per numeric variable and width + 1 bytes per string
+variable, plus 8 bytes per master observation. With `fast`, the copy of the
+master observations is freed right after the join instead of being kept for a
+rollback.
 
 The speedup in the README comes from the benchmark profile, which joins the
 profile's 20-variable data at 1M, 10M and 25M observations with a small using
@@ -208,6 +185,5 @@ using data with five variables each, best of three runs for `cjoinby`:
 | Lookup (unique using keys), `unmatched(master)` | 10M × 10M → 10.0M | 30 s | 0.65 s | 46× |
 | Lookup, matches only | 10M × 10M → 8.3M | 28 s | 0.61 s | 46× |
 
-`verbose` prints the time of every step. For a join this size, reading the
-using file and adding the new observations in Stata take about as long as the
-plugin's own work.
+For a join this size, reading the using file and adding the new observations
+in Stata take about as long as the plugin's own work.

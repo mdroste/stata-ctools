@@ -36,7 +36,7 @@
 {synopt:{opt dof:adjustments(doftype)}}degrees of freedom adjustment method{p_end}
 
 {syntab:SE/Robust}
-{synopt:{opt vce(vcetype)}}variance estimator; {opt robust}, {opt cluster} {it:clustvars}, or {opt boot:strap}[{cmd:,} {it:bootopts}]{p_end}
+{synopt:{opt vce(vcetype)}}variance estimator; {opt robust}, {opt cluster} {it:clustvars}, {opt conl:ey} {it:#}{cmd:,} {it:conleyopts}, or {opt boot:strap}[{cmd:,} {it:bootopts}]{p_end}
 {synopt:{opt fevce(bootstrap[, feopts])}}bootstrap standard errors of the saved fixed effects and of {opt d()}{p_end}
 {synopt:{opt wild:bootstrap}[{opt (wildopts)}]}score bootstrap p-values (and, with {opt ci}, confidence intervals) of the coefficients{p_end}
 
@@ -48,11 +48,11 @@
 
 {syntab:Projection and convergence}
 {synopt:{opt tol:erance(#)}}deviance convergence tolerance; default is {cmd:1e-8}{p_end}
-{synopt:{opt iterate(#)}}maximum CG iterations; default is {cmd:10000}{p_end}
+{synopt:{opt iterate(#)}}maximum projection iterations; default is {cmd:10000}{p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads to use{p_end}
 
 {syntab:Reporting}
-{synopt:{opt v:erbose(#)}}display detailed timing and convergence information{p_end}
+{synopt:{opt v:erbose(#)}}reporting detail; a positive level adds a timing breakdown{p_end}
 {synopt:{opt ef:orm}}report exponentiated coefficients{p_end}
 {synopt:{opt ir:r}}a synonym for {opt eform}, as in {cmd:ppmlhdfe}{p_end}
 {synoptline}
@@ -80,8 +80,9 @@ Least Squares) algorithm. The fixed-effect projections and likelihood calculatio
 {pstd}
 The dependent variable must be nonnegative but need not be an integer. The
 conditional mean is exp(Xb + fixed effects + offset). Factor-variable and
-time-series notation are allowed. {cmd:e(sample)} identifies the retained
-observations after missing values, singleton groups, and separation are removed.
+time-series notation are allowed. {cmd:e(sample)} identifies the observations
+retained after missing values are excluded, singleton groups are removed
+repeatedly, and separated observations are removed.
 
 
 {marker options}{...}
@@ -105,10 +106,9 @@ Their contributions reconstruct the sum saved by {cmd:d(newvar)}; individual fix
 {cmd:generate}, {cmd:keepsingletons}, {cmd:tolerance()}, {cmd:iterate()} (or
 reghdfe's name {cmd:maxiterations()}), {cmd:dofadjustments()},
 {cmd:acceleration()}, {cmd:transform()}, {cmd:poolsize()}, {cmd:verbose(#)}
-(the fixed-effects object's verbosity: {cmd:verbose(-1)} hides the note on
-dropped singletons), and the options {cmd:prune}, {cmd:condition}, {cmd:rre()},
-{cmd:algorithm()}, {cmd:slopemethod()} and the GLM options below (by their full
-names), all as {cmd:ppmlhdfe} hands them to {cmd:reghdfe}. Models without
+({cmd:verbose(-1)} hides the note on dropped singletons), {cmd:prune},
+{cmd:condition}, {cmd:rre()}, {cmd:algorithm()}, {cmd:slopemethod()}, and the
+GLM options below (by their full names), as in {cmd:ppmlhdfe}. Models without
 regressors are allowed.
 
 {phang}
@@ -133,13 +133,84 @@ cluster subsets (2^Q-1). {cmd:vce(unadjusted)} is accepted as an alias for
 {cmd:vce(robust)}; it does not select a model-based Poisson covariance. As in
 {cmd:ppmlhdfe}, a type beginning with {cmd:ols} or {cmd:un}, or
 {cmd:conventional}, means {cmd:unadjusted}, and one beginning with {cmd:r}
-means {cmd:robust}; {cmd:vce(iid)} is an error.
+means {cmd:robust}; one beginning with {cmd:conl}, in any case, means {opt conley};
+{cmd:vce(iid)} is not allowed.
+
+{phang}
+{opt vce(conley} {it:#}{cmd:,} {opt lat:itude(varname)} {opt lon:gitude(varname)} [{it:conleyopts}]{opt )}
+computes Conley (1999) standard errors, robust to heteroskedasticity, to
+spatial correlation between observations up to {it:#} kilometers apart, and
+optionally to serial correlation within each panel unit. This is a
+{cmd:cppmlhdfe} extension; {cmd:ppmlhdfe} has no such option. The coordinates
+are in degrees. The covariance is the robust sandwich of the PPML fit with a
+spatial meat: the score of observation i is s_i = w_i x~_i (y_i - mu_i), with
+x~ the regressors partialled out of the absorbed effects with the IRLS
+weights w mu (the scores {opt vce(robust)} uses); the bread is the inverse of
+x~'diag(w mu)x~, and the meat is sum_ij k_ij s_i s_j' with the kernel weights
+k_ij below. No small-sample factor is applied (as in the linear references),
+and {cmd:e(df)} is that of {opt vce(robust)}. The cutoff may also be given
+as {opt distcutoff(#)}. {it:conleyopts} are
+
+{p2colset 12 34 36 2}{...}
+{p2col:{opt t:ime(varname)}}time variable, in its own units; spatial correlation is counted within a period. Default: the {helpb tsset}/{helpb xtset} time variable, if any, in periods of its delta (below){p_end}
+{p2col:{opt p:anel(varname)}}panel unit for serial correlation (also {opt id()}). Default: the {helpb xtset} panel variable, if any{p_end}
+{p2col:{opt notime} {opt nopanel}}ignore the {helpb tsset}/{helpb xtset} variables{p_end}
+{p2col:{opt lag:cutoff(#)}}serial correlation within a unit up to {it:#} periods apart (default 0){p_end}
+{p2col:{opt bart:lett}}Bartlett (conical) spatial kernel, 1 - d/{it:#}, instead of the uniform one{p_end}
+{p2col:{opt acr:eg}}{cmd:acreg}'s conventions instead of {cmd:ols_spatial_HAC}'s (below){p_end}
+{p2col:{opt lagdist:cutoff(#)}}with {opt acreg}: spatial pairs up to {it:#} periods apart (default 0){p_end}
+{p2col:{opt hac}}with {opt acreg}: Bartlett weights in time{p_end}
+{p2colreset}{...}
+
+{pmore}
+By default the weights are those of Hsiang's (2010) {cmd:ols_spatial_HAC}
+(version 3, 2018), which {cmd:reg2hdfespatial} calls: two observations of
+the same period within the cutoff get weight 1 (uniform kernel) or
+1 - d/{it:#} ({opt bartlett}), where d is the distance in a plane around
+the first observation, sqrt((111(lat1 - lat2))^2 + (111 cos(lat1) (lon1 - lon2))^2);
+two observations of one panel unit in different periods up to
+{opt lagcutoff()} apart get 1 - |t1 - t2|/({opt lagcutoff()} + 1); and V is
+averaged with its transpose. With {opt acreg} the weights are those of
+{cmd:acreg} (Colella et al. 2019) with {opt spatial}: a unit is placed at its
+first observation; two observations of different units within the cutoff and
+at most {opt lagdistcutoff()} periods apart get weight 1, times 1 - |d/{it:#}|
+with {opt bartlett} and times 1 - |t1 - t2|/({opt lagdistcutoff()} + 1) with
+{opt hac}; two observations of one unit up to {opt lagcutoff()} periods apart
+get weight 1 (with {opt hac}, 1 - |t1 - t2|/({opt lagcutoff()} + 1)), or, with
+{opt lagcutoff(0)}, only those of the same period; and V takes the lower
+triangle of {cmd:acreg}'s product. Without a panel variable each observation
+is its own unit.
+With the {helpb tsset}/{helpb xtset} time variable (no {opt time()}) the
+time values are divided by its delta, so that {opt lagcutoff()} and
+{opt lagdistcutoff()} count periods (weekly dates with {cmd:delta(7)}:
+{cmd:lagcutoff(2)} is two weeks); with {opt time()} they are in the units of
+that variable, as in both references. Longitudes are not wrapped at
+{c +-}180: two points on either side of the date line are as far apart as
+their longitudes say (as in both references).
+
+{pmore}
+Both references are linear (OLS and IV) estimators; for PPML this is their
+natural extension, and no published implementation exists to compare it
+with. It is checked by identities and by an independent computation: with a
+cutoff below every distance (and {opt notime} {opt nopanel}) it is
+{opt vce(robust)} without its N/(N-1) factor; with the observations of each
+cluster at one point, farther apart than the cutoff, it is
+{opt vce(cluster)} without its G/(G-1) factor; and the sandwich computed
+directly from the fit's means agreed within 2e-14, relative, for both
+conventions, both kernels, serial lags and weights. {cmd:e(conley_pairs)}
+counts the pairs with nonzero weight (each ordered pair, and each observation
+with itself). Observations with missing coordinates, time or panel are
+excluded. With {cmd:fweight}s the copies of an observation share its
+location, so they are correlated with each other, as on the expanded data.
+Unlike multiway clustering, no eigenvalue adjustment is made: with the
+uniform kernel the covariance need not be positive semidefinite.
+{opt vce(conley)} cannot be combined with {opt fevce(bootstrap)} or
+{opt wildbootstrap()}.
 
 {phang}
 {opt vce(bootstrap} [{cmd:,} {it:bootopts}]{opt )} computes bootstrap standard
 errors (a pairs bootstrap: observations or clusters are resampled with
-replacement). {cmd:ppmlhdfe} has no such option; the replicates run inside the
-plugin on the data loaded for the fit. The results are those
+replacement). {cmd:ppmlhdfe} has no such option. The results are those
 {cmd:vce(bootstrap)} posts after official estimation commands, so
 {helpb bootstrap postestimation:estat bootstrap} reports the normal,
 percentile and bias-corrected intervals, and the robust covariance of the
@@ -152,24 +223,24 @@ fit is posted as {cmd:e(V_modelbased)}. {it:bootopts} are those of
 {cmd:e(mse)}, and the command's own {opt level()} sets the bootstrap's.
 
 {pmore}
-Each replicate is the PPML fit on the drawn rows, each weighted by how often
-it was drawn: singletons and outcomes that are zero throughout a level are
-screened on the draws, the separation checks of {opt separation()} run again
-(rows they find leave the replicate, which is then refit), and the IRLS
-starts from the full fit's linear predictor. A replicate that does not
+Each replicate fits PPML to the drawn rows, each weighted by how often it was
+drawn. Singletons and outcomes that are zero throughout a level are found
+again on the draws, and the separation checks of {opt separation()} run
+again; separated rows are dropped from the replicate, which is then refit. A
+replicate that does not
 converge, or whose omitted regressors differ from the full sample's, is
 missing, as with the {cmd:bootstrap} prefix. With {cmd:draws(stata)} the draws
 are {helpb bsample}'s, so the results reproduce
 {cmd:bootstrap _b, reps(}{it:#}{cmd:) seed(}{it:#}{cmd:): cppmlhdfe} {it:...} for the same seed,
-to the IRLS tolerance. Weights are allowed: {cmd:aweight}s and
-{cmd:pweight}s multiply the resampled rows; with {opt cluster()}, each drawn
-copy of an {cmd:fweight}ed row keeps its weight (and counts once for the
-singleton rule, as the fit counts it); without {opt cluster()},
-{cmd:fweight}s are resampled as the observations they stand for, as in
-{helpb creghdfe} ({cmd:draws(stata)}: the prefix's draws on the expanded
-data). Heterogeneous slopes in {opt absorb()} are re-estimated in every
-replicate (a slope that is centered within its levels in the fit is centered
-in the replicate too). Not with {opt tagsep()} or without regressors.
+to the IRLS tolerance. Weights are allowed. {cmd:aweight}s and
+{cmd:pweight}s multiply the resampled rows. With {opt cluster()}, each drawn
+copy of an {cmd:fweight}ed row keeps its weight and counts once for the
+singleton rule, as in the fit. Without {opt cluster()}, {cmd:fweight}s are
+resampled as the observations they represent, as in {helpb creghdfe}; with
+{cmd:draws(stata)}, the draws are the {cmd:bootstrap} prefix's on the
+expanded data. Heterogeneous slopes in {opt absorb()} are re-estimated in
+every replicate. {opt vce(bootstrap)} is not allowed with {opt tagsep()} or in
+a model without regressors.
 
 {phang}
 {opt fevce(bootstrap} [{cmd:,} {it:feopts}]{opt )} computes bootstrap standard
@@ -178,17 +249,18 @@ errors of the fixed effects that {opt absorb()} saves ({opt savefe} or
 pairs bootstrap. Each replicate recovers its fixed effects as the fit does
 (the minimum-norm coefficients of its d); a level's standard error is the
 standard deviation of its effect over the replicates in which it is
-estimable, saved on the estimation sample as {it:newvar}{cmd:_se} for a named
-effect and {cmd:__fese}{it:g}{cmd:__} for {opt savefe}'s {cmd:__hdfe}{it:g}{cmd:__}
-({cmd:__fese}{it:g}{cmd:__Slope}{it:h} for a slope, replaced, like the effects,
-on a rerun). With {opt d()}, the standard error of d is
+estimable, saved on the estimation sample in {it:newvar}{cmd:_se} for a named
+effect, in {cmd:__fese}{it:g}{cmd:__} for {opt savefe}'s
+{cmd:__hdfe}{it:g}{cmd:__}, and in {cmd:__fese}{it:g}{cmd:__Slope}{it:h} for a
+slope. Like the effects, these variables are replaced on a rerun. With
+{opt d()}, the standard error of d is
 saved as {it:name}{cmd:_se} unless {opt dse()} names it. With
 {opt vce(bootstrap)} the coefficients and the fixed effects share one set of
 replicates; resampling options given to both must agree, and {opt level()},
 {opt mse} and {opt dots()} are those of {opt vce()} ({opt fevce()} may repeat
 them). Where the full fit estimates a level's slope but a replicate cannot,
-that replicate does not estimate the level's intercept either. Alone,
-{opt fevce()} leaves {cmd:e(V)} as {opt vce()} computes it. {it:feopts} are
+that replicate does not estimate the level's intercept either. Without
+{opt vce(bootstrap)}, {opt fevce()} does not change {cmd:e(V)}. {it:feopts} are
 {it:bootopts} and {opt sestub(stub)} (name the
 standard errors {it:stub}{it:g}), {opt nreps} (also save each level's count of
 estimating replicates, {it:...}{cmd:_nrep} or {cmd:__fenrep}{it:g}{cmd:__}),
@@ -230,11 +302,11 @@ model under each trial value (typically 30 to 50 fits per coefficient), and
 whose bounds are bisected to 1e-4 standard errors. {opt nonull} is not
 available. For the same seed, the p-values are those of {cmd:boottest} after
 {cmd:poisson} with the fixed effects as dummies, without weights. With
-weights, {cmd:cppmlhdfe} weights the score contributions, so a frequency
-weight counts as the observations it stands for; {cmd:boottest} takes the
-scores unweighted, and its results with frequency weights differ from its own
-results on the expanded data, which {cmd:cppmlhdfe} reproduces. It may be
-combined with {opt fevce(bootstrap)}, not with {opt vce(bootstrap)}.
+weights, {cmd:cppmlhdfe} weights the score contributions, so an fweight counts
+as the observations it represents, and the results match {cmd:boottest} on the
+expanded data. {cmd:boottest} uses unweighted scores, so its own results with
+fweights differ. {opt wildbootstrap()} may be combined with
+{opt fevce(bootstrap)}, not with {opt vce(bootstrap)}.
 {opt nowildtable} hides the table.
 
 {pstd}
@@ -290,14 +362,8 @@ standardization and the preliminary collinearity check.
 {phang}
 {cmd:use_exact_solver(1)} selects weighted pivoted QR; default is 0.
 {cmd:use_exact_partial(1)} (default) projects the working response and the
-original regressors each iteration. From the second iteration the projected
-response is the working response less the previous iteration's fitted effects
-(the same residual, with the projection tolerance applied to the difference);
-this calculation allows iterations to continue when an observation has a zero
-outcome and a fitted mean close to zero. If an observation has a positive
-outcome and its fitted mean reaches the imposed lower bound, the working
-response is projected directly. {cmd:use_exact_partial(0)} reuses residuals
-from the previous iteration. {cmd:min_ok(1)} sets the required number of
+original regressors in each iteration; {cmd:use_exact_partial(0)} reuses
+residuals from the previous iteration. {cmd:min_ok(1)} sets the required number of
 qualifying convergence checks. {cmd:use_heuristic_tol(1)},
 {cmd:start_inner_tol(1e-4)}, and {cmd:itolerance()} control adaptive
 projection accuracy.
@@ -325,8 +391,8 @@ of separation as {cmd:ppmlhdfe} does: it regresses the certificate on the
 regressors and the absorbed effects (with {helpb creghdfe}, where
 {cmd:ppmlhdfe} uses {cmd:reghdfe}) when observations were separated; an
 R-squared of 1 confirms it. {cmd:relu_report_r2(1)} is the same.
-{cmd:target_inner_tol(#)} is {cmd:itolerance(#)}, and {cmd:relu_debug(0|1)} is
-accepted, as {cmd:ppmlhdfe}'s properties of those names.
+{cmd:target_inner_tol(#)} is a synonym for {cmd:itolerance(#)}, and
+{cmd:relu_debug(0|1)} is accepted, as in {cmd:ppmlhdfe}.
 
 {phang}
 {cmd:acceleration()} accepts {cmd:cg} (default), {cmd:none}, {cmd:sd},
@@ -336,15 +402,13 @@ accepted, as {cmd:ppmlhdfe}'s properties of those names.
 part ({cmd:conj}, {cmd:stee}, {cmd:CIM}), and {cmd:off} means {cmd:none}.
 
 {phang}
-The partialling options {cmd:ppmlhdfe} passes to {cmd:reghdfe} do not change
-the estimates: {cmd:algorithm()} and {cmd:slopemethod()} are accepted and
-unused (as there), {cmd:rre(varname)} is accepted (reghdfe's partialling
-diagnostic), and {cmd:prune} (which prunes degree-1 vertices of two fixed
-effects in reghdfe, a speedup) is accepted and does not post {cmd:e(pruned)}.
-{cmd:condition} requires two absorbed effects and posts
-{cmd:e(finite_condition)} = -1, as {cmd:ppmlhdfe} does (its fit does not
-compute the number). {cmd:precondition} and {cmd:residuals()} are refused, as
-by {cmd:ppmlhdfe}; {cmd:groupvar()}, which {cmd:ppmlhdfe} accepts, is not
+The partialling options that {cmd:ppmlhdfe} passes to {cmd:reghdfe} do not
+change the estimates. {cmd:algorithm()} and {cmd:slopemethod()} are accepted
+and unused, as in {cmd:ppmlhdfe}; {cmd:rre(varname)} is accepted; and
+{cmd:prune} is accepted but does not post {cmd:e(pruned)}. {cmd:condition}
+requires two absorbed effects and posts {cmd:e(finite_condition)} = -1, as in
+{cmd:ppmlhdfe}. {cmd:precondition} and {cmd:residuals()} are not allowed, as
+in {cmd:ppmlhdfe}. {cmd:groupvar()}, which {cmd:ppmlhdfe} accepts, is not
 supported.
 {cmd:poolsize(0)} projects all columns together; positive values limit each pool.
 LSMR accepts {cmd:btol(1e-8)} and {cmd:conlim(1e8)}.
@@ -372,12 +436,9 @@ be combined with {opt absorb()}. {opt cluster(varlist)} is an alias for
 {opt threads(#)} sets the maximum number of threads, from 1 to 256.
 The default follows the {help ctools##threads:ctools thread setting}.
 {opt verbose(#)} sets reporting detail; default 0. As in {cmd:ppmlhdfe},
-{cmd:verbose(-1)} hides the iteration log, notes and convergence message, and a
-positive level adds diagnostic messages and a table of the time each step
-took: inside the plugin (data load, fixed-effect setup, the separation
-checks, the IRLS loop split into its projections, least-squares solves and
-updates, the final solve and the covariance) and in Stata. {opt timeit}
-requests that table alone.
+{cmd:verbose(-1)} hides the iteration log, notes and convergence message.
+A positive level and {opt timeit} display a timing breakdown after the
+results.
 The IRLS iteration log (deviance, relative change, partialling iterations and
 tolerance at each iteration) is shown by default; {opt nolog} hides it.
 
@@ -386,13 +447,8 @@ tolerance at each iteration) is shown by default; {opt nolog} hides it.
 is a synonym, as in {cmd:ppmlhdfe}. Stored coefficients remain on the log scale.
 
 {phang}
-The output follows {cmd:ppmlhdfe}: its notes (dropped singletons and observations
-separated by a fixed effect, the separated observations each method drops, the
-warning that {cmd:keepsingletons} keeps fixed effects that cause separation, and
-the warning for an outcome with very low values after standardizing), its
-header (observations, residual df, Wald test, deviance, log pseudolikelihood,
-pseudo R2 and the clusters per dimension), the coefficient table and the
-absorbed degrees of freedom table (not without absorbed effects).
+The output follows {cmd:ppmlhdfe}: notes and warnings, header, coefficient
+table, and the absorbed degrees-of-freedom table (when effects are absorbed).
 
 {phang}
 Typed without a variable list, {cmd:cppmlhdfe} replays the last fit with the
@@ -427,9 +483,7 @@ absorbed-effect uncertainty. {opt response} and {opt scores} return y-mu;
 when y=0. {opt anscombe} returns 1.5*(y^(2/3)-mu^(2/3))/mu^(1/6).
 
 {pstd}
-{cmd:e(sample)} identifies observations retained after excluding missing
-values, repeatedly removing singleton groups, and removing separated
-observations. With frequency weights, {cmd:e(N)} is the sum of those weights;
+With frequency weights, {cmd:e(N)} is the sum of those weights;
 otherwise, it is the number of retained observations. Weight expressions such
 as {cmd:[aw=2*w]} are allowed and are evaluated in double precision.
 
@@ -447,7 +501,12 @@ as {cmd:[aw=2*w]} are allowed and are evaluated in double precision.
 {phang2}{cmd:. cppmlhdfe accident op_75_79 co_65_69 co_70_74 co_75_79, absorb(ship) exposure(service) vce(robust)}{p_end}
 
 {pstd}Two-way fixed effects{p_end}
-{phang2}{cmd:. cppmlhdfe accident op_75_79, absorb(ship type) vce(cluster ship)}{p_end}
+{phang2}{cmd:. cppmlhdfe accident op_75_79, absorb(ship yr_con) vce(cluster ship)}{p_end}
+
+{pstd}Conley standard errors within 500 km, Bartlett kernel (illustrative coordinates, one location per ship; no time or panel variable){p_end}
+{phang2}{cmd:. generate double lat = 30 + 2*ship}{p_end}
+{phang2}{cmd:. generate double lon = -40 + 3*mod(ship, 2)}{p_end}
+{phang2}{cmd:. cppmlhdfe accident op_75_79 co_65_69 co_70_74 co_75_79, absorb(ship) exposure(service) vce(conley 500, latitude(lat) longitude(lon) bartlett)}{p_end}
 
 
 {marker results}{...}
@@ -459,6 +518,7 @@ as {cmd:[aw=2*w]} are allowed and are evaluated in double precision.
 {synoptset 24 tabbed}{...}
 {p2col 5 24 28 2: Scalars}{p_end}
 {synopt:{cmd:e(N)}}number of observations{p_end}
+{synopt:{cmd:e(N_full)}}observations before singletons and separated observations were dropped, {cmd:e(N)} + {cmd:e(num_singletons)} + {cmd:e(num_separated)}{p_end}
 {synopt:{cmd:e(rank)}}number of retained coefficients{p_end}
 {synopt:{cmd:e(drop_singletons)}}1 if singleton removal was enabled{p_end}
 {synopt:{cmd:e(df_a_nested)}}absorbed degrees of freedom nested in clusters{p_end}
@@ -479,24 +539,35 @@ as {cmd:[aw=2*w]} are allowed and are evaluated in double precision.
 {synopt:{cmd:e(rmse)}}its root mean squared error, on N - df_a - rank - df_a_nested{p_end}
 {synopt:{cmd:e(converged)}}1 if IRLS converged, 0 otherwise{p_end}
 {synopt:{cmd:e(N_hdfe)}}number of {cmd:absorb()} terms, as {cmd:reghdfe} counts them (1 without absorbed effects){p_end}
-{synopt:{cmd:e(finite_condition)}}-1 with {cmd:condition}, as {cmd:ppmlhdfe}{p_end}
+{synopt:{cmd:e(N_hdfe_extended)}}number of absorbed intercepts and slopes, as in {cmd:reghdfe}{p_end}
+{synopt:{cmd:e(finite_condition)}}-1 with {cmd:condition}, as in {cmd:ppmlhdfe}{p_end}
 {synopt:{cmd:e(num_singletons)}}number of singleton observations dropped{p_end}
 {synopt:{cmd:e(num_separated)}}number of separated observations dropped{p_end}
 {synopt:{cmd:e(df_a)}}degrees of freedom absorbed by FEs{p_end}
 {synopt:{cmd:e(N_clust)}}minimum marginal cluster count (if clustering){p_end}
+{synopt:{cmd:e(conley_cutoff)}}Conley distance cutoff in km (if {cmd:vce(conley)}){p_end}
+{synopt:{cmd:e(conley_lag)}}Conley lag cutoff (if {cmd:vce(conley)}){p_end}
+{synopt:{cmd:e(conley_lagdist)}, {cmd:e(conley_hac)}}{opt lagdistcutoff()} and {opt hac} (if {cmd:vce(conley, acreg)}){p_end}
+{synopt:{cmd:e(conley_pairs)}}pairs with nonzero weight, ordered, each observation with itself included (if {cmd:vce(conley)}){p_end}
+{synopt:{cmd:e(conley_periods)}, {cmd:e(conley_units)}}periods and panel units (if {cmd:vce(conley)}){p_end}
+{synopt:{cmd:e(conley_tdelta)}}the delta the {helpb tsset}/{helpb xtset} times were divided by, if not 1 (if {cmd:vce(conley)}){p_end}
 
 {p2col 5 24 28 2: Macros}{p_end}
 {synopt:{cmd:e(cmd)}}{cmd:cppmlhdfe}{p_end}
 {synopt:{cmd:e(title)}}{cmd:HDFE PPML regression}, or {cmd:PPML regression} without absorbed effects{p_end}
 {synopt:{cmd:e(title2)}}{cmd:Absorbing} # {cmd:HDFE group(s)} (with absorbed effects){p_end}
-{synopt:{cmd:e(title3)}}{cmd:Statistics robust to heteroskedasticity} (with clustering){p_end}
-{synopt:{cmd:e(indepvars)}}the estimated regressors (factor levels as {it:#}{cmd:bn.}{it:var}, without base levels and omitted terms) and {cmd:_cons}, as {cmd:ppmlhdfe}{p_end}
+{synopt:{cmd:e(title3)}}{cmd:Statistics robust to heteroskedasticity} (with clustering or {cmd:vce(conley)}){p_end}
+{synopt:{cmd:e(title4)}}{cmd:and spatial correlation (Conley)} or {cmd:and spatial and serial correlation (Conley)} (if {cmd:vce(conley)}){p_end}
+{synopt:{cmd:e(indepvars)}}the estimated regressors (factor levels as {it:#}{cmd:bn.}{it:var}, without base levels and omitted terms) and {cmd:_cons}, as in {cmd:ppmlhdfe}{p_end}
 {synopt:{cmd:e(footnote)}}{cmd:_cppmlhdfe_footnote}, the program displaying the absorbed degrees of freedom{p_end}
 {synopt:{cmd:e(estat_cmd)}}{cmd:_cppmlhdfe_estat}: {cmd:estat summarize}, {cmd:estat vce}, {cmd:estat ic} with e(df_m) + 1 degrees of freedom, and {cmd:estat bootstrap} after {cmd:vce(bootstrap)}{p_end}
-{synopt:{cmd:e(marginsnotok)}}predictions {cmd:margins} may not use, as {cmd:ppmlhdfe}{p_end}
+{synopt:{cmd:e(marginsok)}}{cmd:default}, the prediction {cmd:margins} uses{p_end}
+{synopt:{cmd:e(marginsnotok)}}predictions {cmd:margins} may not use, as in {cmd:ppmlhdfe}{p_end}
 {synopt:{cmd:e(cmdline)}}command as typed{p_end}
 {synopt:{cmd:e(depvar)}}name of dependent variable{p_end}
 {synopt:{cmd:e(absorb)}}absorbed variables{p_end}
+{synopt:{cmd:e(absvars)}}absorbed effects as specified{p_end}
+{synopt:{cmd:e(extended_absvars)}}absorbed intercepts and slopes, one per row of the absorbed degrees-of-freedom table{p_end}
 {synopt:{cmd:e(d)}}variable containing the saved sum of fixed effects{p_end}
 {synopt:{cmd:e(offset)}}offset variable or log-exposure expression{p_end}
 {synopt:{cmd:e(exposure)}}exposure variable{p_end}
@@ -504,10 +575,16 @@ as {cmd:[aw=2*w]} are allowed and are evaluated in double precision.
 {synopt:{cmd:e(separation)}}separation methods{p_end}
 {synopt:{cmd:e(dofmethod)}}degrees-of-freedom adjustments{p_end}
 {synopt:{cmd:e(wtype)}, {cmd:e(wexp)}}weight type and expression{p_end}
-{synopt:{cmd:e(vce)}}VCE type{p_end}
+{synopt:{cmd:e(vce)}}VCE type: {cmd:robust}, {cmd:cluster}, {cmd:conley} or {cmd:bootstrap}{p_end}
+{synopt:{cmd:e(vcetype)}}{cmd:Robust}; {cmd:Conley} with {cmd:vce(conley)}; {cmd:Bootstrap} with {cmd:vce(bootstrap)}{p_end}
+{synopt:{cmd:e(conley_lat)}, {cmd:e(conley_lon)}}coordinate variables (if {cmd:vce(conley)}){p_end}
+{synopt:{cmd:e(conley_time)}, {cmd:e(conley_panel)}}time and panel variables used, if any (if {cmd:vce(conley)}){p_end}
+{synopt:{cmd:e(conley_kernel)}, {cmd:e(conley_method)}}{cmd:uniform} or {cmd:bartlett}; {cmd:hsiang} or {cmd:acreg} (if {cmd:vce(conley)}){p_end}
 {synopt:{cmd:e(wb_method)}}{cmd:score} (if {cmd:wildbootstrap}); {cmd:e(wb_weighttype)}, {cmd:e(wb_ptype)}, {cmd:e(wb_coefs)}, {cmd:e(wb_bootclust)} and {cmd:e(wb_rngstate)} its settings{p_end}
 {synopt:{cmd:e(fevce)}}{cmd:bootstrap} (if {cmd:fevce(bootstrap)}); {cmd:e(fe_se)}, {cmd:e(fe_nrep)}, {cmd:e(fe_lb)}, {cmd:e(fe_ub)}, {cmd:e(fe_dse)} name its variables, {cmd:e(fe_rngstate)} and {cmd:e(fe_draws)} its random-number state and draws{p_end}
 {synopt:{cmd:e(clustvar)}}cluster variable (if clustering){p_end}
+{synopt:{cmd:e(clustvar1)}, {cmd:e(clustvar2)}, ...}each cluster variable (with more than one){p_end}
+{synopt:{cmd:e(chi2type)}}{cmd:Wald}{p_end}
 
 {p2col 5 24 28 2: Matrices}{p_end}
 {synopt:{cmd:e(b)}}coefficient vector{p_end}
@@ -530,9 +607,7 @@ working regression: the squared partialled working residuals weighted by the
 IRLS weights rescaled to sum to N (to the frequency-weight total).
 {cmd:e(ic2)} equals {cmd:ppmlhdfe}'s with one absorbed effect or none (one
 demeaning per iteration); with several, the partialling algorithms differ and
-so do the counts. {cmd:cppmlhdfe} provides its own programs for displaying
-absorbed degrees of freedom and running {cmd:estat summarize},
-{cmd:estat vce}, and {cmd:estat ic}. {cmd:e(title)} contains plain text.
+so do the counts. {cmd:e(title)} contains plain text.
 
 
 {marker references}{...}
@@ -564,8 +639,8 @@ Part of the {browse "https://github.com/mdroste/stata-ctools":ctools} package.
 
 {pstd}
 {cmd:cppmlhdfe} reimplements {cmd:ppmlhdfe}, written by Sergio Correia, Paulo
-Guimarães, and Thomas Zylkin. Its syntax, options, output, treatment of
-separation, and stored results follow {cmd:ppmlhdfe}.
+Guimarães, and Thomas Zylkin. It follows the syntax, treatment of separation,
+and results of {cmd:ppmlhdfe}.
 
 {pstd}
 {cmd:cppmlhdfe} is pinned to this version of {cmd:ppmlhdfe}:
@@ -584,10 +659,10 @@ which may have a newer development version.{p_end}
 {p2colreset}{...}
 
 {pstd}
-{cmd:cppmlhdfe} changes only when ctools is updated to a newer version of
-{cmd:ppmlhdfe} and tested against it. {cmd:which ppmlhdfe} shows the version
-installed on your machine. {help ctools##acknowledgments:help ctools} lists
-the pinned versions of all ctools commands.
+{cmd:cppmlhdfe} follows this version even if another version of {cmd:ppmlhdfe}
+is installed. {cmd:which ppmlhdfe} shows the version installed on your
+machine. {help ctools##acknowledgments:help ctools} lists the pinned versions
+of all ctools commands.
 
 {pstd}
 Please report bugs and questions about {cmd:cppmlhdfe} at
@@ -613,4 +688,22 @@ estimation with high-dimensional fixed effects. {it:Stata Journal} 20(1):
 for Poisson pseudo-likelihood regression with multiple levels of fixed
 effects. Statistical Software Components S458622, Boston College Department of
 Economics. Revised January 11, 2026.{p_end}
+
+{phang2}Conley, T. G. 1999. GMM estimation with cross sectional dependence.
+Journal of Econometrics 92: 1-45.{p_end}
+
+{phang2}Hsiang, S. M. 2010. Temperatures and cyclones strongly associated with
+economic production in the Caribbean and Central America. Proceedings of the
+National Academy of Sciences 107: 15367-15372.{p_end}
+
+{phang2}Colella, F., R. Lalive, S. O. Sakalli, and M. Thoenig. 2019. Inference
+with arbitrary clustering. IZA Discussion Paper 12584.{p_end}
 {* ctools-attribution:end}{...}
+
+
+{title:Also see}
+
+{psee}
+Online: {browse "https://github.com/sergiocorreia/ppmlhdfe":ppmlhdfe} (if installed),
+{help poisson}, {help creghdfe}, {help ctools}
+{p_end}

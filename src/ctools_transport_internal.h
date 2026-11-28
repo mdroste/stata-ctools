@@ -29,11 +29,13 @@ typedef struct
  * per-cell bounds checks were redundant (measured 1.10-1.23x on loads).
  * Define CTOOLS_IO_CHECKED_SPI to restore the checked read callback.
  *
- * Writes must stay on the checked callback: concurrent unchecked stores to
- * different variables corrupted whole columns in real Stata (cwinsor and
- * cinterpolate validation), redirecting one variable's column
- * into another, even though single-threaded semantics are bitwise identical.
- * Do not switch IO_VSTORE_FN to (_stata_)->store. */
+ * Writes must stay on the checked callback. The unchecked store(i, ...)
+ * writes the dataset's variable i, not variable i of the plugin call's
+ * varlist (shown with a probe plugin, 2026-11-27), so whenever the two
+ * differ it redirects one variable's column into another; that is the
+ * corruption cwinsor and cinterpolate validation once saw. It matches the
+ * checked store only when the plugin was called with every variable in
+ * dataset order. Do not switch IO_VSTORE_FN to (_stata_)->store. */
 #ifdef CTOOLS_IO_CHECKED_SPI
 #define IO_VDATA_FN ((_stata_)->safevdata)
 #else
@@ -185,6 +187,9 @@ stata_retcode ctools_data_load(ctools_filtered_data *result, int *var_indices, s
                                size_t obs_start, size_t obs_end, int flags);
 stata_retcode ctools_store_filtered(double *values, size_t n_filtered, int var_idx,
                                     perm_idx_t *obs_map);
+stata_retcode ctools_store_filtered_quiet(double *values, size_t n_filtered, int var_idx,
+                                          perm_idx_t *obs_map);
+stata_retcode ctools_store_filtered_report(stata_retcode rc);
 stata_retcode ctools_store_filtered_rowpar(double *values, size_t n_filtered, int var_idx,
                                            perm_idx_t *obs_map);
 stata_retcode ctools_store_filtered_str(char **strings, size_t n_filtered, int var_idx,

@@ -627,8 +627,8 @@ stata_retcode ctools_stream_var_permuted(int var_idx, int64_t *source_rows, size
     return rc == STATA_ERR_STATA_WRITE ? ctools_io_store_status(rc) : rc;
 }
 
-stata_retcode ctools_store_filtered(double *values, size_t n_filtered, int var_idx,
-                                    perm_idx_t *obs_map)
+stata_retcode ctools_store_filtered_quiet(double *values, size_t n_filtered, int var_idx,
+                                          perm_idx_t *obs_map)
 {
     if (!n_filtered)
         return STATA_OK;
@@ -642,13 +642,22 @@ stata_retcode ctools_store_filtered(double *values, size_t n_filtered, int var_i
         return rc;
     for (size_t i = 0; i < n_filtered; i++)
     {
-        {
-            int io_rc = IO_VSTORE_FN(var_idx, (ST_int)obs_map[i], values[i]);
-            if (io_rc)
-                return ctools_io_store_status(ctools_spi_status(io_rc, STATA_ERR_STATA_WRITE));
-        }
+        int io_rc = IO_VSTORE_FN(var_idx, (ST_int)obs_map[i], values[i]);
+        if (io_rc)
+            return ctools_spi_status(io_rc, STATA_ERR_STATA_WRITE);
     }
     return STATA_OK;
+}
+
+stata_retcode ctools_store_filtered_report(stata_retcode rc)
+{
+    return rc == STATA_ERR_STATA_WRITE || rc == STATA_ERR_CANCELLED ? ctools_io_store_status(rc) : rc;
+}
+
+stata_retcode ctools_store_filtered(double *values, size_t n_filtered, int var_idx,
+                                    perm_idx_t *obs_map)
+{
+    return ctools_store_filtered_report(ctools_store_filtered_quiet(values, n_filtered, var_idx, obs_map));
 }
 
 stata_retcode ctools_store_filtered_rowpar(double *values, size_t n_filtered, int var_idx,

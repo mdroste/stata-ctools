@@ -71,8 +71,7 @@ created. The number of names must match the number of variables in {it:varlist}.
 
 {phang}
 {opt replace} replaces each string variable with its encoded numeric values,
-retaining its name, notes, and characteristics. Stata's {cmd:encode} does not
-offer this option.
+retaining its name, notes, and characteristics.
 
 {pstd}
 You must specify either {opt generate()} or {opt replace}, but not both.
@@ -102,7 +101,7 @@ The default follows the {help ctools##threads:ctools thread setting}.
 {title:Remarks}
 
 {pstd}
-The ctools plugin stores numeric results as {cmd:long}. {cmd:cencode} uses
+The encoded variables are stored as {cmd:long}. {cmd:cencode} uses
 Stata's {cmd:encode} for {cmd:strL} inputs holding values longer than 2,045
 bytes or binary data, and for existing value labels containing long text,
 extended missing values, or codes outside the {cmd:long} range. The
@@ -139,8 +138,8 @@ fails, the original variables and value labels are restored.
 {title:Stored results}
 
 {pstd}
-{cmd:encode} leaves {cmd:r()} as it was. {cmd:cencode} keeps the results
-already in {cmd:r()} too, also when it fails, and adds the following:
+Like {cmd:encode}, {cmd:cencode} leaves existing results in {cmd:r()} in
+place, even when it fails. It adds the following:
 
 {synoptset 24 tabbed}{...}
 {p2col 5 24 28 2: Scalars}{p_end}

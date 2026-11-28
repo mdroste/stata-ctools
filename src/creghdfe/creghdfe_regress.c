@@ -29,6 +29,7 @@
 #include "../ctools_spi.h"  /* Error-checking SPI wrappers */
 #include "../ctools_release.h"
 #include "../ctools_threads.h"
+#include "../ctools_conley.h"
 
 /* The keep flags of the loaded rows are NULL when every row is kept. A step
  * that takes them as an array (slopes, the bootstrap) gets one of ones. */
@@ -1144,7 +1145,7 @@ ST_retcode creghdfe_full_regression(int retain)
             last_plain = g;
         }
         for (g = 0; g < G; g++)
-            want[g] = !input.slope_idx[g] && (vcetype >= 2 ? g != last_plain : g == first_plain);
+            want[g] = !input.slope_idx[g] && ((vcetype == 2 || vcetype == 3) ? g != last_plain : g == first_plain);
         size_t total = 0;
         for (g = 0; g < G; g++) {
             fe_level_off[g] = total;
@@ -1746,7 +1747,34 @@ ST_retcode creghdfe_full_regression(int retain)
     ST_double df_a_nested_computed = 0;  /* Track FEs nested within cluster */
     ST_int nested[10] = {0};
 
-    if (vcetype >= 2 && ncl > 1) {
+    if (vcetype == 4) {
+        /* vce(conley): latitude, longitude, [time], [panel], the kept rows'
+         * values of each, in cluster_values_compact (ncl columns of N) */
+        if (!cluster_raw_values || ncl < 2 || ncl > 4) {
+            output_rc = cluster_raw_values ? 198 : 920;
+            goto cleanup;
+        }
+        if (mask) {
+            cluster_values_compact = (double *)ctools_safe_malloc3((size_t)N, (size_t)ncl, sizeof(double));
+            if (!cluster_values_compact) { output_rc = 920; goto cleanup; }
+            for (ST_int d = 0; d < ncl; d++) {
+                if (creghdfe_gather_kept(cluster_values_compact + (size_t)d * N,
+                                         cluster_raw_values + (size_t)d * N_orig, mask, N_orig)) {
+                    output_rc = 920;
+                    goto cleanup;
+                }
+            }
+            creghdfe_free_soon(&release_pool, cluster_raw_values);
+            cluster_raw_values = NULL;
+        } else {
+            cluster_values_compact = cluster_raw_values;
+            cluster_raw_values = NULL;
+        }
+        for (g = 0; g < G; g++) {
+            snprintf(scalar_name, sizeof(scalar_name), "__creghdfe_fe_nested_%d", g + 1);
+            if ((output_rc = ctools_scal_save(scalar_name, 0.0))) goto cleanup;
+        }
+    } else if (vcetype >= 2 && ncl > 1) {
         /* Multi-way clustering: every dimension numbered in sorted order;
          * an effect is nested when it is nested in any of them */
         cluster_ids_all = (ST_int *)ctools_safe_malloc3((size_t)N, (size_t)ncl, sizeof(ST_int));
@@ -2019,19 +2047,44 @@ ST_retcode creghdfe_full_regression(int retain)
                     cluster_ids_all, num_clusters_dim, ncl, N, N_eff, K_with_cons, V_keep, K_keep, df_a,
                     df_a_nested, &psd_fixed, V_psd, &psd_made);
                 if (!output_rc) output_rc = ctools_scal_save("__creghdfe_psd_fixed", (ST_double)psd_fixed);
-            } else {
+            } else if (vcetype == 3) {
                 ST_int bandwidth_used = 0;
                 output_rc = compute_vce_dkraay(data_with_cons, resid, inv_xx_keep, vce_weights, weight_type,
                     cluster_ids, num_clusters, input.dkraay_bw, N, N_eff, K_with_cons, V_keep, K_keep,
                     df_a - df_a_nested, &bandwidth_used, V_psd, &psd_made);
                 if (!output_rc) output_rc = ctools_scal_save("__creghdfe_dkraay_bw", (ST_double)bandwidth_used);
+            } else {
+                /* vce(conley): the robust sandwich's data, the coordinates
+                 * (and time, panel) the wrapper put in the cluster slots */
+                ctools_conley_spec spec;
+                ST_int has_time = 0, has_panel = 0;
+                output_rc = ctools_conley_read_spec("__creghdfe_", &spec, &has_time, &has_panel);
+                if (!output_rc && ncl != 2 + has_time + has_panel) output_rc = 198;
+                if (!output_rc) {
+                    spec.lat = cluster_values_compact;
+                    spec.lon = cluster_values_compact + (size_t)N;
+                    spec.time = has_time ? cluster_values_compact + (size_t)2 * N : NULL;
+                    spec.panel = has_panel ? cluster_values_compact + (size_t)(2 + has_time) * N : NULL;
+                    ctools_vce_data cd;
+                    cd.X_eff = data_with_cons + N;
+                    cd.D = inv_xx_keep;
+                    cd.resid = resid;
+                    cd.weights = vce_weights;
+                    cd.weight_type = weight_type;
+                    cd.N = N;
+                    cd.K = K_with_cons;
+                    cd.normalize_weights = 1;
+                    ctools_conley_info info;
+                    output_rc = ctools_vce_conley(&cd, &spec, 1.0, V_keep, &info);
+                    if (!output_rc) output_rc = ctools_conley_save_info("__creghdfe_", &info);
+                }
             }
             /* The clusters of each dimension, and the fewest of them */
-            for (ST_int d = 0; d < ncl && vcetype >= 2 && !output_rc; d++) {
+            for (ST_int d = 0; d < ncl && (vcetype == 2 || vcetype == 3) && !output_rc; d++) {
                 snprintf(scalar_name, sizeof(scalar_name), "__creghdfe_N_clust_%d", d + 1);
                 output_rc = ctools_scal_save(scalar_name, (ST_double)num_clusters_dim[d]);
             }
-            if (vcetype >= 2 && !output_rc)
+            if ((vcetype == 2 || vcetype == 3) && !output_rc)
                 output_rc = ctools_scal_save("__creghdfe_N_clust", (ST_double)num_clusters);
         }
     }
@@ -2154,11 +2207,18 @@ ST_retcode creghdfe_full_regression(int retain)
             K_keep, keep_idx, beta_keep, resid, savefe_var_idx, &input);
     }
 
-    /* Free residuals and group assignments */
-    creghdfe_free_soon(&release_pool, resid);
-    resid = NULL;
-    creghdfe_free_soon(&release_pool, group_assignments);
-    group_assignments = NULL;
+    /* The residuals and group assignments are not read again. Returned on a
+     * pool thread now, they were still being returned when the cleanup
+     * waited for that pool (80 MB of residuals take about 2 ms on Windows):
+     * the cleanup releases them after the call instead, as nothing large is
+     * allocated from here on. vce(bootstrap) returns them now, before the
+     * retained copies of the fit are made. */
+    if (input.bs_retain) {
+        creghdfe_free_soon(&release_pool, resid);
+        resid = NULL;
+        creghdfe_free_soon(&release_pool, group_assignments);
+        group_assignments = NULL;
+    }
 
     if (output_rc) goto cleanup;
     t_vce = get_time_sec();

@@ -170,8 +170,18 @@ ST_retcode csplit_main(const char *args)
         rc = SF_macro_save("_csplit_widths", sizes);
         if (rc) goto fail;
         state.ready = 1;
-        ctools_verbose("csplit", state.verbose, "load %.4fs; tokenize/size %.4fs; %d output fields",
-            loaded-start, ctools_timer_seconds()-loaded, state.fields);
+        /* verbose: the phase times, in seconds, and the rows split, as
+         * scalars the wrapper reads and drops after the call */
+        if (state.verbose) {
+            double end = ctools_timer_seconds();
+            if ((rc = SF_scal_save("_csplit_time_load", loaded-start)) ||
+                (rc = SF_scal_save("_csplit_time_tokenize", end-loaded)) ||
+                (rc = SF_scal_save("_csplit_time_scan", end-start)) ||
+                (rc = SF_scal_save("_csplit_rows", (double)state.input.data.nobs)) ||
+                (rc = SF_scal_save("_csplit_threads_max", (double)ctools_get_max_threads())) ||
+                (rc = SF_scal_save("_csplit_openmp_enabled", (double)CTOOLS_OPENMP_ENABLED)))
+                goto fail;
+        }
         return 0;
     }
     if (!strcmp(args, "write")) {
@@ -203,8 +213,14 @@ ST_retcode csplit_main(const char *args)
             #pragma omp critical
             { if (localrc) rc = localrc; }
         }
-        ctools_verbose("csplit", state.verbose, "write %.4fs", ctools_timer_seconds()-start);
+        const int verbose = state.verbose;
+        double written = verbose ? ctools_timer_seconds() : 0;
         csplit_cleanup_cache();
+        if (!rc && verbose) {
+            double end = ctools_timer_seconds();
+            if (!(rc = SF_scal_save("_csplit_time_write", written-start)))
+                rc = SF_scal_save("_csplit_time_cleanup", end-written);
+        }
         return rc;
     }
     rc = 198;

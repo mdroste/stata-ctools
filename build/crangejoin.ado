@@ -6,11 +6,19 @@ program define crangejoin
     version 14.1
     syntax anything(name=interval) using/, [BY(varlist) Keepusing(string) ///
         Prefix(string) Suffix(string) All Verbose THReads(integer 0) SNAPshot FAST]
+    * verbose: the timing breakdown (_crangejoin_timing), from the stamps and
+    * plugin times _crangejoin_impl returns in __crj_timing
+    local __timing = "`verbose'" != ""
+    if `__timing' quietly _ctools_clock __ct_start
     if "`snapshot'" != "" & "`fast'" != "" {
         di as error "options snapshot and fast may not be combined"
         exit 198
     }
     local mode `snapshot'`fast'
+    * crangejoin is not rclass: the caller's r() is held and given back, so
+    * the internal commands' r() (describe's r(N), r(k), ...) is not left
+    tempname rhold
+    _return hold `rhold'
     * A failed or interrupted join leaves the master as it was without a
     * snapshot of the dataset (Stata 16 or later): the using data are read in
     * a frame of their own; the master only gains variables, value labels,
@@ -72,17 +80,48 @@ program define crangejoin
             _estimates unhold `eshold'
         }
     }
+    if `__timing' _crangejoin_timing `__ct_start' `__crj_timing'
+    _return restore `rhold'
+end
+
+* verbose: the timing breakdown (_ctools_timing). The C rows are the phases of
+* the plugin's three calls (index the using data, match the master, write the
+* join); the Stata rows are the rest of the wall clock: the steps before,
+* between and after the calls, and the calls beyond the plugin's own time.
+program define _crangejoin_timing
+    version 14.1
+    args start ucall udone uload usort uindex utotal urows threads openmp ///
+        pcall pdone wcall wdone mload match ptotal mrows write nout
+    quietly _ctools_clock now
+    local ctotal = `utotal' + `ptotal' + `write'
+    local calls = `udone' - `ucall' + `pdone' - `pcall' + `wdone' - `wcall'
+    _ctools_timing crangejoin, c("Using load" `uload' "Index sort" `usort' ///
+        "Group/key index" `uindex' "Master load" `mload' ///
+        "Match and count" `match' "Write" `write') ctotal(`ctotal') ///
+        stata("Pre-plugin setup" `=`ucall' - `start'' ///
+        "Schema and append" `=`pcall' - `udone'' ///
+        "Expand observations" `=`wcall' - `pdone'' ///
+        "Plugin call overhead" `=`calls' - `ctotal'' ///
+        "Post-plugin cleanup" `=`now' - `wdone'') wall(`=`now' - `start'') ///
+        info("Using observations" "`urows'" "Master observations" "`mrows'" ///
+        "Output rows" "`nout'") threads(`threads') openmp(`openmp')
 end
 
 program define _crangejoin_impl
     version 14.1
     syntax anything(name=interval) using/, [BY(varlist) Keepusing(string) ///
         Prefix(string) Suffix(string) All Verbose THReads(integer 0) SNAPshot FAST]
-    if `threads' < 0 exit 198
+    if `threads' < 0 {
+        di as error "threads() may not be negative"
+        exit 198
+    }
     if _N > 2147483647 exit 920
     if _N == 0 error 2000
     local interval : subinstr local interval "," " ", all
-    if `: word count `interval'' != 3 exit 198
+    if `: word count `interval'' != 3 {
+        di as error "the interval must be a key variable and two bounds: keyvar low high"
+        exit 198
+    }
     tokenize `interval'
     local key `1'
     local low `2'
@@ -108,7 +147,10 @@ program define _crangejoin_impl
         if !_rc local `side'val ``side''
         else {
             capture confirm number ``side''
-            if _rc & "``side''" != "." exit 198
+            if _rc & "``side''" != "." {
+                di as error "{bf:``side''}: a bound must be a numeric variable, a number, or ."
+                exit 198
+            }
             if `haskey' local `side'val (`key' + ``side'')
             else local `side'val (``side'')
         }
@@ -173,7 +215,9 @@ program define _crangejoin_impl
         frame drop `uframe'
         _crangejoin_master `"`schema'"', `masteropts' lo(`lo') hi(`hi') ///
             renamed(`renamed') ustrl(`ustrl') nmaster(`nmaster') byindices(`byindices') ///
-            threadopt(`threadopt') by(`by') usingbytypes(`usingbytypes') `fast'
+            threadopt(`threadopt') by(`by') usingbytypes(`usingbytypes') ///
+            timing(`timing') `fast'
+        if `timing' c_local __crj_timing `__crj_using' `__crj_master'
         exit
     }
     * Option snapshot, and every join before Stata 16: read the using data in
@@ -184,7 +228,8 @@ program define _crangejoin_impl
         restore, preserve
         _crangejoin_master `"`schema'"', `masteropts' lo(`lo') hi(`hi') ///
             renamed(`renamed') ustrl(`ustrl') nmaster(`nmaster') byindices(`byindices') ///
-            threadopt(`threadopt') by(`by') usingbytypes(`usingbytypes') norestore
+            threadopt(`threadopt') by(`by') usingbytypes(`usingbytypes') ///
+            timing(`timing') norestore
     }
     local rc = _rc
     capture plugin call ctools_plugin, "crangejoin clear"
@@ -193,6 +238,7 @@ program define _crangejoin_impl
         exit `rc'
     }
     restore, not
+    if `timing' c_local __crj_timing `__crj_using' `__crj_master'
 end
 
 * Read the using data into the current dataset, rename clashing variables,
@@ -265,8 +311,25 @@ program define _crangejoin_using
     local keypos : list posof "`keyname'" in uplug
     local keypos = `keypos' + `nby'
     _ctools_strw `by' `uplug'
+    if `timing' quietly _ctools_clock __ct_call
     plugin call ctools_plugin `by' `uplug', ///
         "crangejoin `threadopt' using `nby' `keypos' `timing'"
+    if `timing' {
+        quietly _ctools_clock __ct_done
+        * the stamps and the plugin's times, for _crangejoin_timing (none from
+        * a plugin older than this ado)
+        local __times 0 0 0 0 . . .
+        capture confirm scalar _crangejoin_time_using
+        if !_rc {
+            local __times
+            foreach __s in time_uload time_usort time_uindex time_using rows_using ///
+                threads_max openmp_enabled {
+                local __times `__times' `=scalar(_crangejoin_`__s')'
+                scalar drop _crangejoin_`__s'
+            }
+        }
+        c_local __crj_using `__ct_call' `__ct_done' `__times'
+    }
     * Only the schema of the using data is saved: drop the observations
     * before the variables, by range and not by expression
     if _N quietly drop in 1/l
@@ -313,7 +376,7 @@ program define _crangejoin_master
     syntax anything(name=schema), mastervars(string) allmaster(string) lo(name) hi(name) ///
         renamed(string) nmaster(integer) mobs(name) uobs(name) [mstrl(string) ///
         ustrl(string) byindices(string) threadopt(string) by(string) ///
-        usingbytypes(string) fast norestore]
+        usingbytypes(string) timing(integer 0) fast norestore]
     _ctools_load
     capture program ctools_plugin, plugin using("`__ctools_plugin'")
     if _rc != 0 & _rc != 110 exit 601
@@ -328,8 +391,21 @@ program define _crangejoin_master
     * The master variables keep the first places, where a rollback expects them
     order `allmaster' `lo' `hi' `uplug'
     _ctools_strw `mastervars' `lo' `hi' `uplug'
+    if `timing' quietly _ctools_clock __ct_pcall
     plugin call ctools_plugin `mastervars' `lo' `hi' `uplug', ///
         "crangejoin `threadopt' prepare `nmaster' `byindices'"
+    if `timing' {
+        quietly _ctools_clock __ct_pdone
+        local __times 0 0 0 .
+        capture confirm scalar _crangejoin_time_prepare
+        if !_rc {
+            local __times
+            foreach __s in time_mload time_match time_prepare rows_master {
+                local __times `__times' `=scalar(_crangejoin_`__s')'
+                scalar drop _crangejoin_`__s'
+            }
+        }
+    }
     quietly set obs `crangejoin_nout'
     * Validation hooks: fail as Break would before the plugin writes, or have
     * it fail after writing half the output rows, or fail once it wrote them
@@ -337,8 +413,20 @@ program define _crangejoin_master
     local wopts
     if "$CTOOLS_crangejoin_fault" == "store" local wopts fault_store
     if "`fast'`norestore'" != "" local wopts `wopts' norestore
+    if `timing' quietly _ctools_clock __ct_wcall
     plugin call ctools_plugin `mastervars' `lo' `hi' `uplug', ///
         "crangejoin `threadopt' write `wopts'"
+    if `timing' {
+        quietly _ctools_clock __ct_wdone
+        local __write 0
+        capture confirm scalar _crangejoin_time_write
+        if !_rc {
+            local __write = scalar(_crangejoin_time_write)
+            scalar drop _crangejoin_time_write
+        }
+        c_local __crj_master `__ct_pcall' `__ct_pdone' `__ct_wcall' `__ct_wdone' ///
+            `__times' `__write' `crangejoin_nout'
+    }
     if "$CTOOLS_crangejoin_fault" == "post" error 1
     drop `lo' `hi'
     * Using strL values by the using observation each row joined (none: "")
@@ -423,6 +511,30 @@ void _crangejoin_fill(string scalar uobs, string rowvector names)
 end
 
 * ctools-helpers:begin (generated by scripts/sync_release.py from src/ado; edit those files)
+* Private monotonic timestamp in seconds; no public Stata timer IDs.
+program define _ctools_clock
+    version 14.1
+    args target
+    tempname held
+    _return hold `held'
+    capture noisily {
+        * Once registered, this plugin stays loaded for the Stata session.
+        * Resolve its path and check its protocol only on first use (or
+        * after discard), rather than searching the ado-path at every lap.
+        capture plugin call ctools_clock_plugin, "clock"
+        if _rc {
+            _ctools_load
+            capture program ctools_clock_plugin, plugin using("`__ctools_plugin'")
+            if _rc != 0 & _rc != 110 exit _rc
+            plugin call ctools_clock_plugin, "clock"
+        }
+    }
+    local rc = _rc
+    _return restore `held'
+    if `rc' exit `rc'
+    c_local `target' `ctools_clock_value'
+end
+
 * Shared plugin loader and identity contract
 program define _ctools_load
     version 14.1
@@ -562,6 +674,116 @@ program define _ctools_strw
         local __sep ","
     }
     c_local __ctools_strw `__strw'
+end
+
+* ctools: the timing breakdown that verbose displays
+* _ctools_timing <title> [, C(rows) CTOTal(#) STata(rows) WALL(#) INFO(rows)
+*     THReads(#) OPENmp(#)]
+* draws the layout every ctools command uses for verbose:
+*
+*     -------------------------------------------------------
+*     <title> timing breakdown:
+*     -------------------------------------------------------
+*       C plugin internals:
+*         Data load:                0.0012 sec
+*       -----------------------------------------------------
+*         C plugin total:           0.0012 sec
+*
+*       Stata overhead:
+*         Pre-plugin setup:         0.0010 sec
+*       -----------------------------------------------------
+*         Stata overhead total:     0.0010 sec
+*     -------------------------------------------------------
+*         Wall clock total:         0.0022 sec
+*     -------------------------------------------------------
+*
+*       Observations:             2000
+*
+*       Thread diagnostics:
+*         OpenMP enabled:                1
+*         Max threads available:        16
+*     -------------------------------------------------------
+*
+* c() and stata() hold "label" seconds pairs; each seconds is one number
+* (empty or missing shows as 0), optionally followed by a note in
+* parentheses shown after it, as in "IRLS loop" 0.31 "(5 iterations)". A
+* label that starts with spaces is part of the row above it: it is indented
+* by those spaces and left out of the section total. ctotal() defaults to the sum of the C rows and wall() to the
+* two totals; give them when the rows do not add up to the measured total.
+* The C section is shown when c() or ctotal() is given, the Stata section
+* when stata() is. info() holds "label" "value" pairs shown below the totals,
+* and threads() (with openmp()) adds the thread diagnostics. Display only:
+* r(), s() and e() are left alone.
+program define _ctools_timing
+    version 14.1
+    syntax anything(name=title) [, C(string asis) CTOTal(string) STata(string asis) ///
+        WALL(string) INFO(string asis) THReads(string) OPENmp(string)]
+    local csum 0
+    local ssum 0
+    di as text ""
+    di as text "{hline 55}"
+    di as text `"`title' timing breakdown:"'
+    di as text "{hline 55}"
+    local hasc = `"`c'"' != "" | "`ctotal'" != ""
+    if `hasc' {
+        di as text "  C plugin internals:"
+        _ctools_timing_rows csum `c'
+        if "`ctotal'" == "" local ctotal `csum'
+        di as text "  {hline 53}"
+        _ctools_timing_rows csum "C plugin total" `ctotal'
+    }
+    if `"`stata'"' != "" {
+        if `hasc' di as text ""
+        di as text "  Stata overhead:"
+        _ctools_timing_rows ssum `stata'
+        di as text "  {hline 53}"
+        _ctools_timing_rows ssum "Stata overhead total" `ssum'
+    }
+    if "`wall'" == "" local wall = `csum' + `ssum'
+    di as text "{hline 55}"
+    _ctools_timing_rows wall "Wall clock total" `wall'
+    di as text "{hline 55}"
+    if `"`info'"' != "" {
+        di as text ""
+        while `"`info'"' != "" {
+            gettoken label info : info
+            gettoken value info : info
+            di as text `"  `label':"' _col(29) as result `"`value'"'
+        }
+    }
+    if "`threads'" != "" {
+        di as text ""
+        di as text "  Thread diagnostics:"
+        if "`openmp'" != "" di as text "    OpenMP enabled:" _col(29) as result %8.0f `openmp'
+        di as text "    Max threads available:" _col(29) as result %8.0f `threads'
+        di as text "{hline 55}"
+    }
+end
+
+* _ctools_timing_rows <total> ["label" seconds ["(note)"] ...] shows the rows
+* of one section and puts the sum of its top-level seconds in the caller's
+* <total>.
+program define _ctools_timing_rows
+    version 14.1
+    gettoken total 0 : 0
+    local sum 0
+    while `"`0'"' != "" {
+        gettoken label 0 : 0
+        gettoken value 0 : 0
+        if "`value'" == "" | "`value'" == "." local value 0
+        local note
+        gettoken next rest : 0
+        if substr(`"`next'"', 1, 1) == "(" {
+            local note `"  `next'"'
+            local 0 `"`rest'"'
+        }
+        local name = strltrim(`"`label'"')
+        local indent = strlen(`"`label'"') - strlen(`"`name'"')
+        if !`indent' local sum = `sum' + `value'
+        di as text _col(`=5 + `indent'') `"`name':"' _col(29) as result %8.4f `value' ///
+            " sec" as text `"`note'"'
+    }
+    c_local `total' `sum'
 end
 
 * Exact undo of a ctools wrapper's changes without a dataset snapshot.

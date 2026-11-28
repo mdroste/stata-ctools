@@ -92,5 +92,4 @@ a replaced plugin. Do not install the `windows-unsigned` intermediate artifact.
 If Azure login fails, check the exact federation subject, tenant, application ID,
 and environment spelling. If signing returns HTTP 403, check that the application
 has the signing role on the account containing the active Public Trust profile,
-and that the endpoint matches its region. A successful signing job alone does
-not imply that the other platform builds or release publication have passed.
+and that the endpoint matches its region.

@@ -2,9 +2,9 @@
 
 ## Compatibility and Requirements
 
-ctools is compatible with Stata 14.1+ (plugin interface version 3.0). The [platform requirements](development/PLATFORMS.md) list supported processors, operating systems, and required libraries: macOS 11 or later on Apple Silicon or Intel; Windows 10 or later on x86-64; x86-64 Linux with glibc 2.17 or later (RHEL/CentOS 7 and newer); the OpenMP runtime is built into the plugin.
+ctools requires Stata 14.1 or later (plugin interface 3.0) on macOS 11 or later (Apple Silicon or Intel), Windows 10 or later (x86-64), or x86-64 Linux with glibc 2.17 or later (RHEL/CentOS 7 and newer). The OpenMP runtime is built into the plugin. See the [platform requirements](development/PLATFORMS.md) for details.
 
-**Note:** ctools does not support datasets exceeding 2^31−1 (2,147,483,647) observations. This is a [known limitation](https://github.com/mcaceresb/stata-gtools/issues/43) of Stata's plugin API for C and can only be addressed with an internal Stata update. ctools will gracefully exit with an error if your dataset exceeds this limit.
+ctools does not support datasets with more than 2,147,483,647 (2^31−1) observations, a [limit of Stata's plugin interface](https://github.com/mcaceresb/stata-gtools/issues/43). On larger datasets, ctools commands exit with an error.
 
 
 ## Installation
@@ -17,18 +17,15 @@ net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools
 
 ### Updating an installation
 
-`ctools, update` asks GitHub for the latest release and installs it from that
-release's tag when it is newer than the installed version; `ctools, update force`
-reinstalls the latest release even when ctools is up to date. Stata's `ado dir`
-lists a package once for each address it was installed from, so after
-installing a release the command removes the entries left by earlier installs
-from GitHub, keeping the files the new release also contains.
+`ctools, update` installs the latest GitHub release if it is newer than the
+installed version; `ctools, update force` installs it even when the installed
+version is the same or newer. After installing a release, `ctools, update`
+uninstalls earlier ctools installs from GitHub, so `ado dir` lists ctools once;
+files that the new release also contains are kept.
 
-Restart Stata after replacing a loaded plugin. The interpolation command is
-`cinterpolate`; `cinterpolate, cubic` implements SSC `cipolate`-style interpolation.
-When upgrading from a ctools installation that supplied `cipolate.ado` and
-`cipolate.sthlp`, locate those files with `which cipolate`, check their headers,
-and remove only the stale ctools copies. See the [migration instructions](USAGE.md#interpolation-cinterpolate).
+Restart Stata after replacing a loaded plugin. Earlier ctools releases installed
+their own `cipolate.ado` and `cipolate.sthlp`; the command is now `cinterpolate`.
+To remove the old files, see the [migration instructions](USAGE.md#interpolation-cinterpolate).
 
 ### Manual Installation
 
@@ -40,22 +37,18 @@ Alternatively, run `net install ctools, from("/absolute/path/to/extracted/archiv
 From a source checkout, verify the extracted package with
 `python3 validation/run.py --checks package /path/to/extracted/archive --integrity`.
 
-GitHub Releases are created explicitly and receive `ctools-<version>.zip` after
-the build checks pass. The version comes from `config/release.json`. Pushes to
-`main` run CI and produce artifacts. Updating the installable plugins on `main`
-requires a manual **Build Plugins** run on `main` with **publish_plugins** selected.
-Actions runs retain the ZIP in the `ctools-<version>` artifact, including
-candidate builds from development branches and pull requests. Pull-request
-Windows plugins are unsigned, and Mac plugins lack Developer ID signing and
-notarization. Downloading that
-artifact adds an outer Actions ZIP; extract it to obtain the install ZIP.
+GitHub Actions runs, including those for development branches and pull
+requests, keep the install ZIP in the `ctools-<version>` artifact; the
+downloaded artifact is a ZIP that contains it. Pull-request builds have
+unsigned Windows plugins and Mac plugins without Developer ID signing or
+notarization.
 
 A source checkout's `build/` is not necessarily an installable distribution: it
 may contain only the locally compiled binary. After building from source, use
 `make package BUILD_REVISION=<revision> PACKAGE_DIR=dist/ctools-<revision>` to
 produce a complete package for the host platform. Install from that staged
-directory. Its manifest explicitly identifies the platform and `BUILD_INFO.json`
-records the release version, date, source revision, and file checksums. Full release
+directory. `BUILD_INFO.json` in that directory records the version, date,
+source revision, and file checksums. Full release
 packages contain all four platform plugins, including the signed Windows plugin
 and Developer ID signed, notarized Mac plugins. Mac plugins use Apple's online
 notarization tickets; first use may require internet access. See
@@ -70,9 +63,9 @@ notarization tickets; first use may require internet access. See
 
 ### The plugin does not match the installed ado files
 
-Every ctools command first checks that the installed plugin and ado files use
-compatible interfaces. A plugin from another release stops the command, before any data or
-file changes, with an error that names both and asks you to reinstall:
+Each ctools command checks that the plugin and the ado-files come from
+compatible releases. If they do not, the command exits before changing
+anything, with an error that names both and asks you to reinstall:
 
 ```stata
 net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace
@@ -80,7 +73,8 @@ net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools
 
 Then restart Stata: a plugin stays loaded until Stata exits, so a reinstall in a
 running session does not replace it. After a manual installation, copy every file
-from one release ZIP. Old plugins report no protocol.
+from one release ZIP. A plugin from an old release shows no protocol version
+in that error.
 
 ### The plugin cannot be loaded
 
@@ -107,7 +101,7 @@ Stata's plugin loader; the command exits with the loader's return code.
 
 ## Building from Source Files
 
-Release settings are defined in `config/release.json`. Run `python3 scripts/sync_release.py` after changing it; CI checks the generated copies. `ctools, version` reports version information for the installed ado files and plugin.
+`ctools, version` reports version information for the installed ado files and plugin.
 
 
 You probably do not need to compile the ctools plugin yourself; GitHub automatically builds plugins for Windows, Mac, and Linux. If you want or need to build plugins from source, follow the [platform build instructions](development/PLATFORMS.md), including the deployment-compatible macOS OpenMP runtime.
@@ -123,17 +117,3 @@ make clean        # Remove compiled files
 If you have a workstation/server CPU with lots of cache, you might want to try playing around with the settings in [src/ctools_config.h](../src/ctools_config.h).
 
 See [docs/development/README.md](development/README.md) for additional information on ctools' architecture and core logic.
-
-
-
-## Release validation
-
-Publication requires successful builds for Mac ARM, Mac Intel, Windows, and Linux,
-the native CI checks, platform dependency checks, and a verified, timestamped
-Windows signature, and verified Developer ID signatures and notarization for both
-Mac plugins. See [Windows signing](development/WINDOWS_SIGNING.md) and
-[macOS signing](development/MACOS_SIGNING.md) for credential and GitHub configuration.
-GitHub Actions does not require self-hosted runners or
-run licensed Stata tests. Stata correctness suites remain available for local testing.
-
-Exports normally write a temporary file and rename it after writing succeeds. Exports containing several files retain the originals until all new files are in place and restore them if an error occurs. A system crash can leave only some files replaced. If restoration fails, ctools retains the backups and reports their locations. On filesystems that cannot rename or link files without replacing an existing destination, ctools creates a new destination and copies into it. That filename is visible during copying and is removed if copying fails.

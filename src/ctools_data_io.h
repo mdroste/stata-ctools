@@ -176,6 +176,16 @@ stata_retcode ctools_store_filtered(double *values, size_t n_filtered, int var_i
                                     perm_idx_t *obs_map);
 
 /*
+    ctools_store_filtered without the error message, for calls on OpenMP
+    workers (SF_error must run on Stata's thread). Pass the region's
+    result to ctools_store_filtered_report() after the region.
+*/
+stata_retcode ctools_store_filtered_quiet(double *values, size_t n_filtered, int var_idx,
+                                          perm_idx_t *obs_map);
+/* Prints the write-failure message for a failed store and returns rc */
+stata_retcode ctools_store_filtered_report(stata_retcode rc);
+
+/*
     Row-parallel store for a single numeric variable.
     Counterpart to ctools_data_load_single_var_rowpar().
     Skips per-element bounds checks (obs_map is trusted).

@@ -82,6 +82,19 @@ static int rangejoin_offsets(const size_t *lo, const size_t *hi, size_t n, size_
     return 0;
 }
 
+/* verbose: the phase times of a call, in seconds, as scalars
+ * _crangejoin_time_<name>; the wrapper reads and drops them after each call */
+static int save_times(const char *const *names, const double *t, int n)
+{
+    char name[48];
+    int rc = 0;
+    for (int i = 0; !rc && i < n; i++) {
+        snprintf(name, sizeof(name), "_crangejoin_time_%s", names[i]);
+        rc = SF_scal_save(name, t[i]);
+    }
+    return rc;
+}
+
 static int restore_master(void)
 {
     size_t n = state.master.data.nobs;
@@ -152,8 +165,16 @@ ST_retcode crangejoin_main(const char *args)
                 state.groups[state.ngroups++] = i;
         state.groups[state.ngroups] = n;
         state.ready = 1;
-        ctools_verbose("crangejoin", state.verbose, "using load %.4fs; index sort %.4fs; group/key index %.4fs",
-            loaded-start, sorted-loaded, ctools_timer_seconds()-sorted);
+        if (state.verbose) {
+            static const char *const names[] = {"uload", "usort", "uindex", "using"};
+            double end = ctools_timer_seconds();
+            double t[] = {loaded-start, sorted-loaded, end-sorted, end-start};
+            if ((rc = save_times(names, t, 4)) ||
+                (rc = SF_scal_save("_crangejoin_rows_using", (double)n)) ||
+                (rc = SF_scal_save("_crangejoin_threads_max", (double)ctools_get_max_threads())) ||
+                (rc = SF_scal_save("_crangejoin_openmp_enabled", (double)CTOOLS_OPENMP_ENABLED)))
+                goto fail;
+        }
         return 0;
     }
     if (!strncmp(args, "prepare ", 8)) {
@@ -213,8 +234,14 @@ ST_retcode crangejoin_main(const char *args)
         rc = SF_macro_save("_crangejoin_nout", result);
         if (rc) goto fail;
         state.ready = 2;
-        ctools_verbose("crangejoin", state.verbose, "master load %.4fs; match/count %.4fs; %zu output rows",
-            loaded-start, ctools_timer_seconds()-loaded, state.nout);
+        if (state.verbose) {
+            static const char *const names[] = {"mload", "match", "prepare"};
+            double end = ctools_timer_seconds();
+            double t[] = {loaded-start, end-loaded, end-start};
+            if ((rc = save_times(names, t, 3)) ||
+                (rc = SF_scal_save("_crangejoin_rows_master", (double)n)))
+                goto fail;
+        }
         return 0;
     }
     if (!strncmp(args, "write", 5) && (!args[5] || args[5] == ' ')) {
@@ -271,7 +298,17 @@ ST_retcode crangejoin_main(const char *args)
                 ctools_error("crangejoin", "the master observations could not be restored");
             goto fail;
         }
-        ctools_verbose("crangejoin", state.verbose, "write %.4fs", ctools_timer_seconds()-start);
+        if (state.verbose) {
+            static const char *const names[] = {"write"};
+            double t[] = {ctools_timer_seconds()-start};
+            /* The rows are written: a failure to report the time restores
+             * the master as a failed write does */
+            if ((rc = save_times(names, t, 1))) {
+                if (!norestore && restore_master())
+                    ctools_error("crangejoin", "the master observations could not be restored");
+                goto fail;
+            }
+        }
         state.ready = 3;
         return 0;
     }

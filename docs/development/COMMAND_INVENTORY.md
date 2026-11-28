@@ -44,4 +44,6 @@ by the package and validation inventories.
 | `cfuzzyjoin` | `CTOOLS_CMD_CFUZZYJOIN` | `cfuzzyjoin_main` | `cfuzzyjoin_cleanup_state` |
 | `csql` | `CTOOLS_CMD_CSQL` | `csql_main` | `NULL` |
 | `cgeonear` | `CTOOLS_CMD_CGEONEAR` | `cgeonear_main` | `cgeonear_cleanup_state` |
+| `cineq` | `CTOOLS_CMD_CINEQ` | `cineq_main` | `cineq_cleanup_state` |
+| `ctsfill` | `CTOOLS_CMD_CTSFILL` | `ctsfill_main` | `ctsfill_cleanup_state` |
 | `dta` | `CTOOLS_CMD_OTHER` | `ctools_dta_main` | `NULL` |

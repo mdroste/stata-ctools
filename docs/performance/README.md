@@ -19,25 +19,58 @@ install it. The top of the do-file lists its options (`sizes()`, `pairs()`,
 `processors()`, `output()`).
 
 A comparison is one Stata command and the ctools command that replaces it,
-named by the Stata command. A ctools command with several Stata counterparts
-has one comparison for each, and each times the ctools command again:
+named by the Stata command. A comparison named `<command>_<case>` is another
+workload for the same two commands: other options, another file format or
+another shape of data (for example `reghdfe_cluster`, `import_excel`,
+`reshape_long`). A ctools command with several Stata counterparts has
+comparisons for each, and each times the ctools command again. The README
+chart draws one bar per Stata command, from the smallest to the largest
+speedup over all its cases and sizes.
 
 | ctools command | Comparisons |
 |---|---|
+| `cimport` | `import` (delimited), `import_excel`, `import_spss`, `import_sas`, `import_sasxport8`, `import_dbase`, `import_parquet` (Stata 19's `import parquet`), `import_pq` (`pq use`) |
+| `cexport` | `export` (delimited), `export_excel`, `export_spss`, `export_sasxport8`, `export_dbase`, `export_pq` (`pq save`) |
+| `csort` | `sort`, `sort_str`, `hashsort` |
+| `cmerge` | `merge` (m:1), `merge_11`, `fmerge`, `join` (ftools) |
+| `creshape` | `reshape_wide`, `reshape_long`, and the same for `greshape` and `fastreshape` |
+| `ccollapse` | `collapse_mean`, `collapse_stats`, `collapse_str`, `collapse_w`, and the same for `gcollapse` and `fcollapse` |
+| `cegen` | `egen_mean`, `egen_tag`, `egen_group`, `egen_median`, the same for `gegen`, and `fegen_group` |
+| `cdistinct` | `distinct`, `gdistinct` |
+| `crangejoin` | `rangejoin`, `rangejoin_wide` (about five matches per row) |
+| `crangestat` | `rangestat`, `rangestat_stats`, `rangestat_x` (window on a continuous key) |
 | `cwinsor` | `winsor` (`gstats winsor`), `winsor2` |
-| `cbinscatter` | `binscatter`, `binscatter2`, `binsreg` |
-| `creghdfe` | `reghdfe`, `fereg` |
-| `cppmlhdfe` | `ppmlhdfe`, `feppml` |
+| `cbinscatter` | `binscatter`, `binscatter_controls`, `binscatter2`, `binsreg`, `binsreg_controls`, `binsreg_absorb` (two absorbed effects) |
+| `creghdfe` | `reghdfe`, `reghdfe_1fe`, `reghdfe_3fe`, `reghdfe_cluster`, `reghdfe_aw`, `fereg`, `gregress` |
+| `civreghdfe` | `ivreghdfe`, `ivreghdfe_3fe`, `ivreghdfe_cluster`, `givregress` |
+| `cppmlhdfe` | `ppmlhdfe`, `ppmlhdfe_1fe`, `ppmlhdfe_3fe`, `ppmlhdfe_cluster`, `feppml`, `gpoisson` |
+| `chdfe` | `hdfe`, `hdfe_1fe`, `hdfe_3fe`, `hdfe_many` (six variables) |
+| `cpsmatch` | `psmatch2`, `psmatch2_nn5`, `psmatch2_probit`, `psmatch2_ate` |
+| `cineq` | `ineqdeco`, `ineqdec0` (`cineq, nonpositive`) |
+
+The commands of every comparison are in the `profile_readme` block of
+`validation/performance/profiles.do`, which also writes `pairs.csv` (each
+comparison's Stata and ctools command) to the output folder. Stata has no
+Parquet writer and only ctools writes SAS7BDAT, so the input files of the
+import comparisons are written by ctools (Parquet by `pq` when it is
+installed) before timing. `gtools`' `gregress`, `givregress` and `gpoisson`
+are in beta; the profiler sets `GTOOLS_BETA` so they run, and they use their
+own default tolerances. `fsort` (ftools) is not compared: it does not load
+with current ftools.
 
 `binsreg` chooses its number of bins from the data unless told, so its
-comparison asks for the 20 quantile bins the others use (`nbins(20)`).
+comparisons ask for the 20 quantile bins the others use (`nbins(20)`).
 `binsreg`, [`binscatter2`](https://github.com/mdroste/stata-binscatter2) and
 [`fereg`](https://github.com/johannes-schmieder/fereg) (which includes
 `feppml`) are not on SSC. `binscatter2` needs `gtools`.
 
-`qreg`, `ppmlhdfe` and `geonear` take minutes per run at 25M observations, so
-those comparisons run at 1M and 10M only. The limits are in `profiles.do`,
-`readme_benchmarks.do` and `profile_LIMITS` in `validation/bench_profiles.py`.
+Some comparisons are not run above a size, because they take many minutes per
+run at 25M observations (`qreg`, the `ppmlhdfe` cases, `gpoisson`,
+`geonear`, the extra file formats, `rangejoin_wide`, `rangestat_x` and the
+extra `psmatch2` cases: 10M), or because an Excel sheet holds at most
+1,048,576 rows (`export_excel`, `import_excel`: 1M). The limits are in
+`profiles.do`, `readme_benchmarks.do` and `profile_LIMITS` in
+`validation/bench_profiles.py`. A full run takes well over an hour.
 
 Each comparison times only the command. Making the test data, reloading it
 before each command and checking each result are not timed but still take
@@ -77,6 +110,25 @@ python3 validation/bench.py summarize-profile temp/timings-full
 
 Open `temp/timings-full/results.md` to read the results.
 
+## Refresh some commands
+
+To time only some comparisons again and update their entries in the published
+results and chart, keeping every other entry as it is, build the plugin, set
+`CTOOLS_STATA_EXECUTABLE`, and name the commands:
+
+```sh
+python3 validation/bench.py refresh-profile creghdfe csort distinct
+```
+
+A name is a ctools command (all its charted comparisons), a Stata command (all
+its cases) or one comparison such as `reghdfe_cluster`. The command runs each
+size in its own Stata session, twice by default, keeps the smallest time,
+updates `timings.csv`, `results.md`, `manifest.json` and `speedups.svg` in
+`docs/benchmarks/readme_profile/`, and prints each chart range before and
+after. Add `--dry-run` to see what would run, `--sizes 10000` for a quick test
+that publishes nothing, or `--passes 1` to save time. The fuzzy-join
+comparisons are not covered (see `other_workloads.csv` below).
+
 ## Compare distinct counts
 
 The README comparison runs `distinct firm group region sector` against
@@ -91,16 +143,43 @@ thread setting:
 
 ```sh
 python3 validation/bench.py do profile_readme --output temp/timings-distinct temp/timings-distinct "1000000 10000000 25000000" 4 distinct
-python3 validation/bench.py summarize-profile temp/timings-distinct --pairs distinct --update-readme README.md
+python3 validation/bench.py summarize-profile temp/timings-distinct --pairs distinct --publish
 ```
 
-`--pairs` limits the summary and README update to the selected comparisons.
+`--pairs` limits the summary and publication to the selected comparisons.
 The summarizer requires every size a comparison runs at (all three, or 1M and
-10M for `qreg`, `ppmlhdfe` and `geonear`) before updating the README. In the README, the
-row of a ctools command lists its Stata commands one per line of the first
-cell and their speedups in the same order in the last cell. The update changes
-only the line of the named command and keeps a footnote marker that follows
-the speedup.
+10M for `qreg`, `ppmlhdfe` and `geonear`) before publishing. `--publish`
+replaces the timings of the selected comparisons in
+`docs/benchmarks/readme_profile/timings.csv`, keeps the others, rewrites
+`results.md` and redraws `speedups.svg`, the chart at the top of the README.
+The chart also shows the comparisons timed on their own workloads (`reclink`,
+`matchit`, `strgroup`), from `docs/benchmarks/readme_profile/other_workloads.csv`; update that file
+when a command page's performance table changes. The layout of the chart, the
+groups and the order of the commands, is `profile_CHART` in
+`validation/bench_profiles.py`; comparisons in `profile_CHART_HIDDEN` there
+(`join`, `hashsort`, `fcollapse`, `fegen`, `fastreshape`) are timed and
+published but not drawn. To redraw the chart alone:
+
+```sh
+python3 validation/bench.py chart-profile
+```
+
+## Compare inequality measures
+
+The `ineqdeco` comparison runs `ineqdeco income [aw=w]` against
+`cineq income [aw=w]`, and the `ineqdec0` comparison runs
+`ineqdec0 income [aw=w]` against `cineq income [aw=w], nonpositive`, on the
+20-variable datasets at 1M, 10M, and 25M rows. `income` is a positive
+lognormal income, `exp(10 + .9*z)`, and `w` a weight drawn uniformly from 0.5
+to 1.5; both are added when the data are loaded for these comparisons, outside
+the timed region, so the other comparisons keep the 20 variables. The checks
+outside the timed region are the observation count, `r(N)` (every income
+used) and a Gini index that agrees between the two commands to 1e-8.
+
+```sh
+python3 validation/bench.py do profile_readme --output temp/timings-ineq temp/timings-ineq "1000000 10000000 25000000" 4 "ineqdeco ineqdec0"
+python3 validation/bench.py summarize-profile temp/timings-ineq --pairs ineqdeco ineqdec0 --publish
+```
 
 ## Compare pairwise joins
 
@@ -116,7 +195,7 @@ To run only this pair:
 
 ```sh
 python3 validation/bench.py do profile_readme --output temp/timings-joinby temp/timings-joinby "1000000 10000000 25000000" 4 joinby
-python3 validation/bench.py summarize-profile temp/timings-joinby --pairs joinby --update-readme README.md
+python3 validation/bench.py summarize-profile temp/timings-joinby --pairs joinby --publish
 ```
 
 ## Compare nearest neighbors and distances
@@ -134,7 +213,7 @@ nonmissing neighbor and distance (or distance) in every observation.
 
 ```sh
 python3 validation/bench.py do profile_readme --output temp/timings-geo temp/timings-geo "1000000 10000000 25000000" 4 "geonear geodist"
-python3 validation/bench.py summarize-profile temp/timings-geo --pairs geonear geodist --update-readme README.md
+python3 validation/bench.py summarize-profile temp/timings-geo --pairs geonear geodist --publish
 ```
 
 ## Compare fuzzy joins
@@ -188,6 +267,9 @@ fixed effects, excluded rows, output storage types and formats, `by:`, temporary
 variable cleanup, and cold/warm clock calls preserving `r()`.
 The IV comparisons also check `e(N_full)`: unweighted fits obtain this count
 from native row and singleton counts when the ado skips its pre-fit count.
+The native screening checks compare automatic and one-thread runs, missing
+values, metadata, weight validation, factor coefficient names and empty-sample
+errors, using the old ado files with the **same new plugin**.
 
 The benchmark generates a 10-million-row balanced panel, warms each command
 including its display routines, and prints five verbose timing reports for each
@@ -210,65 +292,25 @@ execution. The three estimators hand their working memory to a helper thread
 next ctools command waits for it before it starts. Use a separate Stata process for each directory so that
 plugin and program state cannot carry over from the other build.
 
-Plain numeric, unweighted models now defer missing-value screening to the
-plugin. OLS and PPML scan the loaded numeric inputs before FE remapping; IV uses
-its existing parallel screening. OLS reports `Missing screening` separately
-from SPI loading. Large samples use the command's default thread budget,
-including when the model has fewer variables than available threads;
-`threads(1)` selects serial execution.
-
-Weighted and factor-variable models use an earlier native streaming pass so
-the marked sample is ready for factor expansion and weight-expression staging.
-Stata still evaluates and validates weights and excludes zero/missing weights;
-native code screens the model inputs. This preserves invalid-weight errors,
-weight expressions using previous estimates, and the observations used to
-choose factor levels and base categories. IV retains its original preparation
-boundaries and its explicit row count for weighted `e(N_full)`.
-
-The early pass uses bounded per-thread buffers and updates only the private
-sample marker. It does not load a second dataset copy or allocate a full row
-mask. Numeric and extended missing values are screened in parallel, including
-in base/omitted factor inputs. String/interacted/sloped absorbed effects and
-PPML offsets/exposures keep their own preparation checks after the model scan.
-The early screening cost is included in the reported Stata setup time.
-
-The OLS/PPML screen uses vectorized scans of 4,096-row blocks. An all-valid
-sample needs only one flag per block and no compaction. When rows are missing,
-the native code clears their private sample markers and compacts columns and
-the observation map in stable row order. Column compaction is parallel across
-columns: parallel in-place writes across row blocks could overwrite another
-worker's input. Numeric missing codes, extended missing values and NaNs are
-excluded before singleton/separation decisions.
-
-Time-series terms, bootstrap, individual/group models and auxiliary IV options
-that require earlier sample preparation retain the existing screening path.
-Separate plugin capabilities preserve compatibility with older plugins, including
-ones that support only the scan after loading. Rebuild the plugin and restart
-Stata to enable the extension. The native sample checks compare automatic and
-one-thread runs, missingness, metadata, weight validation, factor coefficient
-names and empty-sample errors against old ado files with the **same new plugin**.
+Rebuild the plugin and restart Stata before comparing builds. The developer
+guide describes [how the estimators screen missing values](../development/README.md#hdfe-estimation-sample-hdfehdfe_sampleh).
 
 For setup profiling, separate sample marking from option parsing. `profiler
 on`/`off` and `profiler report` identify ado helper costs; temporary
 `_ctools_lap` calls around `marksample` separate its cost from other built-ins.
 
-Output initialization also matters at large N. The wrappers use `mark` for
-constant byte variables and Mata's `st_addvar()` for selected missing-valued
-outputs. The latter retains its default missing initialization: skipping that
-fill would leave excluded rows undefined. Clock laps reuse the registered clock
-plugin; normal estimator loading still checks plugin identity and protocol.
-
 ## View published results
 
 Published timings describe the builds and settings recorded with each run.
-They are not a fresh measurement of the current checkout. The README profile
+The README profile
 measures linear `cinterpolate` against `ipolate`, `cinterpolate, cubic`
 against SSC `cipolate`, and `chdfe` against SSC `hdfe`. A published time is
 the smallest over the passes the manifest records (`repetitions`); a
 comparison it lists under `comparisons_not_measured` has no row. A comparison
 refreshed on its own after the shared run (see `command_runs` in the manifest)
-was measured on the build recorded there. `qreg` and `ppmlhdfe` were timed at
-1M and 10M observations only. `csort` and `cmerge` do best on data with many
+was measured on the build recorded there. `ineqdeco` and `ineqdec0` were
+added to the profile after the shared run and measured that way.
+`csort` and `cmerge` do best on data with many
 observations relative to variables; their speedups shrink as the number of
 variables grows.
 

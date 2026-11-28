@@ -104,13 +104,13 @@ forms take the options of the command they replace.
 {pstd}Coordinates are in signed decimal degrees, positive for north and east
 and negative for south and west. Latitudes range from -90 to 90 and
 longitudes from -180 to 180. Distances are geodetic: the length of the
-shortest curve between two points along the surface of a model of the earth,
-a sphere (great-circle distances, haversine formula) or a reference ellipsoid
-(Vincenty's (1975) formula, which may fail to find a solution for nearly
-antipodal points). The nearest-neighbor form measures on the sphere unless
-{opt ellipsoid} is specified; the distance form measures on the WGS 1984
-ellipsoid unless {opt sphere} is specified, as in {cmd:geonear} and
-{cmd:geodist}.
+shortest curve between two points along the surface of a model of the earth.
+On a sphere, they are great-circle distances from the haversine formula; on a
+reference ellipsoid, they come from Vincenty's (1975) formula, which may fail
+to find a solution for nearly antipodal points. The nearest-neighbor form
+measures on the sphere unless {opt ellipsoid} is specified; the distance form
+measures on the WGS 1984 ellipsoid unless {opt sphere} is specified, as in
+{cmd:geonear} and {cmd:geodist}.
 
 {pstd}{ul:Nearest neighbors.} For each location identified by {it:baseid} and
 with coordinates {it:baselat} {it:baselon}, {cmd:cgeonear} finds in
@@ -119,26 +119,20 @@ with coordinates {it:baselat} {it:baselon}, {cmd:cgeonear} finds in
 kilometers, and the distance variables are prefixed with {cmd:km_to_},
 unless {opt miles} is specified (the prefix is then {cmd:mi_to_}).
 
-{pstd}{cmd:geonear} splits the base locations into regions and compares each
-region with the neighbors that may be near it. {cmd:cgeonear} builds a k-d
-tree of the neighbor locations in three dimensions and searches it for every
-base location in parallel. Straight-line distances bound geodetic ones from
-below, so the search can skip every part of the tree that is too far away and
-computes the geodetic distance only to the few neighbors that remain. The
-neighbors found are the ones a comparison of every base with every neighbor
-gives, which are also {cmd:geonear}'s.
+{pstd}{cmd:cgeonear} finds the same neighbors as {cmd:geonear}, except as
+noted in {help cgeonear##remarks:Remarks}.
 
-{pstd}Each identifier is one location. Observations with a missing identifier,
-latitude or longitude are ignored, the coordinates of an identifier must be
-the same in all of its other observations, and {it:baseid} and {it:nborid} may
-be numeric or string.
+{pstd}Observations with a missing identifier, latitude, or longitude are
+ignored. Each identifier is one location, so its coordinates must be the same
+in all of its other observations. {it:baseid} and {it:nborid} may be numeric
+or string.
 
 {pstd}In wide form (the default), {cmd:cgeonear} adds two variables for each
 neighbor requested to the data in memory: the neighbor's identifier and its
 distance from {it:baseid}. Every observation of a base location gets its
-neighbors, including observations of that identifier with missing
-coordinates; observations with a missing identifier or none of its
-coordinates get missing values. The data are then ordered by {it:baseid}.
+neighbors, including observations with missing coordinates. Observations with
+a missing identifier, or whose identifier has no observation with nonmissing
+coordinates, get missing values. The data are then ordered by {it:baseid}.
 
 {pstd}In long form ({opt long}), the data in memory are replaced by one
 observation per base location and neighbor found, with the variables
@@ -219,16 +213,15 @@ semi-major axis in meters and the reciprocal of the flattening, for example
 {dlgtab:Compatibility}
 
 {phang}{opt ops(#)}, {opt report(#)} and {opt maxbases()} set the size of
-{cmd:geonear}'s regions and how often it reports progress. They are accepted
-with {cmd:geonear}'s checks and have no effect.
+{cmd:geonear}'s regions and how often it reports progress. Their values are
+checked as in {cmd:geonear}, but they have no effect.
 
 {dlgtab:ctools}
 
 {phang}{opt threads(#)} sets the maximum number of threads, from 1 to 256.
 Omitting it or specifying 0 uses the {help ctools##threads:ctools setting}.
 
-{phang}{opt verbose} reports the time spent preparing, reading the base and
-neighbor locations, building the tree, searching it and writing the results.
+{phang}{opt verbose} displays a timing breakdown after the summary.
 
 {marker options_dist}{...}
 
@@ -263,7 +256,7 @@ radius of {it:#} km; the default is 6371, the earth's mean radius.
 {phang}{opt threads(#)} sets the maximum number of threads, from 1 to 256.
 Omitting it or specifying 0 uses the {help ctools##threads:ctools setting}.
 
-{phang}{opt verbose} reports the run time.
+{phang}{opt verbose} displays a timing breakdown.
 
 {marker remarks}{...}
 
@@ -273,25 +266,21 @@ Omitting it or specifying 0 uses the {help ctools##threads:ctools setting}.
 unique base and neighbor locations, the threads used, the number of geodetic
 distances computed and the run time.
 
-{pstd}The distances are those {cmd:geonear} and {cmd:geodist} compute, to the
-last digit: the haversine and Vincenty formulas follow their Stata
-expressions operation by operation, and on Windows the plugin calls the
-trigonometric functions Stata itself uses. The one exception is Stata's
-{cmd:atan2()}, which Vincenty's formula calls and which differs from the
-runtime's in the last bit for a few arguments in 100,000; an ellipsoid
-distance can then differ in its last digit or two. Results are the same at
-any number of threads.
+{pstd}Distances agree with those of {cmd:geonear} and {cmd:geodist}. On
+Windows, they are identical, except that an ellipsoid distance can
+occasionally differ in its last digit or two. Results do not depend on the
+number of threads.
 
-{pstd}The distance form follows {cmd:geodist} 1.1.0: its checks, messages,
-results and stored results. As in {cmd:geodist}, the range of a variable is
-checked on the observations that are still in the sample once the variables
-before it are taken into account, and the undocumented {opt maxiter(#)}
-option (default 25) bounds Vincenty's iteration.
+{pstd}The distance form gives the same results as {cmd:geodist} 1.1.0. As in
+{cmd:geodist}, each coordinate variable's range is checked only on the
+observations in the sample where the variables before it are nonmissing, and
+the undocumented option {opt maxiter(#)} (default 25) sets the maximum
+number of Vincenty iterations.
 
 {pstd}Where the nearest-neighbor form differs from {cmd:geonear} 2.0.3:
 
 {phang2}o In wide form, an existing variable with the name of a result
-variable is an error (110); {cmd:geonear} leaves its values in place and adds
+variable causes error 110; {cmd:geonear} leaves its values in place and adds
 the others. A variable named {cmd:_merge} is allowed.{p_end}
 {phang2}o In wide form, observations with the same {it:baseid} keep their
 order. Data already in {it:baseid} order are left as they are; others are
@@ -314,13 +303,13 @@ wide form.{p_end}
 {phang2}o {cmd:r()} is cleared; {cmd:geonear} leaves the results of the last
 command it ran internally.{p_end}
 
-{pstd}As in {cmd:geonear}, the long-form result keeps the data label, the
-characteristics and notes of the base data, everything that describes
-{it:baseid} and {it:nborid}, and no other value labels (those of the location
-variables, and labels no variable uses, are dropped); the notes of {it:nborfile} are appended to those of the data unless
-the same note is already there, and its other dataset characteristics are
-added where the data have none of that name. In wide form, only the dataset
-notes and characteristics of {it:nborfile} are added.
+{pstd}As in {cmd:geonear}, the long-form result keeps the data label and the
+notes and characteristics of the base data, along with all metadata of
+{it:baseid} and {it:nborid}. Other value labels, including those of the
+location variables and unused labels, are dropped. The notes of {it:nborfile}
+are appended unless the same note is already there, and its other dataset
+characteristics are added when the data have none of that name. In wide form,
+only the dataset notes and characteristics of {it:nborfile} are added.
 
 {pstd}Neither {cmd:geonear} nor {cmd:geodist} is required.
 
@@ -396,15 +385,20 @@ in {cmd:r()}:
 nothing.
 
 
+{title:Author}
+
+{pstd}
+Michael Droste{break}
+{browse "https://github.com/mdroste/stata-ctools":github.com/mdroste/stata-ctools}
+
+
 {* ctools-attribution:begin (generated by scripts/sync_attribution.py; edit config/attribution.json)}{...}
 {marker acknowledgments}{...}
 {title:Acknowledgments}
 
 {pstd}
-{cmd:cgeonear} reimplements two commands written by Robert Picard. Given a
-using file it follows {cmd:geonear}, and given four coordinates it follows
-{cmd:geodist}: their syntax, options, distance formulas, messages, and
-results.
+{cmd:cgeonear} reimplements two commands written by Robert Picard. With a
+using file it follows {cmd:geonear}, and with four coordinates {cmd:geodist}.
 
 {pstd}
 {cmd:cgeonear} is pinned to these versions:
@@ -432,10 +426,10 @@ results.
 {p2colreset}{...}
 
 {pstd}
-{cmd:cgeonear} changes only when ctools is updated to newer versions of these
-commands and tested against them. {cmd:which} shows the version of each
-command installed on your machine. {help ctools##acknowledgments:help ctools}
-lists the pinned versions of all ctools commands.
+{cmd:cgeonear} follows these versions even if others are installed.
+{cmd:which} shows the version of each command installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the pinned versions of all
+ctools commands.
 
 {pstd}
 Please report bugs and questions about {cmd:cgeonear} at

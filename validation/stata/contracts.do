@@ -20,7 +20,8 @@ foreach args in "1 0 count=18446744073709551616" "1 0 percent=nan" "2147483648 0
 }
 foreach cmd in "csplit write" "crangejoin prepare 1" "crangejoin write" "cmerge execute" "cio column 1" ///
     "cjoinby plan 1 0 0" "cjoinby write 1 0" "creshape schema" "creshape store" "cfuzzyjoin match_using" "cfuzzyjoin link_store" ///
-    "cgeonear using" "cgeonear compute wide sphere nearcount=1" "cgeonear compute long sphere nearcount=1" "cgeonear store" {
+    "cgeonear using" "cgeonear compute wide sphere nearcount=1" "cgeonear compute long sphere nearcount=1" "cgeonear store" ///
+    "cineq fetch" "cineq store" {
     capture plugin call p1_contracts_plugin result, "`cmd'"
     local rc = _rc
     if `rc' == 198 test_pass "rejected stale command phase"
@@ -29,7 +30,7 @@ foreach cmd in "csplit write" "crangejoin prepare 1" "crangejoin write" "cmerge 
 }
 * Failure recovery and repeated cleanup remain safe in the real dispatcher.
 foreach cmd in "cimport clear" "cio clear" "cmerge clear" "csplit clear" "crangejoin clear" ///
-    "cjoinby clear" "cjoinby rollback" "creshape clear" "cfuzzyjoin clear" "cgeonear clear" {
+    "cjoinby clear" "cjoinby rollback" "creshape clear" "cfuzzyjoin clear" "cgeonear clear" "cineq clear" {
     plugin call p1_contracts_plugin, "`cmd'"
     plugin call p1_contracts_plugin, "`cmd'"
     test_pass "repeated cleanup"

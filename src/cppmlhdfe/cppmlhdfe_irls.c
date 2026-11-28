@@ -42,6 +42,7 @@
 #include "../ctools_spi.h"
 #include "../ctools_ols.h"
 #include "../ctools_release.h"
+#include "../ctools_conley.h"
 
 /* Forward declarations for helpers defined at bottom of file */
 
@@ -431,7 +432,7 @@ ST_retcode ppml_irls_loop(ppml_irls_io *io)
     ST_double *y = io->y, *X = io->X;
     const ST_double *offset_compact = io->offset, *w_user_compact = io->w_user;
     ST_int N = io->N, K_x = io->K_x, K_aug = io->K_aug, G = io->G;
-    ST_int num_threads = io->num_threads, verbose = io->verbose;
+    ST_int num_threads = io->num_threads;
     ST_double *mu = io->mu, *eta = io->eta, *irls_w = io->irls_w, *z_orig = io->z_orig;
     ST_double *aug_copy = io->aug_copy, *xb_work = io->xb_work, *fe_work = io->fe_work;
     ST_int i, j, k;
@@ -692,12 +693,6 @@ ST_retcode ppml_irls_loop(ppml_irls_io *io)
             if (!mu_overflow) {
                 for (i = 0; i < N; i++) xb_work[i] = eta[i] + step * (xb_work[i] - eta[i]);
                 for (k = 0; k < K_x; k++) irls_beta[k] = beta_prev[k] + step * (irls_beta[k] - beta_prev[k]);
-                if (verbose > 0) {
-                    char msg[128];
-                    snprintf(msg, sizeof(msg), "  iter %d: step scaled by %.3g to keep the means finite\n",
-                             irls_iter + 1, step);
-                    if (report) SF_display(msg);
-                }
             }
         }
         /* eta = X*beta + FE (without offset; z didn't include it), the means,
@@ -1467,8 +1462,9 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
         remap_rc = hdfe_load_factors_ordered(factors, fe_order, G, fe_values, N_orig);
     }
 
-    /* Save cluster raw values before freeing filtered data */
-    if (vcetype == 2) {
+    /* Save cluster raw values (vce(conley): the coordinates, time and panel)
+     * before freeing filtered data */
+    if (vcetype == 2 || vcetype == 4) {
         cluster_raw_values = malloc((size_t)N_orig * cluster_terms * sizeof(double));
         if (cluster_raw_values) {
             for (ST_int term = 0; term < cluster_terms; term++)
@@ -1523,7 +1519,7 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
      * regressor/rectifier separation is reported separately. */
     num_singletons += num_separated;
     num_separated = 0;
-    if (selection_rc || N == 0 || (vcetype == 2 && !cluster_raw_values)) {
+    if (selection_rc || N == 0 || ((vcetype == 2 || vcetype == 4) && !cluster_raw_values)) {
         if (selection_rc || N > 0) {
             SF_error("cppmlhdfe: sample selection allocation failed\n");
             output_rc = 920;
@@ -1901,11 +1897,6 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
     }
     if(output_rc || ppml_option("diagnostic",0))goto ppml_cleanup;
     if (relu_separated) {
-        if (verbose > 0) {
-            char message[128];
-            snprintf(message, sizeof(message), "cppmlhdfe: ReLU identified %d separated observations\n", relu_separated);
-            SF_display(message);
-        }
         if (SF_scal_use("__cppmlhdfe_sample_idx", &val) == 0) sample_var_idx = (ST_int)val;
         for (i = 0; i < N && !output_rc; i++) {
             if (sample_prefilled) {
@@ -2032,12 +2023,6 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
                             if (!pre_collinear[k])
                                 irls_keep_idx[idx++] = k;
                     }
-                    if (verbose > 0) {
-                        char msg[128];
-                        snprintf(msg, sizeof(msg),
-                            "(cppmlhdfe: %d variable(s) collinear with FE, excluded from IRLS)\n", n_coll);
-                        SF_display(msg);
-                    }
                 }
                 free(pre_collinear);
             }
@@ -2133,18 +2118,6 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
             if(!output_rc)output_rc=ctools_scal_save("__cppmlhdfe_num_separated",num_separated+nsep);
             goto ppml_cleanup;
         }
-    }
-
-    if (verbose > 0) {
-        char msg[256];
-        if (irls_converged) {
-            snprintf(msg, sizeof(msg), "(IRLS converged in %d iterations, deviance = %.8g)\n",
-                     irls_iter, deviance);
-        } else {
-            snprintf(msg, sizeof(msg), "(IRLS did NOT converge in %d iterations, deviance = %.8g)\n",
-                     irls_maxiter, deviance);
-        }
-        SF_display(msg);
     }
 
     t_irls = get_time_sec();
@@ -2244,6 +2217,9 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
      * the ones written behind them (into the column aug_copy has for this
      * when nothing was dropped). The values are those of a separate copy. */
     const ST_double *X_eff = NULL;
+    /* One sandwich (robust, one-way cluster, Conley) takes the centered
+     * columns; multiway clustering the full system with the constant */
+    const int single_sandwich = vcetype != 2 || cluster_terms <= 1;
     if (vcetype != 0) {
         ST_double *xe_base = aug_copy + N;
         for (k = 0; k < K_keep; k++) {
@@ -2252,7 +2228,7 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
              * after it that no earlier move has overwritten */
             if (keep_idx[k] != k)
                 memcpy(xe, &aug_copy[(size_t)(keep_idx[k] + 1) * N], (size_t)N * sizeof(ST_double));
-            if (cluster_terms > 1) {
+            if (!single_sandwich) {
                 const ST_double mk = means_x ? means_x[k] : 0.0;
                 #pragma omp parallel for schedule(static) if (N > 100000)
                 for (i = 0; i < N; i++) xe[i] = xe[i] + mk;
@@ -2377,16 +2353,17 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
                 for (j = 0; j < K_keep; j++)
                     V_keep[i * K_keep + j] = inv_xx_final[i * K_keep + j];
 
-        } else if (V_ext && ((vcetype == 1) || (vcetype == 2 && cluster_ids))) {
+        } else if (V_ext && ((vcetype == 1) || (vcetype == 2 && cluster_ids) ||
+                             (vcetype == 4 && cluster_raw_values))) {
 
             ctools_vce_data d;
             /* For a single sandwich, the centered slope system is equivalent
              * and avoids cancellation from large regressor means. Multiway
              * PSD correction needs the full system including the constant. */
             ST_int vce_K = K_with_cons;
-            /* with cluster_terms <= 1, X_eff already holds the centered
+            /* with a single sandwich, X_eff already holds the centered
              * columns (x_eff_centered above) */
-            if (cluster_terms <= 1) {
+            if (single_sandwich) {
                 for (i = 0; i < K_keep; i++) {
                     inv_xx_ext[i*K_with_cons+K_keep] = 0;
                     inv_xx_ext[K_keep*K_with_cons+i] = 0;
@@ -2423,6 +2400,25 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
             if (vcetype == 1) {
                 ST_double dof_adj = N_ref / (N_ref - 1.0);
                 output_rc = ctools_vce_robust(&d, dof_adj, V_ext);
+            } else if (vcetype == 4) {
+                /* vce(conley): the one-way cluster sandwich's data with the
+                 * meat sum_ij w_ij s_i s_j' of the kernel; no small-sample
+                 * factor (as ols_spatial_HAC and acreg). The coordinates
+                 * (and time, panel) are the kept rows of the cluster slots,
+                 * N_orig apart. */
+                ctools_conley_spec spec;
+                ST_int has_time = 0, has_panel = 0;
+                output_rc = ctools_conley_read_spec("__cppmlhdfe_", &spec, &has_time, &has_panel);
+                if (!output_rc && cluster_terms != 2 + has_time + has_panel) output_rc = 198;
+                if (!output_rc) {
+                    spec.lat = cluster_raw_values;
+                    spec.lon = cluster_raw_values + (size_t)N_orig;
+                    spec.time = has_time ? cluster_raw_values + (size_t)2 * N_orig : NULL;
+                    spec.panel = has_panel ? cluster_raw_values + (size_t)(2 + has_time) * N_orig : NULL;
+                    ctools_conley_info info;
+                    output_rc = ctools_vce_conley(&d, &spec, 1.0, V_ext, &info);
+                    if (!output_rc) output_rc = ctools_conley_save_info("__cppmlhdfe_", &info);
+                }
             } else {
                 ST_double dof_adj = (ST_double)num_clusters / (num_clusters - 1);
                 ST_double *V_term = calloc((size_t)K_with_cons * K_with_cons, sizeof(ST_double));
@@ -2455,7 +2451,7 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
             /* Centered-system sandwich is numerically stable even when a
              * regressor has a huge mean. Transform only the constant row and
              * column back to the reported parameterization. */
-            if (cluster_terms <= 1) {
+            if (single_sandwich) {
                 ppml_uncenter_vce(V_ext, means_x, K_keep);
             }
             for (i = 0; i < K_with_cons; i++) {

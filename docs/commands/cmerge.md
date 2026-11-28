@@ -21,17 +21,17 @@ Where `merge_type` is one of:
 As with `merge`, `1:n`, `n:1`, `n:n`, `n:m` and `m:n` are accepted for these types.
 Use `cmerge 1:1 _n using filename` to merge by observation number.
 The pre-Stata 11 syntax without a match type (`cmerge [varlist] using f1 [f2 ...] [, unique ...]`)
-is passed to Stata's `merge`, which runs it as it always has; an invalid match type such as `2:2`
-exits with `merge`'s message and r(198). As `merge` does, `cmerge` notes each master variable whose
+is passed to Stata's `merge`; an invalid match type such as `2:2`
+exits with `merge`'s message and error 198. As `merge` does, `cmerge` notes each master variable whose
 storage type it widens ("variable x was byte, now int to accommodate using data's values") and, with
 `force`, each using variable whose string or numeric values it discards.
 
-Rows come out in `merge`'s order: the master observations in key order (the first
-output row of each), then every other row, that is the using-only rows and the
-later `1:m` or `m:m` pairings of a master row, in key order. A `1:1` result
-without using-only rows is sorted by the keys. Where `merge` sorts a master whose
-keys have ties, `merge`'s order within the ties depends on `set sortseed`;
-`cmerge` keeps their existing order.
+Observations are in the order `merge` gives: first the master observations in
+key order (the first pairing of each), then, in key order, the using-only
+observations and the other `1:m` or `m:m` pairings. A `1:1` result without
+using-only observations is sorted by the keys. When `merge` sorts a master with
+tied keys, its order within ties depends on `set sortseed`; `cmerge` keeps the
+existing order.
 
 ## Options
 
@@ -45,7 +45,7 @@ keys have ties, `merge`'s order within the ties depends on `set sortseed`;
 | `sorted` | Assert data is already sorted (skip internal sorting) |
 | `force` | Retain master type for incompatible non-key variables; key types must match |
 | `noreport` | Suppress merge result table |
-| `verbose` | Display timing and progress information |
+| `verbose` | Display a timing breakdown after the merge table |
 | `nolabel` | Do not copy value labels from using data (`nolabels` is accepted, as in `merge`) |
 | `nonotes` | Do not copy notes from using data |
 | `update` | Fill missing master values from same-named using variables |
@@ -79,35 +79,6 @@ cmerge 1:1 id using data2.dta, assert(match)
 cmerge m:1 code using lookup.dta, force
 ```
 
-## Performance
-
-`cmerge` achieves its speed advantage through a three-phase approach:
-
-### Phase 1: Load Using Dataset
-- Loads the using dataset into C memory
-- Uses parallel data loading with 8-way loop unrolling
-
-### Phase 2: Plan and Execute Merge
-- Plans the join before the master is changed: loads the master keys alone, sorts them with a high-performance radix sort (if not pre-sorted), and joins them in a single pass; key, sortedness and uniqueness errors stop here
-- If the result is the master in its existing order, no other master data are read
-- Otherwise stages whole master observations and writes each output observation once, then fills the using variables in parallel
-
-### Phase 3: Apply Options
-- Applies `keep()` and `assert()` filters
-- Renames placeholder variables to match using dataset
-
-### Implementation details
-
-- **Parallel 4-pass LSD radix sort**: Sorts key variables using 8-bit radix (256 buckets) with OpenMP-parallelized histogram and scatter phases; pointer swapping between passes avoids copying
-- **Cache-line aligned histograms**: 64-byte aligned per-thread histograms prevent false sharing during parallel counting
-- **Hybrid group search**: Uses linear scan for the first 16 elements, then switches to binary search for larger groups—exploits branch prediction for small groups
-- **Specialized numeric key comparison**: Fast path skips string comparison logic when all key variables are numeric
-- **Pre-sorted detection**: Automatically detects if data is already sorted and skips the sort phase entirely
-- **Parallel data loading**: SIMD-accelerated (AVX2/SSE2/NEON) bulk load with 16x loop unrolling from Stata's Plugin Interface
-- **Overflow-safe allocation**: `ctools_safe_malloc2` checks allocation sizes for integer overflow before requesting memory
-- **Arena allocator for strings**: Bulk-allocated string storage with O(1) allocation and single bulk free, reducing `malloc` overhead
-- **Persistent thread pool**: Worker threads are reused across sort and merge phases
-
 ## Merge Indicator Values
 
 The `_merge` variable (or variable specified by `generate()`) indicates:
@@ -133,7 +104,7 @@ The `_merge` variable (or variable specified by `generate()`) indicates:
 | `r(N_3)` | Matches without updates or conflicts |
 | `r(N_4)` | Updated matches (with `update`) |
 | `r(N_5)` | Conflicting matches (with `update`) |
-| `r(time)` | Elapsed time in seconds |
+| `r(time)` | With `verbose`, elapsed time in seconds (the breakdown's wall clock total); missing otherwise, and when `merge` is used |
 
 ### Macros
 | Result | Description |
@@ -148,28 +119,36 @@ The `_merge` variable (or variable specified by `generate()`) indicates:
 - Variable name conflicts: master values are kept by default
 - Missing values in key variables are treated as valid match keys
 
-## Comparison with Native `merge`
-
-| Feature | Stata `merge` | `cmerge` |
-|---------|---------------|----------|
-| Implementation | Stata + Mata | Pure C |
-| Parallelization | No | Yes (OpenMP) |
-| Sort Algorithm | Stata default | Radix sort |
-
-Memory use depends on the dataset, options, and number of threads.
-
 ## See Also
 
 - [ctools Overview](../../README.md)
 - [csort](csort.md) - High-performance sorting
 
-## Validation and failure behavior
+## Storage types and strL variables
 
-Shared numeric and fixed-string variables are widened before updates or using-only rows are written. A long/float combination uses double to preserve both inputs. Key variables must have matching string/numeric types even with force. For incompatible non-key types, force retains the master type and treats the using-side values as missing. String writes retain the shared plugin limit of str2045. When either dataset has a strL variable the merge keeps, `merge` itself runs it, so strL storage types and values (long text, binary values, updates and using-only rows) are exactly `merge`'s; `verbose` notes it. With `tempdta` the plugin runs such merges instead: it writes the merged dataset to a temporary `.dta`, about the size of the merged data, which `use` loads, then puts back formats, labels, value labels, notes and characteristics as `merge` leaves them. On 10 million master observations this took about half the time of `merge`; on 2 million it was about 10% slower. The file may reach the disk, so the option is not the default. A failure or Break before the merged data are loaded restores the master; after that point there is nothing to undo. The option has no effect without strL variables, and is not used when the master has frame alias variables. If `assert()` fails, the merged result stays in memory, as with `merge`; any other failed or interrupted merge (including Break) restores the master dataset.
+Shared variables are widened to hold the values of both datasets; a `long`
+combined with a `float` becomes `double`. With `force`, a non-key variable of
+incompatible type keeps the master's type, and the using values are treated as
+missing. Key variables must both be numeric or both be string, even with
+`force`.
+
+When either dataset has a strL variable that the merge keeps, `cmerge` runs
+`merge`. With `tempdta`, `cmerge` does such
+merges itself, with the same result, through a temporary `.dta` file about the
+size of the merged data. On 10 million master observations this took about
+half the time of `merge`; on 2 million it was about 10% slower. The option is
+not the default because the file may be written to disk. It has no effect
+without strL variables and is not used when the master has frame alias
+variables.
+
+## Failures
+
+If `assert()` fails, the merged result stays in memory, as with `merge`. After
+any other failure, or Break, the master data are restored.
 
 By default, `cmerge` keeps an in-memory copy of the master observations until the merge succeeds. If the command fails or is interrupted, it restores the observations and reverses changes to variables and dataset attributes. Merges involving `strL`, and certain merges with empty datasets, keep a separate copy in a Stata frame. If that copy does not fit in memory, the merge fails before changing the dataset. On Stata 15 and earlier, those merges use `preserve`.
 
 Two options change this:
 
-- `snapshot` preserves the whole dataset for every merge, as earlier versions did (written to disk above `c(max_preservemem)`).
+- `snapshot` preserves the whole dataset for every merge (written to disk above `c(max_preservemem)`).
 - `fast` keeps no copy at all, like `collapse, fast`. A failure or Break after the merge has started changing the data is reported, but the data are left partly merged. Key errors are still found before any change. It saves memory, and time only where a copy would otherwise be taken (`keep()` or `update` on data already in key order, strL variables, empty data).

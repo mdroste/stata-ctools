@@ -898,6 +898,7 @@ static ST_retcode do_iv_regression(void)
     const int bs_retain = civreghdfe_boot_retain_requested && civreghdfe_boot_retain_hook;
     ST_int *bs_partial = NULL, *bs_collin_z = NULL;
     ST_double *bs_tilde = NULL, *bs_b = NULL;
+    ST_double *conley_c = NULL;  /* vce(conley): N x conley_nvars */
     ST_int bs_endo_in_z = 0;
 
     /* Start total timing */
@@ -964,6 +965,9 @@ static ST_retcode do_iv_regression(void)
     /* Heterogeneous slopes: one variable per slope factor, after the tsset columns */
     const ST_int num_slopes = input.num_slopes;
     ST_int var_slope_start_idx = var_ts_start_idx + ts_cols;
+    /* vce(conley): latitude, longitude, [time], [panel] after the slopes */
+    const ST_int conley_nvars = input.conley_nvars;
+    ST_int var_conley_start_idx = var_slope_start_idx + num_slopes;
 
     ST_int K_total = K_exog + K_endog;  /* Total regressors */
 
@@ -982,7 +986,7 @@ static ST_retcode do_iv_regression(void)
     }
     ST_int total_vars = 1 + K_endog + K_exog + K_excl_in + G +
                         (has_cluster ? 1 : 0) + (has_cluster2 ? 1 : 0) + (has_weights ? 1 : 0) + ts_cols +
-                        num_slopes;
+                        num_slopes + conley_nvars;
 
     /* Build variable indices array (1-based for Stata) */
     int *var_indices = (int *)malloc(total_vars * sizeof(int));
@@ -1109,6 +1113,8 @@ static ST_retcode do_iv_regression(void)
                 civ_drop_missing(filtered.data.vars[var_ts_start_idx + k].data.dbl, i0, i1, missval, valid_mask);
             for (ST_int k = 0; k < num_slopes; k++)
                 civ_drop_missing(filtered.data.vars[var_slope_start_idx + k].data.dbl, i0, i1, missval, valid_mask);
+            for (ST_int k = 0; k < conley_nvars; k++)
+                civ_drop_missing(filtered.data.vars[var_conley_start_idx + k].data.dbl, i0, i1, missval, valid_mask);
             if (has_weights) {
                 const ST_double *w = filtered.data.vars[var_weight_idx].data.dbl;
                 for (ST_int ii = i0; ii < i1; ii++) {
@@ -1269,7 +1275,7 @@ static ST_retcode do_iv_regression(void)
         num_singletons_total = 0;
     } else if ((has_weights && weight_type == 2 && !fw_rows) ||
                hdfe_drop_singletons(&fe_sing, fe_levels_c, level_max, fe_order, G, N_valid, fw_rows,
-                                    verbose)) {
+                                    0)) {
         num_singletons_total = -1;
     } else {
         num_singletons_total = fe_sing.num_dropped;
@@ -1394,6 +1400,20 @@ static ST_retcode do_iv_regression(void)
         } else {
             if (has_cluster) memcpy(cluster_ids_c, cluster_ids, (size_t)N * sizeof(ST_int));
             if (has_cluster2) memcpy(cluster2_ids_c, cluster2_ids, (size_t)N * sizeof(ST_int));
+        }
+        /* vce(conley): the retained rows' coordinates (and time, panel) */
+        if (conley_nvars > 0) {
+            conley_c = (ST_double *)ctools_safe_malloc3((size_t)(N > 0 ? N : 1), (size_t)conley_nvars,
+                                                        sizeof(ST_double));
+            if (!conley_c) {
+                SF_error("civreghdfe: Memory allocation failed for the Conley coordinates\n");
+                free(rows);
+                iv_rc = 920;
+                goto iv_cleanup;
+            }
+            for (ST_int k = 0; k < conley_nvars; k++)
+                civ_gather(conley_c + (size_t)k * N, filtered.data.vars[var_conley_start_idx + k].data.dbl,
+                           rows, N);
         }
         /* y, X_endog, X_exog, excluded instruments, tsset columns, weights
            (whose total, in row order, the same task adds up) */
@@ -2175,13 +2195,6 @@ static ST_retcode do_iv_regression(void)
         K_endog = new_K_endog;
         K_total = K_exog + K_endog;
         K_iv = new_z_idx;  /* new_K_exog + K_excl */
-
-        if (verbose) {
-            char msg[128];
-            snprintf(msg, sizeof(msg), "civreghdfe: Dropped %d collinear regressor(s)\n",
-                     (int)num_collinear_x);
-            SF_display(msg);
-        }
     }
 
     /* Z collinearity detection: excluded instruments absorbed by the fixed
@@ -2241,13 +2254,6 @@ static ST_retcode do_iv_regression(void)
         if ((iv_rc = ctools_scal_save("__civreghdfe_z_dropped", (ST_double)num_collinear_z))) {
             free(is_collinear_z);
             goto iv_cleanup;
-        }
-
-        if (verbose && num_collinear_z > 0) {
-            char msg[128];
-            snprintf(msg, sizeof(msg), "civreghdfe: Dropped %d collinear instrument(s)\n",
-                     (int)num_collinear_z);
-            SF_display(msg);
         }
     }
 
@@ -2468,6 +2474,8 @@ static ST_retcode do_iv_regression(void)
                                   is_collinear_x, K_iv, kernel_type, bw, abw_fe);
     test_cols.orthog_x = xb.ox;
     test_cols.n_orthog_x = xb.n_ox;
+    xb.ex.conley = conley_c;
+    xb.ex.conley_nvars = conley_c ? conley_nvars : 0;
 
     ST_double lambda = 1.0;
     if (!rc) rc = ivest_compute_2sls(
@@ -2738,7 +2746,7 @@ iv_cleanup:
     ctools_release_later(fe_redundant); ctools_release_later(fe_nested); ctools_release_later(fe_exact);
     for (ST_int g = 0; g < 10; g++) ctools_release_later(slope_c[g]);
     ctools_release_later(bs_partial); ctools_release_later(bs_collin_z);
-    ctools_release_later(bs_tilde); ctools_release_later(bs_b);
+    ctools_release_later(bs_tilde); ctools_release_later(bs_b); ctools_release_later(conley_c);
     ctools_release_later(all_data); ctools_release_later(y_c); ctools_release_later(X_endog_c);
     ctools_release_later(X_exog_c); ctools_release_later(Z_c);
     ctools_release_later(weights_c); ctools_release_later(cluster_ids_c); ctools_release_later(cluster2_ids_c);

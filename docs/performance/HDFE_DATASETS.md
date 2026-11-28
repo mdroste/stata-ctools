@@ -1,13 +1,10 @@
 # creghdfe and reghdfe on the HDFE benchmark collection
 
-Sergio Correia's [HDFE benchmark collection](https://www.scorreia.com/data/hdfe/index.html) is a set of 15 datasets for testing estimators that absorb high-dimensional fixed effects. Each has an outcome `y`, regressors `x1` and `x2`, and two identifiers, `id1` and `id2`, that define a bipartite graph. Several carry further identifiers. The graphs differ in the property that makes absorption easy or hard, how well the two sets of units are connected: they range from a complete bipartite design to a single path through 10,001 nodes.
+Sergio Correia's [HDFE benchmark collection](https://www.scorreia.com/data/hdfe/index.html) is a set of 15 datasets for testing estimators that absorb high-dimensional fixed effects. Each has an outcome `y`, regressors `x1` and `x2`, and two identifiers, `id1` and `id2`, that define a bipartite graph. Several carry further identifiers. The graphs differ in how well the two sets of units are connected, which is what makes absorption easy or hard. They range from a complete bipartite design to a single path through 10,001 nodes.
 
-[`validation/performance/datasets.do`](../../validation/performance/datasets.do) runs `creghdfe` and `reghdfe` on every dataset with one, two, three and four fixed effects, with regrouped identifiers, and with unadjusted, robust and clustered covariances, and compares what the two commands store. This page walks through those tests and what they show. The tables are generated from the run described under [Environment](#environment). The underlying rows are in [`benchmarks/hdfe_datasets_results.csv`](../benchmarks/hdfe_datasets_results.csv) and [`benchmarks/hdfe_datasets_oracle.csv`](../benchmarks/hdfe_datasets_oracle.csv).
+[`validation/performance/datasets.do`](../../validation/performance/datasets.do) runs `creghdfe` and `reghdfe` on every dataset with one, two, three and four fixed effects, with regrouped identifiers, and with unadjusted, robust and clustered covariances, and compares what the two commands store. The tables are generated from the run described under [Environment](#environment). The underlying rows are in [`benchmarks/hdfe_datasets_results.csv`](../benchmarks/hdfe_datasets_results.csv) and [`benchmarks/hdfe_datasets_oracle.csv`](../benchmarks/hdfe_datasets_oracle.csv).
 
 These tests require a separate download of about 227 MB and are not included in the release checks that run without network access.
-
-The results below apply to the build recorded under [Environment](#environment).
-Rerun the tests to evaluate another build.
 
 ## Results in brief
 
@@ -155,7 +152,7 @@ Unless stated otherwise both commands use their defaults: `tolerance(1e-8)`, `re
 
 The same two-way model with `vce(robust)`, `vce(cluster id1)` and `vce(cluster id2)`. Clustering on an absorbed identifier makes that effect nested within the clusters, so it is removed from the absorbed degrees of freedom.
 
-These comparisons are tested on converged solutions. The reason is numerical. A sandwich covariance sums products of projected regressors and residuals, so an error in the projection enters it at first order. It enters the coefficients and the unadjusted covariance only at second order. At `tolerance(1e-8)` both commands deliver coefficients to nine or more digits on these graphs, but on the weakly connected ones their robust covariances are several digits less accurate. The column "Digits, V (default settings)" shows the resulting agreement between the two default runs, which for the robust rows falls as low as five digits.
+These comparisons use converged solutions, because a sandwich covariance sums products of projected regressors and residuals, so an error in the projection enters it at first order. It enters the coefficients and the unadjusted covariance only at second order. At `tolerance(1e-8)` both commands deliver coefficients to nine or more digits on these graphs, but on the weakly connected ones their robust covariances are several digits less accurate. The column "Digits, V (default settings)" shows the resulting agreement between the two default runs, which for the robust rows falls as low as five digits.
 
 Tightening the tolerance of both commands does not settle the comparison, because `reghdfe`'s default projection stops improving. In runs made while writing this suite on `schools`, `synthetic-assortative`, `directors`, `github` and `synthetic-uniform-harder`, each command's default robust or clustered covariance agreed with `reghdfe`'s own `technique(lsmr)` solution to between 4.6 and 6.6 digits. At `tolerance(1e-12)` `creghdfe` agreed with it to between 8.2 and 9.8 digits, while `reghdfe`'s default projection stayed between 6.1 and 8.0 and barely changed its iteration count from `tolerance(1e-10)`. So the reference for the test is `reghdfe` with `technique(lsmr) tolerance(1e-13)`, compared with `creghdfe` with `tolerance(1e-12)`, under the same seven-digit rule. The remaining columns report that comparison. Timings are from the default runs.
 
@@ -268,9 +265,9 @@ Agreement between two iterative solvers does not show that either is right. Thre
 - **`credit2` and `soccer`** are small enough for `areg y x1 x2 i.id2, absorb(id1)`, which solves the second effect as explicit dummies. Both commands match it.
 - **`synthetic-zigzag`** is a path: 10,000 distinct `(id1, id2)` cells linking 10,001 nodes. On a tree, any vector of cell means can be written as an `id1` effect plus an `id2` effect, so projecting on the two effects is the same as projecting on the cells, and `areg y x1, absorb(cell)` is exact. Two cells hold two rows each. All the within variation is in those four rows.
 
-  At default tolerance both commands stop about one percent from the exact slope, which is two digits. Projection converges slowly on this graph, and both commands stop before reaching an accurate coefficient at default tolerance. The suite records those default results but does not require them to pass the accuracy threshold. With `tolerance(1e-10)`, `creghdfe` reproduces the exact solution, and that is the test. In runs made while writing this suite, `reghdfe`'s default projection stayed 0.6 percent from the exact slope at every tolerance down to `1e-14`, and its `technique(lsmr)` reproduced it.
+  At default tolerance both commands stop about one percent from the exact slope, which is two digits. Projection converges slowly on this graph. The suite records those default results but does not require them to pass the accuracy threshold. With `tolerance(1e-10)`, `creghdfe` reproduces the exact solution, and that is the test. In runs made while writing this suite, `reghdfe`'s default projection stayed 0.6 percent from the exact slope at every tolerance down to `1e-14`, and its `technique(lsmr)` reproduced it.
 
-- **Saturated model.** With both `x1` and `x2` the zigzag model has 10,002 rows, 10,000 absorbed coefficients and two regressors: no residual degrees of freedom. `reghdfe` posts coefficients with a missing covariance. `creghdfe` returns `r(498)`. The suite asserts both behaviours, so a change to either is noticed.
+- **Saturated model.** With both `x1` and `x2` the zigzag model has 10,002 rows, 10,000 absorbed coefficients and two regressors: no residual degrees of freedom. `reghdfe` posts coefficients with a missing covariance. `creghdfe` exits with error 498. The suite asserts both behaviours, so a change to either is noticed.
 
 <!-- BEGIN GENERATED: oracle -->
 | Dataset | Specification | Run | Residual df | Exact residual df | Digits, b | Digits, V | Digits, RSS | Result |
@@ -299,7 +296,7 @@ Builds of `creghdfe` from before these rules subtracted the first pair's mobilit
 
 ### 1. Saturated models
 
-With no residual degrees of freedom `reghdfe` posts estimates and a missing covariance, and `creghdfe` returns `r(498)`, the error it also returns for a one-cluster covariance (see [COMPATIBILITY.md](../COMPATIBILITY.md)).
+With no residual degrees of freedom `reghdfe` posts estimates and a missing covariance, and `creghdfe` exits with error 498, as it does for a one-cluster covariance (see [COMPATIBILITY.md](../COMPATIBILITY.md)).
 
 ### 2. Default tolerance on path-like graphs
 
@@ -311,7 +308,7 @@ The fourth column of `e(dof_table)` differs: `reghdfe` flags redundant counts th
 
 ## Timing notes
 
-The totals above and the per-row seconds are single wall-clock runs taken during a correctness run, with the desktop in use. They include each command's parsing, singleton detection, degrees-of-freedom computation and estimation. `reghdfe` runs under Stata/MP with the licensed processor count, and `creghdfe`'s plugin uses its default thread count on the same machine. These measurements describe the recorded datasets and machine; they are not repeated timings under controlled conditions.
+The totals above and the per-row seconds are single wall-clock runs taken during a correctness run, with the desktop in use. They include each command's parsing, singleton detection, degrees-of-freedom computation and estimation. `reghdfe` runs under Stata/MP with the licensed processor count, and `creghdfe`'s plugin uses its default thread count on the same machine.
 
 ## Files
 

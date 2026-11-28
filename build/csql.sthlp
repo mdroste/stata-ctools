@@ -4,6 +4,10 @@
 {viewerjumpto "Description" "csql##description"}{...}
 {viewerjumpto "Options" "csql##options"}{...}
 {viewerjumpto "Remarks" "csql##remarks"}{...}
+{viewerjumpto "The session" "csql##session"}{...}
+{viewerjumpto "Storing rows in the data" "csql##store"}{...}
+{viewerjumpto "Frames" "csql##frames"}{...}
+{viewerjumpto "Stata functions in SQL" "csql##functions"}{...}
 {viewerjumpto "Installing DuckDB" "csql##install"}{...}
 {viewerjumpto "Examples" "csql##examples"}{...}
 {viewerjumpto "Stored results" "csql##results"}{...}
@@ -21,10 +25,16 @@
 Run a query, and list its result, load it, or save it
 
 {p 12 16 2}
-{cmd:csql} [{cmd:using} {it:{help filename}}]{cmd:,} {opt q:uery(sql)} [{it:options}]
+{cmd:csql} [{varlist}] {ifin} [{cmd:using} {it:{help filename}}]{cmd:,} {opt q:uery(sql)} [{it:options}]
 
 {p 12 16 2}
-{cmd:csql} [{cmd:using} {it:{help filename}}]{cmd:,} {opt f:ile(filename)} [{it:options}]
+{cmd:csql} [{varlist}] {ifin} [{cmd:using} {it:{help filename}}]{cmd:,} {opt f:ile(filename)} [{it:options}]
+
+{phang2}
+End the session (its tables, views and settings)
+
+{p 12 16 2}
+{cmd:csql,} {opt close}
 
 {phang2}
 Install DuckDB, or show the version in use
@@ -41,25 +51,43 @@ Install DuckDB, or show the version in use
 {syntab:Query}
 {p2coldent:* {opt q:uery(sql)}}the SQL to run: one statement or several separated by semicolons{p_end}
 {p2coldent:* {opt f:ile(filename)}}read the SQL from {it:filename} instead{p_end}
+{synopt:{opt args(values)}}values for the parameters {cmd:$1}, {cmd:$2}, ... (or {cmd:?}) of the statements{p_end}
 
 {syntab:Result}
 {synopt:{opt clear}}replace the data in memory with the rows of the last statement{p_end}
-{synopt:{cmd:saving(}{it:filename} [{cmd:, replace}]{cmd:)}}save those rows to a .dta, .parquet, .csv or .json file{p_end}
+{synopt:{cmd:frame(}{it:name} [{cmd:, replace}]{cmd:)}}load those rows into frame {it:name} instead{p_end}
+{synopt:{opt gen:erate}}store them in new variables, each row in the observation its {cmd:_n} names{p_end}
+{synopt:{opt replace}}store them as {opt generate} does, replacing the values of existing variables too{p_end}
+{synopt:{cmd:saving(}{it:filename} [{cmd:,} {it:saveopts}]{cmd:)}}save those rows to a .dta, .parquet, .csv or .json file{p_end}
+{synopt:{opt sca:lar(names)}}store the first row's values in scalars{p_end}
+{synopt:{opt loc:al(names)}}store the first row's values in local macros{p_end}
+{synopt:{opt mat:rix(name)}}store the rows in a matrix{p_end}
+{synopt:{opt expl:ain}}show how the last statement runs ({cmd:EXPLAIN ANALYZE}) instead of its rows{p_end}
 {synopt:{opt row:s(#)}}rows to list when the result is neither loaded nor saved; default is {cmd:rows(20)}{p_end}
 {synopt:{opt nolab:el}}do not carry variable and value labels into the result{p_end}
-{synopt:{opt nodate:time}}read {cmd:%td} and {cmd:%tc} variables as numbers, not as SQL dates and timestamps{p_end}
+{synopt:{opt nodate:time}}read {cmd:%td}, {cmd:%tc}, {cmd:%tm}, {cmd:%tq}, {cmd:%th} and {cmd:%tw} variables as numbers, not as SQL dates and timestamps{p_end}
 {synopt:{opt strl(#)}}store strings longer than {it:#} bytes as strL; default is {cmd:strl(2045)}{p_end}
 
 {syntab:Engine}
-{synopt:{opt data:base(filename)}}open a DuckDB database file; default is a temporary database in memory{p_end}
-{synopt:{opt read:only}}open {opt database()} read-only{p_end}
-{synopt:{opt mem:ory(limit)}}DuckDB's memory limit, such as {cmd:memory(16GB)}; default is 80% of RAM{p_end}
+{synopt:{opt data:base(filename)}}attach a DuckDB database file for this call, as the default database{p_end}
+{synopt:{opt read:only}}attach {opt database()} read-only{p_end}
+{synopt:{opt mem:ory(limit)}}DuckDB's memory limit for this call, such as {cmd:memory(16GB)}; default is 80% of RAM{p_end}
 {synopt:{opt temp:dir(path)}}where DuckDB spills data that do not fit in memory{p_end}
 {synopt:{opt thr:eads(#)}}number of threads; default is the ctools setting ({help ctools##threads:ctools, threads()}){p_end}
 {synopt:{opt lib:rary(filename)}}the DuckDB library to use{p_end}
-{synopt:{opt ver:bose}}report timings{p_end}
+{synopt:{opt ver:bose}}display a timing breakdown{p_end}
+{synopt:{opt noprog:ress}}do not show the progress of long statements{p_end}
 {synoptline}
 {p 4 6 2}* {opt query()} or {opt file()} is required.{p_end}
+
+{synoptset 28}{...}
+{p2col:{it:saveopts}}Description{p_end}
+{synoptline}
+{synopt:{opt replace}}overwrite an existing file{p_end}
+{synopt:{opt part:ition(names)}}write a folder of files, one per value of the columns {it:names}{p_end}
+{synopt:{opt comp:ression(name)}}Parquet, CSV and JSON: {cmd:zstd}, {cmd:snappy}, {cmd:gzip}, ...{p_end}
+{synopt:{opt rowgroup:size(#)}}Parquet: rows per row group{p_end}
+{synoptline}
 
 
 {marker description}{...}
@@ -81,16 +109,27 @@ the result, which must fit, is loaded into Stata.
 
 {pstd}
 The rows of the last statement are listed in the Results window (the first
-{opt rows()} of them), loaded into memory with {opt clear}, or saved with
-{opt saving()}. A saved Parquet, CSV or JSON file is written by DuckDB as the
-rows are produced, so it may be larger than memory.
+{opt rows()} of them), loaded into memory with {opt clear} or into another
+frame with {opt frame()}, saved with {opt saving()}, or stored in the data in
+memory with {opt generate} or {opt replace}, each row in the observation its
+column {cmd:_n} names. A saved Parquet, CSV or JSON file is written by DuckDB
+as the rows are produced, so it may be larger than memory.
+
+{pstd}
+DuckDB stays open from the first {cmd:csql} call of a Stata session until
+{cmd:csql, close}: tables, views, settings, attached databases and loaded
+extensions made by one call are there for the next (see
+{help csql##session:The session}).
 
 {pstd}
 SQL names a query's tables in its {cmd:FROM} clause:
 
 {p2colset 9 36 38 2}{...}
 {p2col:{cmd:stata}}the data in memory{p_end}
+{p2col:{cmd:stata_n}}the data in memory, with the observation number {cmd:_n} as its first column{p_end}
 {p2col:{cmd:data}}the {cmd:using} file; the data in memory when there is no {cmd:using} file{p_end}
+{p2col:{cmd:frames.}{it:name}}frame {it:name} (Stata 16 and later){p_end}
+{p2col:{cmd:stata_vars}, {cmd:stata_labels}, {cmd:stata_chars}}the variables, value labels and characteristics of the data in memory{p_end}
 {p2col:{cmd:'file.dta'}, {cmd:read_dta('file.dta')}}a Stata dataset (formats 113 to 119, Stata 8 and later){p_end}
 {p2col:{cmd:'file.parquet'}, {cmd:read_parquet('*.parquet')}}Parquet files; a pattern reads all matching files{p_end}
 {p2col:{cmd:'file.csv'}, {cmd:read_csv('file.csv')}}delimited text, with types detected{p_end}
@@ -121,20 +160,80 @@ In a do-file, {cmd:///} continues the SQL on the next line.
 {opt file(filename)} reads the SQL from a text file (UTF-8), which may hold
 any number of statements and comments and is not subject to macro expansion.
 
+{phang}
+{opt args(values)} gives values to the parameters of the statements:
+{cmd:$1} or the first {cmd:?} takes the first value, {cmd:$2} or the second
+{cmd:?} the second, and so on, in every statement. A value in double quotes
+is text, {cmd:.} is {cmd:NULL}, a number is a number, and anything else is
+text: {cmd:args(2010 "NY" .)}. Values bound this way need no quoting in the
+SQL and cannot change its meaning. Stata expands {cmd:$1} in {opt query()}
+as a global macro, so write {cmd:?}, {cmd:\$1}, or use {opt file()}.
+
 {dlgtab:Result}
 
 {phang}
 {opt clear} loads the rows of the last statement into memory, replacing the
-data there, as {cmd:use, clear} does. Without {opt clear} and
-{opt saving()}, {cmd:csql} lists the rows and leaves the data in memory as
-they were.
+data there, as {cmd:use, clear} does. Without {opt clear}, {opt frame()},
+{opt saving()}, {opt generate} and {opt replace}, {cmd:csql} lists the rows
+and leaves the data in memory as they were.
 
 {phang}
-{cmd:saving(}{it:filename} [{cmd:, replace}]{cmd:)} saves the rows to
+{cmd:frame(}{it:name} [{cmd:, replace}]{cmd:)} loads the rows into frame
+{it:name}, which is created, and leaves the current frame as it was.
+{opt replace} allows an existing frame's data to be replaced. Requires Stata
+16 or later.
+
+{phang}
+{opt generate} stores the rows in the data in memory: the last statement
+must return a column {cmd:_n}, each row's observation number (select it from
+{cmd:stata_n}), and every other column becomes a new variable that holds the
+row's value in that observation. Observations no row names are missing. A
+column named like an existing variable is an error. See
+{help csql##store:Storing rows in the data}.
+
+{phang}
+{opt replace} stores the rows as {opt generate} does, and a column named like
+an existing variable replaces that variable's values in the observations the
+rows name; its other observations keep theirs. With {cmd:csql, install},
+{opt replace} installs DuckDB again.
+
+{phang}
+{opt scalar(names)} stores the values of the first row in scalars, the first
+column in the first name, and so on; the columns must be numbers. Without a
+row, the scalars are missing.
+
+{phang}
+{opt local(names)} stores the values of the first row in local macros of the
+caller, as text (numbers with every digit they need).
+
+{phang}
+{opt matrix(name)} stores the rows in matrix {it:name}, with the columns'
+names; the columns must be numbers, and a matrix holds at most
+{cmd:c(max_matdim)} rows.
+
+{phang}
+{opt explain} runs the last statement under {cmd:EXPLAIN ANALYZE} and lists
+its plan, with the rows and time of each step, instead of its rows.
+
+{phang}
+{cmd:saving(}{it:filename} [{cmd:,} {it:saveopts}]{cmd:)} saves the rows to
 {it:filename}. The extension sets the format: {cmd:.dta} (or none),
 {cmd:.parquet}, {cmd:.csv} or {cmd:.json}. {opt replace} allows an existing
 file to be overwritten. With {opt clear} as well, the saved .dta file is then
-loaded; {opt clear} cannot be combined with the other formats.
+loaded; {opt clear} cannot be combined with the other formats. A .dta or
+Parquet file gets the description of the result (see
+{help csql##labels:Labels and formats}).
+
+{pmore}
+{opt partition(names)} writes a folder, named by {it:filename} without its
+extension, of files in Hive's layout, one per combination of values of the
+columns {it:names}: {cmd:saving(sales.parquet, partition(year))} writes
+{cmd:sales/year=2020/data_0.parquet} and so on. The partition columns are in
+the folder names, not in the files; {cmd:read_parquet('sales/*/*.parquet',}
+{cmd:hive_partitioning = true)} reads them back. {opt replace} allows files to
+be overwritten. {opt compression(name)} sets the compression of Parquet, CSV
+and JSON files (DuckDB's default otherwise), and {opt rowgroupsize(#)} the
+rows per Parquet row group (DuckDB rounds small sizes up to 2,048 rows).
 
 {phang}
 {opt rows(#)} sets how many rows to list when the result is neither loaded
@@ -146,8 +245,9 @@ the data the query read into the result (see
 {help csql##labels:Labels and formats}).
 
 {phang}
-{opt nodatetime} makes variables with a {cmd:%td} or {cmd:%tc} format read as
-plain numbers (days or milliseconds since 1960) instead of SQL {cmd:DATE} and
+{opt nodatetime} makes variables with a {cmd:%td}, {cmd:%tc}, {cmd:%tm},
+{cmd:%tq}, {cmd:%th} or {cmd:%tw} format read as plain numbers (days,
+milliseconds, months, ... since 1960) instead of SQL {cmd:DATE} and
 {cmd:TIMESTAMP} values.
 
 {phang}
@@ -158,23 +258,26 @@ smallest that holds their longest value.
 {dlgtab:Engine}
 
 {phang}
-{opt database(filename)} opens (or creates) a DuckDB database file, so that
-tables created by one {cmd:csql} call remain for the next. By default each call
-works in a new database in memory that disappears when it ends.
+{opt database(filename)} opens (or creates) a DuckDB database file and makes
+it the default database for this call, so that tables it creates are kept in
+the file. The file is attached when the call starts and detached when it
+ends, so other programs can use it between calls. Tables made without
+{opt database()} last until {cmd:csql, close}.
 
 {phang}
-{opt readonly} opens {opt database()} for reading only, so that other
+{opt readonly} attaches {opt database()} for reading only, so that other
 programs can read it at the same time.
 
 {phang}
-{opt memory(limit)} sets how much memory DuckDB may use, for example
-{cmd:memory(8GB)} or {cmd:memory(500MB)}. Past it, DuckDB moves data to
-{opt tempdir()}. The data in memory in Stata do not count toward the limit.
+{opt memory(limit)} sets how much memory DuckDB may use during this call, for
+example {cmd:memory(8GB)} or {cmd:memory(500MB)}. Past it, DuckDB moves data
+to {opt tempdir()}. The data in memory in Stata do not count toward the
+limit.
 
 {phang}
-{opt tempdir(path)} sets where DuckDB writes data that do not fit in memory.
-The default is Stata's temporary folder ({cmd:c(tmpdir)}), or the folder of
-{opt database()}.
+{opt tempdir(path)} sets where DuckDB writes data that do not fit in memory,
+for the rest of the session. The default is a folder in Stata's temporary
+folder ({cmd:c(tmpdir)}), which {cmd:csql, close} removes.
 
 {phang}
 {opt threads(#)} sets the number of threads for this call. The default is
@@ -187,7 +290,21 @@ newer release than the one {cmd:csql, install} installs. The global macro
 {cmd:csql, install}, {opt library()} is where the library is installed.
 
 {phang}
-{opt verbose} reports how long each stage took.
+{opt noprogress} turns off the progress lines: a statement that runs longer
+than five seconds shows how far DuckDB has got (or, when DuckDB cannot tell,
+how long it has run) every few seconds.
+
+{phang}
+{opt verbose} displays a timing breakdown after the results: the plugin's
+time setting up DuckDB, running the statements, and fetching, writing or
+listing the rows, the time Stata spends around the plugin call (loading the
+result with {opt clear} among it), the rows and columns, the DuckDB version,
+and the threads.
+
+{phang}
+{opt close} ends the session: DuckDB closes, and the tables, views, settings
+and attached databases the session holds are gone. The next {cmd:csql} call
+starts a new session.
 
 {phang}
 {opt install}, {opt replace} and {opt from(location)} are described under
@@ -202,6 +319,9 @@ version and the library file in use.
 Remarks are presented under the following headings:
 
 {phang2}{help csql##tables:The data in memory and Stata datasets}{p_end}
+{phang2}{help csql##session:The session}{p_end}
+{phang2}{help csql##store:Storing rows in the data}{p_end}
+{phang2}{help csql##frames:Frames}{p_end}
 {phang2}{help csql##types:Types}{p_end}
 {phang2}{help csql##labels:Labels and formats}{p_end}
 {phang2}{help csql##large:Data larger than memory}{p_end}
@@ -216,8 +336,17 @@ observation. {cmd:csql} reads only the variables a query uses and does not
 copy the dataset. Numeric missing values ({cmd:.} and {cmd:.a} to {cmd:.z})
 read as SQL {cmd:NULL}; strings are never {cmd:NULL}, and {cmd:""} reads as the
 empty string, so {cmd:WHERE name = ''} selects observations where {cmd:name}
-is empty. {cmd:if} and {cmd:in} are not allowed; use {cmd:WHERE} and
-{cmd:LIMIT}.
+is empty. A {varlist} gives {cmd:stata} those variables only, in that
+order, and {cmd:if} and {cmd:in} its observations: {cmd:csql price mpg if}
+{cmd:foreign, query(...)}. In {cmd:stata_n}, {cmd:_n} is still the
+observation's number in the data.
+
+{pstd}
+{cmd:stata_vars} lists the variables of the data in memory (position, name,
+SQL name, storage type, format, value label, variable label),
+{cmd:stata_labels} the value labels in memory (name, value, text), and
+{cmd:stata_chars} the characteristics of the dataset ({cmd:_dta}) and of its
+variables (owner, name, text), notes among them.
 
 {pstd}
 A Stata dataset on disk is read in place, without loading it, and may be
@@ -233,6 +362,78 @@ of DuckDB's choosing; add {cmd:ORDER BY} when order matters. Queries that do
 not need order run faster when they say so, with
 {cmd:SET preserve_insertion_order = false;} before them.
 
+{marker session}{...}
+{title:The session}
+
+{pstd}
+The first {cmd:csql} call of a Stata session opens DuckDB with a database in
+memory, and it stays open until {cmd:csql, close}. What one call makes, the
+next one finds: tables and views ({cmd:CREATE TEMP TABLE},
+{cmd:CREATE VIEW}), settings ({cmd:SET}), variables ({cmd:SET VARIABLE}),
+databases attached with {cmd:ATTACH}, extensions loaded, and credentials made
+with {cmd:CREATE SECRET}. Calls after the first start in milliseconds.
+
+{phang2}{cmd:. csql, query("CREATE TEMP TABLE firms AS FROM 'firms.parquet'")}{p_end}
+{phang2}{cmd:. csql, query("SELECT industry, count(*) FROM firms GROUP BY ALL")}{p_end}
+{phang2}{cmd:. csql, close}{p_end}
+
+{pstd}
+{cmd:stata}, {cmd:stata_n} and {cmd:data} always mean the data of the call
+that reads them: a view made of {cmd:stata} in one call reads the data in
+memory of each later call. Nothing of the data in memory or of a .dta file is
+kept between calls (copy them into a table to keep them). Tables kept in the
+session hold memory until they are dropped or the session ends; past
+{opt memory()}, DuckDB moves them to {opt tempdir()}. A call that fails rolls
+back a transaction it left open. {cmd:clear all} does not end the session.
+
+{marker store}{...}
+{title:Storing rows in the data}
+
+{pstd}
+{opt generate} and {opt replace} store the rows of the last statement in the
+data in memory, without loading anything again: each row goes into the
+observation its column {cmd:_n} names, and its other columns become variables.
+{cmd:stata_n} gives the observation numbers, so the rows may come from window
+functions, joins, filters or aggregates, in any order:
+
+{phang2}{cmd:. csql, query("SELECT _n, avg(wage) OVER (PARTITION BY firm ORDER BY year ROWS 2 PRECEDING) AS ma3 FROM stata_n") generate}{p_end}
+{phang2}{cmd:. csql, query("SELECT s._n, p.price FROM stata_n s ASOF JOIN 'prices.parquet' p ON s.ticker = p.ticker AND s.date >= p.date") generate}{p_end}
+
+{pstd}
+{cmd:_n} must be a whole number from 1 to {cmd:_N} in every row, and no
+observation may take two rows (as {cmd:merge 1:1} requires); otherwise
+nothing is stored. Observations no row names are missing in new variables and
+keep their values in replaced ones; a {cmd:NULL} stores missing ({cmd:.} or
+{cmd:""}). SQL has a single {cmd:NULL}, so extended missing values do not
+survive a round trip: {opt replace} with a query that returns {cmd:x}
+unchanged turns {cmd:.a} to {cmd:.z} in {cmd:x} into {cmd:.}.
+
+{pstd}
+New variables take the types, formats and labels a load with {opt clear}
+would give them (see {help csql##types:Types}). A replaced variable keeps its
+format and labels, and its storage type is promoted, never demoted, to hold
+the new values: a {cmd:byte} becomes an {cmd:int} or {cmd:long}, a
+{cmd:str5} a {cmd:str12}, a {cmd:float} a {cmd:double}. A value label from a
+source whose name is already used in memory by a label with other contents is
+renamed ({it:name}{cmd:_1}, ...). The data stay sorted unless a replaced
+variable is one of the sort variables. Break waits until the store is done.
+
+{marker frames}{...}
+{title:Frames}
+
+{pstd}
+In Stata 16 and later, {cmd:frames.}{it:name} reads frame {it:name}, so a
+query can join the data in memory with other frames:
+
+{phang2}{cmd:. csql, query("SELECT s.*, f.industry FROM stata s JOIN frames.firms f USING (firm_id)") frame(merged)}{p_end}
+
+{pstd}
+Frames other than the current one are copied into DuckDB for the call (the
+plugin interface reads only the current frame) and dropped when it ends;
+{cmd:frames.}{it:current} is the data in memory itself. Results take labels
+from the frames read as from other sources. {opt frame()} loads the rows into
+a frame and leaves the current one alone.
+
 {marker types}{...}
 {title:Types}
 
@@ -241,8 +442,11 @@ Stata's storage types read as {cmd:TINYINT} (byte), {cmd:SMALLINT} (int),
 {cmd:INTEGER} (long), {cmd:FLOAT} (float), {cmd:DOUBLE} (double) and
 {cmd:VARCHAR} (str{it:#} and strL). Variables with a {cmd:%td} format read as
 {cmd:DATE} and with a {cmd:%tc} format as {cmd:TIMESTAMP}, unless
-{opt nodatetime}; other {cmd:%t} formats ({cmd:%tm}, {cmd:%tq}, ...) read as
-numbers.
+{opt nodatetime}. Variables with a {cmd:%tm}, {cmd:%tq}, {cmd:%th} or
+{cmd:%tw} format read as the {cmd:DATE} their month, quarter, half-year or
+week starts on, so that {cmd:month(m)} or {cmd:m + INTERVAL 1 MONTH} work, and
+a {cmd:DATE} column named like such a variable comes back as that period with
+its format. Other {cmd:%t} formats ({cmd:%ty}, {cmd:%tb}) read as numbers.
 
 {pstd}
 Results are stored in the narrowest Stata type that holds every value, as
@@ -285,6 +489,26 @@ name and the other is named {it:name}{cmd:_1} (then {it:name}{cmd:_2}, ...),
 a name no other label has. Same-named labels with the same contents are
 written once.
 
+{pstd}
+The result takes the data label, notes and characteristics of the dataset
+({cmd:_dta}) from the first source the query read, and each variable's notes
+and characteristics from the source variable it takes its label from;
+{opt nolabel} carries none of them. Its characteristic {cmd:_dta[csql_query]}
+holds the last statement (the one whose rows the result has; earlier
+statements, which may create secrets or attach databases with passwords, are
+not kept), and {cmd:_dta[csql_duckdb]} the DuckDB version.
+
+{pstd}
+Parquet files {cmd:csql} writes carry this description in their metadata,
+in the format {browse "https://github.com/reisportela/parqit":parqit} uses
+(keys {cmd:parqit.schema}, {cmd:parqit.vallabs}, {cmd:parqit.chars} and
+{cmd:parqit.dtalabel}), and a query that reads Parquet files named in its
+SQL (or a Parquet {cmd:using} file) takes labels, notes and characteristics
+from those keys, as from a .dta file. So Parquet files written by either
+{cmd:csql} or {cmd:parqit} keep their Stata labels for both. For a pattern of
+files, the first file's metadata speak for all; files on the web or in cloud
+storage are not read for it.
+
 {marker large}{...}
 {title:Data larger than memory}
 
@@ -301,6 +525,30 @@ memory.
 A folder of Parquet files written by year, say, is read as one table with
 {cmd:read_parquet('sales/*/*.parquet', hive_partitioning := true)}, and a
 filter on the partition column skips the other folders.
+
+{marker functions}{...}
+{title:Stata functions in SQL}
+
+{pstd}
+Stata's date and distribution functions are SQL functions too, with Stata's
+arguments and Stata's missing values ({cmd:NULL}):
+
+{p2colset 9 36 38 2}{...}
+{p2col:{cmd:mdy(}{it:m}{cmd:,}{it:d}{cmd:,}{it:y}{cmd:)}}a {cmd:DATE}; {cmd:NULL} for a day that does not exist{p_end}
+{p2col:{cmd:ym()}, {cmd:yq()}, {cmd:yh()}, {cmd:yw()}}month, quarter, half-year and week numbers ({cmd:%tm}, ...){p_end}
+{p2col:{cmd:dofm()}, {cmd:dofq()}, {cmd:dofh()}, {cmd:dofw()}}the {cmd:DATE} a period starts on{p_end}
+{p2col:{cmd:mofd()}, {cmd:qofd()}, {cmd:hofd()}, {cmd:wofd()}}the period of a {cmd:DATE} (or of a Stata day number){p_end}
+{p2col:{cmd:normal()}, {cmd:normalden()}, {cmd:invnormal()}}the standard normal{p_end}
+{p2col:{cmd:ttail()}, {cmd:invttail()}}Student's t{p_end}
+{p2col:{cmd:chi2()}, {cmd:chi2tail()}, {cmd:invchi2()}, {cmd:invchi2tail()}}chi-squared{p_end}
+{p2col:{cmd:F()}, {cmd:Ftail()}, {cmd:invF()}, {cmd:invFtail()}}F{p_end}
+{p2colreset}{...}
+
+{pstd}
+Weeks follow Stata: week 1 starts on 1 January and week 52 ends on 31
+December. The dates are exact. The distribution functions are computed by
+csql, not by Stata, and agree with Stata's to about 13 significant digits or
+better (the tests check 1e-12).
 
 {marker sql}{...}
 {title:Writing SQL in Stata}
@@ -379,6 +627,52 @@ supports). Its macOS library needs macOS 11 or later.
 {phang2}{cmd:. csql, database("work.duckdb") query("CREATE OR REPLACE TABLE firms AS SELECT * FROM 'firms.dta'")}{p_end}
 {phang2}{cmd:. csql, database("work.duckdb") query("SELECT industry, count(*) FROM firms GROUP BY ALL")}{p_end}
 
+{pstd}Keep a table in the session, without a file{p_end}
+{phang2}{cmd:. csql, query("CREATE TEMP TABLE cars AS SELECT * FROM stata")}{p_end}
+{phang2}{cmd:. csql, query("SELECT count(*) FROM cars")}{p_end}
+
+{pstd}Rank cars by price within origin, and their price against the origin's mean, as new variables{p_end}
+{phang2}{cmd:. sysuse auto, clear}{p_end}
+{phang2}{cmd:. csql, query(`"SELECT _n, rank() OVER w AS rank, price - avg(price) OVER (PARTITION BY "foreign") AS dprice FROM stata_n WINDOW w AS (PARTITION BY "foreign" ORDER BY price)"') generate}{p_end}
+
+{pstd}Replace a variable in some observations only{p_end}
+{phang2}{cmd:. csql, query("SELECT _n, price * 1.1 AS price FROM stata_n WHERE rep78 = 5") replace}{p_end}
+
+{pstd}Join another frame, and load the result into a third{p_end}
+{phang2}{cmd:. frame create origins}{p_end}
+{phang2}{cmd:. frame origins: set obs 2}{p_end}
+{phang2}{cmd:. frame origins: generate byte foreign = _n - 1}{p_end}
+{phang2}{cmd:. frame origins: generate str8 region = cond(foreign, "abroad", "home")}{p_end}
+{phang2}{cmd:. csql, query(`"SELECT s.make, o.region FROM stata s JOIN frames.origins o USING ("foreign")"') frame(regions)}{p_end}
+
+{pstd}Only some variables and observations; a count into a scalar{p_end}
+{phang2}{cmd:. sysuse auto, clear}{p_end}
+{phang2}{cmd:. csql price mpg if foreign, query("SELECT count(*), avg(price) FROM stata") scalar(n mean)}{p_end}
+
+{pstd}A one-row result leaves its columns in r(){p_end}
+{phang2}{cmd:. csql, query("SELECT max(price) AS top FROM stata")}{p_end}
+{phang2}{cmd:. display r(top)}{p_end}
+
+{pstd}Means by group into a matrix{p_end}
+{phang2}{cmd:. csql, query(`"SELECT "foreign", avg(price) AS price, avg(mpg) AS mpg FROM stata GROUP BY ALL ORDER BY 1"') matrix(M)}{p_end}
+
+{pstd}Values bound to parameters{p_end}
+{phang2}{cmd:. csql, query("SELECT make, price FROM stata WHERE price > ? AND make LIKE ?") args(10000 "C%")}{p_end}
+
+{pstd}Write one .dta file per value, and Parquet with snappy compression{p_end}
+{phang2}{cmd:. csql, query("SELECT * FROM stata") saving(byrep.dta, partition(rep78) replace)}{p_end}
+{phang2}{cmd:. csql, query("SELECT * FROM stata") saving(auto.parquet, replace compression(snappy))}{p_end}
+
+{pstd}COPY to a .dta file inside a script{p_end}
+{phang2}{cmd:. csql, query("COPY (SELECT make, price FROM stata) TO 'prices.dta'; SELECT count(*) FROM 'prices.dta'")}{p_end}
+
+{pstd}Stata's functions in SQL; how a query runs{p_end}
+{phang2}{cmd:. csql, query("SELECT ttail(20, 2.1) AS p, mofd(mdy(3, 15, 2024)) AS m")}{p_end}
+{phang2}{cmd:. csql, query("SELECT rep78, avg(price) FROM stata GROUP BY ALL") explain}{p_end}
+
+{pstd}End the session{p_end}
+{phang2}{cmd:. csql, close}{p_end}
+
 
 {marker results}{...}
 {title:Stored results}
@@ -388,16 +682,26 @@ supports). Its macOS library needs macOS 11 or later.
 
 {synoptset 20 tabbed}{...}
 {p2col 5 20 24 2: Scalars}{p_end}
-{synopt:{cmd:r(N)}}rows of the last statement (listed, loaded or saved){p_end}
-{synopt:{cmd:r(k)}}columns of the last statement{p_end}
+{synopt:{cmd:r(N)}}rows of the last statement (listed, loaded, saved or stored){p_end}
+{synopt:{cmd:r(k)}}columns of the last statement ({opt generate} and {opt replace}: those stored, without {cmd:_n}){p_end}
 {synopt:{cmd:r(changed)}}rows changed, when the last statement changes a table{p_end}
+{synopt:{cmd:r(session)}}{cmd:csql, version}: 1 when a session is open{p_end}
+{synopt:{cmd:r(}{it:column}{cmd:)}}a result of one row: each column's value, a scalar for a number and a macro for text (not for columns named like csql's own results){p_end}
 
 {p2col 5 20 24 2: Macros}{p_end}
 {synopt:{cmd:r(version)}}the DuckDB version{p_end}
 {synopt:{cmd:r(library)}}the DuckDB library file{p_end}
 {synopt:{cmd:r(saving)}}the file saved by {opt saving()}{p_end}
+{synopt:{cmd:r(frame)}}the frame loaded by {opt frame()}{p_end}
 {synopt:{cmd:r(renamed)}}variables whose names were changed to valid Stata names{p_end}
 {p2colreset}{...}
+
+
+{title:Author}
+
+{pstd}
+Michael Droste{break}
+{browse "https://github.com/mdroste/stata-ctools":github.com/mdroste/stata-ctools}
 
 
 {* ctools-attribution:begin (generated by scripts/sync_attribution.py; edit config/attribution.json)}{...}
@@ -429,6 +733,16 @@ and {cmd:library()} loads another DuckDB release (1.1 or later).
 {help ctools_licenses:help ctools_licenses} reproduces the DuckDB license.
 
 {pstd}
+{browse "https://github.com/reisportela/parqit":parqit}, by Miguel Portela,
+Rute Costa, Paulo Guimarães, and Marta Silva, also runs DuckDB inside Stata
+and does much of what {cmd:csql} does: it filters, joins, aggregates, and
+reshapes Parquet and other files larger than memory and loads the result into
+Stata. Its commands follow Stata's ({cmd:keep}, {cmd:generate},
+{cmd:collapse}, {cmd:merge}) rather than SQL, and it keeps Stata labels and
+formats in the Parquet files it writes. {cmd:csql} is not a reimplementation
+of {cmd:parqit} and is not tested against it.
+
+{pstd}
 If you use {cmd:csql} in published work, please cite DuckDB:
 
 {phang2}Raasveldt, M., and H. Mühleisen. 2019. DuckDB: An embeddable
@@ -446,3 +760,5 @@ Please report bugs and questions about {cmd:csql} at
 {title:Also see}
 
 {pstd}{help use}, {help collapse}, {help joinby}, {help cimport}, {help cexport}, {help ctools}
+
+{pstd}{browse "https://github.com/reisportela/parqit":parqit} (Portela, Costa, Guimarães, and Silva), which also runs DuckDB inside Stata, through Stata-style commands

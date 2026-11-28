@@ -39,9 +39,7 @@ See [build requirements](PLATFORMS.md) for compiler and library setup and the
 ### Running a command
 
 Most commands load data into C memory, compute results and write them back to
-Stata. `cdecode` also reads value labels through Mata and uses Stata's `decode`
-for strL results and multibyte `maxlength()` cuts. It saves the output only after
-every variable succeeds.
+Stata.
 
 ```
 Stata -> C Plugin -> Stata
@@ -226,28 +224,23 @@ Parameters:
 | `CTOOLS_LOAD_CHECK_IF` | `0x00` | Evaluate `SF_ifobs()` in the resolved observation range. |
 | `CTOOLS_LOAD_SKIP_IF` | `0x01` | Load every observation in the range; use only when the caller knows filtering is unnecessary. |
 | `CTOOLS_LOAD_NO_SORT_ORDER` | `0x02` | Omit the identity permutation and leave `fd.data.sort_order == NULL`. |
-| `CTOOLS_LOAD_MARKER` | `0x04` | Select the rows where the last plugin variable, a numeric sample marker, is nonzero (missing counts, as in `if`). Load-all mode leaves the marker out. |
-| `CTOOLS_LOAD_ROW_TILES` | `0x08` | Read all the variables of a tile of rows together, from two variables on with at least 200,000 selected rows, also when string variables are among them. |
+| `CTOOLS_LOAD_MARKER` | `0x04` | Select the rows where the last plugin variable, a numeric sample marker, is nonzero or missing, as with `if`. Load-all mode leaves the marker out. |
+| `CTOOLS_LOAD_ROW_TILES` | `0x08` | Read all loaded variables one tile of rows at a time when loading two or more variables and at least 200,000 selected rows, including string variables. |
 
 The function records selected observations in `obs_map`, using their original
 one-based Stata observation numbers, then reads their values. Memory use is
 O(N_selected x K).
 
-Stata stores the values of an observation next to each other, so reading one
-variable at a time fetches every observation's memory once per variable. A
-load of two or more numeric variables with at least 200,000 selected rows
-(`IO_AUTO_TILE_MIN_VARS`, `IO_AUTO_TILE_MIN_ROWS`) therefore reads row tiles
-without the flag: on 300,000 to 10 million rows and 2 to 24 variables this
-took 0.40 to 0.98 of the column-wise load's time (2026-11-27; 0.76 to 1.03
-with an `if` condition, where Stata's evaluation of it dominates). A load with
-a string variable keeps the column-wise route unless the flag is given (0.94
-to 1.09 there). `ctools_data_store()` and its variants write row tiles
-whenever the columns can be tiled (at least four, 200,000 rows, no strL),
-which took 0.27 to 0.56 of the column-chunk store's time from five columns
-on. A command gets both by loading and storing through these functions; it
-needs no flag of its own. [DATA_TRANSFER_TILES.md](DATA_TRANSFER_TILES.md)
-has the measurements, the `IO_AUTO_TILES` switch and how to compare the two
-rules on another machine.
+Stata stores an observation's values together, so reading one variable at a
+time touches every observation once per variable. A load of two or more
+numeric variables with at least 200,000 selected rows (`IO_AUTO_TILE_MIN_VARS`,
+`IO_AUTO_TILE_MIN_ROWS`) therefore reads row tiles without the flag; a load
+that includes a string variable reads by column unless the flag is given.
+`ctools_data_store()` and its variants write row tiles whenever the columns can
+be tiled: at least four columns, 200,000 rows and no strL. A command that loads
+and stores through these functions gets both without a flag of its own.
+[DATA_TRANSFER_TILES.md](DATA_TRANSFER_TILES.md) has the measurements, the
+`IO_AUTO_TILES` switch and how to compare the two rules on another machine.
 
 Stata evaluates `SF_ifobs()` one observation at a time. With an `if` condition,
 each call costs about 11 ns: about 0.11 seconds per 10 million rows, even when
@@ -273,15 +266,12 @@ rewrites every row.
 The default load creates an identity `sort_order`. Callers that only inspect or
 transform columns can add `CTOOLS_LOAD_NO_SORT_ORDER`; filtering, column order,
 and `obs_map` are unchanged. This saves `sizeof(perm_idx_t) * N_selected` bytes
-and their initialization. Timing benefits depend on the data shape.
-The flag is used by the regression families, binscatter, matching, encode,
-destring, split, and the bulk CSV/XLSX export paths. Sort, sampling, and other
-order-dependent paths retain the default.
+and their initialization.
 
-A caller using this flag must not pass the result to sorting or permutation
-routines that require `sort_order`. Ordinary and filtered stores remain valid;
-`ctools_data_store_sorted()` rejects a nonempty dataset with no order. If later
-processing needs to sort, load with the default flag instead.
+Do not pass such a result to sorting or permutation routines that need
+`sort_order`; if later processing sorts, load with the default flags. Ordinary
+and filtered stores still work, and `ctools_data_store_sorted()` rejects a
+nonempty dataset with no order.
 
 `ctools_data_load_ex()` optionally accepts string-width hints. Its array is
 indexed by **plugin-visible variable index minus one** and must have
@@ -324,7 +314,7 @@ Include: `#include "formats/ctools_dta.h"`
 
 The SPI cannot store strL values, create variables or write labels. For a
 result that replaces the dataset, the plugin can instead write a format 118
-(or, past 32,767 variables, 119) `.dta` to a `tempfile` that the ado file
+`.dta` (119 above 32,767 variables) to a `tempfile` that the ado file
 loads with `use, clear`. Columns name their storage type and source: doubles,
 NUL-terminated strings, fixed-width slots, byte spans (binary-safe), or a
 producer that fills groups of rows on demand. An optional row map gathers
@@ -354,8 +344,8 @@ The opt-in `tempdta` options of cimport (`cimport fulldta` and `cimport
 strldta`) and cmerge (merges with strL variables) use the writer. A strL
 column gathered through `rows` can set `CTOOLS_DTA_COL_SHARE`, so repeated
 source rows share one stored value, as in Stata's own files. Read strL
-values through the SPI on the calling thread only: rows of one strL variable
-read from several threads corrupted Stata's heap. The internal plugin command `dta`
+values through the SPI on the calling thread only: reading one strL variable
+from several threads corrupts Stata's heap. The internal plugin command `dta`
 (`src/formats/ctools_dta_plugin.c`) drives the tests in
 `validation/stata/dta.do`.
 
@@ -363,10 +353,9 @@ read from several threads corrupted Stata's heap. The internal plugin command `d
 
 Include: `#include "ctools_rowstage.h"`
 
-Stata stores values by observation. Reading one variable at a time therefore
-scans the dataset once for each variable. `csort` and `cmerge` instead copy whole
-rows into temporary storage. They read and write each row once, in blocks small
-enough to fit in the CPU cache. Reordering then needs one lookup per output row.
+`csort` and `cmerge` copy whole rows into temporary storage instead of reading
+one variable at a time. They read and write each row once, in blocks small
+enough to fit in the CPU cache; reordering then needs one lookup per output row.
 
 ```c
 ctools_rowstage staged;                      // zero-based staged rows
@@ -399,9 +388,9 @@ plugin that moves or replaces observations would leave it on the old rows
 plugin varlist and `_estimates unhold` afterwards, also after a failure
 (`cmerge` sets using-only rows to 0, as `merge` does). `crangejoin` matches
 `rangejoin`, whose `use` empties `e(sample)`: it holds, drops the copy and
-unholds. `cjoinby` carries the copy like `cmerge` and then clears it on every
-pairing of a master observation but the first: `joinby` expands the master
-with `expand`, whose copies are new observations outside the sample.
+unholds. `cjoinby` carries the copy as `cmerge` does, then clears it on every
+pairing of a master observation after the first, because `joinby` creates
+those pairings with `expand` and new observations are outside the sample.
 `validation/support/esample_helpers.do` compares each against the
 native command.
 
@@ -434,8 +423,8 @@ and `c(changed)`. Each ado wrapper runs `nobreak { capture noisily break <impl> 
 - `creghdfe`, `crangestat` and `cwinsor` with `suffix()` or `prefix()` only add variables, so this record is enough to undo their changes.
 - In-place `cwinsor` uses `undo` to copy target values and observation numbers before writing. It restores them after a write error and keeps them in runtime phase 1 until `cwinsor commit` or `cwinsor rollback`.
 - From Stata 16, `crangejoin` reads using data in a temporary frame. Earlier versions use `preserve` because loading the data replaces the master. `write` keeps the master copy loaded by `prepare` in phase 3 and restores it after a partial write failure unless `norestore` is set. `crangejoin rollback` restores it after a later failure; `crangejoin clear` frees it.
-- `cjoinby` follows the same phases (`using`, `plan`, `write`, then `clear` or `rollback`). `plan` reads only the master's keys, so a join that cannot be made fails before anything changes. `write` stages the master observations from the first one that moves (all of them under `update`, which changes shared variables in place) and keeps them in phase 3 when called with `undo`. Besides the `_ctools_undo` record, the ado records the storage type, format, labels and characteristics of the key and shared variables (`_cjoinby_undo_record`), which a join widens or extends, and restores them after the added observations are gone. Before Stata 16 `_cjoinby_impl` itself preserves the master around reading the using data in its place (`restore, preserve` works only in the program that preserved); the test hook `$CTOOLS_cjoinby_noframes` runs that path on a later Stata.
-- `cfuzzyjoin link` and `match` read the master data and then the using file in place of it, inside `preserve`, so an error brings the master back. The plugin keeps the master's columns between calls (`link_master`, `link_using`, `link_layout`, `link_store`; `match_master`, `match_using`, `match_store`); `link` adds its variables to the restored master (an empty dataset of the using variables is appended for their descriptions) and `match` replaces the data with the pairs. `group` is one call that only fills its new variable.
+- `cjoinby` follows the same phases (`using`, `plan`, `write`, then `clear` or `rollback`). `plan` reads only the master's keys, so a join that cannot be made fails before anything changes. `write` stages the master observations from the first one that moves, or all of them under `update` (which changes shared variables in place), and keeps them in phase 3 when called with `undo`. A join can widen or extend the key and shared variables, so besides the `_ctools_undo` record `_cjoinby_undo_record` records their storage type, format, labels and characteristics, and the ado restores them after the added observations are removed. Before Stata 16, `_cjoinby_impl` preserves the master itself while it reads the using data in its place, because `restore, preserve` works only in the program that preserved. `$CTOOLS_cjoinby_noframes` forces that path on later Stata versions for testing.
+- `cfuzzyjoin link` and `match` read the master data and then the using file in place of it, inside `preserve`, so an error brings the master back. The plugin keeps the master's columns between its calls: `link_master`, `link_using`, `link_layout` and `link_store` for `link`, and `match_master`, `match_using` and `match_store` for `match`. `link` adds its variables to the restored master, appending an empty dataset of the using variables to carry their descriptions; `match` replaces the data with the pairs. `group` is one call that only fills its new variable.
 - `cimport` and `_cio_import` copy the dataset into a temporary frame before replacing it, then restore it with `frame copy ..., replace` if needed. They use `preserve` before Stata 16 or with an empty dataset. Replacing the original frame by renaming another frame triggers a StataNow 19.5 bug: after `import excel`, a later `import spss` can return the wrong string for a user-missing value. Copying the data back avoids that problem.
 - `cbinscatter` leaves the dataset unchanged; `savedata()` builds the bins in a temporary frame.
 
@@ -477,9 +466,8 @@ OpenMP:
 
 Run a test directly with Python, or run all C tests with
 `python3 validation/run.py --native`. `CTOOLS_TEST_SOURCE` selects an
-alternative source directory. `CTOOLS_SANITIZERS=address,undefined` enables
-AddressSanitizer and UndefinedBehaviorSanitizer, which check memory access and
-undefined C operations. Linux CI runs these tests and checks adaptive loads and
+alternative source directory. `CTOOLS_SANITIZERS=address,undefined` builds the
+tests with AddressSanitizer and UndefinedBehaviorSanitizer. Linux CI runs these tests and checks adaptive loads and
 sorted writes with both sanitizers and leak detection. Tests in Stata check the
 actual SPI calls and timings.
 
@@ -626,32 +614,20 @@ than the machine has CPUs. The saved setting lives in
 
 ## Choosing OpenMP or the Thread Pool
 
-Use OpenMP for regular loops and recursive tasks. Use the persistent pool for
-batches of tasks that differ in size, such as reading variables, or when reusing
-threads saves time.
-
-### OpenMP usage (parallel loops/tasks)
-
-- Sorting algorithms: `ctools_sort_merge.c`, `ctools_sort_counting.c`, `ctools_sort_ips4o.c`, `ctools_sort_sample.c`, `ctools_sort_timsort.c`, `ctools_sort_radix_msd.c` (recursive tasks)
-- Merge: `cmerge/cmerge_impl.c` (parallel loop for merge steps)
-- Regression/HDFE: `creghdfe/*.c`, `civreghdfe/*.c` (parallel loops and SIMD for linear algebra/partialling)
-- Quantile regression: `cqreg/*.c` (parallel loops, tasking, and SIMD)
-
-### Global persistent pool usage (ctools_persistent_pool)
-
-- Stata I/O: `ctools_data_io.c` (load/store variables in parallel)
-- Merge helpers: `cmerge/cmerge_impl.c` (histogram/scatter for radix-based merge paths)
-- Apply-permutation stages: `ctools_sort_radix_lsd.c`, `ctools_sort_radix_msd.c`, `ctools_sort_timsort.c`
+The sorting algorithms, `cmerge`'s merge steps, the regression code and
+`cqreg` use OpenMP. `ctools_data_io.c`, `cmerge`'s radix histogram and scatter
+steps, and the radix and Timsort permutation stages use the persistent pool
+(`ctools_persistent_pool`).
 
 ### When to pick which
 
-- **OpenMP**: tight, uniform loops where per-iteration work is similar and data access is contiguous.
+- **OpenMP**: recursive tasks, and tight, uniform loops where per-iteration work is similar and data access is contiguous.
 - **Persistent pool**: many small/medium independent tasks, per-variable work, or repeated batches across a command where thread reuse saves overhead.
 - Avoid starting OpenMP work inside a pool task; the resulting threads can compete for the same CPUs.
 
 ### OpenMP tuning tips
 
-- `OMP_NUM_THREADS`: ctools uses its first value as the default unless `CTOOLS_NUM_THREADS`, a saved setting, the session setting or `threads()` takes precedence. `CTOOLS_NUM_THREADS` sets ctools alone without affecting other OpenMP programs.
+- `OMP_NUM_THREADS`: ctools uses its first value as the default when no higher-precedence setting is given (see [Thread Count Management](#thread-count-management)). `CTOOLS_NUM_THREADS` sets ctools alone without affecting other OpenMP programs.
 - `OMP_PROC_BIND=spread` and `OMP_PLACES=cores`: keep threads on assigned cores and reduce repeated cache loads.
 - `OMP_DYNAMIC=FALSE`: keep the thread count fixed when allocating work.
 - `OMP_WAIT_POLICY=PASSIVE` (lower CPU use when waiting) or `ACTIVE` (lower latency for short tasks).
@@ -881,13 +857,8 @@ if (CTOOLS_UNLIKELY(error)) {
 
 ### Thread Count
 
-Thread limits are resolved at plugin entry (see [Thread Count Management](#thread-count-management)) and can be overridden per-command with `threads()`:
-
-```c
-int n = ctools_get_max_threads();
-ctools_set_max_threads(4);      // Override
-ctools_reset_max_threads();     // Back to default
-```
+Thread limits are resolved at plugin entry, and per-command limits come from
+`threads()`; see [Thread Count Management](#thread-count-management).
 
 ---
 
@@ -961,6 +932,9 @@ Include: `#include "ctools_hash.h"`
 `cencode` uses a hash table to map strings to integers. It uses linear probing
 to resolve collisions and grows when 75% full. `cdecode` reads the value-label
 mapping from its ado code and finds values in a direct table or by binary search.
+Its ado code reads the value labels through Mata and leaves strL results and
+`maxlength()` cuts inside multibyte text to Stata's `decode`. It saves the
+output only after every variable succeeds.
 
 ### String -> Integer (for cencode)
 
@@ -985,7 +959,7 @@ ctools_str_hash_free(&ht);
 ### Value Label Output
 
 ```c
-// Write length-prefixed label data for cencode's Mata reader, not executable code.
+// Write length-prefixed label data for cencode's Mata reader.
 if (ctools_label_write_file(strings, codes, n_labels, "labels.dat") != 0) {
     /* handle the write error */
 }
@@ -1103,9 +1077,9 @@ ST_int ctools_remove_singletons(ST_int **fe_levels, ST_int G, ST_int N,
 // Cluster/FE remapping to contiguous indices
 ST_int ctools_remap_cluster_ids(ST_int *cluster_ids, ST_int N, ST_int *num_clusters);
 
-// Dense 0-based ids in order of first appearance (a table over the code range
-// when it is narrow, a sort otherwise; O(N) memory): of integer codes, and of
-// the pairs (a[i], b[i]) for multiway clustering
+// Dense 0-based ids in order of first appearance, for integer codes and for
+// (a[i], b[i]) pairs (multiway clustering). Uses a table over the code range
+// when it is narrow, a sort otherwise; O(N) memory.
 ST_int ctools_dense_cluster_ids(const ST_int *codes, ST_int N, ST_int *ids, ST_int *num_groups);
 // ... and numbered in ascending code order (egen group() minus one)
 ST_int ctools_dense_cluster_ids_sorted(const ST_int *codes, ST_int N, ST_int *ids,
@@ -1168,19 +1142,19 @@ loops inside each solve serial.
 
 On builds without the NEON kernels and Accelerate (Windows and Linux x86-64),
 the Frisch-Newton iteration runs as six fused passes over the rows (`fuse_*` in
-`cqreg_fn.c`) instead of one loop per formula. Written loop by loop, an
-iteration reads or writes an N-vector about 150 times when K = 4, and the
-solver runs at the speed of memory; the passes do the same arithmetic in about
-70. Each pass covers everything between two whole-sample results (the normal
-equations, a step length, the centering sum) for one cache-sized block of rows
-at a time, and recomputes short-lived values (`r`, `ds`, `q*r`, `X*dy`, `1/x`,
-`1/s`) from the arrays it reads anyway. The rows are split into chunks that
-depend only on N and K. A chunk adds its terms in row order from zero and the
-chunk sums are added in chunk order, so the result is the same for any thread
-count. With one chunk (N below 8,192, or a build with `CQREG_FUSE_ONE_CHUNK`)
-every sum is formed exactly as the loops form it: compare that build bit for
-bit with the loop-by-loop code after changing a pass. The QR retry and the
-NEON builds keep the loop-by-loop iteration.
+`cqreg_fn.c`); the QR retry and the NEON builds keep one loop per formula.
+After changing a pass, build with `CQREG_FUSE_ONE_CHUNK` (or use N below
+8,192) and compare the result bit for bit with the loop-by-loop code: with one
+chunk every sum is formed as the loops form it.
+
+The solver is memory-bound. Each pass covers everything between two
+whole-sample results (the normal equations, a step length, the centering sum)
+for one cache-sized block of rows, and recomputes short-lived values (`r`,
+`ds`, `q*r`, `X*dy`, `1/x`, `1/s`) from the arrays it already reads. This cuts
+the N-vector reads and writes per iteration from about 150 to about 70 at
+K = 4. Rows are split into chunks that depend only on N and K; each chunk adds
+its terms in row order from zero and the chunk sums are added in chunk order,
+so the result does not depend on the thread count.
 
 ### HDFE Estimation Sample (`hdfe/hdfe_sample.h`)
 
@@ -1203,6 +1177,38 @@ ST_retcode hdfe_build_factors(HDFE_State *S, ST_int G, ST_int *const *levels,
 void hdfe_compact_columns(const ST_double *src, ST_int N_in, ST_int K, const ST_int *keep,
                           ST_double *dst, ST_int N);
 ```
+
+**Missing-value screening.** In plain numeric, unweighted models the ado
+leaves missing-value screening to the plugin. OLS and PPML scan the loaded
+inputs before remapping the fixed effects, in 4,096-row blocks: an all-valid
+sample needs one flag per block and no compaction. Rows with a missing value
+(numeric or extended missing, or NaN) lose their private sample marker before
+singleton and separation decisions, and the columns and observation map are
+compacted in row order, in parallel across columns only (parallel in-place
+writes across row blocks could overwrite another worker's input). OLS reports
+this as `Missing screening` in its timing table. Large samples use the
+command's default thread budget even when the model has fewer variables than
+threads; `threads(1)` runs it serially. IV keeps its own parallel screening.
+
+Weighted and factor-variable models screen in an earlier native streaming pass,
+after Stata has evaluated and checked the weights and excluded zero or missing
+ones, so invalid-weight errors, weight expressions that use previous estimates,
+and the observations that choose factor levels and base categories do not
+change. That pass uses bounded per-thread buffers, updates only the private
+sample marker (no second copy of the data, no full row mask), also screens
+base and omitted factor inputs, and counts toward the Stata setup time. String,
+interacted and sloped absorbed effects and PPML offsets and exposures keep
+their own checks after it. IV keeps its original preparation and its explicit
+row count for weighted `e(N_full)`. Time-series terms, the bootstraps,
+`individual()`/`group()` models and IV options that need earlier sample
+preparation keep the ado's screening. Separate plugin capabilities keep older
+plugins working, including those that support only the scan after loading.
+
+The wrappers create constant byte outputs with `mark`, and selected
+missing-valued outputs with Mata's `st_addvar()`, whose missing fill must stay:
+skipping it would leave excluded rows undefined. Clock laps reuse the
+registered clock plugin; estimator loading still checks the plugin's identity
+and protocol.
 
 ---
 
@@ -1315,8 +1321,7 @@ changing platform flags.
 ### 5. Add Stata files
 
 Create `build/newcmd.ado` and `build/newcmd.sthlp`, and list every ado, prediction
-helper and help file in `build/ctools.pkg`. Edit the Stata files in `build/`;
-this is also the directory used for installation. Set the version in
+helper and help file in `build/ctools.pkg`. Set the version in
 `config/release.json` and copy it into the package files with
 `scripts/sync_release.py`.
 
@@ -1363,8 +1368,8 @@ call on 1.4 GB of data, as long as the sort itself. They hold Break with
 
 `cwinsor` can read the original variables and write separate floating-point
 outputs. This keeps double precision during computation and avoids repeated
-Stata `recast` copies. Preserve trimming, integer outputs and the ability to undo
-in-place changes. Ungrouped `cwinsor` keeps its loaded columns between computing
+Stata `recast` copies. Changes to this path must keep trimming, integer outputs
+and undo of in-place changes working. Ungrouped `cwinsor` keeps its loaded columns between computing
 and applying cutoffs. Stata expands each variable's two cutoffs through numeric
 locals to match `winsor2` rounding; the plugin then applies them and writes the
 results once. The runtime clears pending work after interruption, failure,
@@ -1379,21 +1384,7 @@ commit or a different command. A successful apply keeps the undo copy.
    }
    ```
 
-2. **Use OpenMP for simple loops**:
-   ```c
-   int nt = ctools_get_max_threads();
-   #pragma omp parallel for num_threads(nt)
-   for (size_t i = 0; i < n; i++) {
-       output[i] = process(input[i]);
-   }
-   ```
-
-3. **Use persistent pool for variable-level work**:
-   ```c
-   ctools_persistent_pool *pool = ctools_get_global_pool();
-   ctools_persistent_pool_submit_batch(pool, worker_func, args, count, sizeof(args[0]));
-   ctools_persistent_pool_wait(pool);
-   ```
+2. **Choose OpenMP or the persistent pool**: see [Choosing OpenMP or the Thread Pool](#choosing-openmp-or-the-thread-pool).
 
 ### Memory Access
 
@@ -1418,24 +1409,13 @@ commit or a different command. A successful apply keeps the undo copy.
    }
    ```
 
-3. **Use aligned allocations**:
-   ```c
-   double *buf = ctools_aligned_alloc(CACHE_LINE_SIZE, n * sizeof(double));
-   ```
-
-4. **Use overflow-safe allocations for user-controlled sizes**:
-   ```c
-   double *mat = ctools_safe_malloc3(N, K, sizeof(double));
-   CTOOLS_CHECK_ALLOC(mat, "mymod", STATA_ERR_MEMORY);
-   ```
-
 ### Allocation and timing checks
 
-1. **Match allocation and free functions** - freeing `malloc` memory with `ctools_aligned_free` crashes on Windows
-2. **Check allocations** - use `CTOOLS_CHECK_ALLOC` macro
-3. **Free in reverse order** - prevents dangling pointer issues
-4. **Use `verbose` option** - always support timing output for debugging
-5. **Use `ctools_safe_malloc2/3`** for sizes derived from user data (prevents integer overflow)
+Allocate and free as described in [Memory Management](#memory-management) and
+[Check Macros](#check-macros): matching allocation and free functions (a
+mismatch crashes on Windows), `CTOOLS_CHECK_ALLOC`, and `ctools_safe_malloc2/3`
+for sizes from user data. Free in reverse order of allocation, and support the
+`verbose` option for timing output.
 
 ---
 
@@ -1487,7 +1467,11 @@ For timing comparisons, follow the [benchmark instructions](../performance/READM
 checker verifies that the required plugins and ado helpers are present.
 Continuous integration (CI) builds packages for all four platforms and checks
 the C code and required libraries. Windows plugins also need a valid signature
-and timestamp. Licensed Stata tests run separately from this workflow.
+and timestamp, and both Mac plugins verified Developer ID signatures and
+notarization; see [Windows signing](WINDOWS_SIGNING.md) and
+[macOS signing](MACOS_SIGNING.md) for the credentials and GitHub configuration.
+CI needs no self-hosted runners. Licensed Stata tests run separately from this
+workflow.
 
 `scripts/archive_package.py` checks the file checksums and all four plugins,
 then creates `ctools-<version>.zip` using `config/release.json`. The ZIP's files
@@ -1511,10 +1495,10 @@ The helpers that several ado files share (`_ctools_load`, `_ctools_group`,
 file in `build/` the helpers it calls, directly or through another helper,
 between `ctools-helpers:begin` and `ctools-helpers:end` markers. There they are
 the file's own subprograms, which Stata finds before any other program of the
-same name, also one left in PLUS by an older ctools. Edit the helper in
-`src/ado/` and run `scripts/sync_release.py`; CI's `sync_release.py --check`
-rejects a stale copy, and `scripts/package_contract.py` a package of more than
-100 files. A helper that only one ado file calls is written in that file.
+same name, including a copy an older ctools left in PLUS. Edit the helper in
+`src/ado/` and run `scripts/sync_release.py`. In CI, `sync_release.py --check`
+rejects a stale copy and `scripts/package_contract.py` rejects a package of
+more than 100 files. A helper that only one ado file calls is written in that file.
 `_ctools_hdfe_boot.ado` stays a package file, so its Mata is compiled only when
 a bootstrap runs. Tests that call a helper directly find it in `src/ado`, which
 `validation/support/validate_setup.do` puts on the adopath.
@@ -1523,15 +1507,15 @@ An ado wrapper prepares a Stata command's arguments, calls the plugin and
 returns its results. `_ctools_load` selects the platform's plugin and checks
 its identity. Each wrapper registers that plugin itself because Stata keeps
 registration local to the calling ado. If the platform file is missing, the
-helper may use `ctools.plugin`. A plugin that fails to load stops with the
-loader's own return code and message, after the plugin name, `c(os)`,
-`c(machine_type)` and the path `findfile` found. The plugin's `version` call
+helper may use `ctools.plugin`. If the plugin fails to load, the helper prints
+the plugin name, `c(os)`, `c(machine_type)` and the path `findfile` found, then
+stops with Stata's return code and message for the failed load. The plugin's `version` call
 returns its protocol, an integer that `scripts/sync_release.py` stamps from
 `config/release.json` into `src/ctools_version.h` and `src/ado/_ctools_load.ado`,
 and so into every ado file's copy of the loader. When
-the plugin reports another protocol, or none, the loader stops with r(9) and asks
-the user to reinstall ctools and restart Stata, before the caller changes data or
-files. Change the protocol in `config/release.json` whenever an ado-to-plugin
+the plugin reports another protocol, or none, the loader stops with r(9) before
+the caller changes data or files, and asks the user to reinstall ctools and
+restart Stata. Change the protocol in `config/release.json` whenever an ado-to-plugin
 argument or result format changes. The `loader` case in
 `validation/stata/contracts.do` covers mismatched, missing and damaged plugins.
 The loader is not rclass and leaves the caller's `r()` in place; it returns the
@@ -1581,42 +1565,43 @@ count. It has two solvers behind it:
   that reaches the rounding of its own size before the tolerance is solved
   again from its residuals (at most three rounds).
 - **Row space** (`hdfe_solver.c`): conjugate gradients on the symmetric
-  Kaczmarz sweep, reghdfe's default. It serves slopes, more than eight
-  effects, small iteration limits (reghdfe's `iterate()` counts its sweeps;
-  tests pin `iterate(1)` as r(430) and the result after `iterate(2) abort(0)`),
-  every call of `partial_out_columns_options()`, and weights whose positive
-  values span more than `HDFE_COEF_WEIGHT_SPAN` (1e8).
+  Kaczmarz sweep, reghdfe's default. It handles slopes, more than eight
+  effects, small iteration limits, every call of
+  `partial_out_columns_options()`, and weights whose positive values span more
+  than `HDFE_COEF_WEIGHT_SPAN` (1e8). Small limits stay on the rows because
+  reghdfe's `iterate()` counts its sweeps; tests pin `iterate(1)` as r(430)
+  and the result after `iterate(2) abort(0)`.
 
 The wrappers send `technique()`, `transform()`, `acceleration()` and
 `preconditioner()` to the row-space iteration even at their default values
 (`__creghdfe_map`, `__civreghdfe_map`, `chdfe`'s `rowspace` argument).
 `cppmlhdfe` projects through `partial_out_columns()` too (`ppml_partial()`).
-Its IRLS weights fall without bound for zero outcomes whose mean heads to
-zero, and an effect tied to the others only through such rows then has a pivot
-below rounding that a coefficient solve cannot place: that is what the weight
-span rule is for, and those iterations run on the rows. Three things in
-`cppmlhdfe` go with it (`validation/stata/cppmlhdfe.do`, low-mobility panels):
+Its IRLS weights fall without bound for zero outcomes whose mean tends to
+zero. An effect linked to the others only through such rows then has a pivot
+below rounding that a coefficient solve cannot place, so the weight-span rule
+sends those iterations to the row iteration. Related rules in `cppmlhdfe`,
+tested on low-mobility panels in `validation/stata/cppmlhdfe.do`:
 
 - The refit of eta after the loop (`ppml_refit_fixed_effects()`) projects its
   residual a second time when the weights span more than 1e4. One projection
-  is accurate relative to the whole column, which leaves a row a million
-  times lighter than the others wherever it was; an exact loop drives such
-  rows further out than the row iteration did, and the refit then threw them
-  back by several units.
-- A row `separation(mu)` flags gets weight zero for the rest of the pass, not
-  the 2^-46 marker of its mean: a positive weight that far below the others
-  is one the projection can neither use nor certify.
+  is accurate only relative to the whole column, so a row a million times
+  lighter than the others can be left anywhere. With exact projections in the
+  loop such rows end further out than with the row iteration, and a single
+  refit projection moves them by several units.
+- A row that `separation(mu)` flags gets weight zero for the rest of the pass,
+  not the 2^-46 marker of its mean: the projection can neither use nor certify
+  a positive weight that far below the others.
 - The row iteration's breakdown rule (`cg_breakdown_result()`) treats a
   residual at the rounding floor as r(498) when the positive weights span more
-  than 1/(128 eps), about 3.5e13: rows that light can hide an unresolved
-  effect (`support/creghdfe_numerics.do`, `native/hdfe_numerics.c`). Zero
-  outcomes take the IRLS weights past that span on their own after enough
-  iterations, and the floor reached one iteration earlier with a narrower span
-  (and accepted by ppmlhdfe) then became r(498) (the low standardized outcome
-  of PPML-17, the `slopes4` panel). So `cppmlhdfe` sets
-  `HDFE_State.floor_any_weight_span`, under which that floor is convergence
-  whatever the span, unless the user's weights alone span that range
-  (`hdfe_weight_span_too_wide()`); every other caller keeps the rule.
+  than 1/(128 eps), about 3.5e13, because rows that light can hide an
+  unresolved effect (`support/creghdfe_numerics.do`, `native/hdfe_numerics.c`).
+  Zero outcomes push the IRLS weights past that span after enough iterations,
+  so a floor that ppmlhdfe accepts, reached one iteration earlier at a
+  narrower span, would become r(498) (seen on the low standardized outcome of
+  PPML-17, the `slopes4` panel). `cppmlhdfe` therefore sets
+  `HDFE_State.floor_any_weight_span`: the floor counts as convergence at any
+  span unless the user's weights alone span that range
+  (`hdfe_weight_span_too_wide()`). Every other caller keeps the rule.
 - The separation checks keep the row iteration where its result depends on
   it. Each first asks the coefficient solve whether there is anything to do,
   on rows of positive weight where the projection is unique, and only then
@@ -1630,10 +1615,11 @@ span rule is for, and those iterations run on the rows. Three things in
   regressors and the indicator together and their weighted cross products,
   and accepts it only with a margin (`PPML_RELU_SCREEN_MARGIN`); where the
   cross products cannot tell which regressors count (collinear ones), the
-  same step is taken with the basis. Past that each step's residual comes
-  from `ppml_reference_partial()`: what the check concludes on
-  quasi-separated panels follows that iteration's inexactness on rows a
-  million times lighter (an exact solve flagged one more observation).
+  same step is taken with the basis. Each later step's residual comes from
+  `ppml_reference_partial()`, the row iteration: on
+  quasi-separated panels the check's result depends on how inexact that
+  iteration is on rows a million times lighter, and an exact solve flags one
+  more observation.
   With few columns that routine runs its loops over the rows in parallel
   instead of one column per thread, with the same sums in the same order.
 
@@ -1652,9 +1638,9 @@ finds them, and every later one only sums the new weights into the cells
 (`hdfe_crossplan_values()`), in the order a call without a plan adds them. The
 residuals are those of `partial_out_columns()` to the last bit, which
 `validation/native/hdfe_coef.c` checks call by call for every method, with
-changing weights and batches, failed allocations and Break. A plan describes
-the level arrays it was built from; whoever keeps one must not change them in
-place. The factors' weighted level counts, which only the row iteration
+changing weights and batches, failed allocations and Break. Do not change a
+plan's level arrays in place while the plan is kept: it describes the arrays it
+was built from. The factors' weighted level counts, which only the row iteration
 reads, are summed when a projection on the rows is about to run or the loop
 ends (`ppml_projection.counts_stale`), not after every weight update.
 
@@ -1662,11 +1648,11 @@ The update of an iteration is three passes over the rows
 (`ppml_irls_step_eta()`, `ppml_irls_step_means()`,
 `ppml_irls_step_weights()`): the step's linear predictor; eta, the means, the
 largest change of eta, the floor flag and the deviance together; the weights
-and their sum. Every row's arithmetic and every sum's order are those of the
-single-purpose passes they replace, and the deviance takes each mean as
-computed for mu rather than evaluating `exp()` a second time. Changes to
-these passes are checked by comparing `e(b)`, `e(V)`, `e(ll)` and the
-iteration counts with the previous build at 15 digits, not by tolerance.
+and their sum. Each pass keeps the per-row arithmetic and summation order of a
+separate loop per quantity, and the deviance reuses the mean computed for mu
+instead of calling `exp()` again. After changing these passes, compare `e(b)`,
+`e(V)`, `e(ll)` and the iteration counts with the previous build to 15 digits,
+not within a tolerance.
 
 `cppmlhdfe, verbose` reports the plugin's time by step
 (`_cppmlhdfe_time_*`): load, remap, singletons, degrees of freedom, the two
@@ -1710,26 +1696,25 @@ does. `validation/native/cross_products.c` holds all of this to sequential
 references bit for bit.
 
 A failed projection must return an error to Stata. The shared robust and
-clustered covariance functions return 920 for allocation or cluster-sort failures
-and 498 for invalid covariance settings. Return matrices only after success.
-The clustered meat sums every cluster's e'X in row order: in one pass per
-regressor over the rows when there are at most a quarter as many clusters as
-rows and the sums fit `CTOOLS_VCE_CLUSTER_SUMS`, from observations sorted by
-cluster otherwise; the result is the same. An allocation that fails inside
-either covariance function is an error (920), never a change of path.
-Zero residual variance produces a valid zero covariance matrix.
+clustered covariance functions return 920 when an allocation or the cluster
+sort fails, and 498 for invalid covariance settings; unlike the cross products,
+they do not switch to another path when an allocation fails. Return matrices
+only after success. The clustered meat sums each cluster's e'X in row order. It
+makes one pass per regressor over the rows when there are at most a quarter as
+many clusters as rows and the sums fit `CTOOLS_VCE_CLUSTER_SUMS`, and otherwise
+works from observations sorted by cluster; both give the same result. Zero
+residual variance produces a valid zero covariance matrix.
 
 Sorting uses the number of workers available to OpenMP, which can differ from
 the pthread count or CPU count. OpenMP loops must cover every row even when the
 runtime supplies fewer threads than requested. Sorting runs with one worker
-when OpenMP is disabled. Resetting an arena reuses its blocks; both aligned and
-ordinary allocations check for size overflow.
+when OpenMP is disabled.
 
 `validation/stata/regressions.do` and
 `validation/native_contracts.py` check these behaviors. The C test
 accepts `CTOOLS_TEST_OPENMP_PREFIX` to test a limited number of OpenMP workers
-and `CTOOLS_SANITIZERS=address,undefined` to enable memory and undefined-behavior
-checks. The Stata tests are included in the full correctness run.
+and `CTOOLS_SANITIZERS` (see [Testing data transfers](#testing-data-transfers)).
+The Stata tests are included in the full correctness run.
 
 ## Bootstrap for the HDFE estimators
 
@@ -1737,8 +1722,7 @@ checks. The Stata tests are included in the full correctness run.
 coefficients (`vce(bootstrap)`) and of the saved fixed effects
 (`fevce(bootstrap)`), and a wild bootstrap of the coefficients
 (`wildbootstrap()`). [BOOTSTRAP_PLAN.md](BOOTSTRAP_PLAN.md) is the design record,
-with Stata's and boottest's conventions and the validation history. This
-section describes the code that maintainers change.
+with Stata's and boottest's conventions and the validation history.
 
 ### Where the code lives
 
@@ -1785,16 +1769,16 @@ read. Later calls run the replicates on that model:
   then the pairs chunks, then `boot_finish`. Then the ado posts `e()`.
   `wildbootstrap()` and `vce(bootstrap)` exclude each other; `wildbootstrap()`
   and `fevce()` share one session through `wild_finish keep`.
-- **Data guard.** `retain` records `SF_nobs()`, and every later call fails with
+- **Observation count check.** `retain` records `SF_nobs()`, and every later call fails with
   r(459) when it differs. The finish call writes SE variables at the
   observation numbers stored at retain. Between calls, the ado may add
   variables (the helper adds its draw variables) but must not sort, add or drop
   observations. Only the count is checked, so a sort goes undetected.
-- **Plugin registration.** `program ctools_plugin, plugin` is local to the
-  ado-file that defines it. `_ctools_hdfe_boot run` and each
-  `_<cmd>_bs_release` therefore call `_ctools_load` and register
-  `ctools_plugin` themselves. The shared library, and with it the retained
-  model, is the same for every caller.
+- **Plugin registration.** Registration is local to each ado file (see
+  [Shared ado helpers](#shared-ado-helpers-and-error-handling)), so
+  `_ctools_hdfe_boot run` and each `_<cmd>_bs_release` call `_ctools_load` and
+  register `ctools_plugin` themselves. The shared library, and with it the
+  retained model, is the same for every caller.
 - **Break and failure.** Break takes effect between plugin calls, so between
   chunks. On any error, Break included, the model must be released:
   - creghdfe runs `_creghdfe_impl` inside `capture noisily break`. Its failure
@@ -1835,17 +1819,17 @@ bootstrap takes no draw.
     stratum, the first copy of each row comes first, then each row's further
     copies, row by row. U (scalar `__<cmd>_bs_U`, set at retain) is then Σ fw.
   - `strataobs`: when strata are resampled by observation, the prefix's
-    `bsample` takes U more uniforms per replicate that do not change the
-    sample (its strata sort check fails on `expand`'s unsorted data and it
-    redraws an order), but only when `expand` added rows, that is when a
-    stratum drew one of its units twice. The helper draws and discards them in
-    exactly those replicates, from the strata of two or more units that the
+    `bsample` draws U extra uniforms in each replicate where `expand` added
+    rows, which happens when a stratum drew one of its units twice. Its strata
+    sort check fails on `expand`'s unsorted data and it redraws an order; the
+    extra draws do not change the sample. So that the final RNG state matches,
+    the helper draws and discards the same uniforms in those replicates. It
+    finds those replicates from the strata of two or more units that the
     plugin saves at retain (`hdfe_boot_save_dup_strata`: scalars
-    `__<cmd>_bs_dupK`, `__<cmd>_bs_dupo#`, `__<cmd>_bs_dupn#`; with more than
-    64 such strata a replicate without a repeated draw has probability below
-    2^-64 and the extras are always taken), so that the final RNG state
-    matches. The wrappers pass `strataobs` when `strata()` is given without
-    `cluster()`.
+    `__<cmd>_bs_dupK`, `__<cmd>_bs_dupo#`, `__<cmd>_bs_dupn#`). With more than
+    64 such strata, a replicate without a repeated draw has probability below
+    2^-64, so the extras are always taken. The wrappers pass `strataobs` when
+    `strata()` is given without `cluster()`.
   - A chunk holds at most about 1,000 variables and about 2^26 values
     (512 MB) of uniforms, but always at least one replicate; when one
     replicate needs more than 1,000 variables, the command stops with
@@ -2032,7 +2016,7 @@ Native tests in `validation/native/boot.suite.c` run through
   - `bsample` fixtures generated by Stata for four designs;
   - `draws(fast)` properties and binomial moments;
   - a toy model through the scheduler, invariant to chunks and threads, with
-    supplied draws, casewise drops and the 198/909/2000 contracts;
+    supplied draws, casewise drops and return codes 198, 909 and 2000;
   - percentiles.
 - `test_wild_engine_native`:
   - t* against a dense computation on both paths;
@@ -2135,15 +2119,19 @@ when it is given four coordinates. The wrapper picks the form with one
 | `cgeonear_impl.c` | The plugin calls of the nearest-neighbor form |
 | `cgeonear_dist.c` | The distance form (`cgeonear dist vars` and `cgeonear dist scalar`) |
 
-`cgeonear` makes three or four plugin calls: `base` (in the master data:
-one location per identifier, in identifier order, and each observation's
-location), `using` (in a frame holding the three neighbor variables, or on
-Stata 14 and 15 in place of the preserved master), `compute` (wide form: the
-new variables are written for every observation and everything is freed;
-long form: the pairs are kept) and `store` (long form, into a dataset of that
-many observations that the ado has set up, sorted by baseid, distance and
-nborid on 0 observations so that `set obs` keeps the marker). `clear` frees
-what is held; the runtime refuses calls out of order. Base locations come
+`cgeonear` makes three or four plugin calls:
+
+- `base`, in the master data: one location per identifier, in identifier
+  order, and each observation's location.
+- `using`, in a frame holding the three neighbor variables (on Stata 14 and
+  15, in place of the preserved master).
+- `compute`: in wide form, writes the new variables for every observation and
+  frees everything; in long form, keeps the pairs.
+- `store` (long form only): writes the pairs into a dataset the ado has set up
+  with that many observations. The ado sorts it by baseid, distance and nborid
+  while it has 0 observations, so that `set obs` keeps the sort marker.
+
+`clear` frees what is held, and the runtime rejects calls out of order. Base locations come
 first so that `geonear`'s errors come in its order (base data, then the file,
 then the neighbor data, then r(2001)). The distance form keeps nothing
 between calls; its scalars and macros are named `__cgeonear_d*` and
@@ -2162,28 +2150,27 @@ about Stata, measured on StataNow 19.5 for Windows:
   0.1%). `cgeo_math_init()` resolves the UCRT functions at run time.
   `atan2()` still differs from Stata's in 7 of 100,000 arguments.
 
-Elsewhere the plugin and Stata share the system math library. A missing
-coordinate, a division by zero and a Vincenty failure follow Stata's missing
-values: the kernels branch where Stata's expression would give missing and
-`geodist` would then replace it (both points on the equator), and report
+Elsewhere the plugin and Stata share the system math library. Missing
+coordinates, divisions by zero and Vincenty failures give the missing values
+Stata would give: the kernels branch where Stata's expression would be missing
+and `geodist` would replace it (both points on the equator), and report
 non-convergence through a status. `geodist` without variables counts its
 iterations one more than it runs them and reports a failure when it converges
 on its last pass; the distance form reproduces both.
 
 **The search.** Every point is placed on the unit sphere (great-circle
-distances) or at its earth-centred position in km (the ellipsoid). The chord
-between two positions is never longer than the shortest path along the
-surface, so the chord bound derived from the k-th nearest exact distance found
-so far (`chord_bound2()`, with margins for rounding and for Vincenty's
-sub-millimetre error; nothing is pruned beyond 15,000 km) keeps every neighbor
-that can still be nearer. Points that pass it get their exact distance, and
-the ranking uses the exact distance, then the location number (the rank of
-the identifier). The result is the one a comparison of every base with every
-neighbor gives, which is also `geonear`'s: its regions keep every neighbor
-that can be nearer than the ones they keep. Long form keeps the longer of two
-prefixes of the ranked candidates (the first `nearcount()`, and every one
-within `within()`; `within()` is 0 by default, so a neighbor at the same place
-is always included) and then cuts at `limit()`.
+distances) or at its earth-centred position in km (the ellipsoid). A chord is
+never longer than the surface path between its ends, so a chord bound from the
+k-th nearest exact distance found so far keeps every neighbor that can still
+be nearer. The bound (`chord_bound2()`) has margins for rounding and for
+Vincenty's sub-millimetre error, and nothing is pruned beyond 15,000 km.
+Points that pass the bound get their exact distance; candidates are ranked by
+exact distance, then by location number (the rank of the identifier). The
+result equals a comparison of every base with every neighbor, and so equals
+`geonear`'s, whose regions also keep every neighbor that could be nearer. Long
+form keeps the first `nearcount()` ranked candidates or every candidate within
+`within()`, whichever is longer, then cuts at `limit()`. `within()` defaults to
+0, so a neighbor at the same place is always included.
 
 Bases are searched in parallel in the order of a Morton curve (consecutive
 searches then share the tree's nodes in cache), each with its own heap and
@@ -2215,12 +2202,19 @@ another release. `csql, install` downloads the release archive the ado pins
 the checksum, unpacks the library from the `.tar.gz` with libdeflate and moves
 it into place (`csql_install.c`).
 
-One plugin call does all the work and keeps nothing afterwards
-(`csql_impl.c`): it opens a database (in memory unless `database()`),
-registers the table functions, creates the views `stata` and `data`, splits the
-script with `duckdb_extract_statements`, runs every statement, sends the rows
-of the last one to their destination and closes the database, which joins
-DuckDB's threads. No DuckDB thread runs while Stata does.
+The first call of a Stata session opens an in-memory database, the session,
+and registers the table functions; the database stays open between calls
+until `csql, close` (`csql_impl.c`). Each call sets the session's threads
+(and, for the call only, `memory()`), attaches `database()` for the call and
+makes it the default (`USE`, then `DETACH` at the end), creates the views
+`stata`, `stata_n` and `data` (or drops the ones it has no data for), splits
+the script with `duckdb_extract_statements`, runs every statement and sends the
+rows of the last one to their destination. Between calls DuckDB's workers wait
+idle; nothing of the data in memory or of a `.dta` file is kept, and the
+table functions read `csql_ctx g_ctx`, which every call fills anew. A call
+that fails rolls back an open transaction; a session DuckDB invalidated, or
+one that no longer answers after Break, is closed. Loading another library
+closes the session first (its handles belong to the old library's functions).
 
 - **Execution.** Statements run as pending results: the Stata thread executes
   DuckDB tasks one at a time and, between them, polls Break
@@ -2237,9 +2231,9 @@ DuckDB's threads. No DuckDB thread runs while Stata does.
   `SELECT`, filter or join reads a source that reports no batch order on one
   thread, and the C API has no way to report one. When only one DuckDB thread
   reads a scan, the scan decodes 32 chunks ahead on a private
-  `ctools_persistent_pool` (created by the call, destroyed after the database
-  closes); OpenMP is not used on DuckDB's threads, whose thread teams would
-  outlive the call. This made a filtered 20M-row `.dta` read 4–5 times faster.
+  `ctools_persistent_pool` (created by the call, destroyed when it ends);
+  OpenMP is not used on DuckDB's threads, whose thread teams would outlive
+  the call. This made a filtered 20M-row `.dta` read 4–5 times faster.
   Strings from a mapped `.dta` point into the mapping, which outlives the query.
 - **Results.** Loads and `.dta` files use a materialized result, read chunk by
   chunk through `duckdb_result_get_chunk` so that DuckDB's copy is the only one;
@@ -2252,10 +2246,69 @@ DuckDB's threads. No DuckDB thread runs while Stata does.
   which `csql_sql_last_statement` finds with the parser's quoting rules.
 - **Metadata.** A result column takes the variable label, format and value
   label of a source variable whose SQL name it has, from the first source the
-  statements bound.
+  statements bound, then from the frames copied in.
+- **Storing into the data (`generate`, `replace`).** `stata_n` is
+  `__csql_stata(obs := true)`, whose first column is `_n` (the scan's `lead`
+  shifts the strL columns read on the Stata thread). The run keeps the last
+  statement's materialized result in the session, checks `_n` (a whole number
+  from 1 to `_N`, each at most once: an atomic bitmap over observations),
+  decides the target types (new: as for a load; existing: promoted, never
+  demoted) and writes a plan (`N`, `T` and `L` records in the meta file's
+  field format). The ado's `_csql_plan` defines the value labels
+  (`st_vlmodify`), adds the variables (`st_addvar`, unfilled when every
+  observation gets a value; `append` would clear the sort order) and recasts
+  promoted ones; `csql store` then stores every chunk on its own thread
+  (`safestore`/`sstore`). The SPI cannot write strL, so strL values go to a
+  file that `_csql_strls` stores with `st_sstore`. A replaced sort variable
+  clears the sort order (a change Stata sees on observation 1, then put back),
+  as `replace` would.
+- **Frames.** The ado finds `frames.<name>` in the SQL (`_csql_frames_used`,
+  Stata 16 and later) and, under `frame <name>:`, has `csql frame` copy each
+  other frame into table `frames.main.<name>` of an attached in-memory
+  catalog (the SPI reads only the current frame); `frames.<current frame>` is
+  a view of `__csql_stata()`. The run drops the copies when it ends, and
+  `csql discard` drops them after an error in the ado.
 
-The suite is `validation/stata/csql.do`; it is skipped where no DuckDB library
-is found (set `CSQL_DUCKDB` to the library file to run it).
+- **Selection.** `csql varlist if in` passes all variables, with `if` a
+  marksample variable, to the plugin; `ctx->stata_cols` (the varlist) and
+  `ctx->stata_obs` (the observations `SF_ifobs` selects) shape the table
+  `stata`, whose row r reads observation `stata_obs[r]`.
+- **Descriptions.** The ado's description of the data adds every value label
+  in memory, the data label (`D`) and characteristics (`C`); the .dta reader
+  parses the data label and characteristics too, and `stata_vars`,
+  `stata_labels` and `stata_chars` (`csql_info.c`) list them. A result takes
+  the data label and `_dta` characteristics of the first source read
+  (`first_source`) and each column's characteristics from its source variable
+  (`res_col.vsrc`); `_dta[csql_query]` is the last statement only.
+  `csql_parquet_kv` writes the description into a Parquet `COPY` as
+  `KV_METADATA` in parqit's keys; `load_parquet_meta` reads those keys
+  (`parquet_kv_metadata`, the first file of a `glob`) from the Parquet files
+  named in the script's string literals or the using file into sources in
+  `ctx->files` (`csql_meta_parquet.c`, `csql_json.c`). Remote paths are
+  skipped.
+- **COPY to .dta.** A statement `COPY ... TO 'x.dta'` (or `FORMAT dta`) is
+  found by `csql_sql_statements`/`csql_sql_copy` (the same lexer as the
+  splitter) and written by csql's .dta path; `PARTITION_BY` makes a temporary
+  table, its distinct values, and one `SELECT * EXCLUDE (...) WHERE ...` per
+  folder `col=value`. `saving(x.dta, partition())` builds such a statement.
+- **Parameters, first row, matrix.** `args()` values (a file the ado's
+  `_csql_args` writes) are bound to every statement's parameters
+  (`duckdb_nparams`); statements with parameters skip the cast wrapper, whose
+  column types are not known before binding. The first row goes to
+  `__csql_v<j>`/`_csql_t<j>` for `r()`, `scalar()` and `local()`;
+  `matrix()` is an output mode writing doubles that `_csql_matrix` reads.
+- **Stata functions, periods, progress, explain.** `csql_stata_fn.c` registers
+  scalar function sets (dates exact; distributions by incomplete gamma/beta
+  and safeguarded Newton, agreeing with Stata to about 1e-13). `%tm`, `%tq`,
+  `%th`, `%tw` variables map to `DATE` (`CSQL_MAP_DATE_M`...); a `DATE` column
+  whose source has such a format stores the period (`res_col.period`).
+  `csql_execute` polls `duckdb_query_progress` (the connection sets
+  `enable_progress_bar`; the database config does not take it) every five
+  seconds. `explain` runs `EXPLAIN ANALYZE` and lists the plan text.
+
+The suite is `validation/stata/csql.do` (cases `csql`, `csql_extra`,
+`csql_session` and `csql_features`); it is skipped where no DuckDB library is
+found (set `CSQL_DUCKDB` to the library file to run it).
 
 ## Maintaining shared code
 
@@ -2266,23 +2319,24 @@ PPML functions receive read-only options as explicit arguments.
 
 When moving numerical code, preserve the order of arithmetic, thresholds,
 precision and covariance formulas. The OLS and quantile-regression headers
-specify matrix layouts and which functions modify their inputs. Only identical
-triangular substitutions share `ctools_linalg.h`.
+specify matrix layouts and which functions modify their inputs. Share a
+triangular solve through `ctools_linalg.h` only when the callers' substitutions
+are identical.
 
 `_ctools_clock` returns a timestamp in a caller's local macro and preserves
 `r()`. It uses a clock that cannot jump backward. Ado wrappers store their timing
 totals in local macros, leaving Stata's numbered timers available to users.
 Use this helper for new ado timing. Keep `_ctools_load`, `_ctools_newvars` and
 `_ctools_weight` consistent with each caller's variable scope and sample selection.
-Private helpers live in ado files with matching names.
 
 C column indices, group positions and permutations start at zero. SPI variable
 indices and observation numbers start at one. Numeric indices refer to positions
 in the plugin varlist. Use shared data-transfer functions or `SD_SAFEMODE` for
 direct SPI calls: `SD_FASTMODE` writes can use different indices and overwrite
-other inputs. `ctools_group_ranges` uses exact numeric equality, distinguishes
-extended missing values and treats a NULL string as empty. `ctools_rng`
-preserves the seeded sequence and order of draws.
+other inputs. Keep these behaviors when changing the shared helpers:
+`ctools_group_ranges` uses exact numeric equality, distinguishes extended
+missing values and treats a NULL string as empty, and `ctools_rng` keeps the
+seeded sequence and the order of draws.
 
 See [C tests](../../validation/README.md) for shared helpers and tests that
 include source files directly to simulate allocation failures. See
@@ -2292,11 +2346,12 @@ files, and [code style](STYLE.md) for formatting conventions.
 ## Repository conventions
 
 Build from the repository root with `make`. `make check` checks dependencies;
-`make clean` removes compiled files. See [build requirements](PLATFORMS.md)
-for compiler and OpenMP setup and the [testing guide](../../validation/README.md)
-for commands to run tests.
+`make clean` removes compiled files.
 
 Edit Stata ado and help files in `build/`, the directory used for installation.
+Shared ado helpers are the exception: edit them in `src/ado/` and run
+`scripts/sync_release.py`, which inlines them into `build/` (see
+[Shared ado helpers](#shared-ado-helpers-and-error-handling)).
 ctools' C commands live in `src/<command>/`; shared fixed-effects and file-format
 code lives in `src/hdfe/`, `src/formats/` and `src/io/`. Bundled libraries live
 in `src/vendor/`, with compiler settings applied only to those libraries. Keep
@@ -2337,10 +2392,7 @@ normalized signed zero. The table stops growing at 4,096 slots (64 KiB), then
 falls back to the shared radix/merge sorter. This bounds memory used by the
 hashing attempt when most values are unique. The workload in
 `validation/performance/cdistinct.do` compares ordered, numeric, string, mixed,
-and restricted samples against a separate frozen build. On Mac ARM with one
-million rows, this path reduced median elapsed time for 100 repeated strings
-from 65 ms to 19 ms and four separate numeric/string counts from 122 ms to
-60 ms; the mostly unique numeric case fell from 16 ms to 11 ms.
+and restricted samples against a separate frozen build.
 
 `chdfe` parses factor/time-series syntax in ado and uses C group IDs for
 absorbed categories. Its C adapter builds a local `HDFE_State`, removes
@@ -2357,7 +2409,7 @@ effects, the symmetric Kaczmarz/conjugate-gradient iteration otherwise);
 Each call frees its C allocations before returning. Result variables are
 added only after all projections succeed. With `clear`, the original dataset is
 retained until the replacement dataset is ready. `validation/stata/cdistinct.do` and
-`validation/stata/chdfe.do` compare reference results and exercise output and error contracts.
+`validation/stata/chdfe.do` compare results with the reference commands and check outputs and error codes.
 
 ## Reshaping
 
@@ -2401,10 +2453,9 @@ plugin call ctools_plugin *, "creshape store"
 The settings (`_dta[ReS_i]`, `_dta[ReS_j]`, `_dta[ReS_jv]`, `_dta[ReS_Xij]`,
 `_dta[ReS_atwl]`, `_dta[ReS_str]`, `_dta[Res_Xi]`) are reshape's own
 characteristics. The basic syntax sets them through `reshape clear`,
-`reshape i`, `reshape j` and `reshape xij`, exactly as `reshape` does, and
-every subcommand that only declares, shows or clears them is passed to
-`reshape`, as are data declared in the syntax of Stata 10 (`_dta[ReS_ver]` is
-`v.1`). The measurements above and below are from StataNow 19.5 MP on a
+`reshape i`, `reshape j` and `reshape xij`, as `reshape` does. Subcommands
+that only declare, show or clear them are passed to `reshape`, as are data
+declared in Stata 10 syntax (`_dta[ReS_ver]` is `v.1`). The measurements above and below are from StataNow 19.5 MP on a
 Ryzen 9 9950X under Windows 11 (November 26, 2026).
 
 ### Files
@@ -2454,7 +2505,7 @@ Ryzen 9 9950X under Windows 11 (November 26, 2026).
   variables are gathered each text once and renumbered, and `label values`
   widens a display format to the longest label (in bytes), which reshape
   applies to the new `j`.
-- **Deliberate differences** from `reshape` are listed in
+- **Differences** from `reshape` are listed in
   [the command guide](../commands/creshape.md#differences-from-reshape).
 
 ### Validation

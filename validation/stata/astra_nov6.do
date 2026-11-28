@@ -90,8 +90,10 @@ foreach invalid in negative empty exposure {
     assert _rc==`expected_rc'
     quietly datasignature
     assert `"`r(datasignature)'"'==`"`signature'"'
-    assert mreldif(e(b),previous_b)==0
-    test_pass "ASTRA-19 `invalid' exact error, data and previous estimates"
+    * as ppmlhdfe: a rejected fit leaves no estimates behind (the old e()
+    * is released before the sample is marked), never stale ones
+    assert "`e(cmd)'"==""
+    test_pass "ASTRA-19 `invalid' exact error, data unchanged, no stale estimates"
 }
 clear
 set obs 2
@@ -345,7 +347,7 @@ test_pass "ASTRA-36 complete ignore list beyond 255 bytes"
 drop n
 cdestring s if 0, gen(n) verbose
 assert missing(n)
-assert _cdestring_n_converted==0 & _cdestring_time_total==0
+assert _cdestring_n_converted==0
 test_pass "ASTRA-37 empty verbose conversion"
 * Export literal text safely, including a quote in the transport path.
 gen byte code = 1

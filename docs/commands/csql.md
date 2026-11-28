@@ -10,11 +10,12 @@ through [DuckDB](https://duckdb.org), without Python, R or a database server.
 ```
                       +-----------------------------+
  data in memory ----> |                             | ----> list (rows())
- 'big.dta'      ----> |   DuckDB, inside Stata:     | ----> data in memory (clear)
- '*.parquet'    ----> |   filters, joins, GROUP BY, | ----> .dta / .parquet /
- '*.csv', JSON  ----> |   spills to disk past its   |       .csv / .json (saving())
- database file  ----> |   memory limit              |
-                      +-----------------------------+
+ other frames   ----> |   DuckDB, inside Stata:     | ----> data in memory (clear)
+ 'big.dta'      ----> |   filters, joins, GROUP BY, | ----> a frame (frame())
+ '*.parquet'    ----> |   window functions; spills  | ----> new or replaced variables,
+ '*.csv', JSON  ----> |   to disk past its memory   |       by _n (generate, replace)
+ database file  ----> |   limit; open until close   | ----> .dta / .parquet /
+                      +-----------------------------+       .csv / .json (saving())
 ```
 
 DuckDB is an analytical SQL engine that runs inside the Stata process. It
@@ -26,23 +27,35 @@ only the result is loaded into Stata.
 ## Syntax
 
 ```stata
-csql [using filename], query(sql) | file(filename) [clear saving(filename [, replace])
-    rows(#) nolabel nodatetime strl(#) database(filename) readonly memory(limit)
-    tempdir(path) threads(#) library(filename) verbose]
+csql [varlist] [if] [in] [using filename], query(sql) | file(filename) [args(values)
+    clear frame(name [, replace]) generate replace saving(filename [, saveopts])
+    scalar(names) local(names) matrix(name) explain rows(#) nolabel nodatetime
+    strl(#) database(filename) readonly memory(limit) tempdir(path) threads(#)
+    library(filename) noprogress verbose]
 
+saveopts: replace partition(names) compression(name) rowgroupsize(#)
+
+csql, close
 csql, install [replace from(location) library(filename)]
 csql, version [library(filename)]
 ```
 
 The rows of the last statement are listed (`rows()`, 20 by default), loaded
-with `clear`, or saved with `saving()`. See `help csql` for every option.
+with `clear` or into another frame with `frame()`, stored in the data in
+memory with `generate` or `replace`, or saved with `saving()`; `scalar()`,
+`local()` and `matrix()` put them in Stata objects, and a one-row result leaves
+its columns in `r()`. A varlist, `if` and `in` select what the table `stata`
+has. See `help csql` for every option.
 
 ## Tables
 
 | In SQL | Reads |
 | --- | --- |
 | `stata` | the data in memory |
+| `stata_n` | the data in memory, with the observation number `_n` first |
 | `data` | the `using` file; the data in memory without one |
+| `frames.name` | frame `name` (Stata 16 and later) |
+| `stata_vars`, `stata_labels`, `stata_chars` | the variables, value labels and characteristics of the data in memory |
 | `'file.dta'`, `read_dta('file.dta')` | a Stata dataset, formats 113–119, read in place |
 | `'file.parquet'`, `read_parquet('dir/*.parquet')` | Parquet files; patterns read many |
 | `'file.csv'`, `read_csv(...)` | delimited text |
@@ -77,9 +90,35 @@ csql using "panel.dta", query("SELECT id, year, wage FROM data WHERE year >= 201
 * Convert a folder of CSV files to one Parquet file, larger than memory if need be
 csql, query("SELECT * FROM read_csv('raw/*.csv')") saving("all.parquet", replace)
 
-* Keep tables between calls
+* Keep tables between calls: in the session, or in a file
+csql, query("CREATE TEMP TABLE firms AS FROM 'firms.dta'")
+csql, query("SELECT industry, count(*) FROM firms GROUP BY ALL")
 csql, database("work.duckdb") query("CREATE OR REPLACE TABLE firms AS FROM 'firms.dta'")
-csql, database("work.duckdb") query("SELECT industry, count(*) FROM firms GROUP BY ALL")
+
+* Window functions and as-of joins into new variables, by observation
+csql, query("SELECT _n, avg(wage) OVER (PARTITION BY firm ORDER BY year ROWS 2 PRECEDING) AS ma3 FROM stata_n") generate
+csql, query("SELECT s._n, p.price FROM stata_n s ASOF JOIN 'prices.parquet' p ON s.ticker = p.ticker AND s.date >= p.date") generate
+
+* Replace values in some observations
+csql, query("SELECT _n, wage * 1.03 AS wage FROM stata_n WHERE year = 2020") replace
+
+* Join another frame; put the result in a third
+csql, query("SELECT s.*, f.industry FROM stata s JOIN frames.firms f USING (firm_id)") frame(merged)
+
+* Values bound to parameters, results into Stata objects
+csql, query("SELECT count(*), avg(wage) FROM 'panel.dta' WHERE year = ?") args(2020) scalar(n mean)
+csql, query("SELECT industry, avg(wage), avg(hours) FROM stata GROUP BY ALL ORDER BY 1") matrix(M)
+
+* One .dta (or Parquet) file per value; COPY to .dta inside a script
+csql, query("SELECT * FROM 'panel.parquet'") saving(byyear.dta, partition(year) replace)
+csql, query("COPY (SELECT * FROM stata WHERE year > 2010) TO 'recent.dta'; SELECT count(*) FROM 'recent.dta'")
+
+* Stata's functions in SQL; how a query runs
+csql, query("SELECT mofd(date) AS ym, count(*) FROM stata GROUP BY ALL") clear
+csql, query("SELECT firm, avg(wage) FROM stata GROUP BY ALL") explain
+
+* End the session
+csql, close
 ```
 
 Names that are SQL keywords (`foreign`, `order`, ...) must be quoted, and the
@@ -87,11 +126,69 @@ SQL then goes in compound quotes: ``query(`"SELECT "foreign" FROM stata"')``.
 Stata expands `$` and backquoted macros before `csql` sees the SQL; `file()`
 reads SQL that is not expanded.
 
+## The session
+
+DuckDB stays open from the first `csql` call of a Stata session until
+`csql, close`. Tables, views, settings, `SET VARIABLE`s, attached databases,
+extensions and secrets made by one call are there for the next, and calls
+after the first take milliseconds. `stata`, `stata_n` and `data` always mean
+the data of the call that reads them, so a view of `stata` reads the data in
+memory of each later call; nothing of the data in memory or of a `.dta` file
+is kept between calls. `database()` attaches its file for the call only, and
+`memory()` sets the limit for the call only.
+
+## Storing rows in the data
+
+`generate` and `replace` put the rows of the last statement into the data in
+memory without loading anything: each row goes into the observation its
+column `_n` names (select it from `stata_n`), so the rows may come from window
+functions, joins, filters and aggregates in any order. `_n` must be a whole
+number from 1 to `_N`, at most once per observation, or nothing is stored.
+New variables are typed and labeled as a load with `clear` would make them;
+observations without a row are missing. `replace` also overwrites existing
+variables in the observations the rows name, keeping their formats and
+labels and promoting (never demoting) their storage type; their other
+observations keep their values. The data stay sorted unless a sort variable
+is replaced. SQL has a single `NULL`, so a replaced variable's extended
+missing values (`.a`–`.z`) come back as `.`.
+
+## Frames
+
+In Stata 16 and later, `frames.name` in SQL reads frame `name`: frames other
+than the current one are copied into DuckDB for the call (the plugin
+interface reads only the current frame), and `frames.<current>` is the data in
+memory itself. `frame(name [, replace])` loads the rows into a frame and
+leaves the current one alone.
+
+## Labels, notes and characteristics, in .dta and Parquet files
+
+A result takes the data label, notes and characteristics of the first source
+the query read, and each variable's from the source variable it takes its
+label from. `_dta[csql_query]` holds the last statement and
+`_dta[csql_duckdb]` the DuckDB version (earlier statements, which may hold
+secrets, are not kept). Parquet files `csql` writes carry the whole description
+in the keys [parqit](https://github.com/reisportela/parqit) uses
+(`parqit.schema`, `parqit.vallabs`, `parqit.chars`, `parqit.dtalabel`), and
+`csql` reads those keys from the Parquet files a query names, so Parquet files
+from either tool keep their Stata labels in both.
+
+## Stata functions in SQL
+
+`mdy()`, `ym()`, `yq()`, `yh()`, `yw()`, `dofm()`, `dofq()`, `dofh()`,
+`dofw()`, `mofd()`, `qofd()`, `hofd()`, `wofd()` with Stata's rules (weeks as
+Stata counts them), and `normal()`, `normalden()`, `invnormal()`, `ttail()`,
+`invttail()`, `chi2()`, `chi2tail()`, `invchi2()`, `invchi2tail()`, `F()`,
+`Ftail()`, `invF()`, `invFtail()`, which csql computes and which agree with
+Stata's to about 13 significant digits or better. Variables with a `%tm`,
+`%tq`, `%th` or `%tw` format read as the `DATE` their period starts on and come
+back as periods (`nodatetime` keeps them numbers).
+
 ## Types, labels and formats
 
 The data in memory and `.dta` files read as `TINYINT`, `SMALLINT`, `INTEGER`,
 `FLOAT`, `DOUBLE` and `VARCHAR`; `%td` and `%tc` variables as `DATE` and
-`TIMESTAMP` (unless `nodatetime`). Missing values (`.`, `.a`–`.z`) are `NULL`;
+`TIMESTAMP`, and `%tm`, `%tq`, `%th` and `%tw` variables as the `DATE` their
+period starts on (unless `nodatetime`). Missing values (`.`, `.a`–`.z`) are `NULL`;
 strings are never `NULL` (`""` is the empty string). SQL compares names
 without regard to case, so a variable whose name differs from an earlier one
 only in case (`X` after `x`) reads as `X_2`.
@@ -132,6 +229,15 @@ a `str10` category):
 Loading a whole file into Stata is bound by Stata's `use`, which `csql` calls
 on the `.dta` file it writes; `csql` is for the work before that.
 
+Storing into the data in memory, 20 million rows, 100,000 groups:
+
+| Task | Stata | csql |
+| --- | ---: | ---: |
+| Group mean as a new variable | `egen mean()` 11.0 s | `avg() OVER` + `generate` 0.9 s |
+| Lag within groups | `sort` + `by: gen x[_n-1]` 6.9 s | `lag() OVER` + `generate` 2.5 s |
+| A copy, `2 * x` | `generate` 0.27 s | `generate` 0.41 s |
+| A call that starts no session | — | 5 ms |
+
 ## How it works
 
 `csql` loads the official DuckDB library through its C API. It registers the
@@ -155,6 +261,22 @@ access, download `duckdb-shared-libs-<platform>.tar.gz` elsewhere and use
 
 DuckDB's Linux library needs glibc 2.25 and GCC 6's C++ runtime or newer (RHEL
 8, Ubuntu 18.04 and later; not CentOS 7); its macOS library needs macOS 11.
+
+## Related commands
+
+[parqit](https://github.com/reisportela/parqit), by Miguel Portela, Rute
+Costa, Paulo Guimarães, and Marta Silva, also runs DuckDB inside Stata and
+does much of what `csql` does. It builds queries from Stata-style commands
+(`keep`, `gen`, `collapse`, `merge`, `reshape`) over lazy views of Parquet and
+other files, keeps Stata labels and formats in the Parquet files it writes,
+and reads SPSS and R files. If you would rather not write SQL, try it. `csql`
+takes SQL instead: several statements per call, a session that keeps tables
+between calls, the data in memory, other frames and `.dta` files read in
+place, rows stored back into the data by observation, and results saved as
+`.dta`, Parquet, CSV or JSON. Both keep Stata's labels in Parquet files in the
+same metadata keys, so files written by one keep their labels in the other.
+`csql` is not a reimplementation of `parqit`; its reading of those keys is
+tested on files made in parqit's format, not on files parqit wrote.
 
 ## Citation
 

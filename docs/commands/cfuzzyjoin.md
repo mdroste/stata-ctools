@@ -1,7 +1,7 @@
 # cfuzzyjoin
 
-Join records whose keys are similar rather than equal, with the syntax,
-options, scores and results of three community commands:
+Join records whose keys are similar rather than equal. `cfuzzyjoin` replaces
+three community commands, with their syntax and results:
 
 | Subcommand | Replaces | What it does |
 |------------|----------|--------------|
@@ -39,15 +39,16 @@ cfuzzyjoin match varname1 varname2 [, similmethod() score() weights() wgtfile() 
 
 For each observation in memory (the master data), `cfuzzyjoin link` finds the
 records of the using file most similar to it on the variables of *varlist*.
-Each variable is scored from 0 to 1: strings with reclink's bigram comparator
-(the share of the master string's bigrams found in the using string, with
-Winkler's bonus for an agreeing start), numbers and the strings of
-`exactstr()` as equal or not. The scores become agreement and disagreement
-weights (`wmatch()`, `wnomatch()`) with a sharp change at `minbigram()`, and
-the score of the pair is agreement / (agreement + disagreement). Records equal
-on every variable are perfect matches (score 1) and take their using record
-out of the search. The using records with the highest score, when it exceeds
-`minscore()`, are the match, all of them when they tie.
+Each variable is scored from 0 to 1. Strings are scored with reclink's bigram
+comparator: the share of the master string's bigrams found in the using
+string, with Winkler's bonus when the strings start alike. Numeric variables
+and the variables in `exactstr()` score 1 if equal and 0 if not. The scores
+become agreement and disagreement weights (`wmatch()`, `wnomatch()`), with a
+sharp change at `minbigram()`, and the score of a pair is agreement /
+(agreement + disagreement). A master record equal to a using record on every
+variable is a perfect match (score 1), and that using record is not compared
+with other master records. The match is the using record with the highest
+score above `minscore()`; if several tie, all are kept.
 
 The result keeps every master observation and adds:
 
@@ -99,23 +100,25 @@ per observation.
 With `using`, every pair sharing a gram and scoring at least `threshold()`
 (default 0.5) is kept, and the pairs replace the data in memory:
 *idmaster*, *txtmaster*, `idusing()`, `txtusing()` and the score
-(`similscore`, or `generate()`), in the storage types `compress` leaves, as
-`matchit` makes them. The pairs come in master order and, within a master
+(`similscore`, or `generate()`), with the storage types `compress` would give
+them, as in `matchit`. The pairs come in master order and, within a master
 string, in using order. Without `using`, the score of the two variables of
 each observation is added as a new `double` variable.
 
 ## group: groups of similar strings
 
-Two strings match when their Levenshtein edit distance (bytes, unit costs),
-divided by the length of the shorter string (`normalize(shorter)`, the
-default), of the longer one (`longer`) or by nothing (`none`: the threshold
-is a number of edits), is at most `threshold()`, which is used rounded to seven
-decimal places, as `strgroup`'s plugin uses it. Groups are the sets of strings joined by
-chains of matches, numbered from 1 by their first observation. With `by`, the
-groups stay within by-groups and are numbered by-group after by-group; with
-`first`, strings are also split by their first letter (other characters, then
-a to z), as `strgroup` does. Leading and trailing blanks are removed first
-unless `noclean` is given; missing (and blank) strings get a missing group.
+Two strings match when their Levenshtein distance (in bytes, each edit costing
+1), divided by a normalizing length, is at most `threshold()`.
+`normalize(shorter)`, the default, divides by the length of the shorter
+string, `normalize(longer)` by the longer one, and `normalize(none)` not at
+all, so that the threshold is a number of edits. As in `strgroup`,
+`threshold()` is rounded to seven decimal places. Groups are sets of strings
+joined by chains of matches, numbered from 1 in order of their first
+observation. With `by`, groups are formed within by-groups and numbered one
+by-group after another; with `first`, strings are also split by their first
+letter (other characters, then a to z), as in `strgroup`. Leading and trailing
+blanks are removed first unless `noclean` is specified; missing and blank
+strings get a missing group.
 
 ## Examples
 
@@ -138,57 +141,50 @@ bysort state: cfuzzyjoin group name, generate(firm) threshold(0.2)
 
 ## Results compared with the original commands
 
-The validation suite (`validation/stata/cfuzzyjoin.do`) runs each original
-command and its subcommand on the same data and compares everything they
-leave.
+`cfuzzyjoin` gives the results of the original commands, except as listed
+under [Differences](#differences-from-the-original-commands) below.
 
-- **link**: reclink's scores to the last bit (including reclink's rounding of
-  each step to `float` and Stata's reading of `a*b/c` as `a*(b/c)`), the same
-  matches, and the same variables in the same order, with the same types,
-  formats, labels, notes and characteristics. Master strings reach the bigram
-  comparator as reclink's `syntax` passes them: trimmed, with runs of blanks
-  and tabs made one blank.
-- **match**: the same pairs and scores as `matchit`, to the last bit without
-  weights (every sum is an exact integer) and within 1e-13 (relative) with
-  them (sums run over grams in another order), the same variable names (with
-  matchit's renaming of clashing names) and storage types.
-- **group**: strgroup's group numbers, with `by`, `if`/`in`, `first`, the
-  three normalizations, long strings and boundary thresholds.
+- **link**: the same scores, matches and variables as `reclink`. As in
+  `reclink`, master strings are trimmed and runs of blanks and tabs become one
+  blank before they are compared.
+- **match**: the same pairs, scores, variable names (including `matchit`'s
+  renaming of clashing names) and storage types as `matchit`; with
+  `weights()`, scores can differ by up to about 1e-13 (relative).
+- **group**: the group numbers of `strgroup`.
 
 Results do not depend on the number of threads.
 
 ## Differences from the original commands
 
-- **link**: when a using value combination shared by several using records is
-  the best match of several master records, every master record gets every
-  such record; `reclink`'s many-to-many `merge` pairs them off in an order
-  that depends on the sort. Master values are compared as values, where
-  `reclink` writes them into macros: master strings with double quotes work
-  (`reclink` stops with r(132)), and equal numbers that are not integers agree
-  (`reclink` compares a `float` 0.1 with the text of its value and scores the
-  pair as disagreeing). A master record whose or-blocking
-  strings are all empty has no candidates, where `reclink` stops with a syntax
-  error. `wnomatch()` weights must be numbers. `cfuzzyjoin link` stores
-  `r()` results.
-- **match**: the using file may omit `.dta`. Gram frequencies missing from
-  `wgtfile()` count as 1, also with `using`, where `matchit` stops with a Mata
-  error. `diagnose` lists the grams both datasets have. Only the built-in
-  similarity, score and weight functions exist (`matchit` also calls Mata
-  functions a user adds). `flag()` and `keepmata` are accepted and do
-  nothing. When `txtusing()` is named like the score variable, the
-  score is named `similscore1`; `matchit` never returns (its renaming loop
-  compares the requested name instead of the candidate).
+- **link**:
+  - When several using records share the value combination that best matches
+    several master records, each master record is paired with every such using
+    record; `reclink`'s many-to-many `merge` pairs them off in an order that
+    depends on the sort.
+  - Master strings may contain double quotes; `reclink` exits with error 132.
+  - Equal numbers that are not integers agree; `reclink` compares a `float`
+    such as 0.1 with the text of its value and scores the pair as disagreeing.
+  - A master record whose or-blocking strings are all empty has no
+    candidates; `reclink` exits with a syntax error.
+  - `wnomatch()` weights must be numbers.
+  - `cfuzzyjoin link` stores results in `r()`.
+- **match**: the using filename may omit `.dta`. Grams missing from
+  `wgtfile()` get frequency 1, also with `using` (`matchit` then exits with a
+  Mata error). `diagnose` lists the grams both datasets have. Only the
+  built-in similarity, score and weight functions are available; `matchit`
+  also calls user-written Mata functions. `flag()` and `keepmata` are accepted
+  and have no effect. If `txtusing()` has the name of the score variable, the
+  score is named `similscore1`; `matchit` does not finish in that case.
 - **group**: blanks are trimmed unless `noclean`, as `strgroup`'s help file
   describes; `strgroup` 1.0.4 never trims (its `noclean` has no effect). Blank
   strings get a missing group. There is no 10,000-observation limit (`force`
   is accepted) and no warning about duplicate values. When no observation is
-  selected, the new variable is all missing (`strgroup` stops with r(198)).
+  selected, the new variable is all missing (`strgroup` exits with error 198).
   `strgroup`'s plugin reads only the first 244 bytes of each string;
   `cfuzzyjoin group` compares whole strings, so strings longer than that can
   be grouped differently.
 
-Strings are compared up to 2,045 bytes; longer `strL` values are compared on
-their first 2,045 bytes.
+`strL` values longer than 2,045 bytes are compared on their first 2,045 bytes.
 
 ## Performance
 
@@ -199,21 +195,20 @@ byte): `strgroup` with `threshold(0.2)`, `matchit` (two datasets) with
 `threshold(0.6)`, and `reclink` on name, city and ZIP code with
 `wmatch(10 2 4) wnomatch(8 1 2)` and no blocking. The original commands ran
 once and `cfuzzyjoin` best of ten, on a Ryzen 9 9950X (StataNow 19.5 MP,
-16 threads, the machine shared with other work). Every result was checked
-against the original command's outside the timed region. Times below 10 ms are
+16 threads, the machine shared with other work). Times below 10 ms are
 close to the resolution of Stata's timer (1 ms).
 
-| Original | Observations | Original | cfuzzyjoin | Speedup | Same result |
-|---|---:|---:|---:|---:|:---:|
-| `reclink` | 1,000 | 7.19 s | 0.015 s | 479× | yes |
-| `reclink` | 2,000 | 27.33 s | 0.035 s | 781× | yes |
-| `reclink` | 5,000 | 86.22 s | 0.160 s | 539× | yes |
-| `matchit` | 1,000 | 19.77 s | 0.007 s | 2,825× | yes |
-| `matchit` | 2,000 | 85.12 s | 0.009 s | 9,458× | yes |
-| `matchit` | 5,000 | 469.59 s | 0.029 s | 16,193× | yes |
-| `strgroup` | 1,000 | 0.08 s | 0.001 s | 84× | yes |
-| `strgroup` | 2,000 | 0.40 s | 0.002 s | 200× | yes |
-| `strgroup` | 5,000 | 2.67 s | 0.006 s | 446× | yes |
+| Original | Observations | Original | cfuzzyjoin | Speedup |
+|---|---:|---:|---:|---:|
+| `reclink` | 1,000 | 7.19 s | 0.015 s | 479× |
+| `reclink` | 2,000 | 27.33 s | 0.035 s | 781× |
+| `reclink` | 5,000 | 86.22 s | 0.160 s | 539× |
+| `matchit` | 1,000 | 19.77 s | 0.007 s | 2,825× |
+| `matchit` | 2,000 | 85.12 s | 0.009 s | 9,458× |
+| `matchit` | 5,000 | 469.59 s | 0.029 s | 16,193× |
+| `strgroup` | 1,000 | 0.08 s | 0.001 s | 84× |
+| `strgroup` | 2,000 | 0.40 s | 0.002 s | 200× |
+| `strgroup` | 5,000 | 2.67 s | 0.006 s | 446× |
 
 Observations are per dataset (master and using alike). The original commands
 compare every pair in Stata or Mata, so their time grows with the square of
@@ -222,27 +217,3 @@ hours by these timings, and `strgroup` would need 10 GB for its matrix of all
 pairs. There `cfuzzyjoin group` takes 0.48 s, `cfuzzyjoin match` 2.2 s to
 score 2.1 billion candidate pairs and keep the 11 million at or above 0.6,
 and `cfuzzyjoin link` 1.2 s with `required(city)`.
-
-Where the time goes:
-
-- **link** indexes the distinct value combinations of the using variables and
-  the blocking variables once, scores the candidates of each master record in
-  parallel with the bigrams of every using string precomputed, and lays out
-  the result in the plugin; Stata adds the variables (an empty copy of the
-  using data is appended for their labels and formats) and sorts the rows.
-- **match** turns every string into gram ids once (in parallel, numbered in
-  order of first appearance so that sums do not depend on the thread count),
-  indexes the using grams, and accumulates the dot products of each master
-  string over the using strings that share a gram, in a dense array per
-  thread; only the pairs kept are sorted.
-- **group** collapses equal strings, sorts the rest by length, and compares a
-  string only with longer ones until the length difference alone exceeds the
-  allowed distance, skipping pairs already in one group and pairs ruled out by
-  the characters only one of them has; the remaining distances use Myers's
-  bit-parallel algorithm, and a lock-free union-find joins the groups.
-
-To rerun the comparison:
-
-```sh
-python3 validation/bench.py do cfuzzyjoin_performance --output temp/timings-fuzzy "1000 2000 5000" "50000"
-```

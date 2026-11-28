@@ -480,10 +480,6 @@ ST_retcode ivest_compute_cue(
         return 920;
     }
 
-    if (ctx->verbose) {
-        SF_display("civreghdfe: Computing CUE (Newton's method)\n");
-    }
-
     /* cue_objective sets ctx->alloc_failed when memory runs out */
     ST_retcode out_rc = STATA_OK;
     ctx->alloc_failed = 0;
@@ -493,12 +489,6 @@ ST_retcode ivest_compute_cue(
     if (ctx->alloc_failed) {
         out_rc = 920;
         goto cue_done;
-    }
-
-    if (ctx->verbose) {
-        char buf[128];
-        snprintf(buf, sizeof(buf), "civreghdfe: CUE initial Q = %.8e\n", Q_current);
-        SF_display(buf);
     }
 
     ST_int iter;
@@ -545,14 +535,7 @@ ST_retcode ivest_compute_cue(
         }
         grad_norm = sqrt(grad_norm);
 
-        if (grad_norm < tol) {
-            if (ctx->verbose) {
-                char buf[128];
-                snprintf(buf, sizeof(buf), "civreghdfe: CUE converged in %d iterations (grad=%.2e)\n", iter, grad_norm);
-                SF_display(buf);
-            }
-            break;
-        }
+        if (grad_norm < tol) break;
 
         /* Compute Hessian using forward differences on gradient with adaptive step.
            Each column j is independent — parallelize with per-thread buffers. */
@@ -640,12 +623,10 @@ ST_retcode ivest_compute_cue(
         }
         free(H_copy);
 
-        ST_int modified = 0;
         if (!newton_ok && cue_modified_newton(K_total, hessian, gradient, unit, direction)) {
             /* Hessian not positive definite: the absolute-eigenvalue
                Newton step */
             newton_ok = 1;
-            modified = 1;
         }
         if (!newton_ok) {
             /* No usable curvature at all: steepest descent with scaling */
@@ -697,36 +678,14 @@ ST_retcode ivest_compute_cue(
             line_search_iter++;
         }
 
-        if (line_search_iter >= max_ls_iter) {
-            if (ctx->verbose) {
-                SF_display("civreghdfe: CUE line search failed, stopping\n");
-            }
-            break;
-        }
+        if (line_search_iter >= max_ls_iter) break;
 
         /* No decrease: the gradient is at its rounding floor */
-        if (!(Q_new < Q_current)) {
-            if (ctx->verbose) {
-                SF_display("civreghdfe: CUE objective cannot decrease further, stopping\n");
-            }
-            break;
-        }
+        if (!(Q_new < Q_current)) break;
 
         /* Update beta */
         memcpy(beta, beta_test, K_total * sizeof(ST_double));
         Q_current = Q_new;
-
-        if (ctx->verbose) {
-            char buf[256];
-            snprintf(buf, sizeof(buf), "civreghdfe: CUE iter %d: Q=%.8e grad=%.2e step=%.4f %s\n",
-                     iter, Q_current, grad_norm, step,
-                     modified ? "modified newton" : newton_ok ? "newton" : "gradient");
-            SF_display(buf);
-        }
-    }
-
-    if (iter >= max_iter && ctx->verbose) {
-        SF_display("civreghdfe: CUE reached max iterations\n");
     }
 
     /* Compute final residuals */
@@ -985,29 +944,6 @@ ST_retcode ivest_fit_core(civ_fit_io *io)
     io->kclass = kclass;
     io->kclass_set = 1;
 
-    const char *method_name = "2SLS";
-    if (est_method == 1) method_name = "LIML";
-    else if (est_method == 2) method_name = "Fuller LIML";
-    else if (est_method == 3) method_name = "k-class";
-    else if (est_method == 4) method_name = "GMM2S";
-    else if (est_method == 5) method_name = "CUE";
-
-    if (verbose) {
-        char buf[256];
-        snprintf(buf, sizeof(buf), "civreghdfe: Computing %s estimation\n", method_name);
-        if (report) SF_display(buf);
-        snprintf(buf, sizeof(buf), "  N=%d, K_exog=%d, K_endog=%d, K_iv=%d\n",
-                 (int)N, (int)K_exog, (int)K_endog, (int)K_iv);
-        if (report) SF_display(buf);
-        if (est_method == 1 || est_method == 2) {
-            snprintf(buf, sizeof(buf), "  lambda=%.6f, k=%.6f\n", lambda, kclass);
-            if (report) SF_display(buf);
-        } else if (est_method == 3) {
-            snprintf(buf, sizeof(buf), "  k=%.6f\n", kclass);
-            if (report) SF_display(buf);
-        }
-    }
-
     /* Check identification */
     if (K_iv < K_total) {
         if (report) SF_error("civreghdfe: Model is underidentified\n");
@@ -1254,14 +1190,6 @@ ST_retcode ivest_fit_core(civ_fit_io *io)
         beta[i] = sum / XkX_copy[i * K_total + i];
     }
 
-    if (verbose) {
-        char buf[256];
-        for (i = 0; i < K_total; i++) {
-            snprintf(buf, sizeof(buf), "  beta[%d] = %g\n", (int)i, beta[i]);
-            if (report) SF_display(buf);
-        }
-    }
-
     /* b0(): ivreg2 evaluates the CUE objective at the given coefficients
        (s_gmmcue with b0): they replace the estimate, and S, J and the
        efficient GMM VCE (X'Z S^-1 Z'X)^-1 are taken at their residuals */
@@ -1453,17 +1381,10 @@ ST_retcode ivest_fit_core(civ_fit_io *io)
             est_rc = gmm_rc;
             goto est_cleanup;
         } else if (gmm_rc != STATA_OK) {
-            if (verbose) SF_display("civreghdfe: GMM2S re-estimation failed, using 2SLS\n");
+            /* the estimates are 2SLS's: said with or without verbose (a
+               bootstrap replicate, which reports nothing, failed above) */
+            SF_display("civreghdfe: GMM2S re-estimation failed, using 2SLS\n");
             if (gmm_hessian_inv) { free(gmm_hessian_inv); gmm_hessian_inv = NULL; }
-        } else {
-            if (verbose) {
-                char buf[256];
-                if (report) SF_display("civreghdfe: GMM2S estimates:\n");
-                for (i = 0; i < K_total; i++) {
-                    snprintf(buf, sizeof(buf), "  beta[%d] = %g\n", (int)i, beta[i]);
-                    if (report) SF_display(buf);
-                }
-            }
         }
 
         /* Note: gmm_ctx uses pointers to existing arrays, no need to free context members */
@@ -1524,14 +1445,6 @@ ST_retcode ivest_fit_core(civ_fit_io *io)
             est_rc = cue_rc;
             goto est_cleanup;
         } else {
-            if (verbose) {
-                char buf[256];
-                if (report) SF_display("civreghdfe: CUE final estimates:\n");
-                for (i = 0; i < K_total; i++) {
-                    snprintf(buf, sizeof(buf), "  beta[%d] = %g\n", (int)i, beta[i]);
-                    if (report) SF_display(buf);
-                }
-            }
             /* S at the CUE estimate: the J statistic is the CUE objective
                there (ivreg2's s_gmmcue), and the C statistic uses this S */
             om_rc = civ_omega_build(&om, resid, 1, Z, K_iv, S_main);
@@ -1760,13 +1673,6 @@ ST_retcode ivest_compute_2sls(
         return 198;
     }
 
-    if (verbose) {
-        char buf[256];
-        snprintf(buf, sizeof(buf), "civreghdfe: df_a=%d, sdofminus=%d, df_a_full=%d\n",
-                 (int)df_a, (int)sdofminus, (int)df_a_full);
-        SF_display(buf);
-    }
-
     /* The coefficient phase (ivest_fit_core): k, the k-class solve, the
        wmatrix() estimator, S, GMM2S and CUE */
     civ_fit_io fio;
@@ -1980,14 +1886,27 @@ ST_retcode ivest_compute_2sls(
            df_a equals the full absorbed DOF for Kiefer (civreghdfe_impl.c
            undoes the FE-nested-in-cluster subtraction).
         */
-        if (verbose) {
-            char buf[256];
-            snprintf(buf, sizeof(buf), "civreghdfe: Kernel VCE (kernel=%d, lags=%d)\n",
-                     (int)s_kernel, (int)om.max_lag);
-            SF_display(buf);
-        }
         ST_retcode vce_rc = ivvce_compute_sandwich(temp1, S_main, vce_bread_k, K_total, K_iv, dof_adj_s, V);
         if (vce_rc) {
+            est_rc = vce_rc;
+            goto est_cleanup;
+        }
+    } else if (extra && extra->conley_nvars > 0 && vce_type == CIVREGHDFE_VCE_ROBUST) {
+        /*
+           vce(conley): the robust branch's sandwich with the Conley meat and
+           no small-sample factor (also under small); the moment covariance
+           S, the diagnostics and the first-stage statistics stay robust
+        */
+        ST_retcode vce_rc = ivvce_compute_conley(
+            Z, resid, temp1, vce_bread_k,
+            weights, weight_type,
+            N, K_total, K_iv, K_exog,
+            extra->conley, extra->conley_nvars,
+            V
+        );
+        if (vce_rc) {
+            if (vce_rc == 920) SF_error("civreghdfe: Memory allocation failed for the Conley VCE\n");
+            else SF_error("civreghdfe: the Conley VCE could not be computed\n");
             est_rc = vce_rc;
             goto est_cleanup;
         }
@@ -2208,13 +2127,6 @@ ST_retcode ivest_compute_2sls(
             char r2_name[64];
             snprintf(r2_name, sizeof(r2_name), "__civreghdfe_partial_r2_%d", (int)(e + 1));
             ctools_scal_save(r2_name, (r2_reduced < 1.0) ? partial_r2 / (1.0 - r2_reduced) : 0.0);
-
-            if (verbose) {
-                char buf[256];
-                snprintf(buf, sizeof(buf), "  First-stage F[%d] = %g (partial R² = %g, R²_full = %g)\n",
-                         (int)e, first_stage_F[e], partial_r2, r2_full);
-                SF_display(buf);
-            }
         }
     }
 

@@ -326,9 +326,10 @@ static int cwinsor_undo_restore(void)
     } else {
         #pragma omp parallel for schedule(static) reduction(max:rc)
         for (size_t v = 0; v < undo.nvars; v++) {
-            int vrc = ctools_store_filtered(undo.values[v], undo.nobs, (int)v + 1, undo.obs);
+            int vrc = ctools_store_filtered_quiet(undo.values[v], undo.nobs, (int)v + 1, undo.obs);
             if (vrc > rc) rc = vrc;
         }
+        rc = ctools_store_filtered_report(rc);
     }
     cwinsor_cleanup_state();
     return rc;
@@ -404,10 +405,11 @@ static ST_retcode cwinsor_apply_pending(void)
     } else {
         #pragma omp parallel for schedule(static) reduction(max:rc)
         for (size_t v = 0; v < nvars; v++) {
-            int err = ctools_store_filtered(pending.data.data.vars[v].data.dbl,
-                                           nstore, pending.store_indices[v], pending.data.obs_map);
+            int err = ctools_store_filtered_quiet(pending.data.data.vars[v].data.dbl,
+                                                 nstore, pending.store_indices[v], pending.data.obs_map);
             if (err > rc) rc = err;
         }
+        rc = ctools_store_filtered_report(rc);
     }
     if (!rc && pending.fault_store) rc = STATA_ERR_MEMORY;
     double stored = ctools_timer_seconds();
@@ -953,9 +955,10 @@ ST_retcode cwinsor_main(const char *args)
         } else {
             #pragma omp parallel for schedule(static) reduction(max:store_rc)
             for (size_t v = 0; v < nvars; v++) {
-                int rc = ctools_store_filtered(var_data[v], n_store, store_indices[v], write_map);
+                int rc = ctools_store_filtered_quiet(var_data[v], n_store, store_indices[v], write_map);
                 if (rc > store_rc) store_rc = rc;
             }
+            store_rc = ctools_store_filtered_report(store_rc);
         }
         if (!store_rc && config.fault_store) store_rc = STATA_ERR_MEMORY;
         /* A store that failed part way is undone before returning: the
@@ -1030,7 +1033,9 @@ cleanup:
     SF_scal_save("_cwinsor_threads", 1.0);
     #endif
 
-    /* Verbose output handled by .ado file using stored scalars */
+    /* verbose: the thread settings for the ado's timing breakdown, which
+     * shows the stored times and drops these */
+    if (config.verbose) CTOOLS_SAVE_THREAD_INFO("_cwinsor");
 
     return 0;
 }

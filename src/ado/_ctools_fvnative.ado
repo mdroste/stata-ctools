@@ -85,7 +85,11 @@ program define _ctools_fvnative
         local base
         if "`kind'" == "first" local base : word 1 of `all'
         else if "`kind'" == "last" local base : word `nl' of `all'
-        else if "`kind'" != "bn" {
+        * as fvexpand: a factor with one level in the sample has no base
+        * (0.foreign), so the level is estimated and then omitted as
+        * collinear (0o.foreign), unless ib#. names that level
+        if inlist("`kind'", "first", "last") & `nl' == 1 local base
+        else if "`kind'" != "bn" & !inlist("`kind'", "first", "last") {
             * ib#.v: a base that is not a level is still listed, in order
             local base = real("`kind'")
             if missing(`base') | `base' < 0 | `base' > 65535 | `base' != floor(`base') exit

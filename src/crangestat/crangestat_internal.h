@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <math.h>
 #include <float.h>
 
@@ -49,6 +50,9 @@
 #define CRANGESTAT_SMALL_GROUP_THRESHOLD 500 /* Max avg group size for cross-group parallelism */
 #define CRANGESTAT_PREFIX_SUM_THRESHOLD 64   /* Min window size to use prefix sums */
 #define CRANGESTAT_SPARSE_TABLE_LOG 20       /* Max log2(n) for sparse table */
+/* min/max use a sparse table only in by-groups whose windows average at
+ * least this many rows; narrower windows are scanned */
+#define CRANGESTAT_SPARSE_MIN_WINDOW 64
 
 /* Statistics identifiers */
 typedef enum
@@ -78,6 +82,7 @@ typedef enum
     STAT_KURTOSIS,
     STAT_OBS,     /* rows in the window, as rangestat's obs */
     STAT_MISSING, /* rows in the window minus nonmissing values (self counts under excludeself) */
+    STAT_RAWCOUNT, /* nonmissing values, unweighted: casewise's hidden count with weights */
     STAT_COUNT_ALL /* Total number of statistic types */
 } stat_type;
 
@@ -273,6 +278,13 @@ static inline void crangestat_var_window(const double *key, size_t g_start, size
     if (*win_end < *win_start) *win_end = *win_start;
 }
 double crangestat_compute_percentile(double *work, size_t n, double pctl);
+/* Whether the windows of the rows [start, end) of a by-group (those with a
+ * key, sorted by it) average at least CRANGESTAT_SPARSE_MIN_WINDOW rows,
+ * from up to 64 rows spread over the group. lows/highs are the bound
+ * sources under var_bounds (else unused). */
+int crangestat_windows_wide(const double *key, size_t start, size_t end,
+                            const crangestat_config *cfg, const double *lows,
+                            const double *highs);
 void crangestat_build_prefix_arrays(const double *data, size_t start, size_t count,
                                     prefix_arrays *pa);
 void crangestat_query_prefix_sums(const prefix_arrays *pa, size_t g_start, size_t win_start,
@@ -304,4 +316,45 @@ double crangestat_compute_window_stat_simple(stat_type type, const double *data,
 double crangestat_compute_window_stat_complex(stat_type type, const double *data, size_t win_start,
                                               size_t win_end, size_t self_idx, int exclude_self,
                                               double *work);
+
+/* ===========================================================================
+   excludeby() classes and weights (crangestat_general.c)
+   =========================================================================== */
+
+typedef enum
+{
+    CRS_W_NONE = 0,
+    CRS_W_AWEIGHT = 1,
+    CRS_W_FWEIGHT = 2,
+    CRS_W_IWEIGHT = 3,
+    CRS_W_PWEIGHT = 4
+} crangestat_wtype;
+
+/* Loaded columns sorted by (by-groups, key); results by sorted position */
+typedef struct
+{
+    size_t nobs;
+    const double *key;
+    double **source;          /* masked in place by the weights */
+    size_t nsource;
+    const stat_spec *specs;
+    size_t nstats;
+    const group_info *groups;
+    size_t ngroups;
+    const crangestat_config *config;
+    const uint32_t *cid;      /* excludeby() class of each row, or NULL */
+    size_t nclasses;
+    int weight_src;           /* source holding the weights, or -1 */
+    crangestat_wtype wtype;
+    double **result;
+    int threads;
+} crangestat_general_job;
+
+/* Dense class ids of the rows by the values of columns keys (zero based):
+ * rows equal as by() compares them share an id. Uses and restores
+ * data->sort_order. Returns 0 or 920. */
+int crangestat_class_ids(stata_data *data, const int *keys, size_t nkeys, uint32_t *cid,
+                         size_t *nclasses);
+/* Returns 0, 920 (memory) or 1 (Break) */
+int crangestat_compute_general(const crangestat_general_job *job);
 #endif

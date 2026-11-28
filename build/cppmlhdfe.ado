@@ -673,6 +673,33 @@ program define cppmlhdfe, eclass
     local cluster_terms
     local num_cluster_vars = 0
     local num_cluster_terms = 0
+    local conley_vars
+
+    * vce(conley #, latitude() longitude() ...): Conley spatial HAC; the
+    * coordinates (and time, panel) go in the cluster slots of the plugin
+    gettoken vce_word : vce, parse(" ,")
+    if substr(lower(`"`vce_word'"'), 1, 4) == "conl" {
+        if `__bsrun' | `__wild' {
+            local what = cond(`__fe', "fevce(bootstrap)", "wildbootstrap()")
+            di as error "cppmlhdfe: vce(conley) may not be combined with `what'"
+            exit 198
+        }
+        _ctools_conley_vce, spec(`"`vce'"') touse(`touse') cmd(cppmlhdfe) prefix(__cppmlhdfe_)
+        local vcetype = 4
+        local conley_vars `r(vars)'
+        local conley_nvars = r(nvars)
+        local conley_lat `r(lat)'
+        local conley_lon `r(lon)'
+        local conley_time `r(time)'
+        local conley_panel `r(panel)'
+        local conley_kernel `r(kernel)'
+        local conley_method `r(method)'
+        local conley_cutoff = r(cutoff)
+        local conley_lag = r(lag)
+        local conley_lagdist = r(lagdist)
+        local conley_hac = r(hac)
+        local vce
+    }
 
     if `"`vce'"' != "" {
         * ppmlhdfe reads vce() with ms_parse_vce: an ols or un prefix and
@@ -818,10 +845,22 @@ program define cppmlhdfe, eclass
         }
 
         * Base/omitted placeholders are not sent to the plugin
-        _ctools_fvsplit, names(`coef_names_all') vars(`__indepvars_all')
-        local indepvars_expanded "`r(vars)'"
-        local coef_names "`r(names)'"
-        local coef_is_base "`r(base)'"
+        if strpos(`"`coef_names_all'"', ".") {
+            _ctools_fvsplit, names(`coef_names_all') vars(`__indepvars_all')
+            local indepvars_expanded "`r(vars)'"
+            local coef_names "`r(names)'"
+            local coef_is_base "`r(base)'"
+        }
+        else {
+            * no factor-variable terms: every term is estimated, as
+            * _ctools_fvsplit would return (without its 0.3 ms)
+            local indepvars_expanded : list retokenize __indepvars_all
+            local coef_names : list retokenize coef_names_all
+            local coef_is_base
+            foreach __n of local coef_names {
+                local coef_is_base `coef_is_base' 0
+            }
+        }
         local varlist_expanded "`depvar' `indepvars_expanded'"
     }
     else {
@@ -848,7 +887,7 @@ program define cppmlhdfe, eclass
         local model_vars `absorb_model_vars' `exposure' `offset'
         fvrevar `depvar_orig' `indepvars', list
         local model_vars `model_vars' `r(varlist)'
-        local exp_tokens = ustrregexra(`"`exp' `clustervar_orig'"', "[^A-Za-z0-9_]", " ")
+        local exp_tokens = ustrregexra(`"`exp' `clustervar_orig' `conley_vars'"', "[^A-Za-z0-9_]", " ")
         local model_vars `model_vars' `exp_tokens'
         local used_targets : list automatic_targets & model_vars
         if "`used_targets'" != "" {
@@ -911,6 +950,7 @@ program define cppmlhdfe, eclass
     scalar __cppmlhdfe_vce_type = `vcetype'
     scalar __cppmlhdfe_cluster_terms = `num_cluster_terms'
     scalar __cppmlhdfe_cluster_terms_done = 0
+    if `vcetype' == 4 scalar __cppmlhdfe_conley_nvars = `conley_nvars'
     scalar __cppmlhdfe_has_weights = (`weight_type' > 0)
     scalar __cppmlhdfe_weight_type = `weight_type'
     scalar __cppmlhdfe_has_offset = `has_offset'
@@ -948,6 +988,9 @@ program define cppmlhdfe, eclass
     local plugin_varlist `varlist_expanded' `absorb'
     if `vcetype' == 2 {
         local plugin_varlist `plugin_varlist' `cluster_terms'
+    }
+    else if `vcetype' == 4 {
+        local plugin_varlist `plugin_varlist' `conley_vars'
     }
     if `weight_type' > 0 {
         local plugin_varlist `plugin_varlist' `weight_var'
@@ -1131,6 +1174,14 @@ program define cppmlhdfe, eclass
         __cppmlhdfe_cluster_terms_done != `num_cluster_terms' {
         di as error "cppmlhdfe: rebuild the ctools plugin to enable multiway clustering"
         local reg_rc = 601
+    }
+    * a plugin without vce(conley) leaves no pair count
+    if !`reg_rc' & `vcetype' == 4 {
+        capture confirm scalar __cppmlhdfe_conley_pairs
+        if _rc {
+            di as error "cppmlhdfe: rebuild the ctools plugin to enable vce(conley)"
+            local reg_rc = 601
+        }
     }
     if `reg_rc' {
         * a fit the plugin retained for the bootstrap is released too
@@ -1462,7 +1513,7 @@ program define cppmlhdfe, eclass
 
     * The absorbed effects, the absorbed degrees of freedom table, the
     * covariance labels and the clusters, as reghdfe posts them
-    local vcename = cond(`vcetype'==0, "unadjusted", cond(`vcetype'==1, "robust", "cluster"))
+    local vcename = cond(`vcetype'==0, "unadjusted", cond(`vcetype'==1, "robust", cond(`vcetype'==2, "cluster", "conley")))
     local cluster_post
     if `vcetype' == 2 {
         local nclust
@@ -1475,6 +1526,14 @@ program define cppmlhdfe, eclass
         nhdfe(`n_absvars') vce(`vcename') dofmethod(`dofmethods') `cluster_post'
     * As reghdfe: the heading of a clustered covariance
     if `vcetype' == 2 ereturn local title3 "Statistics robust to heteroskedasticity"
+    * vce(conley): e(vcetype) Conley, e(title4) and the conley_* results
+    if `vcetype' == 4 {
+        ereturn local title3 "Statistics robust to heteroskedasticity"
+        _ctools_conley_post, prefix(__cppmlhdfe_) lat(`conley_lat') lon(`conley_lon') ///
+            time(`conley_time') panel(`conley_panel') kernel(`conley_kernel') ///
+            method(`conley_method') cutoff(`conley_cutoff') lag(`conley_lag') ///
+            lagdist(`conley_lagdist') hac(`conley_hac')
+    }
     * condition: ppmlhdfe posts reghdfe's request for the finite condition
     * number, -1, which its PPML fit never replaces by the number
     if "`condition'" != "" ereturn scalar finite_condition = -1
@@ -1569,7 +1628,7 @@ program define cppmlhdfe, eclass
 
     * Display
     if "$CTOOLS_cppmlhdfe_fault" == "display" error 1
-    _cppmlhdfe_replay, `diopts' `eform' `irr' `nowildtable'
+    _cppmlhdfe_show, `diopts' `eform' `irr' `nowildtable'
 
     * The plugin's own timers (those of its last pass), read before its
     * scalars are dropped; a timer the plugin did not leave is missing
@@ -1587,6 +1646,13 @@ program define cppmlhdfe, eclass
         }
         * a plugin without the breakdown leaves only the totals
         if `__pt_start' >= . local __pt_total .
+        local __pt_threads
+        local __pt_openmp
+        capture confirm scalar _cppmlhdfe_threads_max
+        if !_rc {
+            local __pt_threads = scalar(_cppmlhdfe_threads_max)
+            local __pt_openmp = scalar(_cppmlhdfe_openmp_enabled)
+        }
     }
     _ctools_cleanup cppmlhdfe
 
@@ -1594,57 +1660,39 @@ program define cppmlhdfe, eclass
     _ctools_lap __time_display __ct_lap98 `__ct_lap98'
     local __time_total = `__time_setup' + `__time_plugin_call' + `__time_build' + `__time_ereturn' + `__time_display'
 
+    * The timing breakdown (_ctools_timing): the plugin's steps, those of its
+    * IRLS loop indented under it; with a refit, the C rows are its last pass
+    * and the earlier passes count in the call overhead
     if `__do_timing' {
-        di as text ""
-        di as text "{hline 55}"
-        di as text "cppmlhdfe timing breakdown:"
-        di as text "{hline 55}"
+        local __stata `""Setup (parsing, etc)" `__time_setup'"'
         if `__pt_total' < . {
-            di as text "  C plugin internals:"
-            di as text "    Data load (SPI):        " as result %8.4f `__pt_load' " sec"
-            if `__pt_screen' < . di as text "      of it, missing screen:" as result %8.4f `__pt_screen' " sec"
-            di as text "    FE remap + counts:      " as result %8.4f `__pt_remap' " sec"
-            di as text "    Singleton removal:      " as result %8.4f `__pt_singleton' " sec"
-            di as text "    DOF computation:        " as result %8.4f `__pt_dof' " sec"
-            di as text "    Compact + standardize:  " as result %8.4f `__pt_setup' " sec"
-            di as text "    Separation (simplex):   " as result %8.4f `__pt_simplex' " sec"
-            di as text "    Separation (ReLU):      " as result %8.4f `__pt_relu' " sec" ///
-                as text cond(`__pt_relusteps' < . & `__pt_relusteps' > 0, ///
-                    "  (`__pt_relusteps' step" + cond(`__pt_relusteps' == 1, "", "s") + ")", "")
-            di as text "    Start values, collinear:" as result %8.4f `__pt_start' " sec"
-            di as text "    IRLS loop:              " as result %8.4f `__pt_irls' " sec" ///
-                as text "  (" as result `__pt_iterations' as text " iterations)"
-            di as text "      Working variable:     " as result %8.4f `__pt_irls_working' " sec"
-            di as text "      HDFE partial out:     " as result %8.4f `__pt_irls_partial' " sec" ///
-                as text "  (" as result `__pt_subiterations' as text " subiterations)"
-            di as text "      WLS solve:            " as result %8.4f `__pt_irls_solve' " sec"
-            di as text "      Update + deviance:    " as result %8.4f `__pt_irls_update' " sec"
-            di as text "    Final projection, solve:" as result %8.4f `__pt_final' " sec"
-            di as text "    VCE computation:        " as result %8.4f `__pt_vce' " sec"
-            di as text "    Results + stored vars:  " as result %8.4f `__pt_post' " sec"
-            di as text "  {hline 53}"
-            di as text "    C plugin total:         " as result %8.4f `__pt_total' " sec"
-            if `refit_pass' > 1 di as text "    (the last of `refit_pass' passes; the earlier ones are in the call overhead)"
-            di as text ""
-            di as text "  Stata overhead:"
-            di as text "    Setup (parsing, etc):   " as result %8.4f `__time_setup' " sec"
-            di as text "    Plugin call overhead:   " as result %8.4f (`__time_plugin_call' - `__pt_total') " sec"
-            di as text "    Results building:       " as result %8.4f `__time_build' " sec"
-            di as text "    ereturn posting:        " as result %8.4f `__time_ereturn' " sec"
-            di as text "    Display output:         " as result %8.4f `__time_display' " sec"
-            di as text "  {hline 53}"
-            di as text "    Stata overhead total:   " as result %8.4f (`__time_total' - `__pt_total') " sec"
+            local __relu
+            if `__pt_relusteps' < . & `__pt_relusteps' > 0 {
+                local __relu `""(`__pt_relusteps' step`=cond(`__pt_relusteps' == 1, "", "s")')""'
+            }
+            local __c `""Data load (SPI)" `__pt_load'"'
+            if `__pt_screen' < . local __c `"`__c' "  of it, missing screen" `__pt_screen'"'
+            local __c `"`__c' "FE remap + counts" `__pt_remap' "Singleton removal" `__pt_singleton'"'
+            local __c `"`__c' "DOF computation" `__pt_dof' "Compact + standardize" `__pt_setup'"'
+            local __c `"`__c' "Separation (simplex)" `__pt_simplex' "Separation (ReLU)" `__pt_relu' `__relu'"'
+            local __c `"`__c' "Start values, collinear" `__pt_start'"'
+            local __c `"`__c' "IRLS loop" `__pt_irls' "(`__pt_iterations' iterations)""'
+            local __c `"`__c' "  Working variable" `__pt_irls_working'"'
+            local __c `"`__c' "  HDFE partial out" `__pt_irls_partial' "(`__pt_subiterations' subiterations)""'
+            local __c `"`__c' "  WLS solve" `__pt_irls_solve' "  Update + deviance" `__pt_irls_update'"'
+            local __c `"`__c' "Final projection, solve" `__pt_final' "VCE computation" `__pt_vce'"'
+            local __c `"`__c' "Results + stored vars" `__pt_post'"'
+            local __cargs c(`__c') ctotal(`__pt_total')
+            local __stata `"`__stata' "Plugin call overhead" `=`__time_plugin_call' - `__pt_total''"'
         }
-        else {
-            di as text "  Stata setup:              " as result %8.4f `__time_setup' " sec"
-            di as text "  C plugin total:           " as result %8.4f `__time_plugin_call' " sec"
-            di as text "  Results building:         " as result %8.4f `__time_build' " sec"
-            di as text "  ereturn posting:          " as result %8.4f `__time_ereturn' " sec"
-            di as text "  Display output:           " as result %8.4f `__time_display' " sec"
-        }
-        di as text "{hline 55}"
-        di as text "  Wall clock total:         " as result %8.4f `__time_total' " sec"
-        di as text "{hline 55}"
+        * (an older plugin without the breakdown: the call as a whole)
+        else local __stata `"`__stata' "Plugin call" `__time_plugin_call'"'
+        local __stata `"`__stata' "Results building" `__time_build' "ereturn posting" `__time_ereturn'"'
+        local __stata `"`__stata' "Display output" `__time_display'"'
+        local __info
+        if `refit_pass' > 1 local __info `""Plugin passes" "`refit_pass' (C rows: the last)""'
+        _ctools_timing cppmlhdfe, `__cargs' stata(`__stata') wall(`__time_total') ///
+            info(`__info') threads(`__pt_threads') openmp(`__pt_openmp')
     }
 
 end
@@ -1657,6 +1705,17 @@ program define _cppmlhdfe_replay, rclass
     version 14.1
     syntax [, EForm IRr noHEADer noTABLE NOWILDtable *]
     _get_diopts diopts, `options'
+    _cppmlhdfe_show, `eform' `irr' `header' `table' `nowildtable' `diopts'
+    return add
+end
+
+* The display itself, with the display options as _get_diopts returns them
+* (the estimation passes those it parsed: a second _get_diopts costs about
+* 0.5 ms and returns the same)
+program define _cppmlhdfe_show, rclass
+    version 14.1
+    syntax [, EForm IRr noHEADer noTABLE NOWILDtable *]
+    local diopts `"`options'"'
     if "`irr'" != "" local eform eform
     if "`header'" == "" _cppmlhdfe_header
     if "`table'" == "" {
@@ -1707,6 +1766,14 @@ program define _cppmlhdfe_header
         local num = "`e(N_clust`i')'"
         di as text "Number of clusters (" as res "`cluster'" as text ")" _col(29) as text "=" _c
         di as text _col(31) as res %10.0fc `num'
+    }
+    * vce(conley): the distance and lag cutoffs, as the clusters are shown
+    if "`e(vce)'" == "conley" & e(conley_cutoff) < . {
+        di as text ""
+        di as text "Conley cutoff (km)" _col(29) "=" _col(31) as res %10.0g e(conley_cutoff)
+        if e(conley_lag) > 0 {
+            di as text "Conley lag cutoff" _col(29) "=" _col(31) as res %10.0fc e(conley_lag)
+        }
     }
 end
 
@@ -2279,6 +2346,199 @@ program define _ctools_clock
     c_local `target' `ctools_clock_value'
 end
 
+* e() of vce(conley) for the HDFE estimators.
+* _ctools_conley_post, prefix(name) lat() lon() [time() panel()] kernel()
+*     method() cutoff(#) lag(#) lagdist(#) hac(#)
+*
+* After ereturn post: e(vcetype) Conley, e(title4), and the conley_*
+* results (the counts from the plugin's <prefix>conley_* scalars, and
+* e(conley_tdelta) when the tsset times were divided by a delta).
+program define _ctools_conley_post, eclass
+    version 14.1
+    syntax, PREFIX(name) LAT(name) LON(name) KERNEL(name) METHOD(name) ///
+        CUTOFF(real) LAG(real) LAGDIST(real) HAC(real) [TIME(string) PANEL(string)]
+    ereturn local vcetype "Conley"
+    if `lag' > 0 ereturn local title4 "and spatial and serial correlation (Conley)"
+    else ereturn local title4 "and spatial correlation (Conley)"
+    ereturn local conley_lat `lat'
+    ereturn local conley_lon `lon'
+    ereturn local conley_time `time'
+    ereturn local conley_panel `panel'
+    ereturn local conley_kernel `kernel'
+    ereturn local conley_method `method'
+    ereturn scalar conley_cutoff = `cutoff'
+    ereturn scalar conley_lag = `lag'
+    if "`method'" == "acreg" {
+        ereturn scalar conley_lagdist = `lagdist'
+        ereturn scalar conley_hac = `hac'
+    }
+    * the period length the tsset/xtset times were divided by, when not 1
+    capture confirm scalar `prefix'conley_tscale
+    if !_rc & "`time'" != "" {
+        if scalar(`prefix'conley_tscale) != 1 ereturn scalar conley_tdelta = scalar(`prefix'conley_tscale)
+    }
+    capture ereturn scalar conley_pairs = scalar(`prefix'conley_pairs)
+    capture ereturn scalar conley_periods = scalar(`prefix'conley_periods)
+    capture ereturn scalar conley_units = scalar(`prefix'conley_units)
+end
+
+* vce(conley) of the HDFE estimators.
+* _ctools_conley_vce, spec(string) touse(varname) cmd(name) prefix(name)
+*
+* spec is what follows vce(: conley # [, options] or conley, distcutoff(#)
+* [options], with the options
+*   latitude(varname) longitude(varname)   coordinates in degrees (required)
+*   distcutoff(#)       cutoff in km (or the number after conley)
+*   time(varname)       period variable, in its own units; default the
+*                       tsset/xtset time divided by its delta (periods)
+*   panel(varname)      panel unit (also id()); default the xtset panel
+*   notime nopanel      do not take them from tsset/xtset
+*   lagcutoff(#)        serial correlation within a unit up to # periods
+*   bartlett            Bartlett (conical) spatial kernel; default uniform
+*   acreg               acreg's conventions instead of ols_spatial_HAC's
+*   lagdistcutoff(#)    acreg: spatial pairs up to # periods apart
+*   hac                 acreg: Bartlett weights in time
+* Marks out touse for missing coordinates, time and panel values, leaves
+* the specification in the scalars <prefix>conley_* (_tscale: the delta the
+* times are divided by) that
+* ctools_conley_read_spec() reads, and returns r(vars) (latitude
+* longitude [time] [panel], the plugin's order), r(nvars), r(lat), r(lon),
+* r(time), r(panel), r(kernel), r(method), r(cutoff), r(lag), r(lagdist).
+program define _ctools_conley_vce, rclass
+    version 14.1
+    syntax, TOUSE(varname) CMD(name) PREFIX(name) [SPEC(string)]
+    gettoken word rest : spec, parse(" ,")
+    if lower(substr(`"`word'"', 1, 4)) != "conl" {
+        di as error "`cmd': vce(conley) expected"
+        exit 198
+    }
+    local rest = strtrim(`"`rest'"')
+    local dist
+    if substr(`"`rest'"', 1, 1) != "," & `"`rest'"' != "" {
+        gettoken dist rest : rest, parse(" ,")
+    }
+    local 0 `"`rest'"'
+    capture noisily syntax [, LATitude(varname numeric) LONgitude(varname numeric) ///
+        DISTcutoff(string) Time(varname numeric) Panel(varname numeric) ID(varname numeric) ///
+        NOTIME NOPANEL LAGcutoff(string) BARTlett UNIform ACReg LAGDISTcutoff(string) HAC]
+    if _rc {
+        di as error "`cmd': vce(conley #, latitude(varname) longitude(varname) [options])"
+        exit 198
+    }
+    if `"`distcutoff'"' != "" {
+        if `"`dist'"' != "" {
+            di as error "`cmd': vce(conley): give the cutoff once, after conley or in distcutoff()"
+            exit 198
+        }
+        local dist `"`distcutoff'"'
+    }
+    capture confirm number `dist'
+    if _rc | `"`dist'"' == "" {
+        di as error "`cmd': vce(conley #, ...): # must be a distance cutoff in kilometers"
+        exit 198
+    }
+    if !(`dist' > 0) {
+        di as error "`cmd': vce(conley #): the distance cutoff must be positive"
+        exit 198
+    }
+    if "`latitude'" == "" | "`longitude'" == "" {
+        di as error "`cmd': vce(conley) requires latitude() and longitude()"
+        exit 198
+    }
+    if "`bartlett'" != "" & "`uniform'" != "" {
+        di as error "`cmd': vce(conley): choose one of bartlett and uniform"
+        exit 198
+    }
+    if "`panel'" != "" & "`id'" != "" {
+        di as error "`cmd': vce(conley): panel() and id() are the same option"
+        exit 198
+    }
+    if "`id'" != "" local panel `id'
+    if "`panel'" != "" & "`nopanel'" != "" {
+        di as error "`cmd': vce(conley): panel() and nopanel cannot be combined"
+        exit 198
+    }
+    foreach o in lagcutoff lagdistcutoff {
+        if `"``o''"' == "" local `o' 0
+        capture confirm integer number ``o''
+        if _rc | !(``o'' >= 0) {
+            di as error "`cmd': vce(conley): `o'() must be a nonnegative integer"
+            exit 198
+        }
+    }
+    if "`time'" != "" & "`notime'" != "" {
+        di as error "`cmd': vce(conley): time() and notime cannot be combined"
+        exit 198
+    }
+    * time and panel from tsset/xtset unless given or refused; the tsset
+    * time counts periods: divided by its delta
+    local tsdelta
+    if "`time'" == "" & "`notime'" == "" {
+        local time `_dta[_TStvar]'
+        if "`time'" != "" local tsdelta `"`_dta[_TSdelta]'"'
+    }
+    if "`panel'" == "" & "`nopanel'" == "" local panel `_dta[_TSpanel]'
+    if "`acreg'" == "" {
+        foreach o in lagdistcutoff {
+            if ``o'' > 0 {
+                di as error "`cmd': vce(conley): `o'() needs the acreg option"
+                exit 198
+            }
+        }
+        if "`hac'" != "" {
+            di as error "`cmd': vce(conley): hac needs the acreg option (the serial kernel is Bartlett already)"
+            exit 198
+        }
+        if `lagcutoff' > 0 & ("`panel'" == "" | "`time'" == "") {
+            di as error "`cmd': vce(conley): lagcutoff() needs a panel and a time variable (xtset, or panel() and time())"
+            exit 198
+        }
+    }
+    else {
+        if (`lagcutoff' > 0 | `lagdistcutoff' > 0 | "`hac'" != "") & "`time'" == "" {
+            di as error "`cmd': vce(conley, acreg): lagcutoff(), lagdistcutoff() and hac need a time variable"
+            exit 198
+        }
+        if `lagcutoff' > 0 & "`panel'" == "" {
+            di as error "`cmd': vce(conley, acreg): lagcutoff() needs a panel variable"
+            exit 198
+        }
+        if "`hac'" != "" & `lagcutoff' == 0 {
+            di as error "`cmd': vce(conley, acreg): hac requires lagcutoff()"
+            exit 198
+        }
+    }
+    markout `touse' `latitude' `longitude' `time' `panel'
+    scalar `prefix'conley_cutoff = `dist'
+    scalar `prefix'conley_bartlett = ("`bartlett'" != "")
+    scalar `prefix'conley_lag = `lagcutoff'
+    scalar `prefix'conley_acreg = ("`acreg'" != "")
+    scalar `prefix'conley_lagdist = `lagdistcutoff'
+    scalar `prefix'conley_hac = ("`hac'" != "")
+    scalar `prefix'conley_tscale = 1
+    if `"`tsdelta'"' != "" {
+        capture scalar `prefix'conley_tscale = `tsdelta'
+        if _rc | !(scalar(`prefix'conley_tscale) > 0 & scalar(`prefix'conley_tscale) < .) {
+            scalar `prefix'conley_tscale = 1
+        }
+    }
+    scalar `prefix'conley_has_time = ("`time'" != "")
+    scalar `prefix'conley_has_panel = ("`panel'" != "")
+    local vars `latitude' `longitude' `time' `panel'
+    return local vars `vars'
+    return scalar nvars = `: word count `vars''
+    return local lat `latitude'
+    return local lon `longitude'
+    return local time `time'
+    return local panel `panel'
+    return local kernel = cond("`bartlett'" != "", "bartlett", "uniform")
+    return local method = cond("`acreg'" != "", "acreg", "hsiang")
+    return scalar cutoff = `dist'
+    return scalar lag = `lagcutoff'
+    return scalar lagdist = `lagdistcutoff'
+    return scalar hac = ("`hac'" != "")
+end
+
 * ctools: e(b) and e(V) from a plugin's compact results
 * _ctools_ebv <b> <V>, names() vmatrix() [base() stub() kkeep() bmatrix()
 *     collinear() cons() kept() colnames()]
@@ -2520,7 +2780,11 @@ program define _ctools_fvnative
         local base
         if "`kind'" == "first" local base : word 1 of `all'
         else if "`kind'" == "last" local base : word `nl' of `all'
-        else if "`kind'" != "bn" {
+        * as fvexpand: a factor with one level in the sample has no base
+        * (0.foreign), so the level is estimated and then omitted as
+        * collinear (0o.foreign), unless ib#. names that level
+        if inlist("`kind'", "first", "last") & `nl' == 1 local base
+        else if "`kind'" != "bn" & !inlist("`kind'", "first", "last") {
             * ib#.v: a base that is not a level is still listed, in order
             local base = real("`kind'")
             if missing(`base') | `base' < 0 | `base' > 65535 | `base' != floor(`base') exit
@@ -3211,6 +3475,116 @@ program define _ctools_strw
         local __sep ","
     }
     c_local __ctools_strw `__strw'
+end
+
+* ctools: the timing breakdown that verbose displays
+* _ctools_timing <title> [, C(rows) CTOTal(#) STata(rows) WALL(#) INFO(rows)
+*     THReads(#) OPENmp(#)]
+* draws the layout every ctools command uses for verbose:
+*
+*     -------------------------------------------------------
+*     <title> timing breakdown:
+*     -------------------------------------------------------
+*       C plugin internals:
+*         Data load:                0.0012 sec
+*       -----------------------------------------------------
+*         C plugin total:           0.0012 sec
+*
+*       Stata overhead:
+*         Pre-plugin setup:         0.0010 sec
+*       -----------------------------------------------------
+*         Stata overhead total:     0.0010 sec
+*     -------------------------------------------------------
+*         Wall clock total:         0.0022 sec
+*     -------------------------------------------------------
+*
+*       Observations:             2000
+*
+*       Thread diagnostics:
+*         OpenMP enabled:                1
+*         Max threads available:        16
+*     -------------------------------------------------------
+*
+* c() and stata() hold "label" seconds pairs; each seconds is one number
+* (empty or missing shows as 0), optionally followed by a note in
+* parentheses shown after it, as in "IRLS loop" 0.31 "(5 iterations)". A
+* label that starts with spaces is part of the row above it: it is indented
+* by those spaces and left out of the section total. ctotal() defaults to the sum of the C rows and wall() to the
+* two totals; give them when the rows do not add up to the measured total.
+* The C section is shown when c() or ctotal() is given, the Stata section
+* when stata() is. info() holds "label" "value" pairs shown below the totals,
+* and threads() (with openmp()) adds the thread diagnostics. Display only:
+* r(), s() and e() are left alone.
+program define _ctools_timing
+    version 14.1
+    syntax anything(name=title) [, C(string asis) CTOTal(string) STata(string asis) ///
+        WALL(string) INFO(string asis) THReads(string) OPENmp(string)]
+    local csum 0
+    local ssum 0
+    di as text ""
+    di as text "{hline 55}"
+    di as text `"`title' timing breakdown:"'
+    di as text "{hline 55}"
+    local hasc = `"`c'"' != "" | "`ctotal'" != ""
+    if `hasc' {
+        di as text "  C plugin internals:"
+        _ctools_timing_rows csum `c'
+        if "`ctotal'" == "" local ctotal `csum'
+        di as text "  {hline 53}"
+        _ctools_timing_rows csum "C plugin total" `ctotal'
+    }
+    if `"`stata'"' != "" {
+        if `hasc' di as text ""
+        di as text "  Stata overhead:"
+        _ctools_timing_rows ssum `stata'
+        di as text "  {hline 53}"
+        _ctools_timing_rows ssum "Stata overhead total" `ssum'
+    }
+    if "`wall'" == "" local wall = `csum' + `ssum'
+    di as text "{hline 55}"
+    _ctools_timing_rows wall "Wall clock total" `wall'
+    di as text "{hline 55}"
+    if `"`info'"' != "" {
+        di as text ""
+        while `"`info'"' != "" {
+            gettoken label info : info
+            gettoken value info : info
+            di as text `"  `label':"' _col(29) as result `"`value'"'
+        }
+    }
+    if "`threads'" != "" {
+        di as text ""
+        di as text "  Thread diagnostics:"
+        if "`openmp'" != "" di as text "    OpenMP enabled:" _col(29) as result %8.0f `openmp'
+        di as text "    Max threads available:" _col(29) as result %8.0f `threads'
+        di as text "{hline 55}"
+    }
+end
+
+* _ctools_timing_rows <total> ["label" seconds ["(note)"] ...] shows the rows
+* of one section and puts the sum of its top-level seconds in the caller's
+* <total>.
+program define _ctools_timing_rows
+    version 14.1
+    gettoken total 0 : 0
+    local sum 0
+    while `"`0'"' != "" {
+        gettoken label 0 : 0
+        gettoken value 0 : 0
+        if "`value'" == "" | "`value'" == "." local value 0
+        local note
+        gettoken next rest : 0
+        if substr(`"`next'"', 1, 1) == "(" {
+            local note `"  `next'"'
+            local 0 `"`rest'"'
+        }
+        local name = strltrim(`"`label'"')
+        local indent = strlen(`"`label'"') - strlen(`"`name'"')
+        if !`indent' local sum = `sum' + `value'
+        di as text _col(`=5 + `indent'') `"`name':"' _col(29) as result %8.4f `value' ///
+            " sec" as text `"`note'"'
+    }
+    c_local `total' `sum'
 end
 
 * ctools: classify a vce() specification

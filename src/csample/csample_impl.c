@@ -130,6 +130,7 @@ static stata_retcode csample_compact(size_t kept, int *done)
 
 ST_retcode csample_main(const char *args) {
     double t_start, t_load, t_sort, t_sample, t_store;
+    double t_compact = 0.0, t_cleanup = 0.0;  /* for verbose only */
     int compacted = 0;
     int *by_indices = NULL;
     int *sort_vars = NULL;
@@ -489,6 +490,7 @@ ST_retcode csample_main(const char *args) {
     }
 
     t_store = ctools_timer_seconds() - store_start;
+    t_compact = ctools_timer_seconds();
 
     /* Count kept/dropped with parallel reduction */
     size_t kept = 0;
@@ -510,9 +512,11 @@ ST_retcode csample_main(const char *args) {
         rc = csample_compact(kept, &compacted);
         if (rc) goto cleanup;
     }
+    t_compact = ctools_timer_seconds() - t_compact;
 
 cleanup:
     /* === Cleanup === */
+    t_cleanup = ctools_timer_seconds();
     free(work_indices);
     free(thread_rngs);
     if (sort_perm) free(sort_perm);
@@ -543,11 +547,13 @@ cleanup:
     if ((rc = SF_scal_save("_csample_threads", 1.0))) return rc;
     #endif
 
+    /* verbose: the phases the stored times leave out and the thread
+     * settings, for the ado's timing breakdown (which drops them) */
     if (config.verbose) {
-        ctools_msg(CSAMPLE_MODULE, "%zu obs, %zu groups, kept %zu, dropped %zu, %d threads",
-                   nobs, ngroups, kept, dropped, num_threads);
-        ctools_msg(CSAMPLE_MODULE, "load=%.4f sort=%.4f sample=%.4f store=%.4f total=%.4f",
-                   t_load, t_sort, t_sample, t_store, total);
+        if ((rc = SF_scal_save("_csample_time_parse", load_start - t_start))) return rc;
+        if ((rc = SF_scal_save("_csample_time_compact", t_compact))) return rc;
+        if ((rc = SF_scal_save("_csample_time_cleanup", t_start + total - t_cleanup))) return rc;
+        CTOOLS_SAVE_THREAD_INFO("_csample");
     }
 
     return 0;

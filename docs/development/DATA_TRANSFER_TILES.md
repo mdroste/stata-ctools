@@ -3,7 +3,8 @@
 Status: implemented in `ctools_data_load_ex()` (`src/ctools_data_io.c`) and
 `ctools_io_data_store_impl()` (`src/ctools_data_store.c`). Every command that
 reads or writes through `ctools_data_load()`, `ctools_data_load_ex()` or
-`ctools_data_store*()` uses them; no command passes a flag for it. All
+`ctools_data_store*()` uses them where the [rules](#rules) apply, without a
+flag. All
 measurements below come from StataNow 19.5 MP on a Ryzen 9 9950X (16 cores,
 32 threads, 94 GB RAM, two channels of DDR5-4800) under Windows 11 on
 2026-11-27, with the plugin built by MSYS2 GCC 16. macOS and Linux have not
@@ -23,20 +24,20 @@ order of the reads decides how often each observation's memory is fetched:
 
 Writes behave the same way, with a read of each line before it is written.
 The values loaded or stored do not depend on the order; only the time does.
-The persistent thread pool that the chunked scheduler uses is also rebuilt in
-every plugin call, which the tiles' OpenMP loop does not need.
+The chunked scheduler also rebuilds its thread pool in every plugin call; the
+tiles' OpenMP loop does not need one.
 
 ## Rules
 
-| Path | Rows tiled when | Before 2026-11-27 |
+| Path | Rows tiled when | With `IO_AUTO_TILES` 0 |
 |---|---|---|
 | Load, numeric variables only | 2 or more variables (`IO_AUTO_TILE_MIN_VARS`) and 200,000 or more selected rows (`IO_AUTO_TILE_MIN_ROWS`) | only with `CTOOLS_LOAD_ROW_TILES`, 128+ variables, or 256+ bytes of string columns |
 | Load with a string variable | as before: `CTOOLS_LOAD_ROW_TILES`, or 256+ bytes of string columns | the same |
 | Bulk store (`ctools_data_store*`) | 2 to 4 variables with enough threads, or 4+ tileable variables (no strL) and 200,000+ rows | 2 to 4 variables, or 256+ bytes of string columns |
 
-One variable is loaded or stored row-parallel in either case. A load the
-caller marks with `CTOOLS_LOAD_ROW_TILES` is tiled from two variables and
-200,000 selected rows on, strings included (not strL).
+One variable is loaded or stored row-parallel in either case. A load marked
+`CTOOLS_LOAD_ROW_TILES` is tiled when it has two or more variables and 200,000
+or more selected rows, strings included (strL excluded).
 
 `IO_AUTO_TILES` (`src/ctools_transport_internal.h`, default 1) switches the
 two defaults off when it is defined as 0. It exists for A/B measurements on
@@ -112,9 +113,9 @@ in these runs.
 
 ## Other machines
 
-The cause, Stata's observation-major layout read one value per SPI call, is
-the same on every platform, so the direction of the result should hold on
-macOS and Linux. The size need not:
+The cause is the same on every platform: Stata stores data observation by
+observation, and the SPI reads one value per call. The direction of the result
+should therefore hold on macOS and Linux, but the size need not:
 
 - Apple silicon has 128-byte cache lines, more memory bandwidth per core
   and larger shared caches than this PC. Fetching an observation's memory
@@ -126,7 +127,7 @@ macOS and Linux. The size need not:
 - macOS builds use libomp, and the chunked scheduler's pthread pool behaves
   differently from Windows' threads.
 
-Nothing here has been measured on a Mac. `validation/bench_transport.py`,
+`validation/bench_transport.py`,
 written for macOS, compiles the loader and store of two source trees into
 benchmark plugins and times `ctools_data_load()` and `ctools_data_store()` in
 Stata. To compare the two rules on a Mac, from the repository root:

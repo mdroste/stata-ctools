@@ -5,15 +5,15 @@
 
 ### Interpolation: `cinterpolate`
 
-`cinterpolate` defaults to Stata's linear `ipolate`, including grouped interpolation and optional extrapolation. The `cubic` option implements local cubic interpolation as in Nicholas J. Cox's SSC [`cipolate`](https://www.stata.com/statalist/archive/2002-07/msg00088.html). Neither reference command is required to run `cinterpolate`.
+`cinterpolate` defaults to Stata's linear `ipolate`, including grouped interpolation and optional extrapolation. The `cubic` option implements local cubic interpolation as in Nicholas J. Cox's SSC [`cipolate`](https://www.stata.com/statalist/archive/2002-07/msg00088.html). `cipolate` need not be installed.
 
 ```stata
 cinterpolate yvar xvar [if] [in], generate(newvar) ///
     [by(varlist) epolate cubic threads(#) verbose]
 ```
 
-- `generate(newvar)` is required and creates a double-precision result. The source variables and observation order are preserved.
-- `by(varlist)` interpolates separately within numeric or string groups. The `by:` prefix also works; use either the prefix or `by()`. Missing group values participate, with `.`, `.a`, etc. treated as distinct groups. strL groups may hold text of any length and binary values.
+- `generate(newvar)` is required and creates a double-precision result. Observations stay in their original order.
+- `by(varlist)` interpolates separately within numeric or string groups. The `by:` prefix also works; use either the prefix or `by()`. Missing values of the group variables form groups of their own, with `.`, `.a`, ... each a separate group. Group variables may be strL, including long and binary values.
 - At duplicate `xvar` values, nonmissing `yvar` values are averaged. By default, missing values between known points are filled by linear interpolation. Missing `xvar` values and observations excluded by `if`/`in` receive missing results.
 - `cubic` fits a polynomial through the nearest two distinct observed x values on each side of a gap. It averages nonmissing y values at repeated x values before selecting those four points. Gaps remain missing when either side has fewer than two points, including gaps in the first and last known intervals. This is local Lagrange interpolation, not a spline; it can overshoot. Extended missing values are treated as missing. `cubic` cannot be combined with `epolate`.
 - Without `epolate`, results outside the known range are missing. `epolate` extends the line through the nearest two distinct known x points at each end; groups with fewer than two known points cannot extrapolate.
@@ -32,11 +32,11 @@ cinterpolate sales month, generate(sales_c) by(firm) cubic
 
 Use `cinterpolate` in scripts that previously called the ctools linear command `cipolate`. ctools no longer ships `cipolate.ado` or `cipolate.sthlp`, leaving that name to the SSC package. When updating an existing installation, remove stale ctools copies of those two files from its ado directory; use `which cipolate` to locate them and check the file header before removal.
 
-The result is saved in the output variable. The command does not store command-specific results in `r()` or `e()`. See `help cinterpolate` or the [full help file](../build/cinterpolate.sthlp).
+As `ipolate` does, `cinterpolate` stores the number of missing values generated in `r(N)`. See `help cinterpolate` or the [full help file](../build/cinterpolate.sthlp).
 
 ### String fields: `csplit`
 
-`csplit` implements `split` for fixed-width strings, including multiple delimiters, field limits, and optional numeric conversion. It preserves the source variable and observation order.
+`csplit` implements `split` for fixed-width strings, including multiple delimiters, field limits, and optional numeric conversion.
 
 ```stata
 csplit strvar [if] [in] [, generate(stub) parse(parse_strings) notrim ///
@@ -48,7 +48,7 @@ csplit strvar [if] [in] [, generate(stub) parse(parse_strings) notrim ///
 - By default, outer spaces are trimmed before parsing. With explicit delimiters, spaces within the remaining text are preserved. `notrim` retains outer spaces too and requires explicit `parse()`. Adjacent delimiters preserve empty fields; a trailing delimiter does not create another final field.
 - `limit(#)` must be positive and retains at most that many fields; text after those fields is discarded.
 - `destring` applies Stata's native numeric conversion to the fields. Its options `force` (unconvertible values become missing), `float` (float storage), `ignore(strings)` (remove specified characters), and `percent` (convert percentage values) require `destring`. Without `force`, a field containing nonnumeric values can remain a string, as with `destring`.
-- `threads(#)` accepts a nonnegative integer and sets the maximum number of threads, with zero selecting the default; `verbose` reports time spent in each computation stage. The C implementation handles fixed-length strings up to 2,045 bytes. For `strL` input, `csplit` calls Stata's `split`. String bytes are preserved without Unicode normalization.
+- `threads(#)` and `verbose` are as in `cinterpolate`. With a `strL` variable, `csplit` runs Stata's `split`.
 
 ```stata
 * Example code: NY|retail|SKU000042|12345678|USD|2024-01-31
@@ -71,10 +71,10 @@ crangejoin keyvar low high using filename [, by(varlist) keepusing(varlist) ///
 
 - `keyvar` must be numeric in the using dataset. Numeric master variables supplied as `low` and `high` give **absolute bounds**. Literal numbers are offsets from the same-named master key when it exists, and absolute bounds otherwise. For example, `date -1 1` matches dates within one day of the master date.
 - A missing bound (`.` or a missing value in a bound variable) leaves that side unbounded. Missing using keys never match. If the master contains `keyvar`, missing master keys never match either, even with explicit bound variables. Reversed intervals do not match. If there are no valid master intervals or no nonmissing using keys, the command returns error 2000.
-- `by(varlist)` restricts matches to equal numeric or string groups. Missing group values participate, and extended numeric missings remain distinct. The key cannot also appear in `by()`.
+- `by(varlist)` restricts matches to equal numeric or string groups. Missing values form groups of their own, and `.a`, `.b`, ... are separate groups. The key cannot also appear in `by()`.
 - `keepusing(varlist)` selects variables to retain from the using dataset; key and group variables are included automatically. Using variables that share master names receive `prefix()` and/or `suffix()`; the default is `suffix(_U)` when neither is specified. `all` applies renaming to every using variable except the group variables. Conflicting output names return an error.
-- Unmatched master rows remain, with missing using values. Master observation order is preserved; matches within each master row are ordered by using key, then by original using order for ties. The wrapper preserves variable metadata and restores the master dataset on failure.
-- `threads(#)` accepts a nonnegative integer and sets the maximum number of threads, with zero selecting the default; `verbose` reports time spent in each computation stage. Numeric and fixed-width strings are supported. `strL` master and using variables are carried through the join; as in `rangejoin`, `by()` variables cannot be `strL`. Inputs and output must each have at most 2,147,483,647 rows. Memory use and runtime grow with the number of matches, which can greatly exceed input size.
+- Unmatched master rows remain, with missing using values. Master observations stay in their original order; matches within each master row are ordered by using key, then by original using order for ties. Variable metadata are kept, and the master dataset is restored if the command fails.
+- `threads(#)` and `verbose` are as in `cinterpolate`. Variables may be numeric, str#, or strL, but `by()` variables cannot be strL, as in `rangejoin`. Inputs and output are each limited to 2,147,483,647 observations. Memory use and run time grow with the number of matches, which can far exceed the number of input observations.
 
 ```stata
 * Match firm offers within one day of each inquiry's date.
@@ -87,7 +87,7 @@ crangejoin date window_start window_end using events.dta, by(firm)
 crangejoin date . . using history.dta, by(person) suffix(_history)
 ```
 
-There is no `if`/`in` syntax: filter the master dataset beforehand. The result replaces the dataset in memory. The command does not store command-specific results in `r()` or `e()`. See `help crangejoin` or the [full help file](../build/crangejoin.sthlp).
+`if` and `in` are not allowed; drop unwanted master observations first. `crangejoin` stores no results in `r()` or `e()`. See `help crangejoin` or the [full help file](../build/crangejoin.sthlp).
 
 ### Nearest neighbors and distances: `cgeonear`
 
@@ -101,8 +101,8 @@ cgeonear lat1 lon1 lat2 lon2 [if] [in], generate(newvar) [miles sphere radius(#)
 ```
 
 - Wide form (the default) adds the nearest neighbor's identifier and distance (`nid`, `km_to_nid`, or `nid1 km_to_nid1 ...` with `nearcount()`) to every observation of the data in memory. Long form (`long`) replaces the data with one observation per base location and neighbor; `within()` adds every neighbor within a distance and `limit()` caps the count.
-- The nearest-neighbor form measures great-circle (haversine) distances by default and on the WGS 1984 ellipsoid (Vincenty) with `ellipsoid`; the distance form defaults to the ellipsoid, as `geodist` does. Distances agree with `geonear`'s and `geodist`'s to the last digit, except where noted in the [guide](commands/cgeonear.md#accuracy).
-- Neighbors at the same distance are ranked by ascending identifier. Each identifier is one location; observations with missing coordinates of a located identifier get its neighbors.
+- The nearest-neighbor form measures great-circle (haversine) distances by default and on the WGS 1984 ellipsoid (Vincenty) with `ellipsoid`; the distance form defaults to the ellipsoid, as `geodist` does. Distances agree with `geonear`'s and `geodist`'s; see the [guide](commands/cgeonear.md#accuracy) for the exceptions.
+- Neighbors at the same distance are ranked by ascending identifier. Observations with the same identifier are one location; one with missing coordinates gets that location's neighbors.
 
 ```stata
 * The nearest other cell tower of each tower, and every tower within 50 km
@@ -142,7 +142,7 @@ cjoinby firm year using deals.dta, update
 cjoinby using deals.dta
 ```
 
-Each master observation is followed by its pairings in the using file's order, and a sorted master stays sorted, as after `joinby`. Where `joinby`'s order within ties depends on `set sortseed`, `cjoinby`'s does not vary. The result replaces the dataset in memory; `r(N)`, `r(N_1)`, `r(N_2)` and `r(N_3)` hold the observation counts. See `help cjoinby` or the [guide](commands/cjoinby.md).
+The result keeps the master's order, with the pairings of each master observation in the using file's order, so a sorted master stays sorted, as after `joinby`. Unlike `joinby`'s, the order does not depend on `set sortseed`. The result replaces the dataset in memory; `r(N)`, `r(N_1)`, `r(N_2)` and `r(N_3)` hold the observation counts. See `help cjoinby` or the [guide](commands/cjoinby.md).
 
 ### Fuzzy joins: `cfuzzyjoin`
 
@@ -196,7 +196,7 @@ creshape long inc, i(id) j(sex) string
 creshape long inc@r ue, i(id) j(year)
 ```
 
-The result is `reshape`'s: the same observations, sorted by `i` (and `j`), and the same variables with their storage types, formats, labels, notes and characteristics. The settings are the dataset characteristics `reshape` uses, so the two commands can be mixed, and `creshape i`, `j`, `xij`, `xi`, `query`, `clear` and `error` work as in `reshape`. A request that would lose information (a repeated `j` within `i`, a variable that varies within `i`) is refused before the data change. Data with `strL` variables are reshaped by `reshape` itself. See `help creshape` or the [guide](commands/creshape.md).
+`creshape` gives the same result as `reshape` and stores its settings in the same dataset characteristics, so the two can be used on the same data, and `creshape i`, `j`, `xij`, `xi`, `query`, `clear` and `error` work as in `reshape`. A request that would lose information (a repeated `j` within `i`, or a variable that varies within `i`) exits with an error before the data change. Data with `strL` variables are reshaped by `reshape` itself. See `help creshape` or the [guide](commands/creshape.md).
 
 ### SQL queries: `csql`
 

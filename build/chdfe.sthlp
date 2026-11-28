@@ -33,9 +33,8 @@ of August 6, 2016) by Sergio Correia. See
 {* ctools-credit:end}{...}
 
 {pstd}{cmd:chdfe} returns residuals after removing the effects listed in
-{opt absorb()}, following {cmd:hdfe} by Sergio Correia. It uses the C
-projection routines shared with {help creghdfe}. It also reports the degrees
-of freedom absorbed by the effects. It does not fit a regression.
+{opt absorb()}. It also reports the degrees of freedom absorbed by the
+effects.
 
 {pstd}Rows with missing inputs, missing absorbed or cluster categories, or
 missing or zero weights are excluded. Singleton categories are removed
@@ -49,25 +48,26 @@ this sample. An empty sample returns error 2000.
 {cmd:i.var}, categorical interactions such as {cmd:firm#year}, and group-specific
 slopes such as {cmd:firm#c.time}, {cmd:firm##c.time}, and {cmd:firm##c.(time age)}.
 {cmd:#c.} removes slopes only; {cmd:##c.} also removes group intercepts.
-Categorical keys may be strings; {cmd:strL} keys are limited to 2,045 bytes per
-value. Fixed-effect coefficient output is not available. As in {cmd:hdfe},
-slope variables cannot carry time-series operators ({cmd:firm#c.L.x} is
-r(101)); generate the lagged variable first.
+Categorical variables may be strings; {cmd:strL} values are limited to 2,045
+bytes. {cmd:chdfe} does not save the fixed-effect estimates. As in {cmd:hdfe},
+slope variables cannot carry time-series operators ({cmd:firm#c.L.x} is not
+allowed, error 101); generate the lagged variable first.
 
 {pstd}{opt generate(prefix)} creates one new double variable per input, named
 by adding the prefix to its name. For expanded factor or time-series terms,
 names use the {cmd:hdfe} convention: {cmd:__}, with dots replaced by {cmd:__}
 and interactions by {cmd:_X_}. Base and omitted indicators are excluded.
-Output names must be new. Original variables and observation order are preserved.
+Output names must be new.
 
-{pstd}{opt sample(newvar)} saves a zero-one sample indicator with {opt generate()}.
+{pstd}{opt sample(newvar)} saves a zero-one sample indicator with {opt generate()}; it may not be combined with {opt clear}.
 
 {pstd}{opt clear} replaces the dataset with the selected rows and transformed
 variables. As in {cmd:hdfe}, it also retains the source variables needed for
 expanded terms and simple weight variables, but not the absorbed or cluster
 variables. {opt keepvars()} retains additional variables. {opt keepids} keeps
 category IDs named {cmd:__ID1__}, {cmd:__ID2__}, and so on, and cluster IDs named
-{cmd:__CL1__}, and so on. Specify exactly one of {opt generate()} and {opt clear}.
+{cmd:__CL1__}, and so on; both require {opt clear}. Specify exactly one of
+{opt generate()} and {opt clear}.
 A failed call leaves the original dataset intact.
 
 {pstd}{opt clustervars(varlist)} supplies cluster categories for the absorbed
@@ -92,51 +92,50 @@ adjustments. No variable is created when there is no eligible pair.
 removes the practical limit. Failure to converge returns error 430.
 
 {pstd}With two to eight categorical effects and no slopes, {cmd:chdfe} solves
-for the coefficients of the effects instead of iterating over the
-observations: the effect with the most levels is eliminated exactly, and the
-others are solved by a direct factorization (about a thousand levels or fewer
-in total) or by conjugate gradients on the distinct combinations of levels.
-The residuals are those of the same projection to the same tolerance; the
-reported number of iterations is 1 for a direct solve. {opt transform()},
-{opt acceleration()} and a {opt maxiterations()} below 1000 run {cmd:hdfe}'s
-iteration over the observations instead.
+for the effects directly. The residuals are those of the same projection, to
+the same tolerance, but iteration counts can differ from {cmd:hdfe}'s: the
+reported number is 1 when the effects other than the largest have about 1,000
+levels or fewer in total. {opt transform()}, {opt acceleration()}, and a
+{opt maxiterations()} below 1000 use {cmd:hdfe}'s iteration.
 
 {pstd}{opt poolsize(#)} sets how many variables have their fixed effects
 removed together. The default is 10. Smaller values use less memory.
 
 {pstd}{opt transform(str)} (abbreviated {opt tra()}) selects
 {cmd:symmetric_kaczmarz} (default), {cmd:kaczmarz}, {cmd:cimmino}, or
-{cmd:hdfe}'s experimental {cmd:random_kaczmarz} ({cmd:rand_kaczmarz}; a
-symmetric sweep in a new random order each time, from a fixed generator, so
-results are reproducible and Stata's random-number state is untouched).
+{cmd:hdfe}'s experimental {cmd:random_kaczmarz} ({cmd:rand_kaczmarz}), a
+symmetric sweep in a random order drawn once for each variable. With {cmd:random_kaczmarz},
+results are reproducible and do not change Stata's random-number state.
 Abbreviations are allowed. {opt acceleration(str)} selects
 {cmd:conjugate_gradient} ({cmd:cg}, default), {cmd:steepest_descent}
 ({cmd:sd}), {cmd:aitken}, {cmd:none}, or {cmd:hdfe}'s experimental
 {cmd:hybrid} (three plain sweeps, then conjugate gradient). As in {cmd:hdfe},
 {cmd:kaczmarz} with conjugate gradient runs, with a warning that it is
-unlikely to converge. Either option runs that iteration, also when it names
-the default. Intermediate estimates and the number of iterations may
+unlikely to converge. Specifying either option, even at its default, runs
+{cmd:hdfe}'s iteration. Intermediate estimates and the number of iterations may
 differ from those of {cmd:hdfe}.
 
 {pstd}{opt threads(#)} sets the maximum number of threads, from 1 to 256. Zero
 or omission uses the {help ctools##threads:ctools setting}.
 
-{pstd}As {cmd:hdfe}, {cmd:chdfe} reports the singleton observations it drops
+{pstd}As in {cmd:hdfe}, {cmd:chdfe} reports the singleton observations it drops
 and the iterations used. {opt verbose}, {opt verbose(#)} with a positive
-number, and {opt timeit} also report load, projection, and write times.
+number, and {opt timeit} display a timing breakdown after the results.
+{opt verbosity(#)}, from 0 to 5, is another name for {opt verbose(#)}, as in
+{cmd:hdfe}.
 {cmd:chdfe, version} reports the ctools release and stores {cmd:e(version)}.
 
-{pstd}If normalization cannot preserve the range of nonzero weights, slopes,
-or variable values and their squared norms, {cmd:chdfe} returns error 498
-before publishing output. Rescale or restrict the affected input; small
-groups are not silently discarded.
+{pstd}If the nonzero weights, slopes, or variable values, or their squared
+norms, span too wide a range to normalize, {cmd:chdfe} exits with error 498
+and creates no output. Rescale or restrict the affected input.
 
 {marker examples}{...}
 {title:Examples}
 
-{phang2}{cmd:. chdfe sales capital, absorb(firm year) generate(within_)}{p_end}
-{phang2}{cmd:. chdfe sales capital [aw=weight], absorb(firm year) generate(r_) sample(used)}{p_end}
-{phang2}{cmd:. chdfe sales capital, absorb(firm##c.year) clear keepvars(firm year)}{p_end}
+{phang2}{cmd:. sysuse nlsw88, clear}{p_end}
+{phang2}{cmd:. chdfe wage hours, absorb(industry occupation) generate(within_)}{p_end}
+{phang2}{cmd:. chdfe wage hours [aw=ttl_exp], absorb(industry occupation) generate(r_) sample(used)}{p_end}
+{phang2}{cmd:. chdfe wage hours, absorb(industry##c.age) clear keepvars(industry age)}{p_end}
 
 {marker results}{...}
 {title:Stored results}
@@ -156,13 +155,20 @@ the original and expanded effects. {cmd:e(cmd)} is {cmd:chdfe}.
 {cmd:e(iteration)}, {cmd:e(converged)}, and {cmd:e(dofmethod)}.
 
 
+{title:Author}
+
+{pstd}
+Michael Droste{break}
+{browse "https://github.com/mdroste/stata-ctools":github.com/mdroste/stata-ctools}
+
+
 {* ctools-attribution:begin (generated by scripts/sync_attribution.py; edit config/attribution.json)}{...}
 {marker acknowledgments}{...}
 {title:Acknowledgments}
 
 {pstd}
-{cmd:chdfe} reimplements {cmd:hdfe}, written by Sergio Correia. Its syntax,
-options, and stored results follow {cmd:hdfe}.
+{cmd:chdfe} reimplements {cmd:hdfe}, written by Sergio Correia. It follows the
+syntax and results of {cmd:hdfe}.
 
 {pstd}
 {cmd:chdfe} is pinned to this version of {cmd:hdfe}:
@@ -174,17 +180,16 @@ options, and stored results follow {cmd:hdfe}.
 {p2col:Date}February 21, 2016{p_end}
 {p2col:Header line}{cmd:*! reghdfe 3.2.9 21feb2016}{p_end}
 {p2col:Source}SSC ({cmd:ssc install hdfe}), distributed August 6, 2016. The
-header of {cmd:hdfe.ado} reports the {cmd:reghdfe} version it was built from.
-The tested file differs from the SSC copy of November 25, 2026 by one blank
-line.{p_end}
+header of {cmd:hdfe.ado} reports the {cmd:reghdfe} version it was built
+from.{p_end}
 {p2col:Latest version?}Yes, as of November 25, 2026.{p_end}
 {p2colreset}{...}
 
 {pstd}
-{cmd:chdfe} changes only when ctools is updated to a newer version of
-{cmd:hdfe} and tested against it. {cmd:which hdfe} shows the version installed
-on your machine. {help ctools##acknowledgments:help ctools} lists the pinned
-versions of all ctools commands.
+{cmd:chdfe} follows this version even if another version of {cmd:hdfe} is
+installed. {cmd:which hdfe} shows the version installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the pinned versions of all
+ctools commands.
 
 {pstd}
 Please report bugs and questions about {cmd:chdfe} at
@@ -202,4 +207,4 @@ Boston College Department of Economics. Revised August 6, 2016.{p_end}
 
 
 {title:Also see}
-{pstd}{help creghdfe}, {help ctools}, {help hdfe}
+{pstd}{help creghdfe}, {help ctools}, {help hdfe} (if installed)

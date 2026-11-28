@@ -161,10 +161,22 @@ program define cqreg, eclass byable(recall) prop(sw mi)
 
         * Base/omitted placeholders are not sent to the plugin, which also
         * detects collinearity (detect_collinearity)
-        _ctools_fvsplit, names(`coef_names_all') vars(`__indepvars_all')
-        local indepvars_expanded "`r(vars)'"
-        local coef_names "`r(names)'"
-        local coef_is_base "`r(base)'"
+        if strpos(`"`coef_names_all'"', ".") {
+            _ctools_fvsplit, names(`coef_names_all') vars(`__indepvars_all')
+            local indepvars_expanded "`r(vars)'"
+            local coef_names "`r(names)'"
+            local coef_is_base "`r(base)'"
+        }
+        else {
+            * no factor-variable terms: every term is estimated, as
+            * _ctools_fvsplit would return (without its 0.3 ms)
+            local indepvars_expanded : list retokenize __indepvars_all
+            local coef_names : list retokenize coef_names_all
+            local coef_is_base
+            foreach __n of local coef_names {
+                local coef_is_base `coef_is_base' 0
+            }
+        }
 
         * Build expanded varlist for plugin (only non-base vars)
         local varlist_expanded "`depvar' `indepvars_expanded'"
@@ -367,10 +379,12 @@ program define cqreg, eclass byable(recall) prop(sw mi)
     scalar __cqreg_basis_n = 0
 
     * Call the C plugin with full_regression subcommand
+    if "`verbose'" != "" quietly _ctools_clock __ct_call
     capture noisily plugin call ctools_plugin `plugin_varlist', ///
         "cqreg `threads_code' full_regression"
 
     local reg_rc = _rc
+    if "`verbose'" != "" quietly _ctools_clock __ct_called
     if `reg_rc' {
         _ctools_cleanup cqreg
         di as error "cqreg: regression failed (rc=`reg_rc')"
@@ -519,6 +533,7 @@ program define cqreg, eclass byable(recall) prop(sw mi)
     global S_E_vl "`depvar' `__vl'"
     global S_E_frc = e(convcode)
     global S_E_cmd "cqreg"
+    if "`verbose'" != "" quietly _ctools_clock __ct_posted
 
     * Iteration log. The interior-point steps have no counterpart in qreg's
     * iterations, so the log is qreg's final line: the iteration count and
@@ -542,85 +557,58 @@ program define cqreg, eclass byable(recall) prop(sw mi)
     * Display results (matching qreg format exactly)
     _cqreg_display, level(`level') `diopts'
 
-    * Stop wall clock timer (after all work, before display)
-    _ctools_lap elapsed __ct_lap99 `__ct_lap99'
-
-    * Show timing breakdown if verbose
-    if "`verbose'" != "" {
-        * Calculate Stata overhead
-        local __stata_overhead = `elapsed' - _cqreg_time_total
-
-        * Get sub-timers (may not exist in older builds)
-        capture local __time_sparsity = _cqreg_time_sparsity
-        if _rc != 0 local __time_sparsity = .
-        capture local __time_vce_matrix = _cqreg_time_vce_matrix
-        if _rc != 0 local __time_vce_matrix = .
-        capture local __ipm_iterations = _cqreg_ipm_iterations
-        if _rc != 0 local __ipm_iterations = `iterations'
-
-        * IPM sub-timers
-        capture local __time_ipm_init = _cqreg_time_ipm_init
-        if _rc != 0 local __time_ipm_init = .
-        capture local __time_ipm_iterate = _cqreg_time_ipm_iterate
-        if _rc != 0 local __time_ipm_iterate = .
-        capture local __time_ipm_crossover = _cqreg_time_ipm_crossover
-        if _rc != 0 local __time_ipm_crossover = .
-
-        * Sparsity sub-timers
-        capture local __time_sparsity_aux = _cqreg_time_sparsity_aux
-        if _rc != 0 local __time_sparsity_aux = .
-
-        di as text ""
-        di as text "{hline 55}"
-        di as text "cqreg timing breakdown:"
-        di as text "{hline 55}"
-        di as text "  C plugin internals:"
-        di as text "    Data load:              " as result %8.4f _cqreg_time_load " sec"
-        di as text "    IPM solver:             " as result %8.4f _cqreg_time_ipm " sec"
-        if `__time_ipm_init' != . {
-            di as text "      Init (OLS warm start):" as result %8.4f `__time_ipm_init' " sec"
-            di as text "      Iterate:              " as result %8.4f `__time_ipm_iterate' " sec"
-            if `__ipm_iterations' > 0 {
-                local __per_iter = `__time_ipm_iterate' / `__ipm_iterations'
-                di as text "        (" as result `__ipm_iterations' as text " iters, " as result %6.4f `__per_iter' as text " sec/iter)"
-            }
-            di as text "      Crossover:            " as result %8.4f `__time_ipm_crossover' " sec"
-        }
-        else {
-            di as text "      (" as result `__ipm_iterations' as text " iterations)"
-        }
-        di as text "    VCE total:              " as result %8.4f _cqreg_time_vce " sec"
-        if `__time_sparsity' != . {
-            di as text "      Sparsity estimation:  " as result %8.4f `__time_sparsity' " sec"
-            if `__time_sparsity_aux' != . {
-                di as text "        Auxiliary QR solves:" as result %8.4f `__time_sparsity_aux' " sec"
-            }
-            di as text "      VCE matrix:           " as result %8.4f `__time_vce_matrix' " sec"
-        }
-        di as text "  {hline 53}"
-        di as text "    C plugin total:         " as result %8.4f _cqreg_time_total " sec"
-        di as text "  {hline 53}"
-        di as text "  Stata overhead:           " as result %8.4f `__stata_overhead' " sec"
-        di as text "{hline 55}"
-        di as text "    Wall clock total:       " as result %8.4f `elapsed' " sec"
-        di as text "{hline 55}"
-        di as text ""
-        di as text "  Iterations: " as result `iterations' as text ", converged: " as result cond(`converged', "yes", "no")
-
-        * Display thread diagnostics
-        capture local __threads_max = _cqreg_threads_max
-        if _rc == 0 {
-            capture local __openmp_enabled = _cqreg_openmp_enabled
-            if _rc != 0 local __openmp_enabled = 0
-            di as text ""
-            di as text "  Thread diagnostics:"
-            di as text "    OpenMP enabled:         " as result %8.0f `__openmp_enabled'
-            di as text "    Max threads available:  " as result %8.0f `__threads_max'
-            di as text "{hline 55}"
-        }
-    }
+    * verbose: the timing breakdown, before the plugin's scalars are dropped
+    if "`verbose'" != "" _cqreg_timing `__ct_lap99' `__ct_call' `__ct_called' `__ct_posted'
 
     _ctools_cleanup cqreg
+end
+
+* verbose: the timing breakdown (_ctools_timing). The C rows are the plugin's
+* phases (the solver's and the VCE's steps indented under them); the Stata
+* rows are the rest of the wall clock, which starts before syntax: setup up to
+* the plugin call, the call beyond the plugin's own time, the results and
+* ereturn, and the iteration log and table. Not eclass: e() stays as cqreg
+* posts it.
+program define _cqreg_timing
+    version 14.1
+    args start call called posted
+    quietly _ctools_clock now
+    * the sub-timers of the solver and the VCE (missing from an older plugin)
+    foreach t in ipm_init ipm_iterate ipm_crossover sparsity sparsity_aux vce_matrix {
+        local t_`t' .
+        capture confirm scalar _cqreg_time_`t'
+        if !_rc local t_`t' = scalar(_cqreg_time_`t')
+    }
+    local iters .
+    capture confirm scalar _cqreg_ipm_iterations
+    if !_rc local iters = scalar(_cqreg_ipm_iterations)
+    if `iters' >= . local iters = e(iterations)
+    local ctotal = scalar(_cqreg_time_total)
+    local c `""Data load" `=scalar(_cqreg_time_load)' "IPM solver" `=scalar(_cqreg_time_ipm)'"'
+    if `t_ipm_init' < . {
+        local note
+        if `iters' > 0 local note `""(`iters' iters, `=strtrim(string(`t_ipm_iterate' / `iters', "%6.4f"))' sec/iter)""'
+        local c `"`c' "  Init (OLS warm start)" `t_ipm_init' "  Iterate" `t_ipm_iterate' `note' "  Crossover" `t_ipm_crossover'"'
+    }
+    else local c `"`c' "(`iters' iterations)""'
+    local c `"`c' "VCE total" `=scalar(_cqreg_time_vce)'"'
+    if `t_sparsity' < . {
+        local c `"`c' "  Sparsity estimation" `t_sparsity'"'
+        if `t_sparsity_aux' < . local c `"`c' "    Auxiliary QR solves" `t_sparsity_aux'"'
+        local c `"`c' "  VCE matrix" `t_vce_matrix'"'
+    }
+    local threads
+    local openmp
+    capture confirm scalar _cqreg_threads_max
+    if !_rc {
+        local threads = scalar(_cqreg_threads_max)
+        local openmp = scalar(_cqreg_openmp_enabled)
+    }
+    _ctools_timing cqreg, c(`c') ctotal(`ctotal') ///
+        stata("Pre-plugin setup" `=`call' - `start'' ///
+        "Plugin call overhead" `=`called' - `call' - `ctotal'' ///
+        "Results and ereturn" `=`posted' - `called'' "Display output" `=`now' - `posted'') ///
+        wall(`=`now' - `start'') threads(`threads') openmp(`openmp')
 end
 
 * Header and coefficient table of the posted results (also on replay), as
@@ -1251,21 +1239,6 @@ void _ctools_group_label(string scalar varlist, string scalar reps, string scala
 }
 end
 
-* ctools: seconds since the previous lap of a caller-local wall clock
-* _ctools_lap <target> <clock> <clock value> stores the elapsed seconds in the
-* caller's local <target> and restarts the clock, a local the caller starts
-* with _ctools_clock <clock> and passes back expanded:
-*     _ctools_clock __ct_lap
-*     ...
-*     _ctools_lap __time_setup __ct_lap `__ct_lap'
-program define _ctools_lap
-    version 14.1
-    args target clock start
-    quietly _ctools_clock now
-    c_local `target' = `now' - `start'
-    c_local `clock' `now'
-end
-
 * Shared plugin loader and identity contract
 program define _ctools_load
     version 14.1
@@ -1405,5 +1378,115 @@ program define _ctools_strw
         local __sep ","
     }
     c_local __ctools_strw `__strw'
+end
+
+* ctools: the timing breakdown that verbose displays
+* _ctools_timing <title> [, C(rows) CTOTal(#) STata(rows) WALL(#) INFO(rows)
+*     THReads(#) OPENmp(#)]
+* draws the layout every ctools command uses for verbose:
+*
+*     -------------------------------------------------------
+*     <title> timing breakdown:
+*     -------------------------------------------------------
+*       C plugin internals:
+*         Data load:                0.0012 sec
+*       -----------------------------------------------------
+*         C plugin total:           0.0012 sec
+*
+*       Stata overhead:
+*         Pre-plugin setup:         0.0010 sec
+*       -----------------------------------------------------
+*         Stata overhead total:     0.0010 sec
+*     -------------------------------------------------------
+*         Wall clock total:         0.0022 sec
+*     -------------------------------------------------------
+*
+*       Observations:             2000
+*
+*       Thread diagnostics:
+*         OpenMP enabled:                1
+*         Max threads available:        16
+*     -------------------------------------------------------
+*
+* c() and stata() hold "label" seconds pairs; each seconds is one number
+* (empty or missing shows as 0), optionally followed by a note in
+* parentheses shown after it, as in "IRLS loop" 0.31 "(5 iterations)". A
+* label that starts with spaces is part of the row above it: it is indented
+* by those spaces and left out of the section total. ctotal() defaults to the sum of the C rows and wall() to the
+* two totals; give them when the rows do not add up to the measured total.
+* The C section is shown when c() or ctotal() is given, the Stata section
+* when stata() is. info() holds "label" "value" pairs shown below the totals,
+* and threads() (with openmp()) adds the thread diagnostics. Display only:
+* r(), s() and e() are left alone.
+program define _ctools_timing
+    version 14.1
+    syntax anything(name=title) [, C(string asis) CTOTal(string) STata(string asis) ///
+        WALL(string) INFO(string asis) THReads(string) OPENmp(string)]
+    local csum 0
+    local ssum 0
+    di as text ""
+    di as text "{hline 55}"
+    di as text `"`title' timing breakdown:"'
+    di as text "{hline 55}"
+    local hasc = `"`c'"' != "" | "`ctotal'" != ""
+    if `hasc' {
+        di as text "  C plugin internals:"
+        _ctools_timing_rows csum `c'
+        if "`ctotal'" == "" local ctotal `csum'
+        di as text "  {hline 53}"
+        _ctools_timing_rows csum "C plugin total" `ctotal'
+    }
+    if `"`stata'"' != "" {
+        if `hasc' di as text ""
+        di as text "  Stata overhead:"
+        _ctools_timing_rows ssum `stata'
+        di as text "  {hline 53}"
+        _ctools_timing_rows ssum "Stata overhead total" `ssum'
+    }
+    if "`wall'" == "" local wall = `csum' + `ssum'
+    di as text "{hline 55}"
+    _ctools_timing_rows wall "Wall clock total" `wall'
+    di as text "{hline 55}"
+    if `"`info'"' != "" {
+        di as text ""
+        while `"`info'"' != "" {
+            gettoken label info : info
+            gettoken value info : info
+            di as text `"  `label':"' _col(29) as result `"`value'"'
+        }
+    }
+    if "`threads'" != "" {
+        di as text ""
+        di as text "  Thread diagnostics:"
+        if "`openmp'" != "" di as text "    OpenMP enabled:" _col(29) as result %8.0f `openmp'
+        di as text "    Max threads available:" _col(29) as result %8.0f `threads'
+        di as text "{hline 55}"
+    }
+end
+
+* _ctools_timing_rows <total> ["label" seconds ["(note)"] ...] shows the rows
+* of one section and puts the sum of its top-level seconds in the caller's
+* <total>.
+program define _ctools_timing_rows
+    version 14.1
+    gettoken total 0 : 0
+    local sum 0
+    while `"`0'"' != "" {
+        gettoken label 0 : 0
+        gettoken value 0 : 0
+        if "`value'" == "" | "`value'" == "." local value 0
+        local note
+        gettoken next rest : 0
+        if substr(`"`next'"', 1, 1) == "(" {
+            local note `"  `next'"'
+            local 0 `"`rest'"'
+        }
+        local name = strltrim(`"`label'"')
+        local indent = strlen(`"`label'"') - strlen(`"`name'"')
+        if !`indent' local sum = `sum' + `value'
+        di as text _col(`=5 + `indent'') `"`name':"' _col(29) as result %8.4f `value' ///
+            " sec" as text `"`note'"'
+    }
+    c_local `total' `sum'
 end
 * ctools-helpers:end

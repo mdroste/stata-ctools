@@ -60,9 +60,8 @@ according to their draw counts; unselected observations, including those outside
 sizes, the resulting number of observations can differ from the original.
 
 {pstd}
-With {opt weight()}, all observations remain in memory and an existing numeric
-variable receives each observation's draw count. Observations excluded from
-sampling receive zero.
+With {opt weight()}, the data are kept and the draw counts are stored in a
+variable instead; see {opt weight()}.
 
 {pstd}
 Use {help set seed} to reproduce a draw with the same data, observation order,
@@ -70,10 +69,9 @@ and options. {cmd:cbsample} and {cmd:bsample} need not produce the same sample
 from the same seed.
 
 {pstd}
-Under {help version} 7 or earlier, {cmd:bsample} uses its old algorithm
-({cmd:bsample_7}), so that old scripts reproduce their resamples.
-{cmd:cbsample} then calls that program, and the draw, messages and return codes
-are {cmd:bsample}'s; {opt threads()} and {opt verbose} are ignored.
+Under {help version} 7 or earlier, {cmd:cbsample} calls {cmd:bsample}'s old
+algorithm ({cmd:bsample_7}), so old scripts reproduce their resamples;
+{opt threads()} and {opt verbose} are then ignored.
 
 
 {marker options}{...}
@@ -85,18 +83,17 @@ are {cmd:bsample}'s; {opt threads()} and {opt verbose} are ignored.
 The expression following {cmd:cbsample} specifies the number of draws within
 each stratum. For example, {cmd:cbsample 2, strata(s)} draws two observations
 from every stratum; adding {cmd:cluster(c)} draws two clusters from every
-stratum. Omitting the count uses each stratum's original number of sampling
-units. As in {cmd:bsample}, {it:exp} is an expression, such as {cmd:_N/2},
-evaluated in the sample (within each stratum with {opt strata()}, so {cmd:_N}
-counts the stratum's observations). It must be constant and an integer
-(r(198)), greater than zero and no greater than the available units in any
-stratum (r(498)). The size may differ across strata:
+stratum. {it:exp} may be an expression, such as {cmd:_N/2}. It is evaluated
+in the sample, or within each stratum with {opt strata()}, where {cmd:_N} is
+the number of observations in the stratum. It must be a constant integer
+(otherwise, error 198) and between 1 and the number of sampling units in each
+stratum (otherwise, error 498). The size may differ across strata:
 {cmd:cbsample _N/2, strata(s)} draws half of each stratum.
 
 {phang}
-As in {cmd:bsample}, a cluster sample, or a stratum, with a single cluster is
-refused with r(460) ("singleton cluster detected"): its resamples would all be
-identical.
+As with {cmd:bsample}, if the sample or any stratum has only one cluster,
+{cmd:cbsample} exits with error 460 ("singleton cluster detected"), because
+every resample would be identical.
 
 {phang}
 {opt cluster(varlist)} specifies the variables that identify resampling clusters.
@@ -107,28 +104,20 @@ All observations within a selected cluster receive the same weight.
 {opt idcluster(newvar)} creates a new variable that identifies each drawn copy
 of a cluster, as {cmd:bsample} does: a cluster drawn twice becomes two
 clusters, so panel estimators can use the resample ({cmd:xtset} {it:newvar}).
-The copies are numbered 1, 2, ... in each stratum, continuing across strata in
-stratum order (within each stratum under {help version} 13 or earlier), in
-cluster order, or at random when some stratum draws fewer clusters than it
-has. The data are sorted by strata, {it:newvar} and the original observation
-order. An existing variable of that name is replaced. {opt idcluster()}
-requires {opt cluster()} and may not be combined with {opt weight()} (r(198)).
-
-{pstd}
-Without {opt weight()}, {cmd:cbsample} drops and duplicates observations in
-place, as {cmd:bsample} does, and keeps no copy of the dataset. Break is held
-until the sample is complete. An error while the sample is expanded (for
-example, not enough memory) leaves the observations dropped or duplicated so
-far, and an existing {opt idcluster()} variable is replaced before the draw;
-use {helpb preserve} first when the data cannot be reloaded. An expanded
-sample requiring an {opt idcluster()} plugin pass must fit within 2^31-1 rows.
+The copies are numbered 1, 2, ... in cluster order, continuing across strata
+in stratum order. Under {help version} 13 or earlier, numbering restarts in
+each stratum. When some stratum draws fewer clusters than it has, the copies
+are numbered in random order. The data are sorted by strata, {it:newvar} and
+the original observation order. An existing variable of that name is
+replaced. {opt idcluster()} requires {opt cluster()} and may not be combined
+with {opt weight()} (r(198)).
 
 {phang}
 {opt strata(varlist)} specifies variables identifying strata. Resampling is
 performed independently within each stratum. Missing strata are excluded.
 Cluster labels reused across strata identify separate sampling units.
-{cmd:strata()} and {cmd:cluster()} variables may be {cmd:strL}, with text of
-any length and binary values.
+{cmd:strata()} and {cmd:cluster()} variables may be {cmd:strL} (including
+binary values).
 
 {phang}
 {opt weight(varname)} overwrites an existing numeric variable with bootstrap
@@ -145,16 +134,20 @@ sampled observations.
 The default follows the {help ctools##threads:ctools thread setting}.
 
 {phang}
-{opt verbose} displays progress and elapsed times.
+{opt verbose} displays a timing breakdown.
 
 
 {marker remarks}{...}
 {title:Remarks}
 
 {pstd}
-The command uses the xoshiro256** generator seeded from Stata's random-number
-state. With {opt cluster()}, all eligible observations in a cluster receive
-the same draw count. With {opt strata()}, draws are independent across strata.
+Without {opt weight()}, {cmd:cbsample} drops and duplicates observations in
+place and keeps no copy of the dataset. Pressing Break takes effect only after
+the sample is complete. If an error occurs while the sample is being expanded
+(for example, because memory runs out), the data are left partly sampled, and
+an existing {opt idcluster()} variable has already been replaced. Use
+{helpb preserve} first if you cannot reload the data. With {opt idcluster()},
+the expanded sample may have at most 2,147,483,647 observations.
 
 
 {marker examples}{...}

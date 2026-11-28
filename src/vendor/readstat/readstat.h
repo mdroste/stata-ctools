@@ -333,6 +333,34 @@ typedef struct readstat_io_s {
     int                            io_ctx_needs_free;
 } readstat_io_t;
 
+/* ctools: the SAV, XPORT and SAS7BDAT readers can hand their data rows to
+ * the caller, which then decodes them with decode(), in parallel if it likes,
+ * instead of the reader calling the value handler for each in turn. */
+typedef struct readstat_ctools_rows_s {
+    void *reader;
+    int64_t data_offset;          /* SAV and XPORT: position of the data */
+    size_t row_length;
+    long row_count;               /* SAV and SAS: rows expected; -1 unknown */
+    int compression;              /* SAV: a readstat_compress_t */
+    int bswap;                    /* SAV */
+    uint64_t missing_value;       /* SAV row compression */
+    double bias;                  /* SAV row compression */
+    const int64_t *row_offsets;   /* SAS: each row's file position, -1 when
+                                     already delivered to the value handler */
+    const char *input_encoding, *output_encoding;
+    int converts;                 /* strings go through a charset converter */
+    size_t scratch_size;          /* scratch bytes decode() needs */
+    /* Decodes row `index` from its row_length bytes, calling value() for
+     * each variable as the reader would. Thread safe when each thread has its
+     * own scratch and converter (an iconv_t from output_encoding and
+     * input_encoding when converts, else NULL). */
+    readstat_error_t (*decode)(void *reader, const unsigned char *row, long index,
+            void *scratch, void *converter, readstat_value_handler value, void *user_ctx);
+} readstat_ctools_rows_t;
+
+/* 1 when the rows were taken, 0 to read them as usual, -1 to abort */
+typedef int (*readstat_ctools_rows_handler)(const readstat_ctools_rows_t *rows, void *user_ctx);
+
 typedef struct readstat_callbacks_s {
     readstat_metadata_handler      metadata;
     readstat_note_handler          note;
@@ -342,6 +370,11 @@ typedef struct readstat_callbacks_s {
     readstat_value_label_handler   value_label;
     readstat_error_handler         error;
     readstat_progress_handler      progress;
+    readstat_ctools_rows_handler   ctools_rows;
+    /* ctools: the whole file mapped, if the caller has it: SAS pages are
+     * then copied from it rather than read */
+    const unsigned char           *ctools_view;
+    size_t                         ctools_view_size;
 } readstat_callbacks_t;
 
 typedef struct readstat_parser_s {
@@ -365,6 +398,8 @@ readstat_error_t readstat_set_value_handler(readstat_parser_t *parser, readstat_
 readstat_error_t readstat_set_value_label_handler(readstat_parser_t *parser, readstat_value_label_handler value_label_handler);
 readstat_error_t readstat_set_error_handler(readstat_parser_t *parser, readstat_error_handler error_handler);
 readstat_error_t readstat_set_progress_handler(readstat_parser_t *parser, readstat_progress_handler progress_handler);
+readstat_error_t readstat_set_ctools_rows_handler(readstat_parser_t *parser, readstat_ctools_rows_handler handler);
+readstat_error_t readstat_set_ctools_view(readstat_parser_t *parser, const void *data, size_t size);
 
 readstat_error_t readstat_set_open_handler(readstat_parser_t *parser, readstat_open_handler open_handler);
 readstat_error_t readstat_set_close_handler(readstat_parser_t *parser, readstat_close_handler close_handler);

@@ -748,6 +748,7 @@ program define _cjoinby_impl, rclass
     }
     else preserve
     capture noisily {
+        if `timing' quietly _ctools_lap t_setup t_begin `t_begin'
         quietly use `"`macval(using)'"', clear
         if `timing' quietly _ctools_lap t_use t_begin `t_begin'
         if _N > 2147483647 exit 920
@@ -864,15 +865,15 @@ program define _cjoinby_impl, rclass
         local payload `payshared' `paynew'
         local nkeys : word count `keys'
         local npay : word count `payload'
-        if `timing' quietly _ctools_lap t_umeta t_begin `t_begin'
         mata: _cjoinby_strw(tokens(st_local("keys") + " " + st_local("payload")))
         * Set before the plugin holds the using data, so that cjoinby
         * releases them when a later step fails
         global CTOOLS_cjoinby_plugin "`__ctools_plugin'"
+        if `timing' quietly _ctools_lap t_umeta t_begin `t_begin'
         plugin call ctools_plugin `keys' `payload', ///
             "cjoinby `threadopt' using `nkeys' `npay' `N0'"
+        if `timing' quietly _ctools_lap t_ucall t_begin `t_begin'
         local using_N = _N
-        if `timing' quietly _ctools_lap t_uplugin t_begin `t_begin'
     }
     local rc = _rc
     if `useframes' {
@@ -923,8 +924,10 @@ program define _cjoinby_impl, rclass
     local planvars `keys' `planextra'
     local __cj_sortcols `sortcols'
     mata: _cjoinby_strw(tokens(st_local("planvars")))
+    if `timing' quietly _ctools_lap t_pprep t_begin `t_begin'
     plugin call ctools_plugin `planvars', ///
         "cjoinby `threadopt' plan `nkeys' `=`keepmaster' + 2 * `keepusing'' `nsort'"
+    if `timing' quietly _ctools_lap t_pcall t_begin `t_begin'
     local nout = scalar(_cjoinby_N)
     local n1 = scalar(_cjoinby_N_1)
     local n2 = scalar(_cjoinby_N_2)
@@ -933,7 +936,6 @@ program define _cjoinby_impl, rclass
     local placed = scalar(_cjoinby_placed)
     * using-only observations the plugin did not place by the sort variables
     if "`sortedby'" != "" & `n2' > 0 & !`placed' local needsort 1
-    if `timing' quietly _ctools_lap t_plan t_begin `t_begin'
 
     * =========================================================================
     * Change the master: storage types, new variables and their metadata,
@@ -1016,8 +1018,9 @@ program define _cjoinby_impl, rclass
     global CTOOLS_cjoinby_mvars `mvars'
     local wvars `mvars' `paynew' `mergevar' `mobs' `uobs'
     mata: _cjoinby_strw(tokens(st_local("wvars")))
+    if `timing' quietly _ctools_lap t_wprep t_begin `t_begin'
     plugin call ctools_plugin `wvars', "cjoinby `threadopt' write `nmaster' `nnew' `flags'"
-    if `timing' quietly _ctools_lap t_write t_begin `t_begin'
+    if `timing' quietly _ctools_lap t_wcall t_begin `t_begin'
     * Validation hook: an interruption after the plugin has returned
     if "$CTOOLS_cjoinby_fault" == "post" exit 1
 
@@ -1108,45 +1111,11 @@ program define _cjoinby_impl, rclass
     local elapsed = .
     if `timing' {
         quietly _ctools_lap t_post t_begin `t_begin'
-        local elapsed = `t_use' + `t_umeta' + `t_uplugin' + `t_uframe' + `t_plan' + ///
-            `t_schema' + `t_write' + `t_post'
-        di as text ""
-        di as text "{hline 55}"
-        di as text "cjoinby timing breakdown:"
-        di as text "{hline 55}"
-        di as text "  Key variables:            " as result "`keys'"
-        di as text "  Master / using obs:       " as result `N0' as text " / " as result `using_N'
-        di as text "  Key groups in using:      " as result scalar(_cjoinby_groups) ///
-            as text cond(scalar(_cjoinby_direct), " (direct lookup)", " (hashed lookup)")
-        di as text "  Output obs:               " as result `nout'
-        di as text "  {hline 53}"
-        di as text "  C plugin:"
-        di as text "    Load using data:        " as result %8.4f scalar(_cjoinby_t_using_load) " sec"
-        di as text "    Index using keys:       " as result %8.4f scalar(_cjoinby_t_using_index) " sec"
-        di as text "    Load master keys:       " as result %8.4f scalar(_cjoinby_t_master_load) " sec"
-        di as text "    Match and lay out:      " as result %8.4f scalar(_cjoinby_t_match) " sec"
-        di as text "    Stage master rows:      " as result %8.4f scalar(_cjoinby_t_stage) " sec"
-        di as text "    Write joined data:      " as result %8.4f scalar(_cjoinby_t_write) " sec"
-        local t_c = scalar(_cjoinby_t_using_load) + scalar(_cjoinby_t_using_index) + ///
-            scalar(_cjoinby_t_master_load) + scalar(_cjoinby_t_match) + ///
-            scalar(_cjoinby_t_stage) + scalar(_cjoinby_t_write)
-        di as text "  {hline 53}"
-        di as text "    C plugin total:         " as result %8.4f `t_c' " sec"
-        di as text "  {hline 53}"
-        di as text "  Stata:"
-        di as text "    Read using file:        " as result %8.4f `t_use' " sec"
-        di as text "    Using metadata:         " as result %8.4f (`t_umeta' + `t_uframe') " sec"
-        di as text "    New variables, obs:     " as result %8.4f `t_schema' " sec"
-        di as text "    Finish (strL, sort):    " as result %8.4f `t_post' " sec"
-        di as text "    Plugin call overhead:   " as result %8.4f ///
-            (`t_uplugin' + `t_plan' + `t_write' - `t_c') " sec"
-        di as text "  {hline 53}"
-        di as text "    Wall clock total:       " as result %8.4f `elapsed' " sec"
-        di as text "{hline 55}"
-        di as text "  Threads:                  " as result scalar(_cjoinby_threads_max) ///
-            as text cond(scalar(_cjoinby_openmp_enabled), "", " (OpenMP disabled)")
-        di as text "  Master obs staged:        " as result scalar(_cjoinby_staged)
-        di as text "{hline 55}"
+        local elapsed = `t_setup' + `t_use' + `t_umeta' + `t_ucall' + `t_uframe' + ///
+            `t_pprep' + `t_pcall' + `t_schema' + `t_wprep' + `t_wcall' + `t_post'
+        _cjoinby_timing `elapsed' `t_setup' `t_use' `=`t_umeta' + `t_uframe'' `t_pprep' ///
+            `=`t_schema' + `t_wprep'' `=`t_ucall' + `t_pcall' + `t_wcall'' `t_post' ///
+            `N0' `using_N' `nout' "`keys'"
     }
 
     return scalar N = _N
@@ -1156,6 +1125,36 @@ program define _cjoinby_impl, rclass
     return scalar time = `elapsed'
     return local using `"`using'"'
     return local keyvars "`keys'"
+end
+
+* verbose: the timing breakdown (_ctools_timing). The C rows are the phases
+* of the plugin's using, plan and write calls (scalars _cjoinby_t_*, dropped
+* with the rest at the end); the Stata rows are the steps between them, in
+* order, the three calls beyond the plugin's own time, and the strL copies
+* and sort after the write. Not rclass, so r() stays as cjoinby leaves it.
+program define _cjoinby_timing
+    version 14.1
+    args wall setup use umeta pprep schema calls post N0 using_N nout keys
+    local load = scalar(_cjoinby_t_using_load)
+    local index = scalar(_cjoinby_t_using_index)
+    local mload = scalar(_cjoinby_t_master_load)
+    local match = scalar(_cjoinby_t_match)
+    local stage = scalar(_cjoinby_t_stage)
+    local write = scalar(_cjoinby_t_write)
+    local ctotal = `load' + `index' + `mload' + `match' + `stage' + `write'
+    local groups = scalar(_cjoinby_groups)
+    local lookup = cond(scalar(_cjoinby_direct), "direct", "hashed")
+    local staged = scalar(_cjoinby_staged)
+    _ctools_timing cjoinby, c("Load using data" `load' "Index using keys" `index' ///
+        "Load master keys" `mload' "Match and lay out" `match' ///
+        "Stage master rows" `stage' "Write joined data" `write') ctotal(`ctotal') ///
+        stata("Pre-plugin setup" `setup' "Read using file" `use' "Using metadata" `umeta' ///
+        "Plan setup" `pprep' "New variables, obs" `schema' ///
+        "Plugin call overhead" `=`calls' - `ctotal'' "Finish (strL, sort)" `post') ///
+        wall(`wall') info("Key variables" `"`keys'"' "Master / using obs" "`N0' / `using_N'" ///
+        "Key groups in using" "`groups' (`lookup' lookup)" "Output obs" `nout' ///
+        "Master obs staged" `staged') ///
+        threads(`=scalar(_cjoinby_threads_max)') openmp(`=scalar(_cjoinby_openmp_enabled)')
 end
 
 * unmatched(): none (the default), both, master or using, abbreviated as
@@ -1403,6 +1402,116 @@ program define _ctools_strw
         local __sep ","
     }
     c_local __ctools_strw `__strw'
+end
+
+* ctools: the timing breakdown that verbose displays
+* _ctools_timing <title> [, C(rows) CTOTal(#) STata(rows) WALL(#) INFO(rows)
+*     THReads(#) OPENmp(#)]
+* draws the layout every ctools command uses for verbose:
+*
+*     -------------------------------------------------------
+*     <title> timing breakdown:
+*     -------------------------------------------------------
+*       C plugin internals:
+*         Data load:                0.0012 sec
+*       -----------------------------------------------------
+*         C plugin total:           0.0012 sec
+*
+*       Stata overhead:
+*         Pre-plugin setup:         0.0010 sec
+*       -----------------------------------------------------
+*         Stata overhead total:     0.0010 sec
+*     -------------------------------------------------------
+*         Wall clock total:         0.0022 sec
+*     -------------------------------------------------------
+*
+*       Observations:             2000
+*
+*       Thread diagnostics:
+*         OpenMP enabled:                1
+*         Max threads available:        16
+*     -------------------------------------------------------
+*
+* c() and stata() hold "label" seconds pairs; each seconds is one number
+* (empty or missing shows as 0), optionally followed by a note in
+* parentheses shown after it, as in "IRLS loop" 0.31 "(5 iterations)". A
+* label that starts with spaces is part of the row above it: it is indented
+* by those spaces and left out of the section total. ctotal() defaults to the sum of the C rows and wall() to the
+* two totals; give them when the rows do not add up to the measured total.
+* The C section is shown when c() or ctotal() is given, the Stata section
+* when stata() is. info() holds "label" "value" pairs shown below the totals,
+* and threads() (with openmp()) adds the thread diagnostics. Display only:
+* r(), s() and e() are left alone.
+program define _ctools_timing
+    version 14.1
+    syntax anything(name=title) [, C(string asis) CTOTal(string) STata(string asis) ///
+        WALL(string) INFO(string asis) THReads(string) OPENmp(string)]
+    local csum 0
+    local ssum 0
+    di as text ""
+    di as text "{hline 55}"
+    di as text `"`title' timing breakdown:"'
+    di as text "{hline 55}"
+    local hasc = `"`c'"' != "" | "`ctotal'" != ""
+    if `hasc' {
+        di as text "  C plugin internals:"
+        _ctools_timing_rows csum `c'
+        if "`ctotal'" == "" local ctotal `csum'
+        di as text "  {hline 53}"
+        _ctools_timing_rows csum "C plugin total" `ctotal'
+    }
+    if `"`stata'"' != "" {
+        if `hasc' di as text ""
+        di as text "  Stata overhead:"
+        _ctools_timing_rows ssum `stata'
+        di as text "  {hline 53}"
+        _ctools_timing_rows ssum "Stata overhead total" `ssum'
+    }
+    if "`wall'" == "" local wall = `csum' + `ssum'
+    di as text "{hline 55}"
+    _ctools_timing_rows wall "Wall clock total" `wall'
+    di as text "{hline 55}"
+    if `"`info'"' != "" {
+        di as text ""
+        while `"`info'"' != "" {
+            gettoken label info : info
+            gettoken value info : info
+            di as text `"  `label':"' _col(29) as result `"`value'"'
+        }
+    }
+    if "`threads'" != "" {
+        di as text ""
+        di as text "  Thread diagnostics:"
+        if "`openmp'" != "" di as text "    OpenMP enabled:" _col(29) as result %8.0f `openmp'
+        di as text "    Max threads available:" _col(29) as result %8.0f `threads'
+        di as text "{hline 55}"
+    }
+end
+
+* _ctools_timing_rows <total> ["label" seconds ["(note)"] ...] shows the rows
+* of one section and puts the sum of its top-level seconds in the caller's
+* <total>.
+program define _ctools_timing_rows
+    version 14.1
+    gettoken total 0 : 0
+    local sum 0
+    while `"`0'"' != "" {
+        gettoken label 0 : 0
+        gettoken value 0 : 0
+        if "`value'" == "" | "`value'" == "." local value 0
+        local note
+        gettoken next rest : 0
+        if substr(`"`next'"', 1, 1) == "(" {
+            local note `"  `next'"'
+            local 0 `"`rest'"'
+        }
+        local name = strltrim(`"`label'"')
+        local indent = strlen(`"`label'"') - strlen(`"`name'"')
+        if !`indent' local sum = `sum' + `value'
+        di as text _col(`=5 + `indent'') `"`name':"' _col(29) as result %8.4f `value' ///
+            " sec" as text `"`note'"'
+    }
+    c_local `total' `sum'
 end
 
 * Exact undo of a ctools wrapper's changes without a dataset snapshot.

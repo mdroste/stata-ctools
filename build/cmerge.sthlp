@@ -60,7 +60,7 @@ As with {cmd:merge}, {opt n} may be written for {opt m} ({opt 1:n}, {opt n:1}, {
 {synopt:{opt tempdta}}merge {cmd:strL} data in the plugin, through a temporary file{p_end}
 {syntab:Reporting}
 {synopt:{opt norep:ort}}do not display result summary{p_end}
-{synopt:{opt verbose}}display detailed timing and progress information{p_end}
+{synopt:{opt verbose}}display a timing breakdown{p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads to use{p_end}
 {synopt:{opt debug}}show the command that performs the merge (as {cmd:merge}'s undocumented option){p_end}
 {synoptline}
@@ -88,22 +88,23 @@ details.
 {pstd}
 For an observation-by-observation merge, use {cmd:cmerge 1:1 _n using}
 {it:filename}. For a keyed merge, missing key values participate in matching.
-{cmd:m:m} pairs observations sequentially within each key group and repeats
-the last observation of the shorter group; it does not form every pair. Use
-{help cjoinby} for all combinations.
+{cmd:m:m} pairs observations sequentially within each key group, repeating
+the last observation of the shorter group. To form all pairwise combinations,
+use {help cjoinby}.
 
 {pstd}
-Before the merge, {cmd:cmerge} notes, as {cmd:merge} does, each master variable
-whose storage type it widens to hold the using values ("variable x was byte,
-now int to accommodate using data's values") and, with {opt force}, each using
-variable whose string or numeric values are discarded for the master's type.
+Like {cmd:merge}, {cmd:cmerge} displays a note for each master variable whose
+storage type is promoted to hold the using values, for example, "variable x
+was byte, now int to accommodate using data's values". With {opt force}, it
+also notes each using variable whose values are set to missing because their
+type does not match the master's.
 
 {pstd}
 The syntax of {cmd:merge} before Stata 11, without a match type
 ({cmd:cmerge} [{varlist}] {cmd:using} {it:filename} [{it:filename} ...]
-[{cmd:,} {opt unique} {opt uniqmaster} ...]), is passed to Stata's {cmd:merge},
-which runs it as it always has. An invalid match type, such as {cmd:2:2},
-exits with {cmd:merge}'s message and r(198).
+[{cmd:,} {opt unique} {opt uniqmaster} ...]), is passed to Stata's {cmd:merge}.
+With an invalid match type, such as {cmd:2:2}, {cmd:cmerge} displays
+{cmd:merge}'s error message and exits with error 198.
 
 {marker options}{...}
 {title:Options}
@@ -118,8 +119,8 @@ abbreviations; the last two arise only with {opt update}.
 {phang}
 {opt assert(results)} specifies assertions about the match results that should
 be verified; results are specified as in {opt keep()}. If any assertion fails,
-an error is raised (r(9)) and the merged data remain in memory. The assertion
-is evaluated before {opt keep()} restricts the result.
+{cmd:cmerge} exits with error 9, and the merged data remain in memory. The
+assertion is evaluated before {opt keep()} restricts the result.
 
 {phang}
 {opt generate(varname)} specifies the name of the variable to be created
@@ -135,14 +136,14 @@ should be kept in the merged result.
 {phang}
 {opt sorted} specifies that both datasets are already sorted on the key
 variables. This skips the internal sorting step and can improve performance
-for pre-sorted data. As with {help merge}, data that are not sorted give an
-error (r(5)).
+for pre-sorted data. As with {help merge}, if the data are not sorted,
+{cmd:cmerge} exits with error 5.
 
 {phang}
 {opt force} allows incompatible string/numeric types in shared non-key variables.
 The master storage type is retained, and incompatible using-side values are
-missing. Key variables must have matching string/numeric types even with
-{opt force}; otherwise the command returns error 106 before modifying data.
+missing. Key variables must be of the same type (string or numeric) in both
+datasets, even with {opt force}; otherwise, {cmd:cmerge} exits with error 106.
 {p_end}
 
 {phang}
@@ -165,20 +166,21 @@ values with nonmissing using values. Missing using values do not replace
 nonmissing master values.
 
 {phang}
-{opt preserve_order(1)} retains master observation order, with using-only
-observations appended. The default is {cmd:preserve_order(0)}: rows come out in
-{cmd:merge}'s order, the master observations in key order (the first output row
-of each), then the using-only rows and the later {opt 1:m} or {opt m:m}
-pairings of a master row, in key order. A {opt 1:1} result without using-only
-rows is sorted by the keys. Where the keys of an unsorted master have ties,
-{cmd:merge}'s order within them depends on {help set sortseed}; {cmd:cmerge}
-keeps their existing order.
+{opt preserve_order(1)} keeps the master observations in their original order
+and appends the using-only observations. The default, {cmd:preserve_order(0)},
+gives {cmd:merge}'s order. First comes one observation for each master
+observation, in key order. Then come the using-only observations and any
+further observations that a {opt 1:m} or {opt m:m} match creates for a master
+observation, also in key order. A {opt 1:1} merge without using-only
+observations is sorted by the keys. When an unsorted master has tied keys,
+{cmd:merge} orders the ties according to {help set sortseed}; {cmd:cmerge}
+keeps them in their existing order.
 
 {phang}
 {opt noreport} suppresses the table of merge results.
 
 {phang}
-{opt verbose} displays progress and elapsed times.
+{opt verbose} displays a timing breakdown after the merge table.
 
 {phang}
 {opt threads(#)} sets the maximum number of threads, from 1 to 256.
@@ -195,15 +197,14 @@ leave a partially merged dataset. It cannot be combined with {opt snapshot}.
 
 {phang}
 {opt tempdta} merges data with {cmd:strL} variables in the plugin instead of
-Stata's {cmd:merge}. The plugin writes the merged dataset to a temporary
-{cmd:.dta} file, the size of the merged data, and {cmd:use} loads it; the
-formats, labels, value labels, notes, and characteristics are put back as
-{cmd:merge} leaves them. This pays off on large merges: on 10 million master
-observations it took about half the time of {cmd:merge}, while on 2 million
-it was about 10% slower. The file may reach the disk. Without {cmd:strL}
-variables the option has no effect. An error or interruption before the
-merged data are loaded leaves the master as it was; after that point there is
-nothing to undo. Not available when the master has frame alias variables.
+in Stata's {cmd:merge}. The plugin writes the merged data to a temporary
+{cmd:.dta} file, as large as the merged dataset, and loads it with {cmd:use};
+the result is the same as {cmd:merge}'s. This is faster for large merges: with
+10 million master observations, it took about half as long as {cmd:merge}, but
+with 2 million it was about 10% slower. Without {cmd:strL} variables,
+{opt tempdta} has no effect. If an error or interruption occurs before the
+merged data are loaded, the master data are unchanged. {opt tempdta} is
+ignored when the master data contain frame alias variables.
 
 {marker remarks}{...}
 {title:Remarks}
@@ -213,10 +214,10 @@ Shared numeric and fixed-width string variables are widened as needed to hold
 both inputs; a {cmd:long}/{cmd:float} combination uses {cmd:double}. New
 variables retain the using data's formats, labels, notes, and characteristics.
 If either dataset contains a {cmd:strL} variable that will be retained,
-{cmd:cmerge} uses Stata's {cmd:merge} and ignores {opt preserve_order()}: the
-result, strL types and values included, is {cmd:merge}'s ({opt verbose}
-notes it). With {opt tempdta} the plugin merges such data itself, with the
-same values, storage types, and metadata.
+{cmd:cmerge} passes the merge to Stata's {cmd:merge}, then restores the
+order {opt preserve_order()} asks for; {opt verbose} reports when this
+happens. With
+{opt tempdta}, the plugin merges such data itself, with the same result.
 
 {marker failure}{...}
 {pstd}
@@ -279,7 +280,7 @@ recovery.
 {synopt:{cmd:r(N_3)}}number of matched observations{p_end}
 {synopt:{cmd:r(N_4)}}matches with missing values updated (with {opt update}){p_end}
 {synopt:{cmd:r(N_5)}}matches with conflicting nonmissing values (with {opt update}){p_end}
-{synopt:{cmd:r(time)}}elapsed time in seconds; missing when Stata's {cmd:merge} is used{p_end}
+{synopt:{cmd:r(time)}}with {opt verbose}, elapsed time in seconds (the breakdown's wall clock total); missing otherwise, and when Stata's {cmd:merge} is used{p_end}
 
 {p2col 5 20 24 2: Macros}{p_end}
 {synopt:{cmd:r(using)}}name of using file{p_end}
@@ -298,8 +299,8 @@ Michael Droste{break}
 {title:Acknowledgments}
 
 {pstd}
-{cmd:cmerge} reimplements {cmd:merge}, an official Stata command. Its syntax,
-options, {cmd:_merge} variable, result table, and messages follow {cmd:merge}.
+{cmd:cmerge} reimplements {cmd:merge}, an official Stata command. It follows
+the syntax and results of {cmd:merge}.
 
 {pstd}
 {cmd:cmerge} is pinned to this version of {cmd:merge}:

@@ -12,6 +12,9 @@
  *            __cgeonear_nout observations: writes the pairs
  *   clear    frees everything
  *   dist     geodist's form (cgeonear_dist.c), which keeps nothing
+ * base, using, compute and store take the option verbose: each saves its
+ * phase times in __cgeonear_time_* (compute also the thread diagnostics)
+ * for the ado's timing breakdown.
  *
  * Results are those of comparing every base with every neighbor: for each
  * base location, the neighbors ranked by distance and then by identifier
@@ -97,12 +100,14 @@ static int read_cfg(const char *args, cgeo_cfg *c, int *timing)
     return 0;
 }
 
-static ST_retcode phase_read(int base)
+static ST_retcode phase_read(int base, const char *args)
 {
     cgeo_fail fail;
     cgeo_locs *l = base ? &S.base : &S.nbor;
     size_t nobs = 0;
     int in_order = 0;
+    const int timing = ctools_parse_bool_option(args, "verbose");
+    const double t0 = timing ? ctools_timer_seconds() : 0;
     int rc = cgeo_locs_read(l, base ? &S.obs_loc : NULL, &nobs, &in_order, &fail);
     save_fail(fail);
     if (rc)
@@ -120,6 +125,9 @@ static ST_retcode phase_read(int base)
         S.stage = 2;
         SF_scal_save("__cgeonear_nnbor", (double)l->n);
     }
+    if (timing)
+        SF_scal_save(base ? "__cgeonear_time_base" : "__cgeonear_time_using",
+                     ctools_timer_seconds() - t0);
     return 0;
 }
 
@@ -226,6 +234,7 @@ static ST_retcode phase_compute(const char *args)
     {
         SF_scal_save("__cgeonear_time_index", t1 - t0);
         SF_scal_save("__cgeonear_time_search", t2 - t1);
+        CTOOLS_SAVE_THREAD_INFO("__cgeonear");
     }
     if (c.wide)
     {
@@ -251,10 +260,12 @@ done:
 }
 
 /* Long form: the pairs, into a dataset of exactly that many observations */
-static ST_retcode phase_store(void)
+static ST_retcode phase_store(const char *args)
 {
     if (S.stage != 3)
         return 198;
+    const int timing = ctools_parse_bool_option(args, "verbose");
+    const double t0 = timing ? ctools_timer_seconds() : 0;
     if (SF_nvars() != 3 || (size_t)SF_nobs() != S.pairs.nout)
         return 198;
     int bstr = S.base.id_is_str, nstr = S.nbor.id_is_str;
@@ -283,7 +294,11 @@ static ST_retcode phase_store(void)
                 atomic_store(&failed, 1);
         }
     }
-    return atomic_load(&failed) ? 459 : 0;
+    if (atomic_load(&failed))
+        return 459;
+    if (timing)
+        SF_scal_save("__cgeonear_time_store", ctools_timer_seconds() - t0);
+    return 0;
 }
 
 ST_retcode cgeonear_main(const char *args)
@@ -295,14 +310,14 @@ ST_retcode cgeonear_main(const char *args)
     if (!strcmp(op, "base"))
     {
         cgeonear_cleanup_state();
-        return phase_read(1);
+        return phase_read(1, rest);
     }
     if (!strcmp(op, "using"))
-        return phase_read(0);
+        return phase_read(0, rest);
     if (!strcmp(op, "compute"))
         return phase_compute(rest);
     if (!strcmp(op, "store"))
-        return phase_store();
+        return phase_store(rest);
     /* geodist's form: no state; the runtime frees any held by the
      * nearest-neighbor form before it runs */
     if (!strcmp(op, "dist"))

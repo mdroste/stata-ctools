@@ -119,3 +119,15 @@ readstat_error_t readstat_set_row_offset(readstat_parser_t *parser, long row_off
     parser->row_offset = row_offset;
     return READSTAT_OK;
 }
+
+/* ctools */
+readstat_error_t readstat_set_ctools_rows_handler(readstat_parser_t *parser, readstat_ctools_rows_handler handler) {
+    parser->handlers.ctools_rows = handler;
+    return READSTAT_OK;
+}
+
+readstat_error_t readstat_set_ctools_view(readstat_parser_t *parser, const void *data, size_t size) {
+    parser->handlers.ctools_view = data;
+    parser->handlers.ctools_view_size = size;
+    return READSTAT_OK;
+}

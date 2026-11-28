@@ -4,6 +4,7 @@
 {viewerjumpto "Description" "cexport##description"}{...}
 {viewerjumpto "Options" "cexport##options"}{...}
 {viewerjumpto "Options for excel" "cexport##exceloptions"}{...}
+{viewerjumpto "Options for parquet" "cexport##parquetoptions"}{...}
 {viewerjumpto "Other formats" "cexport##formats"}{...}
 {viewerjumpto "Remarks" "cexport##remarks"}{...}
 {viewerjumpto "Examples" "cexport##examples"}{...}
@@ -12,7 +13,7 @@
 {title:Title}
 
 {phang}
-{bf:cexport} {hline 2} C-accelerated text, Excel, and statistical file export
+{bf:cexport} {hline 2} C-accelerated text, Excel, Parquet, and statistical file export
 
 
 {marker syntax}{...}
@@ -39,6 +40,17 @@
 {it:filename}
 {ifin}
 [{cmd:,} {it:excel_options}]
+
+{pstd}Export to an Apache Parquet (.parquet) file:
+
+{p 8 17 2}
+{cmdab:cexport}
+{cmd:parquet}
+[{varlist}]
+{cmd:using}
+{it:filename}
+{ifin}
+[{cmd:,} {it:parquet_options}]
 
 {synoptset 24 tabbed}{...}
 {synopthdr:delimited options}
@@ -89,6 +101,23 @@
 {synopt:{opt threads(#)}}maximum number of threads to use{p_end}
 {synoptline}
 
+{synoptset 24 tabbed}{...}
+{synopthdr:parquet options}
+{synoptline}
+{syntab:Main}
+{synopt:{opt replace}}overwrite existing file{p_end}
+{synopt:{opt comp:ression(codec)}}{cmd:snappy} (the default), {cmd:gzip} or {cmd:uncompressed}{p_end}
+{synopt:{opt rowg:roupsize(#)}}rows per row group; default is 1,048,576{p_end}
+
+{syntab:Stata metadata}
+{synopt:{opt nolabel}}do not write value labels into the file's metadata{p_end}
+{synopt:{opt nometa:data}}write no Stata metadata (labels, formats, types){p_end}
+
+{syntab:Reporting}
+{synopt:{opt verbose}}display a timing breakdown after the export{p_end}
+{synopt:{opt thr:eads(#)}}maximum number of threads to use{p_end}
+{synoptline}
+
 
 {marker description}{...}
 {title:Description}
@@ -102,12 +131,14 @@ commands. See {help cexport##acknowledgments:Acknowledgments} for details.
 {* ctools-credit:end}{...}
 
 {pstd}
-{cmd:cexport} writes delimited text, Excel (.xls and .xlsx; as with
-{cmd:export excel}, a file name without an extension gets .xlsx, one ending in
-.xls is a binary workbook, and any other name, such as .xlsm or .xltx, is kept
-and holds an .xlsx workbook), dBase, SAS7BDAT,
-SAS XPORT5/8, SPSS SAV, and ESRI shapefiles. It uses C routines for file
-formatting and writing. Unless a variable list or {cmd:if}/{cmd:in} is
+{cmd:cexport} writes delimited text, Excel (.xls and .xlsx), Apache Parquet,
+dBase, SAS7BDAT, SAS XPORT5/8, SPSS SAV, and ESRI shapefiles. Stata has no
+{cmd:export parquet}; {cmd:cexport parquet} writes files that
+{help cimport:cimport parquet}, {cmd:import parquet}, {help csql}, Apache Arrow
+(pandas, Polars, R's arrow) and DuckDB read. As with {cmd:export excel}, an
+Excel file name without an extension gets .xlsx, a name ending in .xls gets a
+binary workbook, and any other name, such as .xlsm or .xltx, is kept and gets
+an .xlsx workbook. Unless a variable list or {cmd:if}/{cmd:in} is
 specified, all variables and observations are exported. Shapefile export
 requires the variables and dataset characteristics described below.
 
@@ -208,10 +239,11 @@ default Unix-style LF ({cmd:\n}).
 {opt sheet(name)} specifies the worksheet name. The default is "Sheet1".
 As in Excel, the name is limited to 31 characters, may not contain
 {cmd::} {cmd:\} {cmd:/} {cmd:?} {cmd:*} {cmd:[} or {cmd:]}, and may not begin or end with
-an apostrophe; as with {cmd:export excel}, another name is error 9901. With an
-existing file that is not a workbook, {opt sheet()} gives error 603. With an existing workbook,
-{cmd:sheet(name, modify)} writes into that worksheet while retaining cells
-outside the exported rectangle. {cmd:sheet(name, replace)} replaces the entire
+an apostrophe; as with {cmd:export excel}, {cmd:cexport} exits with error 9901
+for any other name. If the file exists and is not a workbook, {opt sheet()}
+exits with error 603. With an existing workbook, {cmd:sheet(name, modify)}
+writes into that worksheet while retaining cells outside the exported
+rectangle. {cmd:sheet(name, replace)} replaces the entire
 worksheet and retains other sheets; if both are given, the first applies.
 The top-level options {opt sheetmodify} and {opt sheetreplace} select the same
 modes, take precedence over a mode in {opt sheet()}, and may not be combined
@@ -247,19 +279,19 @@ exports them as periods. As with {cmd:export excel}, the string holds at most
 ({cmd:missing("99")}), otherwise as text.
 
 {pstd}
-Text is written as {cmd:export excel} writes it. A carriage return is written
-as it is, and Excel and {cmd:import excel} read it, or a carriage return and
-line feed, as a line feed; other control characters are written as
-{cmd:_x}{it:HHHH}{cmd:_} escapes.
+Text is written as {cmd:export excel} writes it. Carriage returns are written
+as is; Excel and {cmd:import excel} read a carriage return, or a carriage
+return followed by a line feed, as a line feed. Other control characters are
+written as {cmd:_x}{it:HHHH}{cmd:_} escapes.
 
 {phang}
-{opt keepcellfmt} retains existing formats for cells overwritten by
-{cmd:sheet(name, modify)}; variables with {cmd:%t} formats still receive their
-formats. Without it, overwritten cells receive the export's formats. As with
-{cmd:export excel}, other numbers then receive no number format, in a new
-workbook too. With whole-workbook {opt replace}, nothing of the old workbook is
-kept (no cells, formats or other worksheets), as with {cmd:export excel}; use
-sheet modification to retain an existing layout.
+{opt keepcellfmt} keeps the existing formats of cells overwritten by
+{cmd:sheet(name, modify)}. As with {cmd:export excel}, variables with {cmd:%t}
+formats still receive their formats, and other numbers receive no number
+format, also in a new workbook. Without {opt keepcellfmt}, overwritten cells
+receive the export's formats. With {opt replace}, the whole workbook is
+replaced, including its formats and other worksheets, as with
+{cmd:export excel}; use {cmd:sheet(name, modify)} to keep an existing layout.
 
 {phang}
 {opt datafmt} writes date/time variables as strings in their Stata display
@@ -269,9 +301,8 @@ Without them, dates are converted to Excel date values and assigned date
 formats; see {help cexport##remarks:Remarks}.
 
 {phang}
-{opt locale(name)} is accepted and needs no effect: Stata uses it to translate
-extended ASCII text (and ignores it on Windows), while {cmd:cexport} writes text
-as Unicode (UTF-8 in .xlsx files, UTF-16 in .xls files).
+{opt locale(name)} is accepted and has no effect; {cmd:cexport} writes text as
+Unicode (UTF-8 in .xlsx files, UTF-16 in .xls files).
 
 
 {dlgtab:Reporting}
@@ -283,6 +314,60 @@ as Unicode (UTF-8 in .xlsx files, UTF-16 in .xls files).
 {phang}
 {opt threads(#)} sets the maximum number of threads, from 1 to 256.
 The default follows the {help ctools##threads:ctools thread setting}.
+
+{marker parquetoptions}{...}
+{title:Options for parquet}
+
+{phang}
+{opt replace} permits {cmd:cexport parquet} to overwrite an existing file.
+A file name without an extension gets {cmd:.parquet}.
+
+{phang}
+{opt compression(codec)} sets how the pages are compressed: {cmd:snappy} (the
+default, as in Arrow and DuckDB), {cmd:gzip} (smaller files, several times
+slower to write) or {cmd:uncompressed} (also {cmd:none}). Zstandard, LZ4 and
+Brotli files can be written with {help csql}'s {opt saving()}; {cmd:cimport parquet}
+reads all of them.
+
+{phang}
+{opt rowgroupsize(#)} sets the number of rows in each row group, the unit
+that readers such as Arrow and DuckDB read in parallel and skip with the
+column statistics; the default is 1,048,576 rows, as in Arrow.
+
+{phang}
+{opt nolabel} leaves the value labels out of the file's Stata metadata.
+Values are always written as numbers.
+
+{phang}
+{opt nometadata} writes no Stata metadata into the file (see Remarks).
+
+{phang}
+{opt verbose} displays a timing breakdown after the export.
+
+{phang}
+{opt threads(#)} sets the most threads the export uses.
+The default follows the {help ctools##threads:ctools thread setting}.
+
+{pstd}
+{it:Types.} Variables are written as Parquet columns of these types:
+{cmd:byte} as INT8, {cmd:int} as INT16, {cmd:long} as INT32, {cmd:float} as
+FLOAT, {cmd:double} as DOUBLE, {cmd:str}{it:#} and {cmd:strL} as UTF-8
+STRING. A variable with a {cmd:%td} format is written as DATE (whole days, as
+{cmd:%td} displays them) and a {cmd:double} with a {cmd:%tc} format as a
+TIMESTAMP in milliseconds, not adjusted to UTC (rounded to the nearest
+millisecond). Other dates ({cmd:%tC}, {cmd:%tm}, {cmd:%tq}, ...) are written
+as their numeric values with their format in the metadata.
+
+{pstd}
+{it:Missing values.} Numeric missing values, including the extended missing
+values {cmd:.a} to {cmd:.z}, are written as nulls; Parquet has a single null.
+Strings are never null: an empty string is written as an empty string.
+
+{pstd}
+{it:Encoding.} Every column chunk is split into pages of about 1 MiB, which are
+encoded and compressed in parallel; text columns whose values repeat are
+dictionary-encoded. Each column chunk carries its minimum, maximum and null
+count. The file does not depend on the number of threads.
 
 {marker formats}{...}
 {title:Other file formats}
@@ -310,9 +395,10 @@ bytes, and only value labels that variables use are written. A variable name
 that collides takes a numeric suffix ({cmd:ABCDEFG2}); a value-label name drops
 trailing digits ({cmd:lab1} is written as {cmd:LAB}), one that collides takes
 letters counting with A-J as digits ({cmd:a2} and {cmd:a3} are {cmd:A} and
-{cmd:AA}), and a SAS format name such as {cmd:date} becomes {cmd:USER}. Without
-{opt rename}, any other change is error 110 with the suggested names, variables
-first; {opt rename} applies and lists them.
+{cmd:AA}), and a SAS format name such as {cmd:date} becomes {cmd:USER}. Any
+other name change requires {opt rename}. Without it, {cmd:cexport} lists the
+suggested names, variables first, and exits with error 110; with it, the names
+are changed and listed.
 
 {pstd}
 dBase export defaults to version IV; {cmd:version(3)} selects version III.
@@ -324,15 +410,16 @@ As with {cmd:export spss} and {cmd:export sasxport8}, SPSS and XPORT8 exports
 write {cmd:%tC} values with {cmd:cofC()}, and write monthly, quarterly, weekly
 and half-yearly dates as the first day of the period with the matching SPSS or
 SAS date format. Business-calendar ({cmd:%tb}) values are written as numbers.
-The conversion creates one temporary variable for each date variable being
-converted. These temporary variables count toward Stata's {help maxvar} limit.
+Each converted date variable needs one temporary variable, which counts toward
+the {help maxvar} limit.
 
 {pstd}
 XPORT5 names the member after the file name, up to its first period and eight
 bytes, as {cmd:export sasxport5} does; XPORT8 names it {cmd:DATASET}.
-SPSS numeric formats follow the display format: its width plus 3, COMMA for
-comma formats and E for {cmd:%e}. dBase export allows 255
-variables and an observation width ({cmd:c(width)}) of 4,000 bytes.
+SPSS numeric formats are set from the display format: the width is the display
+width plus 3, comma formats become COMMA, and {cmd:%e} formats become E. dBase
+export allows 255 variables and an observation width ({cmd:c(width)}) of 4,000
+bytes.
 
 {p 8 12 2}
 {cmd:cexport shp using} {it:filename}
@@ -349,8 +436,8 @@ the whole geometry dataset and does not accept a variable list or {cmd:if}/{cmd:
 {title:Remarks}
 
 {pstd}
-Delimited and Excel exports first write a temporary file. The destination file
-is created or replaced only after the export succeeds. Without {opt replace}
+Delimited, Excel and Parquet exports first write a temporary file. The
+destination file is created or replaced only after the export succeeds. Without {opt replace}
 or a sheet-update option, an existing destination is an error.
 
 {pstd}
@@ -359,8 +446,8 @@ date; datetimes retain fractional days, including milliseconds. {cmd:%tC}
 values are converted with {cmd:cofC()} because Excel has no leap-second
 representation. Other Stata period dates use the first day of the period;
 {cmd:%tb} dates are converted through their business calendar, and {cmd:%tg}
-values are written as numbers. As with {cmd:export excel}, an empty dataset is
-error 2000.
+values are written as numbers. As with {cmd:export excel}, {cmd:cexport} exits
+with error 2000 when the dataset is empty.
 
 {pstd}
 Excel cell formats follow {cmd:export excel}: dates receive {cmd:m/d/yy},
@@ -372,14 +459,24 @@ otherwise, so {cmd:%9.0g} shows 1234.57 as 1235; the values are written in
 full. Text is General. Blank missing cells keep their column's format; with a
 numeric {opt missing()}, only {cmd:%t} columns do. A {cmd:%tc} format that shows
 seconds with {cmd:s} ({cmd:%tcHH:MM:SS.sss}, for example) is written with
-{cmd:yyyy-mm-dd hh:mm:ss.000} in .xlsx and {cmd:m/d/yy h:mm} in .xls, where
-{cmd:export excel} writes empty text. An Excel cell holds at most 32,767 characters: longer strL text is
-error 109, where {cmd:export excel} truncates it.
+{cmd:yyyy-mm-dd hh:mm:ss.000} in .xlsx and {cmd:m/d/yy h:mm} in .xls;
+{cmd:export excel} writes empty text. An Excel cell holds at most 32,767
+characters, so with longer strL text, {cmd:cexport} exits with error 109;
+{cmd:export excel} truncates it.
 
 {pstd}
 With {opt replace}, a destination that is a symbolic link is replaced by a
 regular file and its target is left unchanged; {cmd:sheet(name, modify)} writes
 through the link to its target. A write-protected destination is not replaced.
+
+{pstd}
+Parquet files carry the Stata metadata that a column type cannot hold in the
+file's key-value metadata, under the keys {cmd:parqit.schema} (each variable's
+storage type, display format, variable label and value label name, and the
+sort order), {cmd:parqit.vallabs} (the value labels the variables use) and
+{cmd:parqit.dtalabel} (the data label), the layout the {cmd:parqit} package
+uses. {help csql} restores the labels and formats from them; other readers
+ignore them. Characteristics and notes are not written.
 
 {pstd}
 dBase numeric fields use widths of 3, 5, and 10 for {cmd:byte}, {cmd:int}, and
@@ -442,6 +539,19 @@ is specified.
 {pstd}Export with custom missing value:{p_end}
 {phang2}{cmd:. cexport excel using auto.xlsx, missing("NA") replace}{p_end}
 
+{pstd}{ul:Parquet export examples}
+
+{pstd}Export all variables to a Parquet file, and read it back:{p_end}
+{phang2}{cmd:. cexport parquet using auto.parquet, replace}{p_end}
+{phang2}{cmd:. cimport parquet using auto.parquet, clear}{p_end}
+
+{pstd}Export selected variables and observations with Gzip compression:{p_end}
+{phang2}{cmd:. sysuse auto, clear}{p_end}
+{phang2}{cmd:. cexport parquet make price mpg using foreign.parquet if foreign == 1, compression(gzip) replace}{p_end}
+
+{pstd}Query the file with SQL, with its labels restored:{p_end}
+{phang2}{cmd:. csql, query("SELECT rep78, avg(price) AS price FROM 'auto.parquet' GROUP BY rep78 ORDER BY rep78") clear}{p_end}
+
 
 {marker results}{...}
 {title:Stored results}
@@ -460,7 +570,7 @@ is specified.
 
 
 {pstd}
-Other statistical and dBase exports return {cmd:r(N)}, {cmd:r(k)}, and
+Parquet, other statistical and dBase exports return {cmd:r(N)}, {cmd:r(k)}, and
 {cmd:r(filename)}. Shapefile export returns {cmd:r(filename)} only.
 
 {title:Author}

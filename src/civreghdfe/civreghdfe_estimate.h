@@ -155,6 +155,9 @@ typedef struct {
     - psd: ivreg2's psd0 (1) or psda (2) for the moment covariance S
     - store_sw: store ivreg2's e(S), e(W), e(condzz) and e(condxx) of the
       main fit (__civreghdfe_S, __civreghdfe_W, created by the caller)
+    - conley, conley_nvars: vce(conley): the retained rows' latitude,
+      longitude, [time], [panel] (conley_nvars columns of N); the fit runs
+      as with vce(robust) and only V is Conley's. NULL/0 otherwise.
 */
 typedef struct {
     const ST_double *S0;
@@ -164,6 +167,8 @@ typedef struct {
     ST_int ffirst;
     ST_int psd;
     ST_int store_sw;
+    const ST_double *conley;
+    ST_int conley_nvars;
 } civreghdfe_extra;
 
 /*

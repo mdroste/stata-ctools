@@ -27,6 +27,9 @@ ST_plugin *_stata_=&mock;
 #include "cppmlhdfe/cppmlhdfe_simplex.c"
 #include "cppmlhdfe/cppmlhdfe_relu.c"
 #include "cppmlhdfe/cppmlhdfe_moments.c"
+/* vce(conley) */
+#include "ctools_conley.c"
+#include "cgeonear/cgeo_math.c"
 static PPML_Options ppml_options = PPML_OPTIONS_DEFAULT;
 static int message(char *s) { (void)s; return 0; }
 static double input_K;
@@ -467,6 +470,9 @@ void stata_data_free_threaded(stata_data *d) { stata_data_free(d); }
 #include "ctools_matrix.c"
 #include "ctools_ols.c"
 #include "ctools_spi.c"
+/* vce(conley) */
+#include "ctools_conley.c"
+#include "cgeonear/cgeo_math.c"
 /* No helper pool: creghdfe runs its count jobs and its columns inline, and
  * prepares nothing for the projection ahead of them, as it does when the
  * pool cannot start. */
@@ -627,6 +633,9 @@ void ctools_filtered_data_release(ctools_filtered_data *d) { ctools_filtered_dat
 #include "cppmlhdfe/cppmlhdfe_relu.c"
 #include "cppmlhdfe/cppmlhdfe_moments.c"
 #include "cppmlhdfe/cppmlhdfe_separation.c"
+/* vce(conley) */
+#include "ctools_conley.c"
+#include "cgeonear/cgeo_math.c"
 #include "creghdfe/creghdfe_hdfe.c"
 #include "hdfe/hdfe_solver.c"
 #include "hdfe/hdfe_coef_core.c"
@@ -879,6 +888,9 @@ int ctools_persistent_pool_wait(ctools_persistent_pool *pool)
 #include "civreghdfe/civreghdfe_tests.c"
 #include "civreghdfe/civreghdfe_vce.c"
 #include "civreghdfe/civreghdfe_ffirst.c"
+/* vce(conley) (civreghdfe_vce.c) */
+#include "ctools_conley.c"
+#include "cgeonear/cgeo_math.c"
 #include "creghdfe/creghdfe_hdfe.c"
 #include "hdfe/hdfe_solver.c"
 #include "hdfe/hdfe_coef_core.c"

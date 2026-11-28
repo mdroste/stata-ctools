@@ -500,7 +500,7 @@ static ST_retcode cc_compute(const char *args)
 
     /* Groups */
     mark = ctools_timer_seconds();
-    status = cc_group_rows(&loaded.data, config.nby, threads, &groups);
+    status = cc_group_rows_nogid(&loaded.data, config.nby, threads, &groups);
     int quantiles = 0;
     for (size_t t = 0; t < config.ntargets; t++)
         quantiles |= cc_stat_is_quantile(config.targets[t].stat);
@@ -576,9 +576,15 @@ static ST_retcode cc_compute(const char *args)
     job.string_rows = string_rows;
     job.threads = threads;
 
-    status = cc_compute_stats(&job);
-    if (status == STATA_OK && quantiles)
-        status = cc_compute_quantiles(&job);
+    int overlapped = 0;
+    if (quantiles)
+        status = cc_compute_overlapped(&job, &overlapped);
+    if (status == STATA_OK && !overlapped)
+    {
+        status = cc_compute_stats(&job);
+        if (status == STATA_OK && quantiles)
+            status = cc_compute_quantiles(&job);
+    }
     for (size_t t = 0; t < config.ntargets && status == STATA_OK; t++)
     {
         if (!string_rows[t])
@@ -592,6 +598,9 @@ static ST_retcode cc_compute(const char *args)
     seconds[4] = ctools_timer_seconds() - started;
 
     rc = cc_save_results(&groups, nobs, threads, seconds);
+    /* verbose: the thread settings, for the ado's timing breakdown */
+    if (!rc && config.verbose)
+        CTOOLS_SAVE_THREAD_INFO("_ccollapse");
     if (!rc)
     {
         cc_state.out = out;

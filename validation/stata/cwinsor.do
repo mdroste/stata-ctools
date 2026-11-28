@@ -401,6 +401,18 @@ cwinsor price, suffix(_w) verbose
 test_pass "[syntax] verbose option"
 drop price_w
 
+* verbose (and benchmark) prints the summary line and then one standard
+* timing breakdown, and changes nothing else: data, r() and the scalars
+do "validation/support/timing_layout.do"
+sysuse auto, clear
+foreach call in "price, suffix(_w)" "price mpg, by(foreign) suffix(_w)" ///
+    "price weight, cuts(5 95) trim" "price if foreign [fw = rep78], gen(pw)" {
+    noisily _ct_timing_layout "[verbose] layout: cwinsor `call'" cwinsor _cwinsor_ "c s threads" ///
+        `"cwinsor `call'"' `"cwinsor `call' verbose"'
+}
+noisily _ct_timing_layout "[verbose] layout: benchmark" cwinsor _cwinsor_ "c s threads" ///
+    `"cwinsor price, suffix(_w)"' `"cwinsor price, suffix(_w) benchmark"'
+
 * Test 11.2: Threads option (correctness check)
 sysuse auto, clear
 cwinsor price, suffix(_c1) threads(1)

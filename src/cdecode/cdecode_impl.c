@@ -287,6 +287,9 @@ ST_retcode cdecode_main(const char *args)
     int fill_rows = args[1] == '3' && ctools_parse_bool_option(args, "fillrows");
     if (fill_rows)
         fill_all = 1;
+    /* verbose: phase times, saved with the total below */
+    const int verbose = ctools_parse_bool_option(args, "verbose");
+    double t_map = 0, t_sample = 0, t_decode = 0;
 
     if (SF_nvars() != 2 + touse || SF_var_is_string(1) || !SF_var_is_string(2) ||
         SF_var_is_strl(2) || (touse && SF_var_is_string(3)))
@@ -320,6 +323,8 @@ ST_retcode cdecode_main(const char *args)
             SF_error("cdecode: malformed value-label mapping\n");
         return rc;
     }
+    if (verbose)
+        t_map = ctools_timer_seconds();
 
     ST_int obs1 = SF_in1(), obs2 = SF_in2();
     size_t nobs = obs2 >= obs1 ? (size_t)(obs2 - obs1) + 1 : 0;
@@ -355,6 +360,8 @@ ST_retcode cdecode_main(const char *args)
                 selected[i] = SF_ifobs(obs1 + (ST_int)i) != 0;
         }
     }
+    if (verbose)
+        t_sample = ctools_timer_seconds();
 
     int error = 0;
     size_t n_written = 0;
@@ -421,6 +428,8 @@ ST_retcode cdecode_main(const char *args)
             }
         }
     }
+    if (verbose)
+        t_decode = ctools_timer_seconds();
 
     free(selected);
     cdecode_map_free(&map);
@@ -431,10 +440,20 @@ ST_retcode cdecode_main(const char *args)
         return error == 1 ? 1 : 459;
     }
 
+    double t_end = ctools_timer_seconds();
     if ((rc = SF_scal_save("_cdecode_n_decoded", (double)n_written)) ||
-        (rc = SF_scal_save("_cdecode_time_total", ctools_timer_seconds() - t_start)) ||
+        (rc = SF_scal_save("_cdecode_time_total", t_end - t_start)) ||
         (rc = SF_scal_save("_cdecode_threads_max", (double)ctools_get_max_threads())) ||
         (rc = SF_scal_save("_cdecode_openmp_enabled", (double)CTOOLS_OPENMP_ENABLED)))
+        return rc;
+    /* the phases of the total: the label map read (and the arguments), the
+     * sample marked, the values decoded and stored, the memory freed; the
+     * wrapper reads and drops them */
+    if (verbose &&
+        ((rc = SF_scal_save("_cdecode_time_map", t_map - t_start)) ||
+         (rc = SF_scal_save("_cdecode_time_sample", t_sample - t_map)) ||
+         (rc = SF_scal_save("_cdecode_time_decode", t_decode - t_sample)) ||
+         (rc = SF_scal_save("_cdecode_time_cleanup", t_end - t_decode))))
         return rc;
     return 0;
 }

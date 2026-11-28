@@ -1,6 +1,11 @@
 # Bootstrap review: bugs found in the new bootstrap code
 
-Review date: 2026-11-08. It covers the uncommitted working tree on top of
+**Status: finished record.** Every finding below was fixed on 2026-11-08 and
+released in ctools 1.2.6 (commit b150b10, 2026-11-11); this review is no longer
+updated. The work still open is under
+[Plan items not implemented](#plan-items-not-implemented).
+
+Review date: 2026-11-08. It covers the then-uncommitted working tree on top of
 `cccfe84`: the pairs bootstrap (`vce(bootstrap)`, `fevce(bootstrap)`) and the
 wild bootstrap (`wildbootstrap()`) in creghdfe, cppmlhdfe and civreghdfe. The
 findings were then fixed the same day: the High and Medium ones, and then the
@@ -54,7 +59,7 @@ Also: plan items not implemented, and what was checked and found correct.
 
 ## Fixes applied (2026-11-08)
 
-All findings are fixed in the working tree. "Caught" means the new test was
+All findings are fixed. "Caught" means the new test was
 also run against a plugin with that fix reverted and failed there.
 
 | # | Fix | Test |
@@ -68,7 +73,7 @@ also run against a plugin with that fix reverted and failed there.
 | M3 | The singleton refit drops `fevce()`'s SE, nrep, lb and ub variables before rerunning (`creghdfe.ado`) | `bootstrap_options`: `fevce()` with a factor level only on singleton rows |
 | M4 | At retain, the plugin saves the strata of two or more draw units (`hdfe_boot_save_dup_strata`). `_ctools_boot_uniforms` takes the U extra uniforms only when one of them drew a unit twice; with more than 64 such strata it always takes them, since the alternative has probability below 2^-64 | `bootstrap_options`: three strata of two rows, 50 replicates, e(V) and c(rngstate) equal the prefix's |
 | M5 | A NaN p counts as not rejected (so a failure can only widen the set) and is counted in `hdfe_wild_ci.failed`. `e(wb_cistatus)` gets a fifth column, `failed`, and the tables print a note | native `wild_engine`: NaN p above 3 leaves the upper side open and flagged, single and batch searches |
-| M6 | `IVEstContext.report` guards GMM2S's messages; in a replicate (`report == 0`) a GMM2S failure fails the replicate instead of falling back to 2SLS (`civreghdfe_estimate.c/.h`) | not reproduced in a test |
+| M6 | GMM2S prints its messages only when `IVEstContext.report` is set; in a replicate (`report == 0`) a GMM2S failure fails the replicate instead of falling back to 2SLS (`civreghdfe_estimate.c/.h`) | not reproduced in a test |
 | M7 | `_ctools_hdfe_boot parse` returns `r(given)` (level, mse, dots). With `vce(bootstrap)`, `fevce()` may repeat those options but not change them: r(198) (all three ados) | `bootstrap_options`: conflicting `level()` and `mse` refused; repeated or omitted accepted |
 | M8 | Callers pass a quarter of physical memory without the 2/4 GB clamp. The engines batch at `HDFE_WILD_BATCH_BYTES` (2 GB) or `CIV_WRE_SOFT_BYTES` (4 GB), and use more only for one replicate that needs it (`hdfe_wild.c/.h`, `civreghdfe_wre.c/.h`, `creghdfe_boot.c`, `civreghdfe_boot.c`) | not reproduced (needs about 2 GB of columns per replicate) |
 
@@ -377,7 +382,7 @@ The `dse()` variable is created later (`:788`). Add a test.
   taken.
 - The helper always discards U, so every later replicate is shifted.
 
-**Verified in StataNow 19** (scripts in the session scratchpad):
+**Verified in StataNow 19:**
 - After `expand` with all multiplicities 1, `sortedby` is kept and the
   `by: assert` returns 0.
 - With 3 strata of 2 observations, 30 of 200 seeds took 2U uniforms, not 3U.
@@ -473,7 +478,7 @@ the side is reported as open instead of as a false bound.
 
 **Fix:** with `__bs`, stop with r(198) when fevce's `r(level)` differs from
 `bs_level`, or when fevce sets `mse` or `dots()` ("specify level() once").
-Alternatively, honor a separate FE level by passing `felevel=` to
+Alternatively, support a separate FE level by passing `felevel=` to
 `boot_finish`.
 
 ### M8. Wild bootstrap, projected path: r(909) on large data, whatever the RAM (creghdfe, civreghdfe)
@@ -544,7 +549,7 @@ message.
 **What happens:**
 - The summation order, so the last bits of a GMM2S/CUE replicate, depends on
   whether the replicate runs nested. That depends on chunk composition, which
-  breaks the engine's "results do not depend on threads" contract (about 1e-15
+  breaks the engine's rule that results do not depend on threads (about 1e-15
   relative).
 - With nested levels on, each of T workers opens a full-size team (T × nt
   threads).
@@ -663,7 +668,7 @@ None of these is wrong output, but each is a documented promise
   - per-replicate seeding independent of chunks and threads;
   - the scheduling window and the folding of results in replicate order;
   - Welford accumulation;
-  - `_bs_sum` parity: casewise complete replicates; V about the mean with
+  - Agreement with `_bs_sum`: casewise complete replicates; V about the mean with
     n − 1, or with mse about b̂ with n (`_bs_sum`'s `r(V)*(n-1)/n`); se and the
     normal CI from the SD about the mean even under mse; the `_pctile`
     definition; z0 from ≤ with missing at 0 or n; the BC percentiles.
@@ -706,7 +711,7 @@ None of these is wrong output, but each is a documented promise
 2. **H2, H3, H4:** wrong numbers with no warning.
 3. **M1–M3, M6, M7:** wrong numbers or hard failures in reachable
    configurations.
-4. **M4:** parity guarantee; add the tiny-strata prefix test.
+4. **M4:** keeps `draws(stata)` matching the prefix; add the tiny-strata prefix test.
 5. **M5, M8**, then the Low items and the plan items.
 
 Each fix above names the test that would have caught it. None of these

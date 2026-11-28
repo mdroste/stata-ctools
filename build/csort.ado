@@ -16,13 +16,10 @@ program define csort, rclass
     * stable changes nothing)
     syntax varlist [in], [Verbose ALGorithm(string) STReam(integer 0) THReads(integer 0) NOSORTedby NOSTReam STABLE]
 
-    * Start wall-clock timer as early as possible to match rmsg
+    * verbose: wall-clock stamps for the timing breakdown, from as early as
+    * possible (to match rmsg)
     local __do_timing = ("`verbose'" != "")
-    if `__do_timing' {
-        local __ct_elapsed90 = 0
-        if "`__ct_elapsed90'" == "" local __ct_elapsed90 = 0
-        quietly _ctools_clock __ct_start90
-    }
+    if `__do_timing' quietly _ctools_clock __ct_start
 
     * =========================================================================
     * UPFRONT VALIDATION - check all options before any data manipulation
@@ -101,7 +98,7 @@ program define csort, rclass
         local __sortedby : sortedby
         if "`__sortedby'" == "`varlist'" {
             if "`nosortedby'" != "" _csort_clear_sortedby
-            if `__do_timing' di as text "csort: data already sorted"
+            if `__do_timing' _csort_timing `__ct_start' . . "already sorted"
             return scalar N = _N
             foreach __stat in time_load time_sort time_permute time_store time_stream ///
                 time_cleanup time_total {
@@ -121,9 +118,10 @@ program define csort, rclass
     * leaves the others where they are; Stata's sort does it, stable as
     * csort is (sortedby is set only when the range is the whole dataset).
     if `"`in'"' != "" {
+        if `__do_timing' quietly _ctools_clock __ct_sort
         sort `varlist' `in', stable
         if "`nosortedby'" != "" _csort_clear_sortedby
-        if `__do_timing' di as text "csort: used sort for an in range"
+        if `__do_timing' _csort_timing `__ct_start' `__ct_sort' . "sort (in range)"
         return scalar N = _N
         foreach __stat in time_load time_sort time_permute time_store time_stream ///
             time_cleanup time_total threads_max openmp_enabled {
@@ -139,12 +137,13 @@ program define csort, rclass
     if `__has_strl' {
         * (with no observations there is nothing to order, and nosortedby
         * leaves the marker as it was, as the plugin path does)
+        if `__do_timing' quietly _ctools_clock __ct_sort
         if "`nosortedby'" == "" sort `varlist', stable
         else if _N {
             sort `varlist', stable
             _csort_clear_sortedby
         }
-        if `__do_timing' di as text "csort: used sort for data with strL variables"
+        if `__do_timing' _csort_timing `__ct_start' `__ct_sort' . "sort (strL variables)"
         return scalar N = _N
         foreach __stat in time_load time_sort time_permute time_store time_stream ///
             time_cleanup time_total threads_max openmp_enabled {
@@ -160,15 +159,6 @@ program define csort, rclass
     * =========================================================================
     * END UPFRONT VALIDATION
     * =========================================================================
-
-    * Start pre-plugin timer
-    if `__do_timing' {
-        local __ct_elapsed91 = 0
-        local __ct_elapsed92 = 0
-        local __ct_elapsed93 = 0
-        if "`__ct_elapsed91'" == "" local __ct_elapsed91 = 0
-        quietly _ctools_clock __ct_start91
-    }
 
     * Load the platform-appropriate ctools plugin if not already loaded
     _ctools_load
@@ -234,37 +224,88 @@ program define csort, rclass
         local threads_code "threads(`threads')"
     }
 
-    * End pre-plugin timer, start plugin timer
-    if `__do_timing' {
-        quietly _ctools_clock __ct_now
-        local __ct_elapsed91 = `__ct_elapsed91' + (`__ct_now' - `__ct_start91')
-        if "`__ct_elapsed92'" == "" local __ct_elapsed92 = 0
-        quietly _ctools_clock __ct_start92
+    * The sort marker. Stata sets it only through sort, which passes over the
+    * keys of the whole dataset even when they are already in order. Instead
+    * the plugin can hold the sorted observations ("hold") while the dataset
+    * is emptied, sorted at zero observations (which sets the marker) and
+    * grown back with set obs (which keeps it), and then write them ("put").
+    * Growing back refills every byte of every observation, so this is
+    * faster only where Stata's pass costs more than that refill: measured
+    * (StataNow 19.5, 1,000 to 10 million observations, 64- to 1,024-byte
+    * observations) from 100,000 observations with a string key up to 1,024
+    * bytes per observation, two or more numeric keys up to 256 bytes, and
+    * one numeric key from 1 million observations up to 128 bytes.
+    local __hold ""
+    if "`nosortedby'" == "" & _N >= 100000 {
+        local __strkey 0
+        foreach __v of local sortkeys {
+            capture confirm string variable `__v'
+            if !_rc local __strkey 1
+        }
+        local __nkeys : word count `sortkeys'
+        if `__strkey' local __hold = c(width) <= 1024
+        else if `__nkeys' > 1 local __hold = c(width) <= 256
+        else local __hold = _N >= 1000000 & c(width) <= 128
+        local __hold = cond(`__hold', "hold", "")
     }
+
+    if `__do_timing' quietly _ctools_clock __ct_call
 
     * Call the C plugin with ALL variables (so it can sort the entire dataset).
     * No copy of the data is kept. The plugin puts the original rows back when
     * its own store fails; Break waits until the sort marker and e(sample)
     * agree with the new order.
     nobreak {
-        capture noisily plugin call ctools_plugin `allvars' `if' `in', "csort `threads_code' `var_indices' `alg_code' `stream_code' `nostream_code' `strw_code'"
+        capture noisily plugin call ctools_plugin `allvars' `if' `in', "csort `threads_code' `__hold' `var_indices' `alg_code' `stream_code' `nostream_code' `strw_code'"
         local __rc = _rc
         if `__rc' {
             if `__esample' _estimates unhold `__eshold'
             exit `__rc'
         }
 
-        * End plugin timer, start post-plugin timer
-        if `__do_timing' {
-            quietly _ctools_clock __ct_now
-            local __ct_elapsed92 = `__ct_elapsed92' + (`__ct_now' - `__ct_start92')
-            if "`__ct_elapsed93'" == "" local __ct_elapsed93 = 0
-            quietly _ctools_clock __ct_start93
+        if `__do_timing' quietly _ctools_clock __ct_called
+
+        * Rows already in order, streaming mode and the column transport
+        * write nothing to hold
+        local __held 0
+        if "`__hold'" != "" {
+            capture local __held = scalar(_csort_held)
+            if _rc local __held 0
         }
 
         * Set sort order in Stata (use stable to match csort's stable radix sort)
         * Skip if nosortedby option is specified
-        if "`nosortedby'" == "" {
+        if `__held' == 1 {
+            local __marked : sortedby
+            local __N = _N
+            * Stata may hand the memory of dropped observations back to the
+            * system (after c(niceness)'s wait) and fetch it again for set
+            * obs, which costs more than the sort saved: hold on to it.
+            local __nice = c(niceness)
+            set niceness 0
+            quietly drop in 1/l
+            sort `varlist', stable
+            capture quietly set obs `__N'
+            local __rc = _rc
+            set niceness `__nice'
+            if `__rc' {
+                di as error "csort: could not restore the `__N' observations"
+                if `__esample' _estimates unhold `__eshold'
+                exit `__rc'
+            }
+            if `__do_timing' quietly _ctools_clock __ct_marked
+            capture noisily plugin call ctools_plugin `allvars', "csort put"
+            local __rc = _rc
+            if `__rc' {
+                * The plugin wrote the observations back in their original
+                * order, which the marker held before csort describes
+                if "`__marked'" != "" sort `__marked', stable
+                else _csort_clear_sortedby
+                if `__esample' _estimates unhold `__eshold'
+                exit `__rc'
+            }
+        }
+        else if "`nosortedby'" == "" {
             sort `varlist', stable
         }
         else {
@@ -275,117 +316,10 @@ program define csort, rclass
         if `__esample' _estimates unhold `__eshold'
     }
 
-    * End post-plugin timer (wall-clock timer 90 stays running)
+    * verbose: the timing breakdown, before r() is set
     if `__do_timing' {
-        quietly _ctools_clock __ct_now
-        local __ct_elapsed93 = `__ct_elapsed93' + (`__ct_now' - `__ct_start93')
-
-        * Extract timer values (timer 90 still running — captures up to this point)
-        * Elapsed seconds are held in caller-local timing state.
-        local __time_preplugin = `__ct_elapsed91'
-        * Elapsed seconds are held in caller-local timing state.
-        local __time_plugin = `__ct_elapsed92'
-        * Elapsed seconds are held in caller-local timing state.
-        local __time_postplugin = `__ct_elapsed93'
-
-        * Calculate plugin call overhead (time in plugin call but outside C code)
-        local __plugin_call_overhead = `__time_plugin' - _csort_time_total
-
-        local __ado_overhead = `__time_preplugin' + `__time_postplugin'
-        local __ado_total = `__ado_overhead' + `__plugin_call_overhead'
-
-        * Check if stream mode was used
-        capture local __is_stream = _csort_stream
-        if _rc != 0 local __is_stream = 0
-
-        * Check if permutation time is available
-        capture local __time_permute = _csort_time_permute
-        if _rc != 0 local __time_permute = 0
-
-        * Check if streaming time is available
-        capture local __time_stream = _csort_time_stream
-        if _rc != 0 local __time_stream = 0
-
-        di as text ""
-        di as text "{hline 55}"
-        if `__is_stream' {
-            di as text "csort timing breakdown (streaming mode):"
-        }
-        else {
-            di as text "csort timing breakdown:"
-        }
-        di as text "{hline 55}"
-        di as text "  C plugin internals:"
-
-        if `__is_stream' {
-            * Memory-efficient mode timing display
-            di as text "    Load key vars:          " as result %8.4f _csort_time_load " sec"
-            di as text "    Sort (compute order):   " as result %8.4f _csort_time_sort " sec"
-            di as text "    Permute keys in C:      " as result %8.4f `__time_permute' " sec"
-            di as text "    Store sorted keys:      " as result %8.4f _csort_time_store " sec"
-            di as text "    Stream non-key vars:    " as result %8.4f `__time_stream' " sec"
-
-            * Detailed breakdown of stream non-key vars phase
-            capture local __stream_build_inv = _csort_stream_time_build_inv
-            if _rc == 0 {
-                capture local __stream_scatter = _csort_stream_time_scatter
-                capture local __stream_writeback = _csort_stream_time_writeback
-                capture local __stream_strings = _csort_stream_time_strings
-                capture local __n_numeric = _csort_stream_n_numeric
-                capture local __n_string = _csort_stream_n_string
-                if _rc == 0 {
-                    di as text "      ├─ Build inv perm:    " as result %8.4f `__stream_build_inv' " sec"
-                    di as text "      ├─ Scatter (read+buf):" as result %8.4f `__stream_scatter' " sec" as text " (" as result `__n_numeric' as text " numeric vars)"
-                    di as text "      ├─ Writeback to Stata:" as result %8.4f `__stream_writeback' " sec"
-                    if `__n_string' > 0 {
-                        di as text "      └─ String vars:       " as result %8.4f `__stream_strings' " sec" as text " (" as result `__n_string' as text " string vars)"
-                    }
-                }
-            }
-        }
-        else {
-            * Standard mode timing display
-            di as text "    Data load:              " as result %8.4f _csort_time_load " sec"
-            if `__time_permute' > 0 {
-                di as text "    Sort (compute order):   " as result %8.4f _csort_time_sort " sec"
-                di as text "    Sort (apply permute):   " as result %8.4f `__time_permute' " sec"
-            }
-            else {
-                di as text "    Sort:                   " as result %8.4f _csort_time_sort " sec"
-            }
-            di as text "    Data store:             " as result %8.4f _csort_time_store " sec"
-            di as text "    Memory cleanup:         " as result %8.4f _csort_time_cleanup " sec"
-        }
-
-        di as text "  {hline 53}"
-        di as text "    C plugin total:         " as result %8.4f _csort_time_total " sec"
-        di as text "  {hline 53}"
-        di as text "  Stata overhead:"
-        di as text "    Pre-plugin parsing:     " as result %8.4f `__time_preplugin' " sec"
-        di as text "    Plugin call overhead:   " as result %8.4f `__plugin_call_overhead' " sec"
-        di as text "    Post-plugin sort:       " as result %8.4f `__time_postplugin' " sec"
-        di as text "  {hline 53}"
-        di as text "    Stata overhead total:   " as result %8.4f `__ado_total' " sec"
-        di as text "{hline 55}"
-        * Stop wall-clock timer right before reading
-        quietly _ctools_clock __ct_now
-        local __ct_elapsed90 = `__ct_elapsed90' + (`__ct_now' - `__ct_start90')
-        * Elapsed seconds are held in caller-local timing state.
-        local __time_total = `__ct_elapsed90'
-        di as text "    Wall clock total:       " as result %8.4f `__time_total' " sec"
-        di as text "{hline 55}"
-
-        * Display thread diagnostics
-        capture local __threads_max = _csort_threads_max
-        if _rc == 0 {
-            capture local __openmp_enabled = _csort_openmp_enabled
-            if _rc != 0 local __openmp_enabled = 0
-            di as text ""
-            di as text "  Thread diagnostics:"
-            di as text "    OpenMP enabled:         " as result %8.0f `__openmp_enabled'
-            di as text "    Max threads available:  " as result %8.0f `__threads_max'
-            di as text "{hline 55}"
-        }
+        if `__held' == 1 _csort_timing `__ct_start' `__ct_call' `__ct_called' "" `__ct_marked'
+        else _csort_timing `__ct_start' `__ct_call' `__ct_called'
     }
 
     * =========================================================================
@@ -431,6 +365,74 @@ program define csort, rclass
     return local sortvars "`varlist'"
     return local cmd "csort"
 
+end
+
+* verbose: the timing breakdown (_ctools_timing). After the plugin, its phases
+* (in streaming mode the steps of streaming the non-key variables under that
+* row), then Stata's setup up to the call, the call beyond the plugin's own
+* time and the final sort. When the data were already sorted, or sort did the
+* work (mode), Stata's steps alone. marked: the stamp after the sort marker was
+* set on zero observations (the observations were held, then put). Not
+* rclass: csort sets r() after it.
+program define _csort_timing
+    version 14.1
+    args start call called mode marked
+    quietly _ctools_clock now
+    if "`mode'" != "" {
+        if `call' >= . local stata `""Setup" `=`now' - `start''"'
+        else local stata `""Setup" `=`call' - `start'' "Stata sort" `=`now' - `call''"'
+        _ctools_timing csort, stata(`stata') info("Mode" "`mode'")
+        exit
+    }
+    foreach t in load sort permute store stream cleanup total {
+        local t_`t' 0
+        capture confirm scalar _csort_time_`t'
+        if !_rc local t_`t' = scalar(_csort_time_`t')
+    }
+    local stream 0
+    capture confirm scalar _csort_stream
+    if !_rc local stream = scalar(_csort_stream)
+    local info
+    if `stream' {
+        local info `""Mode" "streaming""'
+        local c `""Load key vars" `t_load' "Sort (compute order)" `t_sort' "Permute keys in C" `t_permute' "Store sorted keys" `t_store' "Stream non-key vars" `t_stream'"'
+        local detail 1
+        foreach t in time_build_inv time_scatter time_writeback time_strings n_numeric n_string {
+            capture confirm scalar _csort_stream_`t'
+            if _rc local detail 0
+            else local s_`t' = scalar(_csort_stream_`t')
+        }
+        * (the steps of the stream plan, when it moved variables)
+        if `detail' {
+            if `s_n_numeric' + `s_n_string' == 0 local detail 0
+        }
+        if `detail' {
+            local c `"`c' "  Build inv perm" `s_time_build_inv' "  Scatter (read+buf)" `s_time_scatter' "(`s_n_numeric' numeric vars)" "  Writeback to Stata" `s_time_writeback'"'
+            if `s_n_string' > 0 local c `"`c' "  String vars" `s_time_strings' "(`s_n_string' string vars)""'
+        }
+    }
+    else {
+        local c `""Data load" `t_load'"'
+        if `t_permute' > 0 local c `"`c' "Sort (compute order)" `t_sort' "Sort (apply permute)" `t_permute'"'
+        else local c `"`c' "Sort" `t_sort'"'
+        local c `"`c' "Data store" `t_store' "Memory cleanup" `t_cleanup'"'
+    }
+    local threads
+    local openmp
+    capture confirm scalar _csort_threads_max
+    if !_rc {
+        local threads = scalar(_csort_threads_max)
+        local openmp = scalar(_csort_openmp_enabled)
+    }
+    if "`marked'" == "" {
+        local stata `""Pre-plugin parsing" `=`call' - `start'' "Plugin call overhead" `=`called' - `call' - `t_total'' "Post-plugin sort" `=`now' - `called''"'
+    }
+    else {
+        * two plugin calls (hold, put) around the marker steps
+        local stata `""Pre-plugin parsing" `=`call' - `start'' "Plugin call overhead" `=`called' - `call' + `now' - `marked' - `t_total'' "Sort marker (0 obs)" `=`marked' - `called''"'
+    }
+    _ctools_timing csort, c(`c') ctotal(`t_total') stata(`stata') ///
+        wall(`=`now' - `start'') info(`info') threads(`threads') openmp(`openmp')
 end
 
 * Clear Stata's sort marker after the plugin permuted the rows without a
@@ -621,5 +623,115 @@ program define _ctools_strw
         local __sep ","
     }
     c_local __ctools_strw `__strw'
+end
+
+* ctools: the timing breakdown that verbose displays
+* _ctools_timing <title> [, C(rows) CTOTal(#) STata(rows) WALL(#) INFO(rows)
+*     THReads(#) OPENmp(#)]
+* draws the layout every ctools command uses for verbose:
+*
+*     -------------------------------------------------------
+*     <title> timing breakdown:
+*     -------------------------------------------------------
+*       C plugin internals:
+*         Data load:                0.0012 sec
+*       -----------------------------------------------------
+*         C plugin total:           0.0012 sec
+*
+*       Stata overhead:
+*         Pre-plugin setup:         0.0010 sec
+*       -----------------------------------------------------
+*         Stata overhead total:     0.0010 sec
+*     -------------------------------------------------------
+*         Wall clock total:         0.0022 sec
+*     -------------------------------------------------------
+*
+*       Observations:             2000
+*
+*       Thread diagnostics:
+*         OpenMP enabled:                1
+*         Max threads available:        16
+*     -------------------------------------------------------
+*
+* c() and stata() hold "label" seconds pairs; each seconds is one number
+* (empty or missing shows as 0), optionally followed by a note in
+* parentheses shown after it, as in "IRLS loop" 0.31 "(5 iterations)". A
+* label that starts with spaces is part of the row above it: it is indented
+* by those spaces and left out of the section total. ctotal() defaults to the sum of the C rows and wall() to the
+* two totals; give them when the rows do not add up to the measured total.
+* The C section is shown when c() or ctotal() is given, the Stata section
+* when stata() is. info() holds "label" "value" pairs shown below the totals,
+* and threads() (with openmp()) adds the thread diagnostics. Display only:
+* r(), s() and e() are left alone.
+program define _ctools_timing
+    version 14.1
+    syntax anything(name=title) [, C(string asis) CTOTal(string) STata(string asis) ///
+        WALL(string) INFO(string asis) THReads(string) OPENmp(string)]
+    local csum 0
+    local ssum 0
+    di as text ""
+    di as text "{hline 55}"
+    di as text `"`title' timing breakdown:"'
+    di as text "{hline 55}"
+    local hasc = `"`c'"' != "" | "`ctotal'" != ""
+    if `hasc' {
+        di as text "  C plugin internals:"
+        _ctools_timing_rows csum `c'
+        if "`ctotal'" == "" local ctotal `csum'
+        di as text "  {hline 53}"
+        _ctools_timing_rows csum "C plugin total" `ctotal'
+    }
+    if `"`stata'"' != "" {
+        if `hasc' di as text ""
+        di as text "  Stata overhead:"
+        _ctools_timing_rows ssum `stata'
+        di as text "  {hline 53}"
+        _ctools_timing_rows ssum "Stata overhead total" `ssum'
+    }
+    if "`wall'" == "" local wall = `csum' + `ssum'
+    di as text "{hline 55}"
+    _ctools_timing_rows wall "Wall clock total" `wall'
+    di as text "{hline 55}"
+    if `"`info'"' != "" {
+        di as text ""
+        while `"`info'"' != "" {
+            gettoken label info : info
+            gettoken value info : info
+            di as text `"  `label':"' _col(29) as result `"`value'"'
+        }
+    }
+    if "`threads'" != "" {
+        di as text ""
+        di as text "  Thread diagnostics:"
+        if "`openmp'" != "" di as text "    OpenMP enabled:" _col(29) as result %8.0f `openmp'
+        di as text "    Max threads available:" _col(29) as result %8.0f `threads'
+        di as text "{hline 55}"
+    }
+end
+
+* _ctools_timing_rows <total> ["label" seconds ["(note)"] ...] shows the rows
+* of one section and puts the sum of its top-level seconds in the caller's
+* <total>.
+program define _ctools_timing_rows
+    version 14.1
+    gettoken total 0 : 0
+    local sum 0
+    while `"`0'"' != "" {
+        gettoken label 0 : 0
+        gettoken value 0 : 0
+        if "`value'" == "" | "`value'" == "." local value 0
+        local note
+        gettoken next rest : 0
+        if substr(`"`next'"', 1, 1) == "(" {
+            local note `"  `next'"'
+            local 0 `"`rest'"'
+        }
+        local name = strltrim(`"`label'"')
+        local indent = strlen(`"`label'"') - strlen(`"`name'"')
+        if !`indent' local sum = `sum' + `value'
+        di as text _col(`=5 + `indent'') `"`name':"' _col(29) as result %8.4f `value' ///
+            " sec" as text `"`note'"'
+    }
+    c_local `total' `sum'
 end
 * ctools-helpers:end

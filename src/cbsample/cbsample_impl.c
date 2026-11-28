@@ -228,6 +228,7 @@ done:
 
 ST_retcode cbsample_main(const char *args) {
     double t_start, t_load, t_sort_cluster, t_sample, t_store;
+    double t_post = 0.0;  /* end of the store, for verbose */
     int *cluster_indices = NULL;
     int *strata_indices = NULL;
     int *combined_indices = NULL;
@@ -744,6 +745,7 @@ ST_retcode cbsample_main(const char *args) {
     }
 
     t_store = ctools_timer_seconds() - store_start;
+    t_post = ctools_timer_seconds();
 
     /* Count statistics */
     size_t n_selected = 0;
@@ -789,11 +791,12 @@ cleanup:
     /* Draws are serial in every build to preserve the seeded sequence. */
     if ((rc = SF_scal_save("_cbsample_threads", 1.0))) return rc;
 
+    /* verbose: the phases the stored times leave out and the thread
+     * settings, for the ado's timing breakdown (which drops them) */
     if (config.verbose) {
-        ctools_msg(CBSAMPLE_MODULE, "%zu obs, %zu clusters, %zu strata, selected %zu, total weight %.0f",
-                   nobs, nclusters, nstrata_groups, n_selected, total_weight);
-        ctools_msg(CBSAMPLE_MODULE, "load=%.4f sort=%.4f sample=%.4f store=%.4f total=%.4f",
-                   t_load, t_sort_cluster, t_sample, t_store, total);
+        if ((rc = SF_scal_save("_cbsample_time_parse", load_start - t_start))) return rc;
+        if ((rc = SF_scal_save("_cbsample_time_cleanup", t_start + total - t_post))) return rc;
+        CTOOLS_SAVE_THREAD_INFO("_cbsample");
     }
 
     return 0;

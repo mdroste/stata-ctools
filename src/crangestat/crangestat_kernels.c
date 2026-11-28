@@ -34,6 +34,41 @@ size_t crangestat_upper_bound(const double *key, size_t start, size_t end, doubl
     return start;
 }
 
+/* A sparse table costs about log2(rows) passes over the group to build and
+ * answers a window in a few reads; a scan costs a pass over the window. The
+ * scan wins until windows are a few dozen rows wide. Both give the same
+ * minimum and maximum. */
+int crangestat_windows_wide(const double *key, size_t start, size_t end,
+                            const crangestat_config *cfg, const double *lows,
+                            const double *highs)
+{
+    const size_t n = end > start ? end - start : 0;
+    if (n < CRANGESTAT_SPARSE_MIN_WINDOW)
+        return 0;
+    const size_t samples = n < 64 ? n : 64;
+    size_t total = 0;
+    for (size_t k = 0; k < samples; k++)
+    {
+        const size_t i = start + (k * (n - 1)) / (samples - 1);
+        size_t lo, hi;
+        if (cfg->var_bounds)
+        {
+            crangestat_var_window(key, start, end, lows[i], highs[i], &lo, &hi);
+        }
+        else
+        {
+            double low = crangestat_interval_bound(key[i], cfg->interval_low, cfg->low_is_missing, 0);
+            double high = crangestat_interval_bound(key[i], cfg->interval_high, cfg->high_is_missing, 1);
+            lo = crangestat_lower_bound(key, start, end, low);
+            hi = crangestat_upper_bound(key, start, end, high);
+            if (hi < lo)
+                hi = lo;
+        }
+        total += hi - lo;
+    }
+    return total >= (size_t)CRANGESTAT_SPARSE_MIN_WINDOW * samples;
+}
+
 /* Stata's _pctile rule (also summarize, detail; collapse; egen pctile):
  * with h = n*p/100, the percentile is the mean of x(h) and x(h+1) when h is an
  * integer, and x(ceil(h)) otherwise (1-based order statistics). pctl is one of

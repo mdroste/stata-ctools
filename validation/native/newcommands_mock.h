@@ -172,3 +172,6 @@ stata_retcode ctools_store_filtered(double *x,size_t n,int col,perm_idx_t *map)
     for(size_t i=0;i<n;i++)if(putnum(col,map[i],x[i]))return STATA_ERR_STATA_WRITE;
     return STATA_OK;
 }
+stata_retcode ctools_store_filtered_quiet(double *x,size_t n,int col,perm_idx_t *map)
+{ return ctools_store_filtered(x,n,col,map); }
+stata_retcode ctools_store_filtered_report(stata_retcode rc){ return rc; }

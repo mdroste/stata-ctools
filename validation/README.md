@@ -6,16 +6,19 @@ Run these commands in a terminal from the ctools folder.
 
 1. Install Python 3 and Stata, then [build ctools](../docs/development/PLATFORMS.md).
 2. In Stata, install `reghdfe`, `ivreghdfe`, `ppmlhdfe`, `psmatch2`,
-   `binscatter`, `binsreg`, `rangestat`, `rangejoin`, `winsor2`, `cipolate`, `hdfe`, `distinct` and `gtools`, along with
-   any packages they require. [docs/ATTRIBUTION.md](../docs/ATTRIBUTION.md)
+   `binscatter`, `binsreg`, `rangestat`, `rangejoin`, `winsor2`, `cipolate`,
+   `hdfe`, `distinct`, `gtools`, `ineqdeco`, `ineqdec0`, `pshare`, `reclink`,
+   `matchit`, `strgroup`, `geonear` and `geodist`, along with any packages
+   they require (`boottest` is optional: the cases that compare with it are
+   skipped without it). [docs/ATTRIBUTION.md](../docs/ATTRIBUTION.md)
    lists the versions ctools is pinned to; `which <command>` shows the version
    you have. If you update ctools to a newer version of an original command,
    record the new version in `config/attribution.json` and run
    `python3 scripts/sync_attribution.py`.
-3. On this Mac, the runner invokes the `stata` alias from `~/.zshrc` through
-   `/bin/zsh -lic`. Check it with `/bin/zsh -lic 'type stata'`. On other machines,
-   configure the launcher for that environment; `CTOOLS_STATA_EXECUTABLE` accepts
-   an executable path (required on Windows). Batch drivers end with `exit, clear`.
+3. By default, the runner invokes the `stata` alias from `~/.zshrc` through
+   `/bin/zsh -lic`; check it with `/bin/zsh -lic 'type stata'`. Otherwise, set
+   `CTOOLS_STATA_EXECUTABLE` to the path of the Stata executable (required on
+   Windows). Batch drivers end with `exit, clear`.
 4. Download the test data:
 
 ```sh
@@ -70,8 +73,7 @@ The runner executes many named cases in one Stata session, so each case (and
 each benchmark workload) must `set seed` before its first random draw; a seed
 set by another case does not count. The seeds check enforces this.
 
-The docs-tree check invokes Git. On this Mac, run it through zsh outside the
-sandbox, as required for other Git operations.
+The docs-tree check invokes Git, so Git must be installed.
 
 ## Check one command
 
@@ -90,6 +92,14 @@ python3 validation/run.py --list
 Read the pass/fail messages in the terminal. If a test fails, open the log
 at the printed path under `temp/validation/`.
 
+The `cimport` and `cexport` tests compare with Stata's `import` and `export`
+where the reference command is available (for Parquet, the `s2_parquet` case
+and the files written by `validation/support/parquet_fixtures.py`). They check
+values, variable names, storage types, display formats, labels,
+characteristics, sort order, and the data left in memory after an error. The
+Stata installation used for testing has no SAS export, so SAS export is tested
+by reading the files `cexport` writes.
+
 ## Check that the tests reject incorrect results
 
 ```sh
@@ -98,11 +108,12 @@ python3 validation/run.py --native test_harness_guards_native
 python3 -c "from validation.check_runner import test_runner; test_runner()"
 ```
 
-These negative controls deliberately inject incorrect values, missing codes,
-dropped columns, reordered rows, stale estimates and graphs, and differences
-after a long identical file prefix. Correct controls must pass and each mutation
-must be rejected. Matching nonzero native/ctools return codes remain valid
-passing error-compatibility tests; different codes or success versus error fail.
+These negative controls inject incorrect values, missing codes, dropped
+columns, reordered rows, stale estimates and graphs, and differences after a
+long identical file prefix. Correct controls must pass and every mutation must
+be rejected. When both the original command and ctools fail, the test passes
+only if their return codes match; success on one side and an error on the other
+fails.
 
 A helper that compares what two commands print (`_ct_same_output` and similar)
 reads the output back from a log. Stata writes nothing to a log while output
@@ -114,9 +125,9 @@ r(198). Prefix the call with `noisily` at the level of the `quietly` block, and
 call `_ct_loud <name>` at the top of any new helper that captures output.
 
 The runner rejects incomplete results, recorded failures and skipped checks.
-Python optimization is refused because it disables assertions. Native test
-compilation keeps C assertions enabled and makes sanitizer findings fatal,
-including when caller flags or environment settings would disable those checks.
+It refuses to run with Python optimization (`-O`), which disables assertions.
+Native tests always compile with C assertions on and sanitizer findings fatal,
+whatever the caller's flags or environment.
 
 For timing comparisons, follow the [benchmark instructions](../docs/performance/README.md).
 
@@ -132,19 +143,21 @@ thread may invoke the simulated host callback.
 row-space conjugate gradient at the rounding of its input: columns with a level
 of 40, 2000 and 1e6 against their centered copy at tolerances from 1e-12 to
 1e-16, a column the effects explain, a column that is already projected, a
-random and a balanced design, with and without weights. It also requires the
-plain Hestenes-Stiefel iteration, bit for bit, where the rounding is not
-reached, the same bits for one and four threads, and r(430) when one iteration
-is not enough.
+random and a balanced design, with and without weights. It also requires
+results identical to the plain Hestenes-Stiefel iteration where the rounding is
+not reached, the same bits on one and four threads, and r(430) when one
+iteration is not enough.
 
-`python3 validation/run.py --native test_hdfe_grouped_native` checks the
-one-pass projections on rows that arrive grouped by a fixed effect, bit for
-bit against the general passes written out in the test: one effect whose
-levels never decrease (short runs, runs longer than a block, more columns than
-are walked together, weights, a lone decrease after the probed rows) against
-the scatter and gather, and the fused right-hand side of the coefficient-space
-solve (levels without rows, a level of 30,000 rows, one to three kept effects,
-every arrangement of the row plan) against the two separate passes.
+`python3 validation/run.py --native test_hdfe_grouped_native` checks, bit for
+bit, the one-pass projections for rows grouped by a fixed effect against the
+general passes written out in the test:
+
+- one effect with nondecreasing levels, against the scatter and gather: short
+  runs, runs longer than a block, more columns than are walked together,
+  weights, and a single decrease after the probed rows;
+- the fused right-hand side of the coefficient-space solve, against the two
+  separate passes: levels without rows, a level of 30,000 rows, one to three
+  kept effects, and every arrangement of the row plan.
 
 `python3 validation/run.py --native test_creghdfe_columns_native` checks
 creghdfe's column preparation (means, total sums of squares, standard
@@ -160,9 +173,8 @@ Build a separate plugin using that source instead of `src/ctools_plugin.c`, keep
 the normal compiler flags and all other sources. Set `CTOOLS_TEST_PLUGIN_DIR` to
 its directory and `CTOOLS_TEST_CANCEL_PLUGIN=1`, then run
 `validation/support/hdfe_cancel.do`. This exercises the real dispatch, cleanup and
-ado wrappers with deterministic Break responses; it does not measure interactive
-keyboard/UI Break latency. Never put the instrumented plugin in `build/` or a
-release package.
+ado wrappers with deterministic Break responses. Never put the instrumented
+plugin in `build/` or a release package.
 
 `python3 validation/run.py --native test_newcommands_paths_native` checks grouped
 linear/cubic interpolation, split token bytes, ordered range joins, allocation
@@ -172,8 +184,7 @@ rollback fixture, build a separate **serial** plugin with
 `validation/support/publication_fault.h` included after the normal headers in
 `cinterpolate_impl.c`, `csplit_impl.c` and `crangejoin_impl.c`; set
 `CTOOLS_TEST_PUBLICATION_PLUGIN=1` and point `CTOOLS_TEST_PLUGIN_DIR` at that
-plugin before running `validation/support/newcommands_publication.do`. This
-instrumentation is test-only and must not be included in release binaries.
+plugin before running `validation/support/newcommands_publication.do`.
 
 `python3 validation/run.py --native test_destring_paths_native` exercises the
 production converter and numeric parser with independent expected values,
@@ -181,13 +192,15 @@ serial/OpenMP execution, and allocation/store/result-publication failures.
 For licensed staged-output checks, include the same test-only publication header
 in `cdestring_impl.c` in a separate serial plugin and run
 `validation/support/destring_publication.do` with the two environment variables
-above. It verifies every scalar publication in generate/replace and empty-sample
-paths, preserves original data/labels, and checks subsequent successful reuse.
+above. It checks every scalar the command publishes in the generate, replace and
+empty-sample paths, that the original data and labels are kept after a failure,
+and that a later call succeeds.
 
 `python3 validation/run.py --native test_six_release_native` checks malformed
 range-bound source indices, every range-statistic scalar publication, and
 bootstrap id-pass allocation/read/store/Break failures in serial and OpenMP
-builds. The six command suites also run
+builds. The `cbsample`, `cdecode`, `cdestring`, `cencode`, `crangestat` and
+`csample` suites also run
 `validation/support/six_release_regressions.do`: quoted ignore characters,
 scalar-name collisions, excluded outliers, exact and overflowing interval
 bounds, cluster-sorted size expressions, and bootstrap rollback after a real
@@ -218,7 +231,7 @@ again with its scratch allocation refused (the other loop arrangement must
 give the same bits), on one thread against four, across block, chunk and wave
 edges, with every weight type and with clusters random, sorted and empty, and
 builds the clustered meat both ways (`CTOOLS_VCE_CLUSTER_SUMS`).
-All three run through `python3 validation/run.py --native <test_name>` with serial and
+All four run through `python3 validation/run.py --native <test_name>` with serial and
 OpenMP sanitizer variants. The licensed `chdfe` suite additionally compares every
 per-effect DoF/exact/nested/owner field with `hdfe`.
 
@@ -235,23 +248,23 @@ parallel region.
 
 `test_hdfe_sample_ordered_native` runs the sample construction whose steps share
 their work (`hdfe_load_factors_ordered`, `hdfe_drop_singletons`,
-`hdfe_build_factors_ordered`, the per-level counts all at once or job by job)
-against an independent reference and against the separate steps, on one, three
-and eight threads: the kept rows, the levels in order of first appearance among
-them, the rows per level and the weights per level summed in row order must match
-bit for bit, and the load's first rows and single-row levels must be right. Its
-thresholds are small, so a few hundred rows reach the row blocks, the singleton
-step's counting pass and its fallback to counting every level, the in-place shift
-of the levels over dropped rows, and both parallel counts; a second build uses
-other thresholds. It also drops arbitrary rows through keep flags
-(`hdfe_singletons_from_keep`, listed and not) and compares the factors with
+`hdfe_build_factors_ordered`, and the per-level counts all at once or job by
+job) on one, three and eight threads. It compares the result bit for bit with an
+independent reference and with the separate steps: the kept rows, the levels in
+order of first appearance among them, and the rows and weights per level summed
+in row order. It also checks the load's first rows and single-row levels. Small
+thresholds let a few hundred rows reach the row blocks, the singleton step's
+counting pass and its fallback to counting every level, the in-place shift of
+levels over dropped rows, and both parallel counts; a second build uses other
+thresholds. It also drops arbitrary rows through keep flags
+(`hdfe_singletons_from_keep`, listed and not), compares the factors with
 `hdfe_build_factors` on the same flags, and checks that
-`ppml_fe_sample_is_whole` answers yes exactly when the PPML sample selection
+`ppml_fe_sample_is_whole` returns true exactly when PPML sample selection
 removes no row.
 
-`test_hdfe_missing_native` also screens columns that carry the load's note of
-missing values (`stata_variable.missing_state`): the result is the same, and data
-noted free of them costs no allocation.
+`test_hdfe_missing_native` also checks columns whose load recorded their missing
+values (`stata_variable.missing_state`): the result must not change, and a column
+recorded as free of missing values must need no allocation.
 
 `test_hdfe_numerics_native` checks weak-connection breakdown, healthy small CG
 steps, fully absorbed columns, and invariance to column/weight units. The
@@ -263,9 +276,9 @@ select each build with `CTOOLS_TEST_PLUGIN_DIR` in a fresh Stata process.
 
 `test_labels_paths_native` exercises the production encoder and decoder, including
 200,001-row worker paths, existing-label mappings, malformed protocols and
-allocation/transfer/publication failures. The label-file writer itself retains
-its separate framing tests; this fixture checks the encoder's writer inputs and
-failure return. For licensed wrapper checks, include `publication_fault.h` in
+allocation/transfer/publication failures. The label-file writer has its own
+framing tests; this one checks what the encoder passes to the writer and how it
+handles a writer failure. For licensed wrapper checks, include `publication_fault.h` in
 `cencode_impl.c` and `cdecode_impl.c` in a separate serial plugin and run
 `validation/support/labels_publication.do` with the fault-plugin environment
 variables above. It checks encoding rollback and decoding's complete Stata
@@ -275,9 +288,15 @@ fallback after each result-save failure.
 writer and checked-in independent producers. It checks exact cells, row ranges,
 codecs, v1/v2 pages, dictionaries/nulls, malformed metadata and page bodies,
 allocation faults, cleanup and a bounded byte-mutation/truncation corpus.
+`test_parquet_write_native` checks `cexport parquet`'s writer: its RLE,
+definition-level, Snappy and Gzip encoders against the reader's decoders, and
+whole files (every column type, nulls, several row groups, dictionary pages and
+the fallback past 1 MiB, each codec) read back by the same reader, with
+identical bytes at 1 and 4 threads. the `cexport_parquet` case of `validation/stata/cexport.do` reads
+the files back with `cimport parquet`, StataNow's `import parquet` and `csql`.
 The Linux runner selects ASan/UBSan; `CTOOLS_SANITIZERS` can select an explicitly
-supported sanitizer combination. A compiler accepting a flag alone is not
-evidence that its sanitizer runtime is active.
+supported sanitizer combination. Check that the sanitizer runtime is active; a
+compiler can accept the flag without it.
 
 For licensed malformed-file rollback checks, generate a persistent corpus:
 

@@ -194,6 +194,8 @@ typedef enum {
     CTOOLS_CMD_CFUZZYJOIN,
     CTOOLS_CMD_CSQL,
     CTOOLS_CMD_CGEONEAR,
+    CTOOLS_CMD_CINEQ,
+    CTOOLS_CMD_CTSFILL,
     CTOOLS_CMD_OTHER
 } ctools_command_t;
 

@@ -7,6 +7,9 @@ program define csplit, rclass
     syntax varname(string) [if] [in], [Generate(string) noTrim Parse(string asis) ///
         DESTRING force float Ignore(string asis) percent Limit(numlist int >0 max=1) ///
         Verbose THReads(integer 0)]
+    * verbose: the timing breakdown (_csplit_timing)
+    local __timing = "`verbose'" != ""
+    if `__timing' quietly _ctools_clock __ct_start
     * The if is evaluated now, as split does, before any helper replaces
     * the r() or e() results it may name.
     if `"`if'"' != "" {
@@ -82,10 +85,11 @@ program define csplit, rclass
         if `"`ignore'"' != "" local ignopt `"ignore(`ignore')"'
         local parseopt
         if `trimcode' != 2 local parseopt `"parse(`parse')"'
+        if `timing' quietly _ctools_clock __ct_split
         split `varlist' `if' `in', generate(`generate') `trim' `parseopt' ///
             `destring' `force' `float' `ignopt' `percent' `limopt'
         return add
-        if `timing' di as text "csplit: used native split for strL input"
+        if `timing' _csplit_timing_native `__ct_start' `__ct_split'
         exit
     }
     _ctools_load
@@ -93,8 +97,23 @@ program define csplit, rclass
     if _rc != 0 & _rc != 110 exit 601
     _ctools_strw `varlist'
     capture noisily {
+        if `timing' quietly _ctools_clock __ct_scan0
         plugin call ctools_plugin `varlist' `if' `in', ///
             "csplit `threadopt' scan `nparse' `cap' `trimcode' `timing' `selectopt'"
+        if `timing' {
+            quietly _ctools_clock __ct_scan1
+            * the plugin's times (none from a plugin older than this ado)
+            local __times 0 0 0 . . .
+            capture confirm scalar _csplit_time_scan
+            if !_rc {
+                local __times
+                foreach __s in time_load time_tokenize time_scan rows threads_max ///
+                    openmp_enabled {
+                    local __times `__times' `=scalar(_csplit_`__s')'
+                    scalar drop _csplit_`__s'
+                }
+            }
+        }
         local k : word count `csplit_widths'
         local newvars
         forvalues j = 1/`k' {
@@ -107,7 +126,17 @@ program define csplit, rclass
             mata: (void) st_addvar("str`width'", "`part'", `fillall')
             local staged `staged' `part'
         }
+        if `timing' quietly _ctools_clock __ct_write0
         plugin call ctools_plugin `staged', "csplit `threadopt' write"
+        if `timing' {
+            quietly _ctools_clock __ct_write1
+            local __wtimes 0 0
+            capture confirm scalar _csplit_time_write
+            if !_rc {
+                local __wtimes `=scalar(_csplit_time_write)' `=scalar(_csplit_time_cleanup)'
+                scalar drop _csplit_time_write _csplit_time_cleanup
+            }
+        }
         rename (`staged') (`newvars')
     }
     local rc = _rc
@@ -124,14 +153,79 @@ program define csplit, rclass
     else di as result "variable`s' created as string: "
     if `k' ds `newvars'
     if "`destring'" != "" {
+        if `timing' quietly _ctools_clock __ct_destring
         local ignopt
         if `"`ignore'"' != "" local ignopt `"ignore(`ignore')"'
         local destring_vars "`newvars' "
         destring `destring_vars', replace `force' `float' `ignopt' `percent'
     }
+    if `timing' {
+        _csplit_timing `__ct_start' `__ct_scan0' `__ct_scan1' `__ct_write0' `__ct_write1' ///
+            "`__ct_destring'" `k' `__times' `__wtimes'
+    }
+end
+
+* verbose: the timing breakdown (_ctools_timing). The C rows are the plugin's
+* phases over its two calls (split and size the strings, then write them);
+* the Stata rows are the rest of the wall clock: the setup before the first
+* call, the new variables made between them, the calls beyond the plugin's
+* own time, the renames and messages after them, and destring. Not rclass,
+* so r() stays as csplit leaves it.
+program define _csplit_timing
+    version 14.1
+    args start scan0 scan1 write0 write1 destring k load tokenize scan rows threads ///
+        openmp write cleanup
+    quietly _ctools_clock now
+    local ctotal = `scan' + `write' + `cleanup'
+    local post `now'
+    if "`destring'" != "" local post `destring'
+    local srows `""Pre-plugin setup" `=`scan0' - `start'' "Add variables" `=`write0' - `scan1''"'
+    local srows `"`srows' "Plugin call overhead" `=`scan1' - `scan0' + `write1' - `write0' - `ctotal''"'
+    local srows `"`srows' "Post-plugin cleanup" `=`post' - `write1''"'
+    if "`destring'" != "" {
+        local srows `"`srows' "Run destring" `=`now' - `destring''"'
+    }
+    _ctools_timing csplit, c("Data load" `load' "Tokenize and size" `tokenize' ///
+        "Write" `write' "Memory cleanup" `cleanup') ctotal(`ctotal') stata(`srows') ///
+        wall(`=`now' - `start'') info("Observations" "`rows'" "Fields" "`k'") ///
+        threads(`threads') openmp(`openmp')
+end
+
+* verbose with a strL input, which Stata's split handles: no plugin call
+program define _csplit_timing_native
+    version 14.1
+    args start split
+    quietly _ctools_clock now
+    _ctools_timing csplit, stata("Setup" `=`split' - `start'' ///
+        "Native split (strL)" `=`now' - `split'') wall(`=`now' - `start'') ///
+        info("Method" "Stata's split")
 end
 
 * ctools-helpers:begin (generated by scripts/sync_release.py from src/ado; edit those files)
+* Private monotonic timestamp in seconds; no public Stata timer IDs.
+program define _ctools_clock
+    version 14.1
+    args target
+    tempname held
+    _return hold `held'
+    capture noisily {
+        * Once registered, this plugin stays loaded for the Stata session.
+        * Resolve its path and check its protocol only on first use (or
+        * after discard), rather than searching the ado-path at every lap.
+        capture plugin call ctools_clock_plugin, "clock"
+        if _rc {
+            _ctools_load
+            capture program ctools_clock_plugin, plugin using("`__ctools_plugin'")
+            if _rc != 0 & _rc != 110 exit _rc
+            plugin call ctools_clock_plugin, "clock"
+        }
+    }
+    local rc = _rc
+    _return restore `held'
+    if `rc' exit `rc'
+    c_local `target' `ctools_clock_value'
+end
+
 * Shared plugin loader and identity contract
 program define _ctools_load
     version 14.1
@@ -271,5 +365,115 @@ program define _ctools_strw
         local __sep ","
     }
     c_local __ctools_strw `__strw'
+end
+
+* ctools: the timing breakdown that verbose displays
+* _ctools_timing <title> [, C(rows) CTOTal(#) STata(rows) WALL(#) INFO(rows)
+*     THReads(#) OPENmp(#)]
+* draws the layout every ctools command uses for verbose:
+*
+*     -------------------------------------------------------
+*     <title> timing breakdown:
+*     -------------------------------------------------------
+*       C plugin internals:
+*         Data load:                0.0012 sec
+*       -----------------------------------------------------
+*         C plugin total:           0.0012 sec
+*
+*       Stata overhead:
+*         Pre-plugin setup:         0.0010 sec
+*       -----------------------------------------------------
+*         Stata overhead total:     0.0010 sec
+*     -------------------------------------------------------
+*         Wall clock total:         0.0022 sec
+*     -------------------------------------------------------
+*
+*       Observations:             2000
+*
+*       Thread diagnostics:
+*         OpenMP enabled:                1
+*         Max threads available:        16
+*     -------------------------------------------------------
+*
+* c() and stata() hold "label" seconds pairs; each seconds is one number
+* (empty or missing shows as 0), optionally followed by a note in
+* parentheses shown after it, as in "IRLS loop" 0.31 "(5 iterations)". A
+* label that starts with spaces is part of the row above it: it is indented
+* by those spaces and left out of the section total. ctotal() defaults to the sum of the C rows and wall() to the
+* two totals; give them when the rows do not add up to the measured total.
+* The C section is shown when c() or ctotal() is given, the Stata section
+* when stata() is. info() holds "label" "value" pairs shown below the totals,
+* and threads() (with openmp()) adds the thread diagnostics. Display only:
+* r(), s() and e() are left alone.
+program define _ctools_timing
+    version 14.1
+    syntax anything(name=title) [, C(string asis) CTOTal(string) STata(string asis) ///
+        WALL(string) INFO(string asis) THReads(string) OPENmp(string)]
+    local csum 0
+    local ssum 0
+    di as text ""
+    di as text "{hline 55}"
+    di as text `"`title' timing breakdown:"'
+    di as text "{hline 55}"
+    local hasc = `"`c'"' != "" | "`ctotal'" != ""
+    if `hasc' {
+        di as text "  C plugin internals:"
+        _ctools_timing_rows csum `c'
+        if "`ctotal'" == "" local ctotal `csum'
+        di as text "  {hline 53}"
+        _ctools_timing_rows csum "C plugin total" `ctotal'
+    }
+    if `"`stata'"' != "" {
+        if `hasc' di as text ""
+        di as text "  Stata overhead:"
+        _ctools_timing_rows ssum `stata'
+        di as text "  {hline 53}"
+        _ctools_timing_rows ssum "Stata overhead total" `ssum'
+    }
+    if "`wall'" == "" local wall = `csum' + `ssum'
+    di as text "{hline 55}"
+    _ctools_timing_rows wall "Wall clock total" `wall'
+    di as text "{hline 55}"
+    if `"`info'"' != "" {
+        di as text ""
+        while `"`info'"' != "" {
+            gettoken label info : info
+            gettoken value info : info
+            di as text `"  `label':"' _col(29) as result `"`value'"'
+        }
+    }
+    if "`threads'" != "" {
+        di as text ""
+        di as text "  Thread diagnostics:"
+        if "`openmp'" != "" di as text "    OpenMP enabled:" _col(29) as result %8.0f `openmp'
+        di as text "    Max threads available:" _col(29) as result %8.0f `threads'
+        di as text "{hline 55}"
+    }
+end
+
+* _ctools_timing_rows <total> ["label" seconds ["(note)"] ...] shows the rows
+* of one section and puts the sum of its top-level seconds in the caller's
+* <total>.
+program define _ctools_timing_rows
+    version 14.1
+    gettoken total 0 : 0
+    local sum 0
+    while `"`0'"' != "" {
+        gettoken label 0 : 0
+        gettoken value 0 : 0
+        if "`value'" == "" | "`value'" == "." local value 0
+        local note
+        gettoken next rest : 0
+        if substr(`"`next'"', 1, 1) == "(" {
+            local note `"  `next'"'
+            local 0 `"`rest'"'
+        }
+        local name = strltrim(`"`label'"')
+        local indent = strlen(`"`label'"') - strlen(`"`name'"')
+        if !`indent' local sum = `sum' + `value'
+        di as text _col(`=5 + `indent'') `"`name':"' _col(29) as result %8.4f `value' ///
+            " sec" as text `"`note'"'
+    }
+    c_local `total' `sum'
 end
 * ctools-helpers:end

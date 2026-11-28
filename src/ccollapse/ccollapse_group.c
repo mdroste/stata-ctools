@@ -108,12 +108,12 @@ static inline int cc_equal_keys(const stata_data *d, size_t nby, size_t a, size_
    One group
    =========================================================================== */
 
+/* Rows in group order have starts and need no gid: it stays NULL */
 static stata_retcode cc_group_all(size_t nobs, cc_groups *out)
 {
-    out->gid = calloc(nobs ? nobs : 1, sizeof(*out->gid));
     out->first = malloc(sizeof(*out->first));
     out->starts = malloc(2 * sizeof(*out->starts));
-    if (!out->gid || !out->first || !out->starts)
+    if (!out->first || !out->starts)
         return STATA_ERR_MEMORY;
     out->first[0] = 0;
     out->starts[0] = 0;
@@ -212,29 +212,57 @@ static stata_retcode cc_group_ordered(const stata_data *d, size_t nby, int threa
         return STATA_OK;
     }
 
-    size_t ngroups = 0;
-    for (size_t i = 0; i < n; i++)
-        ngroups += start[i];
-    out->gid = malloc(n * sizeof(*out->gid));
-    out->first = malloc(ngroups * sizeof(*out->first));
-    out->starts = malloc((ngroups + 1) * sizeof(*out->starts));
-    if (!out->gid || !out->first || !out->starts)
+    /* The group boundaries, block by block: each block counts its starts,
+     * then writes them from its offset. The rows are in group order, so no
+     * gid is made (the statistics visit starts[g] .. starts[g + 1]). */
+    const int team = cc_team(threads, n);
+    const size_t nblocks = (n + CC_GROUP_BLOCK - 1) / CC_GROUP_BLOCK;
+    size_t *offset = malloc((nblocks + 1) * sizeof(*offset));
+    if (!offset)
     {
         free(start);
         return STATA_ERR_MEMORY;
     }
-    size_t g = 0;
-    for (size_t i = 0; i < n; i++)
+    #pragma omp parallel for schedule(static) num_threads(team) if (team > 1)
+    for (size_t b = 0; b < nblocks; b++)
     {
-        if (start[i])
-        {
-            out->first[g] = (perm_idx_t)i;
-            out->starts[g] = i;
-            g++;
-        }
-        out->gid[i] = (uint32_t)(g - 1);
+        size_t lo = b * CC_GROUP_BLOCK, hi = lo + CC_GROUP_BLOCK < n ? lo + CC_GROUP_BLOCK : n;
+        size_t count = 0;
+        for (size_t i = lo; i < hi; i++)
+            count += start[i];
+        offset[b + 1] = count;
     }
-    out->starts[ngroups] = n;
+    offset[0] = 0;
+    for (size_t b = 0; b < nblocks; b++)
+        offset[b + 1] += offset[b];
+    const size_t ngroups = offset[nblocks];
+    out->first = malloc(ngroups * sizeof(*out->first));
+    out->starts = malloc((ngroups + 1) * sizeof(*out->starts));
+    if (!out->first || !out->starts)
+    {
+        free(offset);
+        free(start);
+        return STATA_ERR_MEMORY;
+    }
+    perm_idx_t *first = out->first;
+    size_t *starts = out->starts;
+    #pragma omp parallel for schedule(static) num_threads(team) if (team > 1)
+    for (size_t b = 0; b < nblocks; b++)
+    {
+        size_t lo = b * CC_GROUP_BLOCK, hi = lo + CC_GROUP_BLOCK < n ? lo + CC_GROUP_BLOCK : n;
+        size_t g = offset[b];
+        for (size_t i = lo; i < hi; i++)
+        {
+            if (start[i])
+            {
+                first[g] = (perm_idx_t)i;
+                starts[g] = i;
+                g++;
+            }
+        }
+    }
+    free(offset);
+    starts[ngroups] = n;
     out->ngroups = ngroups;
     out->contiguous = 1;
     out->method = "ordered";
@@ -939,7 +967,45 @@ done:
    Entry points
    =========================================================================== */
 
+/* gid of rows in group order, from starts */
+static stata_retcode cc_fill_gid(cc_groups *out, int threads)
+{
+    const size_t n = out->nobs, ngroups = out->ngroups;
+    const size_t *starts = out->starts;
+    uint32_t *gid = malloc((n ? n : 1) * sizeof(*gid));
+    if (!gid)
+        return STATA_ERR_MEMORY;
+    int team = cc_team(threads, n);
+    if (ngroups == 1)
+    {
+        #pragma omp parallel for schedule(static) num_threads(team) if (team > 1)
+        for (size_t i = 0; i < n; i++)
+            gid[i] = 0;
+    }
+    else
+    {
+        #pragma omp parallel for schedule(static, 1024) num_threads(team) if (team > 1)
+        for (size_t g = 0; g < ngroups; g++)
+            for (size_t i = starts[g]; i < starts[g + 1]; i++)
+                gid[i] = (uint32_t)g;
+    }
+    out->gid = gid;
+    return STATA_OK;
+}
+
 stata_retcode cc_group_rows(const stata_data *data, size_t nby, int threads, cc_groups *out)
+{
+    stata_retcode rc = cc_group_rows_nogid(data, nby, threads, out);
+    if (rc == STATA_OK && !out->gid)
+    {
+        rc = cc_fill_gid(out, threads);
+        if (rc != STATA_OK)
+            cc_groups_free(out);
+    }
+    return rc;
+}
+
+stata_retcode cc_group_rows_nogid(const stata_data *data, size_t nby, int threads, cc_groups *out)
 {
     memset(out, 0, sizeof(*out));
     out->nobs = data->nobs;

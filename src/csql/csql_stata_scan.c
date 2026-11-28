@@ -3,7 +3,9 @@
  *
  * __csql_stata() returns one column per variable passed to the plugin, in
  * dataset order, and one row per observation. The views `stata` (and `data`
- * when csql has no using file) select from it. Numeric missing values read
+ * when csql has no using file) select from it; `stata_n` selects from
+ * __csql_stata(obs := true), which has the observation number _n (BIGINT,
+ * from 1) as its first column. Numeric missing values read
  * as NULL; strings keep "" (Stata has no NULL string). byte, int, long,
  * float and double read as TINYINT, SMALLINT, INTEGER, FLOAT and DOUBLE;
  * variables with a %td or %tc format read as DATE and TIMESTAMP.
@@ -44,6 +46,13 @@ csql_map csql_map_stata_var(uint16_t type, const char *format, int datetime)
     if (datetime && format) {
         if (fmt_is(format, "td")) return CSQL_MAP_DATE;
         if (fmt_is(format, "tc")) return CSQL_MAP_TIMESTAMP;
+        switch (csql_period_format(format)) {
+        case 'm': return CSQL_MAP_DATE_M;
+        case 'q': return CSQL_MAP_DATE_Q;
+        case 'h': return CSQL_MAP_DATE_H;
+        case 'w': return CSQL_MAP_DATE_W;
+        default: break;
+        }
     }
     switch (type) {
     case CTOOLS_DTA_CODE_BYTE: return CSQL_MAP_TINYINT;
@@ -62,9 +71,14 @@ duckdb_logical_type csql_map_logical(csql_map m)
     case CSQL_MAP_SMALLINT: t = DUCKDB_TYPE_SMALLINT; break;
     case CSQL_MAP_INTEGER: t = DUCKDB_TYPE_INTEGER; break;
     case CSQL_MAP_FLOAT: t = DUCKDB_TYPE_FLOAT; break;
-    case CSQL_MAP_DATE: t = DUCKDB_TYPE_DATE; break;
+    case CSQL_MAP_DATE:
+    case CSQL_MAP_DATE_M:
+    case CSQL_MAP_DATE_Q:
+    case CSQL_MAP_DATE_H:
+    case CSQL_MAP_DATE_W: t = DUCKDB_TYPE_DATE; break;
     case CSQL_MAP_TIMESTAMP: t = DUCKDB_TYPE_TIMESTAMP; break;
     case CSQL_MAP_VARCHAR: t = DUCKDB_TYPE_VARCHAR; break;
+    case CSQL_MAP_BIGINT: t = DUCKDB_TYPE_BIGINT; break;
     default: t = DUCKDB_TYPE_DOUBLE; break;
     }
     return DK(create_logical_type)(t);
@@ -82,6 +96,20 @@ void csql_map_store(csql_map m, void *data, size_t row, double z, int *invalid)
         double d = floor(z) - CSQL_DAYS_1960_1970;
         if (d < -2147483647.0 || d > 2147483646.0) *invalid = 1;
         else ((duckdb_date *)data)[row].days = (int32_t)d;
+        break;
+    }
+    case CSQL_MAP_DATE_M:
+    case CSQL_MAP_DATE_Q:
+    case CSQL_MAP_DATE_H:
+    case CSQL_MAP_DATE_W: {
+        static const char per[] = {'m', 'q', 'h', 'w'};
+        double f = floor(z);
+        if (!(f > -1e8 && f < 1e8)) {
+            *invalid = 1;
+            break;
+        }
+        int64_t day = csql_day_of_period((int64_t)f, per[m - CSQL_MAP_DATE_M]) - CSQL_DAYS_1960_1970;
+        ((duckdb_date *)data)[row].days = (int32_t)day;
         break;
     }
     case CSQL_MAP_TIMESTAMP: {
@@ -110,11 +138,12 @@ int csql_on_main(const csql_ctx *ctx)
     return csql_thread_id() == ctx->main_thread;
 }
 
-static int strl_read_direct(int var, int64_t row0, size_t n, duckdb_vector out)
+/* Rows row0.. (1-based rows of the table stata) of strL variable var. */
+static int strl_read_direct(const csql_ctx *ctx, int var, int64_t row0, size_t n, duckdb_vector out)
 {
     char small[256];
     for (size_t i = 0; i < n; i++) {
-        ST_int obs = (ST_int)(row0 + (int64_t)i);
+        ST_int obs = ctx->stata_obs ? (ST_int)ctx->stata_obs[row0 - 1 + (int64_t)i] : (ST_int)(row0 + (int64_t)i);
         ST_int len = SF_sdatalen(var, obs);
         if (len < 0) return 3;
         char *buf = (size_t)len + 1 <= sizeof(small) ? small : malloc((size_t)len + 1);
@@ -129,7 +158,7 @@ static int strl_read_direct(int var, int64_t row0, size_t n, duckdb_vector out)
 int csql_read_strls(csql_ctx *ctx, int var, int64_t row0, size_t n, duckdb_vector out)
 {
     csql_strl_request req;
-    if (csql_on_main(ctx)) return strl_read_direct(var, row0, n, out);
+    if (csql_on_main(ctx)) return strl_read_direct(ctx, var, row0, n, out);
     if (!ctx->service_ready) return 198;
     req.var = var;
     req.row0 = row0;
@@ -165,7 +194,7 @@ void csql_service_once(csql_ctx *ctx)
     req = ctx->pending;
     pthread_mutex_unlock(&ctx->lock);
     if (!req) return;
-    int rc = strl_read_direct(req->var, req->row0, req->n, req->out);
+    int rc = strl_read_direct(ctx, req->var, req->row0, req->n, req->out);
     pthread_mutex_lock(&ctx->lock);
     req->rc = rc;
     req->done = 1;
@@ -176,12 +205,16 @@ void csql_service_once(csql_ctx *ctx)
 
 /* ------------------------------------------------------------ scan */
 
+/* Columns: with obs, column 0 is _n; then the variables of the table
+ * (ctx->stata_cols, else all), each reading plugin variable var[j]. */
 typedef struct
 {
     csql_scan_def def; /* first: the engine reads it */
-    csql_map *map;     /* per variable */
-    int *strl;         /* per variable */
-    int *width;        /* per variable: str# width */
+    csql_map *map;     /* per column */
+    int *strl;         /* per column */
+    int *width;        /* per column: str# width */
+    int *var;          /* per column: plugin variable (0 for _n) */
+    int obs;           /* column 0 is _n */
 } stata_bind;
 
 static void stata_bind_free(void *p)
@@ -191,6 +224,7 @@ static void stata_bind_free(void *p)
     free(b->map);
     free(b->strl);
     free(b->width);
+    free(b->var);
     free(b);
 }
 
@@ -199,6 +233,7 @@ static void stata_bind_free(void *p)
 static int stata_decode(void *arg, const idx_t *proj, size_t nproj, csql_pre *pre)
 {
     stata_bind *b = arg;
+    const int32_t *rows = b->def.ctx->stata_obs; /* if/in: the observations */
     size_t n = pre->n, need = 0;
     char sbuf[CSQL_STR_MAX + 2];
     for (size_t c = 0; c < nproj; c++) {
@@ -210,14 +245,23 @@ static int stata_decode(void *arg, const idx_t *proj, size_t nproj, csql_pre *pr
     for (size_t c = 0; c < nproj; c++) {
         idx_t j = proj[c];
         if (j >= b->def.nsrc || b->strl[j]) continue;
-        ST_int var = (ST_int)(j + 1);
+        ST_int var = (ST_int)b->var[j];
         ST_int obs = (ST_int)(pre->r0 + 1);
+        const int32_t *ob = rows ? rows + pre->r0 : NULL;
         uint64_t *valid = pre->valid[c];
+#define CSQL_OBS(i) (ob ? (ST_int)ob[i] : obs + (ST_int)(i))
+        if (b->map[j] == CSQL_MAP_BIGINT) {
+            int64_t *out = pre->data[c];
+            for (size_t i = 0; i < n; i++) out[i] = (int64_t)CSQL_OBS(i);
+            memset(valid, 0xFF, (n / 64) * sizeof(uint64_t));
+            for (size_t i = n / 64 * 64; i < n; i++) csql_valid_set(valid, i);
+            continue;
+        }
         if (b->map[j] == CSQL_MAP_VARCHAR) {
             duckdb_string_t *out = pre->data[c];
             for (size_t i = 0; i < n; i++) {
                 sbuf[0] = '\0';
-                SF_sdata(var, obs + (ST_int)i, sbuf);
+                SF_sdata(var, CSQL_OBS(i), sbuf);
                 size_t len = strlen(sbuf);
                 const char *p = sbuf;
                 if (len > 12) {
@@ -235,10 +279,11 @@ static int stata_decode(void *arg, const idx_t *proj, size_t nproj, csql_pre *pr
         for (size_t i = 0; i < n; i++) {
             ST_double z = 0;
             int bad = 1;
-            SF_vdata(var, obs + (ST_int)i, &z);
+            SF_vdata(var, CSQL_OBS(i), &z);
             if (!csql_is_missing(z)) csql_map_store(m, data, i, z, &bad);
             if (!bad) csql_valid_set(valid, i);
         }
+#undef CSQL_OBS
     }
     return 0;
 }
@@ -251,19 +296,38 @@ static void stata_scan_bind(duckdb_bind_info info)
         DK(bind_set_error)(info, "there are no variables in memory");
         return;
     }
+    int obs = 0;
+    duckdb_value ov = DK(bind_get_named_parameter)(info, "obs");
+    if (ov) {
+        obs = DK(get_bool)(ov) ? 1 : 0;
+        DK(destroy_value)(&ov);
+    }
+    size_t nv = ctx->stata_cols ? ctx->stata_ncols : src->nvars;
+    size_t ncol = nv + (size_t)obs;
     stata_bind *b = calloc(1, sizeof(*b));
     if (b) {
-        b->map = calloc(src->nvars, sizeof(*b->map));
-        b->strl = calloc(src->nvars, sizeof(*b->strl));
-        b->width = calloc(src->nvars, sizeof(*b->width));
+        b->map = calloc(ncol, sizeof(*b->map));
+        b->strl = calloc(ncol, sizeof(*b->strl));
+        b->width = calloc(ncol, sizeof(*b->width));
+        b->var = calloc(ncol, sizeof(*b->var));
+        b->obs = obs;
     }
-    if (!b || !b->map || !b->strl || !b->width) {
+    if (!b || !b->map || !b->strl || !b->width || !b->var) {
         stata_bind_free(b);
         DK(bind_set_error)(info, "out of memory");
         return;
     }
-    for (size_t j = 0; j < src->nvars; j++) {
-        const csql_meta_var *v = &src->vars[j];
+    if (obs) {
+        b->map[0] = CSQL_MAP_BIGINT;
+        duckdb_logical_type t = csql_map_logical(CSQL_MAP_BIGINT);
+        DK(bind_add_result_column)(info, "_n", t);
+        DK(destroy_logical_type)(&t);
+    }
+    for (size_t c = 0; c < nv; c++) {
+        size_t v0 = ctx->stata_cols ? (size_t)ctx->stata_cols[c] : c;
+        const csql_meta_var *v = &src->vars[v0];
+        size_t j = c + (size_t)obs;
+        b->var[j] = (int)v0 + 1;
         b->map[j] = csql_map_stata_var(v->type, v->format, ctx->datetime);
         b->strl[j] = v->type == CTOOLS_DTA_CODE_STRL;
         b->width[j] = v->type <= CSQL_STR_MAX ? v->type : 0;
@@ -271,7 +335,7 @@ static void stata_scan_bind(duckdb_bind_info info)
         DK(bind_add_result_column)(info, v->sqlname, t);
         DK(destroy_logical_type)(&t);
     }
-    b->def = (csql_scan_def){ctx, b, ctx->stata_nobs, src->nvars, b->map, b->strl, 0, stata_decode};
+    b->def = (csql_scan_def){ctx, b, ctx->stata_nobs, ncol, b->map, b->strl, 0, stata_decode, b->var};
     DK(bind_set_cardinality)(info, (idx_t)ctx->stata_nobs, true);
     DK(bind_set_bind_data)(info, b, stata_bind_free);
     ctx->stata_binds++;
@@ -287,6 +351,11 @@ int csql_stata_register(csql_ctx *ctx)
     duckdb_state st;
     if (!f) return 920;
     DK(table_function_set_name)(f, "__csql_stata");
+    {
+        duckdb_logical_type bt = DK(create_logical_type)(DUCKDB_TYPE_BOOLEAN);
+        DK(table_function_add_named_parameter)(f, "obs", bt);
+        DK(destroy_logical_type)(&bt);
+    }
     DK(table_function_set_extra_info)(f, ctx, NULL);
     DK(table_function_set_bind)(f, stata_scan_bind);
     DK(table_function_set_init)(f, csql_scan_init);

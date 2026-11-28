@@ -6,10 +6,12 @@
  * first, last, firstnm and lastnm.
  *
  * Each statistic is a pass (or two) over a source column that adds row i to
- * the accumulators of group gid[i]. A group's rows are visited in their
- * order in the dataset and by one thread, so the sums are the sequential
- * sums collapse forms on data sorted by the by() variables, and they do not
- * depend on the number of threads. Two ways to use the threads keep that:
+ * the accumulators of group gid[i], or, when the rows are in group order
+ * (one group, or data sorted by the by() variables), that sums each group's
+ * rows in registers. A group's rows are visited in their order in the
+ * dataset and by one thread, so the sums are the sequential sums collapse
+ * forms on data sorted by the by() variables, and they do not depend on the
+ * number of threads or on the path. Two ways to use the threads keep that:
  *
  *   rows in group order   the rows are cut at group boundaries and every
  *                         thread takes a run of whole groups;
@@ -388,14 +390,213 @@ static void cc_pass_rows(const stata_variable *var, const uint32_t *gid, size_t 
 }
 
 /* ===========================================================================
+   Passes over groups [g0, g1) of rows in group order
+   ===========================================================================
+
+   The rows of group g are starts[g] .. starts[g + 1]. Each group's
+   accumulators live in registers while its rows are read and are stored
+   once at its end: the same additions in the same order as the passes
+   above, without the chain of stores and reloads through n[g] and swx[g]
+   that holds those to one row every 15 or so cycles. */
+
+static void cc_seg_moments(const double *x, const double *w, const size_t *starts, size_t g0,
+                           size_t g1, double missval, cc_acc *a)
+{
+    uint32_t *n = a->n;
+    double *swx = a->swx;
+    if (!w)
+    {
+        for (size_t g = g0; g < g1; g++)
+        {
+            uint32_t c = 0;
+            double s = 0.0;
+            for (size_t i = starts[g], hi = starts[g + 1]; i < hi; i++)
+            {
+                double v = x[i];
+                if (v < missval)
+                {
+                    c++;
+                    s += v;
+                }
+            }
+            n[g] = c;
+            swx[g] = s;
+        }
+        return;
+    }
+    double *sw = a->sw, *rs = a->rs;
+    for (size_t g = g0; g < g1; g++)
+    {
+        uint32_t c = 0;
+        double s = 0.0, sumw = 0.0, raw = 0.0;
+        if (!rs)
+        {
+            for (size_t i = starts[g], hi = starts[g + 1]; i < hi; i++)
+            {
+                double v = x[i];
+                if (v < missval)
+                {
+                    c++;
+                    sumw += w[i];
+                    s += w[i] * v;
+                }
+            }
+        }
+        else
+        {
+            for (size_t i = starts[g], hi = starts[g + 1]; i < hi; i++)
+            {
+                double v = x[i];
+                if (v < missval)
+                {
+                    c++;
+                    sumw += w[i];
+                    s += w[i] * v;
+                    raw += v;
+                }
+            }
+            rs[g] = raw;
+        }
+        n[g] = c;
+        sw[g] = sumw;
+        swx[g] = s;
+    }
+}
+
+static void cc_seg_spread(const double *x, const double *w, const size_t *starts, size_t g0,
+                          size_t g1, double missval, cc_acc *a)
+{
+    for (size_t g = g0; g < g1; g++)
+    {
+        const double m = a->mean[g];
+        double s = 0.0;
+        if (!w)
+        {
+            for (size_t i = starts[g], hi = starts[g + 1]; i < hi; i++)
+            {
+                double v = x[i];
+                if (v < missval)
+                {
+                    double d = v - m;
+                    s += d * d;
+                }
+            }
+        }
+        else
+        {
+            for (size_t i = starts[g], hi = starts[g + 1]; i < hi; i++)
+            {
+                double v = x[i];
+                if (v < missval)
+                {
+                    double d = v - m;
+                    s += (w[i] * d) * d;
+                }
+            }
+        }
+        a->b[g] = s;
+    }
+}
+
+static void cc_seg_flags(const double *x, const size_t *starts, size_t g0, size_t g1,
+                         double missval, cc_acc *a)
+{
+    for (size_t g = g0; g < g1; g++)
+    {
+        unsigned char f = 0;
+        for (size_t i = starts[g], hi = starts[g + 1]; i < hi; i++)
+        {
+            double v = x[i];
+            if (v < missval)
+                f |= (unsigned char)((v != 0.0 && v != 1.0) | ((v < 0.0) << 1));
+        }
+        a->flag[g] = f;
+    }
+}
+
+static void cc_seg_extremes(const double *x, const size_t *starts, size_t g0, size_t g1,
+                            double missval, cc_acc *a)
+{
+    for (size_t g = g0; g < g1; g++)
+    {
+        const size_t lo = starts[g], hi = starts[g + 1];
+        if (a->mn)
+        {
+            double m = HUGE_VAL;
+            for (size_t i = lo; i < hi; i++)
+                if (x[i] < m)
+                    m = x[i];
+            a->mn[g] = m;
+        }
+        if (a->mx)
+        {
+            double m = -HUGE_VAL, mall = -HUGE_VAL;
+            for (size_t i = lo; i < hi; i++)
+            {
+                double v = x[i];
+                if (v < missval)
+                {
+                    if (v > m)
+                        m = v;
+                }
+                else if (v > mall)
+                    mall = v;
+            }
+            a->mx[g] = m;
+            a->mxall[g] = mall;
+        }
+    }
+}
+
+/* last: the group's last row; firstnm and lastnm: its first and last row
+ * with a value, searched from each end */
+static void cc_seg_rows(const stata_variable *var, const size_t *starts, size_t g0, size_t g1,
+                        double missval, cc_acc *a)
+{
+    const int numeric = var->type == STATA_TYPE_DOUBLE;
+    const double *x = numeric ? var->data.dbl : NULL;
+    char **s = numeric ? NULL : var->data.str;
+    for (size_t g = g0; g < g1; g++)
+    {
+        const size_t lo = starts[g], hi = starts[g + 1];
+        if (a->last)
+            a->last[g] = (perm_idx_t)(hi - 1);
+        if (a->fnm)
+        {
+            size_t i = lo;
+            if (numeric)
+                while (i < hi && !(x[i] < missval))
+                    i++;
+            else
+                while (i < hi && !(s[i] && s[i][0]))
+                    i++;
+            a->fnm[g] = i < hi ? (perm_idx_t)i : CC_NONE;
+        }
+        if (a->lnm)
+        {
+            size_t i = hi;
+            if (numeric)
+                while (i > lo && !(x[i - 1] < missval))
+                    i--;
+            else
+                while (i > lo && !(s[i - 1] && s[i - 1][0]))
+                    i--;
+            a->lnm[g] = i > lo ? (perm_idx_t)(i - 1) : CC_NONE;
+        }
+    }
+}
+
+/* ===========================================================================
    One source
    =========================================================================== */
 
-/* Rows [0, nobs) cut at group boundaries into nparts runs of whole groups;
- * nparts == 1 visits the rows in one piece */
+/* The work of a source cut into nparts runs of whole groups. With gcut, the
+ * rows are in group order and part p is groups gcut[p] .. gcut[p + 1];
+ * otherwise part p is rows cut[p] .. cut[p + 1]. nparts == 1 is one piece. */
 typedef struct
 {
-    const size_t *cut; /* [nparts + 1] */
+    const size_t *cut;  /* [nparts + 1] rows, or NULL */
+    const size_t *gcut; /* [nparts + 1] groups, or NULL */
     int nparts;
 } cc_parts;
 
@@ -416,10 +617,58 @@ static void cc_accumulate(const cc_job *job, size_t source, const cc_needs *need
     const int numeric = var->type == STATA_TYPE_DOUBLE;
     const double *x = numeric ? var->data.dbl : NULL;
 
-    #pragma omp parallel for schedule(static, 1) num_threads(parts->nparts) if (parts->nparts > 1)
-    for (int p = 0; p < parts->nparts; p++)
+    if (parts->gcut)
     {
-        size_t lo = parts->cut[p], hi = parts->cut[p + 1];
+        const size_t *starts = job->groups->starts;
+        const size_t *gcut = parts->gcut;
+        const int nparts = parts->nparts;
+        /* a single part runs here: no nested parallel region inside the
+         * caller's team of sources */
+        if (nparts == 1)
+        {
+            if (numeric && need->moments)
+                cc_seg_moments(x, w, starts, gcut[0], gcut[1], missval, a);
+            if (numeric && (need->binary || need->negative))
+                cc_seg_flags(x, starts, gcut[0], gcut[1], missval, a);
+            if (numeric && (need->min || need->max))
+                cc_seg_extremes(x, starts, gcut[0], gcut[1], missval, a);
+            if (need->last || need->firstnm || need->lastnm)
+                cc_seg_rows(var, starts, gcut[0], gcut[1], missval, a);
+            if (numeric && need->spread)
+            {
+                for (size_t g = gcut[0]; g < gcut[1]; g++)
+                    a->mean[g] = a->n[g] ? a->swx[g] / cc_group_weight(a, g) : 0.0;
+                cc_seg_spread(x, w, starts, gcut[0], gcut[1], missval, a);
+            }
+        }
+        else
+        {
+            /* the spread of a group needs only that group's mean */
+            #pragma omp parallel for schedule(static, 1) num_threads(nparts)
+            for (int p = 0; p < nparts; p++)
+            {
+                size_t g0 = gcut[p], g1 = gcut[p + 1];
+                if (numeric && need->moments)
+                    cc_seg_moments(x, w, starts, g0, g1, missval, a);
+                if (numeric && (need->binary || need->negative))
+                    cc_seg_flags(x, starts, g0, g1, missval, a);
+                if (numeric && (need->min || need->max))
+                    cc_seg_extremes(x, starts, g0, g1, missval, a);
+                if (need->last || need->firstnm || need->lastnm)
+                    cc_seg_rows(var, starts, g0, g1, missval, a);
+                if (numeric && need->spread)
+                {
+                    for (size_t g = g0; g < g1; g++)
+                        a->mean[g] = a->n[g] ? a->swx[g] / cc_group_weight(a, g) : 0.0;
+                    cc_seg_spread(x, w, starts, g0, g1, missval, a);
+                }
+            }
+        }
+    }
+    else
+    {
+        /* rows out of group order: every row in one pass, on this thread */
+        const size_t lo = parts->cut[0], hi = parts->cut[parts->nparts];
         if (numeric && need->moments)
             cc_pass_moments(x, w, gid, lo, hi, missval, a);
         if (numeric && (need->binary || need->negative))
@@ -428,15 +677,12 @@ static void cc_accumulate(const cc_job *job, size_t source, const cc_needs *need
             cc_pass_extremes(x, gid, lo, hi, missval, a);
         if (need->last || need->firstnm || need->lastnm)
             cc_pass_rows(var, gid, lo, hi, missval, a);
-    }
-
-    if (numeric && need->spread)
-    {
-        for (size_t g = 0; g < ngroups; g++)
-            a->mean[g] = a->n[g] ? a->swx[g] / cc_group_weight(a, g) : 0.0;
-        #pragma omp parallel for schedule(static, 1) num_threads(parts->nparts) if (parts->nparts > 1)
-        for (int p = 0; p < parts->nparts; p++)
-            cc_pass_spread(x, w, gid, parts->cut[p], parts->cut[p + 1], missval, a);
+        if (numeric && need->spread)
+        {
+            for (size_t g = 0; g < ngroups; g++)
+                a->mean[g] = a->n[g] ? a->swx[g] / cc_group_weight(a, g) : 0.0;
+            cc_pass_spread(x, w, gid, lo, hi, missval, a);
+        }
     }
 
     if (numeric && need->percent)
@@ -589,6 +835,15 @@ static stata_retcode cc_source(const cc_job *job, size_t source, const cc_parts 
     return STATA_OK;
 }
 
+stata_retcode cc_compute_source(const cc_job *job, size_t source)
+{
+    const cc_groups *groups = job->groups;
+    size_t whole[2] = {0, groups->nobs}, all_groups[2] = {0, groups->ngroups};
+    const int in_order = groups->contiguous && groups->starts;
+    cc_parts one = {in_order ? NULL : whole, in_order ? all_groups : NULL, 1};
+    return cc_source(job, source, &one);
+}
+
 stata_retcode cc_compute_stats(const cc_job *job)
 {
     const cc_groups *groups = job->groups;
@@ -596,27 +851,39 @@ stata_retcode cc_compute_stats(const cc_job *job)
     int threads = job->threads > 0 ? job->threads : 1;
     stata_retcode rc = STATA_OK;
 
-    size_t whole[2] = {0, nobs};
-    cc_parts one = {whole, 1};
+    /* Rows in group order are visited group by group (groups->gid may be
+     * NULL); otherwise row by row through gid */
+    const int in_order = groups->contiguous && groups->starts;
+    size_t whole[2] = {0, nobs}, all_groups[2] = {0, ngroups};
+    cc_parts one = {in_order ? NULL : whole, in_order ? all_groups : NULL, 1};
 
     /* Rows in group order: every thread takes a run of whole groups */
-    if (groups->contiguous && groups->starts && ngroups > 1 && threads > 1 &&
-        nobs >= CC_STATS_PARALLEL_MIN)
+    if (in_order && ngroups > 1 && threads > 1 && nobs >= CC_STATS_PARALLEL_MIN)
     {
         size_t *cut = malloc(((size_t)threads + 1) * sizeof(*cut));
         if (!cut)
             return STATA_ERR_MEMORY;
+        const size_t *starts = groups->starts;
         int nparts = 0;
         cut[0] = 0;
         for (int t = 1; t < threads; t++)
         {
+            /* the group that holds row nobs t / threads */
             size_t row = nobs * (size_t)t / (size_t)threads;
-            size_t at = groups->starts[groups->gid[row]];
-            if (at > cut[nparts])
-                cut[++nparts] = at;
+            size_t lo = 0, hi = ngroups;
+            while (hi - lo > 1)
+            {
+                size_t mid = lo + (hi - lo) / 2;
+                if (starts[mid] <= row)
+                    lo = mid;
+                else
+                    hi = mid;
+            }
+            if (lo > cut[nparts])
+                cut[++nparts] = lo;
         }
-        cut[++nparts] = nobs;
-        cc_parts parts = {cut, nparts};
+        cut[++nparts] = ngroups;
+        cc_parts parts = {NULL, cut, nparts};
         for (size_t s = 0; s < job->nsources && rc == STATA_OK; s++)
         {
             if (ctools_cancel_requested())

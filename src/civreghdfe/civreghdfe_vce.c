@@ -20,6 +20,7 @@
 #include "../ctools_matrix.h"
 #include "../ctools_hdfe_utils.h"
 #include "civreghdfe_matrix.h"
+#include "../ctools_conley.h"
 
 /* Shared OLS functions */
 #include "../ctools_ols.h"
@@ -280,5 +281,88 @@ ST_retcode ivvce_compute_full(
     }
 
     free(PzX);
+    return rc;
+}
+
+/*
+    vce(conley): see civreghdfe_vce.h. The data are those of the robust
+    branch of ivvce_compute_full, so that with a cutoff below the smallest
+    distance between two points (and no time or panel structure) V is the
+    robust V without its small-sample factor.
+*/
+ST_retcode ivvce_compute_conley(
+    const ST_double *Z,
+    const ST_double *resid,
+    const ST_double *temp_kiv_ktotal,
+    const ST_double *XkX_inv,
+    const ST_double *weights,
+    ST_int weight_type,
+    ST_int N,
+    ST_int K_total,
+    ST_int K_iv,
+    ST_int K_exog,
+    const ST_double *coords,
+    ST_int ncoords,
+    ST_double *V
+)
+{
+    ctools_conley_spec spec;
+    ST_int has_time = 0, has_panel = 0;
+    ST_retcode rc = ctools_conley_read_spec("__civreghdfe_", &spec, &has_time, &has_panel);
+    if (rc) return rc;
+    if (!coords || ncoords != 2 + has_time + has_panel) return 198;
+    spec.lat = coords;
+    spec.lon = coords + (size_t)N;
+    spec.time = has_time ? coords + (size_t)2 * N : NULL;
+    spec.panel = has_panel ? coords + (size_t)(2 + has_time) * N : NULL;
+
+    ST_double *PzX = ivvce_project_x(Z, temp_kiv_ktotal, N, K_total, K_iv);
+    if (!PzX) return 920;
+    /* acreg's convention: columns, bread and V in acreg's order, column c
+       of it being column (c + K_exog) mod K_total here */
+    const int rotate = spec.acreg && K_exog > 0 && K_exog < K_total;
+    ST_double *Xr = NULL, *Dr = NULL, *Vr = NULL;
+    if (rotate) {
+        const size_t KK = (size_t)K_total * K_total;
+        Xr = (ST_double *)ctools_safe_malloc3((size_t)N, (size_t)K_total, sizeof(ST_double));
+        Dr = (ST_double *)malloc(KK * sizeof(ST_double));
+        Vr = (ST_double *)malloc(KK * sizeof(ST_double));
+        if (!Xr || !Dr || !Vr) {
+            free(PzX); free(Xr); free(Dr); free(Vr);
+            return 920;
+        }
+        for (ST_int c = 0; c < K_total; c++) {
+            const ST_int pc = (c + K_exog) % K_total;
+            memcpy(Xr + (size_t)c * N, PzX + (size_t)pc * N, (size_t)N * sizeof(ST_double));
+            for (ST_int r = 0; r < K_total; r++) {
+                const ST_int pr = (r + K_exog) % K_total;
+                Dr[(size_t)c * K_total + r] = XkX_inv[(size_t)pc * K_total + pr];
+            }
+        }
+        free(PzX);
+        PzX = NULL;
+    }
+    ctools_vce_data d;
+    d.X_eff = rotate ? Xr : PzX;
+    d.D = rotate ? Dr : XkX_inv;
+    d.resid = resid;
+    d.weights = weights;
+    d.weight_type = weight_type;
+    d.N = N;
+    d.K = K_total;
+    d.normalize_weights = 1;
+    ctools_conley_info info;
+    rc = ctools_vce_conley(&d, &spec, 1.0, rotate ? Vr : V, &info);
+    if (!rc && rotate) {
+        for (ST_int c = 0; c < K_total; c++) {
+            const ST_int pc = (c + K_exog) % K_total;
+            for (ST_int r = 0; r < K_total; r++) {
+                const ST_int pr = (r + K_exog) % K_total;
+                V[(size_t)pc * K_total + pr] = Vr[(size_t)c * K_total + r];
+            }
+        }
+    }
+    free(PzX); free(Xr); free(Dr); free(Vr);
+    if (!rc) rc = ctools_conley_save_info("__civreghdfe_", &info);
     return rc;
 }

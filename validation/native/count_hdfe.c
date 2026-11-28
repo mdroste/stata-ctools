@@ -50,6 +50,15 @@ static ST_retcode message(char *s)
     (void)s;
     return 0;
 }
+/* verbose: chdfe saves its phase times as scalars */
+static int timing_saved;
+static ST_int save_scalar(char *name, ST_double value)
+{
+    (void)value;
+    if (!strcmp(name, "_chdfe_time_total"))
+        timing_saved = 1;
+    return 0;
+}
 int ctools_get_max_threads(void)
 {
     return 1;
@@ -256,9 +265,11 @@ static int hdfe_case(int trans, int accel, int slope)
     char args[200];
     snprintf(args, sizeof(args), "2 2 0 0 0 10000 13 1 %d %d %d 0 %d tol=1e-12 verbose storeids",
              trans, accel, request_group, slope);
+    timing_saved = 0;
     int rc = chdfe_main(args);
     if (!rc)
     {
+        assert(timing_saved);
         for (int i = 0; i < nr; i++)
         {
             assert(numbers[6 + slope][i] == 1);
@@ -282,6 +293,7 @@ int main(void)
     mock.missval = 8.98846567431158e307;
     mock.safestore = putnum;
     mock.macresave = save_macro;
+    mock.scalsave = save_scalar;
     mock.spouterr = message;
     mock.spoutsml = message;
     int allocations;

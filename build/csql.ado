@@ -4,27 +4,49 @@
 program define csql, rclass
     version 14.1
 
-    syntax [using/] [, Query(string) File(string) CLEAR SAVing(string asis) ///
-        ROWs(integer 20) DATAbase(string) READonly MEMory(string) TEMPdir(string) ///
-        noLABel noDATEtime STRL(integer 2045) LIBrary(string) THReads(integer 0) ///
-        VERbose INSTall REPLACE FROM(string) VERsion]
+    syntax [varlist(default=none)] [if] [in] [using/] [, Query(string) File(string) CLEAR ///
+        SAVing(string asis) ROWs(integer 20) DATAbase(string) READonly MEMory(string) ///
+        TEMPdir(string) noLABel noDATEtime STRL(integer 2045) LIBrary(string) ///
+        THReads(integer 0) VERbose INSTall REPLACE FROM(string) VERsion CLOSE GENerate ///
+        FRAME(string) SCAlar(namelist) LOCal(namelist) MATrix(name) ARGs(string asis) ///
+        EXPLain noPROGress]
+    * verbose: the timing breakdown of a query (_csql_timing)
+    local timing = ("`verbose'" != "")
+    if `timing' quietly _ctools_clock __ct_start
 
     if `threads' < 0 {
         di as error "threads() must be nonnegative"
         exit 198
     }
 
-    * =========================================================================
-    * csql, install and csql, version
-    * =========================================================================
     _ctools_load
     capture program ctools_plugin, plugin using("`__ctools_plugin'")
     if _rc != 0 & _rc != 110 exit 601
+
+    * =========================================================================
+    * csql, close: the session ends (no DuckDB library is needed)
+    * =========================================================================
+    if "`close'" != "" {
+        if `"`using'`query'`file'`saving'`database'`frame'"' != "" | ///
+            "`clear'`generate'`replace'`install'`version'" != "" {
+            di as error "option {bf:close} may not be combined with a query or other options"
+            exit 198
+        }
+        plugin call ctools_plugin, "csql close"
+        if `"`csql_tempdir'"' != "" capture rmdir `"`csql_tempdir'"'
+        if "`csql_closed'" == "1" di as text "(DuckDB session closed)"
+        else di as text "(no DuckDB session was open)"
+        exit
+    }
+
+    * =========================================================================
+    * csql, install and csql, version
+    * =========================================================================
     _csql_platform `"`__ctools_plugin'"'
     local platform `"`r(platform)'"'
 
     if "`install'" != "" {
-        if `"`using'`query'`file'`saving'`database'"' != "" | "`clear'" != "" {
+        if `"`using'`query'`file'`saving'`database'`frame'"' != "" | "`clear'`generate'" != "" {
             di as error "option {bf:install} may not be combined with a query"
             exit 198
         }
@@ -32,8 +54,8 @@ program define csql, rclass
         return add
         exit
     }
-    if "`replace'" != "" | `"`from'"' != "" {
-        di as error "options {bf:replace} and {bf:from()} belong to {bf:csql, install}"
+    if `"`from'"' != "" {
+        di as error "option {bf:from()} belongs to {bf:csql, install}"
         exit 198
     }
 
@@ -46,6 +68,7 @@ program define csql, rclass
         di as text "DuckDB " as result "`csql_version'" as text `" (`lib')"'
         return local version "`csql_version'"
         return local library `"`lib'"'
+        return scalar session = ("`csql_session'" == "1")
         exit
     }
 
@@ -79,25 +102,94 @@ program define csql, rclass
         confirm file `"`database'"'
     }
 
-    * saving(filename [, replace]): .dta through the plugin, other formats
-    * through DuckDB's COPY
-    local savepath
-    local copyfmt
-    if `"`saving'"' != "" {
-        _csql_saving `saving'
-        local savepath `"`r(path)'"'
-        local copyfmt "`r(format)'"
-        if "`r(replace)'" == "" {
-            confirm new file `"`savepath'"'
+    * generate, replace: the rows go into the data in memory, each into the
+    * observation its column _n names
+    local store
+    if "`generate'" != "" & "`replace'" != "" {
+        di as error "options {bf:generate} and {bf:replace} may not be combined"
+        exit 198
+    }
+    if "`generate'`replace'" != "" {
+        local store = cond("`generate'" != "", "generate", "replace")
+        if "`clear'" != "" | `"`saving'"' != "" | `"`frame'"' != "" {
+            di as error "{p 0 4 2}option {bf:`store'} stores the rows into the data in memory; it may" ///
+                " not be combined with {bf:clear}, {bf:saving()} or {bf:frame()}{p_end}"
+            exit 198
         }
-        if "`copyfmt'" != "" & "`clear'" != "" {
-            di as error "option {bf:clear} loads the result; with {bf:saving()} it requires a .dta file"
+        if c(k) == 0 {
+            di as error "no variables defined: {bf:`store'} stores the rows into the data in memory"
+            exit 111
+        }
+    }
+
+    * frame(name [, replace]): the rows go into a frame
+    local frname
+    local frreplace
+    if `"`frame'"' != "" {
+        if c(stata_version) < 16 {
+            di as error "option {bf:frame()} requires Stata 16 or later"
+            exit 198
+        }
+        if "`clear'" != "" {
+            di as error "options {bf:frame()} and {bf:clear} may not be combined"
+            exit 198
+        }
+        _csql_frameopt `frame'
+        local frname "`r(name)'"
+        local frreplace "`r(replace)'"
+        * Stata 16 commands, not Mata's frame functions: the ado files
+        * keep to Stata 14.1's Mata (this runs only on 16 or later)
+        capture version 16: confirm frame `frname'
+        local frexists = !_rc
+        if `frexists' & "`frreplace'" == "" {
+            di as error "frame `frname' already defined (specify {bf:frame(`frname', replace)})"
+            exit 110
+        }
+    }
+
+    * matrix(), explain: the rows go nowhere else
+    if "`matrix'`explain'" != "" {
+        local what = cond("`matrix'" != "", "matrix()", "explain")
+        if "`matrix'" != "" & "`explain'" != "" {
+            di as error "options {bf:matrix()} and {bf:explain} may not be combined"
+            exit 198
+        }
+        if "`clear'`store'`frname'" != "" | `"`saving'"' != "" {
+            di as error "option {bf:`what'} may not be combined with {bf:clear}, {bf:frame()}, {bf:saving()}, {bf:generate} or {bf:replace}"
             exit 198
         }
     }
 
-    local timing = ("`verbose'" != "")
-    if `timing' quietly _ctools_clock __ct_start
+    * varlist, if, in: the variables and observations of the table stata
+    if "`varlist'`if'`in'" != "" & c(k) == 0 {
+        di as error "no variables defined"
+        exit 111
+    }
+
+    * saving(filename [, replace partition() compression() rowgroupsize()]):
+    * .dta through the plugin, other formats through DuckDB's COPY
+    local savepath
+    local copyfmt
+    local copyopts
+    local partition
+    if `"`saving'"' != "" {
+        _csql_saving `saving'
+        local savepath `"`r(path)'"'
+        local copyfmt "`r(format)'"
+        local copyopts `"`r(copyopts)'"'
+        local partition "`r(partition)'"
+        if "`r(replace)'" == "" & "`partition'" == "" {
+            confirm new file `"`savepath'"'
+        }
+        if ("`copyfmt'" != "" | "`partition'" != "") & ("`clear'" != "" | "`frname'" != "") {
+            di as error "options {bf:clear} and {bf:frame()} load the result; with {bf:saving()} they require a .dta file and no partition()"
+            exit 198
+        }
+        if ("`scalar'`local'" != "") & "`copyfmt'" != "" {
+            di as error "options {bf:scalar()} and {bf:local()} take the first row, which {bf:saving()} to `copyfmt' files does not keep"
+            exit 198
+        }
+    }
 
     * The SQL goes to the plugin in a file: any length, any characters.
     tempfile sqlfile
@@ -114,16 +206,32 @@ program define csql, rclass
     * The data in memory: the plugin reads it through the SPI; storage types,
     * formats and labels come from this description.
     local meta
-    local varlist
+    local plugvars
+    local iftouse
+    local vlnames
+    if c(k) > 0 {
+        quietly label dir
+        local vlnames `"`r(names)'"'
+    }
     if c(k) > 0 & _N > 2147483647 {
         * Stata's plugin interface numbers observations with 32-bit integers
+        if "`store'" != "" {
+            di as error "the data in memory have more than 2,147,483,647 observations; {bf:`store'} cannot store into them"
+            exit 198
+        }
         di as text "{p 0 6 2}note: the data in memory have more than 2,147,483,647 observations;" ///
             " table {bf:stata} is not available{p_end}"
     }
     else if c(k) > 0 {
+        unab plugvars : _all
+        if `"`if'`in'"' != "" {
+            marksample touse, novarlist
+            local iftouse "if `touse'"
+        }
+        local dlab : data label
         tempfile meta
-        mata: _csql_meta(st_local("meta"), "`label'" == "")
-        local varlist "_all"
+        mata: _csql_meta(st_local("meta"), "`label'" == "", tokens(st_local("plugvars")), ///
+            tokens(st_local("vlnames")), st_local("dlab"))
     }
 
     * Where the rows go
@@ -135,20 +243,58 @@ program define csql, rclass
     else if `"`savepath'"' != "" {
         local out `"`savepath'"'
     }
-    else if "`clear'" != "" {
+    else if "`clear'" != "" | "`frname'" != "" {
         tempfile result
         local out `"`result'"'
         local temporary "temporary"
     }
-
-    * DuckDB spills to disk past its memory limit; an in-memory database
-    * would otherwise spill into the working directory.
-    if `"`tempdir'"' == "" & `"`database'"' == "" {
-        tempfile spill
-        local tempdir `"`spill'_duckdb"'
-        local own_tempdir 1
+    else if "`store'" != "" {
+        tempfile plan
+        local out `"`plan'"'
     }
-    else local own_tempdir 0
+    else if "`matrix'" != "" {
+        tempfile matfile
+        local out `"`matfile'"'
+    }
+
+    * The session's folder for data that do not fit in memory, used when the
+    * session opens (an in-memory database would spill into the working
+    * directory); csql, close removes it.
+    tempfile spill
+    local tempdef `"`spill'_duckdb"'
+
+    local labels_on = ("`label'" == "")
+    local dates_on = ("`datetime'" == "")
+    local threadopt
+    if `threads' > 0 local threadopt "threads(`threads') "
+
+    * frames.<name> in the SQL: other frames are copied into the session for
+    * this call; frames.<current frame> is the data in memory
+    local __csql_curframe
+    if c(stata_version) >= 16 {
+        * frames dir replaces r(): the caller's r() is held around it
+        tempname __csql_rhold
+        _return hold `__csql_rhold'
+        quietly version 16: frames dir
+        local __csql_allframes `"`r(frames)'"'
+        _return restore `__csql_rhold'
+        local __csql_thisframe `"`c(frame)'"'
+        mata: _csql_frames_used(st_local("sqlfile"))
+        if "`__csql_framelist'" != "" {
+            local first first
+            foreach fr of local __csql_framelist {
+                capture noisily version 16: frame `fr': _csql_frame_load `fr', lib(`"`lib'"') ///
+                    labels(`labels_on') datetime(`dates_on') memory(`"`memory'"') ///
+                    tempdir(`"`tempdir'"') tempdef(`"`tempdef'"') threadopt(`threadopt') `first'
+                if _rc {
+                    local rc = _rc
+                    capture plugin call ctools_plugin, "csql discard"
+                    exit `rc'
+                }
+                local first
+            }
+        }
+    }
 
     local __csql_lib `"`lib'"'
     local __csql_sqlfile `"`sqlfile'"'
@@ -158,46 +304,92 @@ program define csql, rclass
     local __csql_database `"`database'"'
     local __csql_memory `"`memory'"'
     local __csql_tempdir `"`tempdir'"'
-    local labels_on = ("`label'" == "")
-    local dates_on = ("`datetime'" == "")
+    local __csql_tempdef `"`tempdef'"'
+    local __csql_vlnames
+    if "`store'" != "" local __csql_vlnames `"`vlnames'"'
+    local __csql_vars "`varlist'"
+    local __csql_copyopts `"`copyopts'"'
+    local __csql_args
+    if `"`args'"' != "" {
+        tempfile argfile
+        mata: _csql_args(st_local("args"), st_local("argfile"))
+        local __csql_args `"`argfile'"'
+    }
     local opts "labels=`labels_on' datetime=`dates_on' rows=`rows' linesize=`c(linesize)' strl=`strl'"
+    if "`iftouse'" != "" local opts "`opts' if"
+    if "`explain'" != "" local opts "`opts' explain"
+    if "`progress'" != "" local opts "`opts' noprogress"
+    if "`scalar'`local'`matrix'" != "" local opts "`opts' firstrow"
+    if "`matrix'" != "" {
+        local maxm = c(max_matdim)
+        if `maxm' >= . local maxm = c(matsize)
+        local opts "`opts' matrix maxrows=`maxm'"
+    }
     if "`readonly'" != "" local opts "`opts' readonly"
     if "`copyfmt'" != "" local opts "`opts' copy=`copyfmt'"
     if "`temporary'" != "" local opts "`opts' temporary"
+    if "`store'" != "" local opts "`opts' store=`store'"
     if `timing' local opts "`opts' verbose"
-    local threadopt
-    if `threads' > 0 local threadopt "threads(`threads') "
 
-    if `timing' {
-        quietly _ctools_clock __ct_now
-        local __t_parse = `__ct_now' - `__ct_start'
-        local __ct_start = `__ct_now'
-    }
     local csql_renamed
-    capture noisily plugin call ctools_plugin `varlist', "csql `threadopt'run `opts'"
+    local csql_vnames
+    local csql_vkinds
+    if `timing' quietly _ctools_clock __ct_call
+    capture noisily plugin call ctools_plugin `plugvars' `iftouse', "csql `threadopt'run `opts'"
     local rc = _rc
-    if `own_tempdir' capture rmdir `"`tempdir'"'
+    if `timing' {
+        quietly _ctools_clock __ct_done
+        * the plugin's times, the .dta size and the threads (none after an
+        * error, or from a plugin older than this ado)
+        local __times
+        capture confirm scalar _csql_time_total
+        if !_rc {
+            foreach __s in time_setup time_query time_fetch time_types time_write ///
+                time_display time_cleanup time_total dta_mb duckdb_threads threads_max ///
+                openmp_enabled {
+                local __times `__times' `=scalar(_csql_`__s')'
+                scalar drop _csql_`__s'
+            }
+        }
+    }
     if `rc' {
         if "`temporary'" != "" capture erase `"`out'"'
+        capture scalar drop __csql_v*
         exit `rc'
     }
     local N = scalar(__csql_N)
     local k = scalar(__csql_k)
     local changed = scalar(__csql_changed)
     capture scalar drop __csql_N __csql_k __csql_changed
-    if `timing' {
-        quietly _ctools_clock __ct_now
-        local __t_plugin = `__ct_now' - `__ct_start'
-        local __ct_start = `__ct_now'
-    }
 
     * =========================================================================
     * Results
     * =========================================================================
-    if "`clear'" != "" {
+    local uselbl "Load result"
+    if "`store'" != "" {
+        if `timing' quietly _ctools_clock __ct_use0
+        _csql_store `"`out'"', n(`N') mode(`store') threadopt(`threadopt')
+        if `timing' quietly _ctools_clock __ct_use1
+        local uselbl "Store result"
+    }
+    else if "`frname'" != "" & "`frname'" != c(frame) {
+        if `timing' quietly _ctools_clock __ct_use0
+        if !`frexists' version 16: frame create `frname'
+        version 16: frame `frname': quietly use `"`out'"', clear
+        if "`temporary'" != "" {
+            capture erase `"`out'"'
+            version 16: frame `frname': mata: st_global("S_FN", ""); st_global("S_FNDATE", "")
+        }
+        if `timing' quietly _ctools_clock __ct_use1
+        di as text "(" as result `k' as text " var" cond(`k' == 1, "", "s") ", " ///
+            as result `N' as text " obs in frame `frname')"
+    }
+    else if "`clear'" != "" | "`frname'" != "" {
         * use names the data after the file it read; a tempfile is no name
         mata: st_local("fn0", st_global("S_FN")); st_local("fndate0", st_global("S_FNDATE"))
+        if `timing' quietly _ctools_clock __ct_use0
         quietly use `"`out'"', clear
+        if `timing' quietly _ctools_clock __ct_use1
         if "`temporary'" != "" {
             capture erase `"`out'"'
             mata: st_global("S_FN", ""); st_global("S_FNDATE", "")
@@ -205,19 +397,69 @@ program define csql, rclass
         di as text "(" as result `k' as text " var" cond(`k' == 1, "", "s") ", " ///
             as result `N' as text " obs)"
     }
+    else if `"`savepath'"' != "" & "`partition'" != "" {
+        di as text `"(folder `savepath' saved, partitioned by `partition': "' as result `N' as text ///
+            " row" cond(`N' == 1, "", "s") ")"
+    }
     else if `"`savepath'"' != "" {
         di as text `"(file `savepath' saved: "' as result `N' as text " row" cond(`N' == 1, "", "s") ")"
+    }
+    else if "`matrix'" != "" {
+        mata: _csql_matrix(st_local("out"), st_local("matrix"), st_local("csql_vnames"))
+        di as text "(matrix " as result "`matrix'" as text ": " as result `N' as text " x " as result `k' as text ")"
     }
     if `"`csql_renamed'"' != "" & `"`out'"' != "" & "`copyfmt'" == "" {
         di as text "{p 0 6 2}note: column names changed to valid Stata names: `csql_renamed'; " ///
             "the variable labels hold the original names{p_end}"
     }
     if `timing' {
-        quietly _ctools_clock __ct_now
-        local __t_load = `__ct_now' - `__ct_start'
-        di as text "csql timing: parse " %6.3f `__t_parse' " s, query " %6.3f `__t_plugin' ///
-            " s, load " %6.3f `__t_load' " s"
+        local tfmt "`copyfmt'"
+        if "`store'" != "" local tfmt "store"
+        _csql_timing `__ct_start' `__ct_call' `__ct_done' "`__ct_use0'" "`__ct_use1'" "`uselbl'" ///
+            `N' `k' `changed' "`csql_version'" `"`out'"' "`tfmt'" `__times'
     }
+
+    * the first row: scalar(), local(), and r() for a one-row result
+    local nv : word count `csql_vnames'
+    if "`scalar'`local'" != "" {
+        foreach o in scalar local {
+            local names ``o''
+            local nn : word count `names'
+            if `nn' > `nv' & `N' > 0 {
+                di as error "`o'(): `nn' names, but the result has `nv' column" cond(`nv' == 1, "", "s")
+                capture scalar drop __csql_v*
+                exit 198
+            }
+            forvalues j = 1/`nn' {
+                local name : word `j' of `names'
+                local kind : word `j' of `csql_vkinds'
+                if "`o'" == "scalar" {
+                    if `N' == 0 scalar `name' = .
+                    else if "`kind'" == "s" {
+                        di as error "scalar(): column `j' (`: word `j' of `csql_vnames'') holds text"
+                        capture scalar drop __csql_v*
+                        exit 109
+                    }
+                    else scalar `name' = scalar(__csql_v`j')
+                }
+                else {
+                    if `N' == 0 c_local `name'
+                    else c_local `name' `"`macval(csql_t`j')'"'
+                }
+            }
+        }
+    }
+    if `N' == 1 & `nv' > 0 & "`matrix'" == "" {
+        local reserved "N k changed version library saving frame renamed"
+        forvalues j = 1/`nv' {
+            local name : word `j' of `csql_vnames'
+            if `: list name in reserved' continue
+            local kind : word `j' of `csql_vkinds'
+            if "`kind'" == "s" return local `name' `"`macval(csql_t`j')'"'
+            else return scalar `name' = scalar(__csql_v`j')
+        }
+    }
+    capture scalar drop __csql_v*
 
     return scalar N = `N'
     return scalar k = `k'
@@ -225,7 +467,167 @@ program define csql, rclass
     return local version "`csql_version'"
     return local library `"`lib'"'
     if `"`savepath'"' != "" return local saving `"`savepath'"'
+    if "`frname'" != "" return local frame "`frname'"
     return local renamed `"`csql_renamed'"'
+end
+
+* frame(name [, replace])
+program define _csql_frameopt, rclass
+    syntax name(name=frname id="frame name") [, REPLACE]
+    return local name "`frname'"
+    return local replace "`replace'"
+end
+
+* Copy the current frame into the session, as table frames.<name>, for the
+* query that follows (run under frame <name>:).
+program define _csql_frame_load
+    version 16
+    syntax name(name=frname), lib(string asis) labels(integer) datetime(integer) ///
+        [memory(string asis) tempdir(string asis) tempdef(string asis) threadopt(string) first]
+    if c(k) == 0 {
+        di as error "frame `frname' has no variables"
+        exit 111
+    }
+    if _N > 2147483647 {
+        di as error "frame `frname' has more than 2,147,483,647 observations, too many for the plugin interface"
+        exit 198
+    }
+    tempfile meta
+    unab fvars : _all
+    quietly label dir
+    local fvl `"`r(names)'"'
+    local fdlab : data label
+    mata: _csql_meta(st_local("meta"), `labels', tokens(st_local("fvars")), tokens(st_local("fvl")), ///
+        st_local("fdlab"))
+    local __csql_lib `lib'
+    local __csql_meta `"`meta'"'
+    local __csql_frame "`frname'"
+    local __csql_memory `memory'
+    local __csql_tempdir `tempdir'
+    local __csql_tempdef `tempdef'
+    plugin call ctools_plugin _all, "csql `threadopt'frame labels=`labels' datetime=`datetime' `first'"
+end
+
+* generate, replace: the plan the query wrote becomes variables (Mata), the
+* plugin stores the values, and strL values come through Mata. Break waits:
+* a store is not left half done.
+program define _csql_store
+    syntax anything(name=plan), n(real) mode(string) [threadopt(string)]
+    local plan `plan'
+    nobreak {
+        local __csql_targets
+        local __csql_new
+        local __csql_old
+        local __csql_recast
+        capture noisily mata: _csql_plan(st_local("plan"))
+        if _rc {
+            local rc = _rc
+            capture plugin call ctools_plugin, "csql discard"
+            if "`__csql_new'" != "" capture drop `__csql_new'
+            exit `rc'
+        }
+        local ok 1
+        local i 1
+        local nrc : word count `__csql_recast'
+        while `i' < `nrc' & `ok' {
+            local t : word `i' of `__csql_recast'
+            local v : word `=`i' + 1' of `__csql_recast'
+            capture noisily recast `t' `v'
+            if _rc local ok 0
+            local i = `i' + 2
+        }
+        local rc 0
+        if `ok' & "`__csql_targets'" != "" {
+            tempfile strls
+            local __csql_strlfile `"`strls'"'
+            local csql_nstrl 0
+            capture noisily plugin call ctools_plugin `__csql_targets', "csql `threadopt'store"
+            local rc = _rc
+            if !`rc' & `csql_nstrl' > 0 {
+                capture noisily mata: _csql_strls(st_local("strls"), st_local("__csql_targets"))
+                local rc = _rc
+            }
+        }
+        else if !`ok' local rc 198
+        if `rc' {
+            capture plugin call ctools_plugin, "csql discard"
+            * the new variables go again; replaced ones may hold some new values
+            if "`__csql_new'" != "" capture drop `__csql_new'
+            exit `rc'
+        }
+        * a sort variable given new values: the data are no longer known to
+        * be sorted (the SPI keeps the sort order; a change Stata sees, put
+        * back, clears it)
+        local sb : sortedby
+        local hit : list sb & __csql_old
+        if "`hit'" != "" & _N > 0 {
+            local v : word 1 of `hit'
+            capture confirm string variable `v'
+            if !_rc {
+                mata: __csql_keep_s = st_sdata(1, st_local("v"))
+                quietly replace `v' = cond(`v'[1] == "", "x", "") in 1
+                mata: st_sstore(1, st_local("v"), __csql_keep_s)
+                mata: mata drop __csql_keep_s
+            }
+            else {
+                mata: __csql_keep_n = st_data(1, st_local("v"))
+                quietly replace `v' = cond(missing(`v'[1]), 0, .) in 1
+                mata: st_store(1, st_local("v"), __csql_keep_n)
+                mata: mata drop __csql_keep_n
+            }
+        }
+        if "`__csql_targets'" != "" mata: st_updata(1)
+    }
+    local nnew : word count `__csql_new'
+    local nold : word count `__csql_old'
+    local what
+    if `nnew' local what = "`nnew' new variable" + cond(`nnew' == 1, "", "s")
+    if `nnew' & `nold' local what "`what', "
+    if `nold' local what "`what'`nold' replaced"
+    if "`what'" == "" local what "no variables"
+    di as text "(" as result trim(string(`n', "%20.0fc")) as text ///
+        " observation" cond(`n' == 1, "", "s") " stored; `what')"
+end
+
+* verbose: the timing breakdown (_ctools_timing). The C rows are the
+* plugin's phases: DuckDB's setup (library, database, the views of the data),
+* the statements, and the rows of the last one fetched and then written to a
+* .dta or shown; the Stata rows are the rest of the wall clock: the setup
+* before the plugin call, the call beyond the plugin's own time, the use of
+* the result with clear, and the messages. Not rclass, so r() stays as csql
+* leaves it.
+program define _csql_timing
+    version 14.1
+    args start call done use0 use1 uselbl N k changed version out copyfmt setup query fetch ///
+        types write display cleanup ctotal mb dthreads threads openmp
+    quietly _ctools_clock now
+    foreach v in setup query fetch types write display cleanup ctotal {
+        if "``v''" == "" local `v' 0
+    }
+    local crows `""DuckDB setup" `setup' "Run statements" `query'"'
+    if "`copyfmt'" == "" | "`copyfmt'" == "store" local crows `"`crows' "Fetch rows" `fetch'"'
+    if "`copyfmt'" == "store" local crows `"`crows' "Check and plan" `types'"'
+    else if `"`out'"' != "" & "`copyfmt'" == "" {
+        local crows `"`crows' "Column types" `types' "Write .dta" `write'"'
+    }
+    else if `"`out'"' == "" local crows `"`crows' "Display rows" `display'"'
+    local crows `"`crows' "Memory cleanup" `cleanup'"'
+    local srows `""Pre-plugin setup" `=`call' - `start'' "Plugin call overhead" `=`done' - `call' - `ctotal''"'
+    if "`use0'" != "" {
+        local srows `"`srows' "`uselbl'" `=`use1' - `use0''"'
+        local srows `"`srows' "Post-plugin cleanup" `=`now' - `done' - (`use1' - `use0')'"'
+    }
+    else local srows `"`srows' "Post-plugin cleanup" `=`now' - `done''"'
+    if "`copyfmt'" == "store" local inforows `""Rows stored" "`N'" "Columns" "`k'""'
+    else if "`copyfmt'" != "" local inforows `""Rows saved" "`N'""'
+    else if `changed' < . local inforows `""Rows changed" "`changed'""'
+    else local inforows `""Rows" "`N'" "Columns" "`k'""'
+    if "`mb'" != "" & `"`out'"' != "" & "`copyfmt'" == "" {
+        local inforows `"`inforows' ".dta size (MB)" "`=string(`mb', "%12.3f")'""'
+    }
+    local inforows `"`inforows' "DuckDB version" "`version'" "DuckDB threads" "`dthreads'""'
+    _ctools_timing csql, c(`crows') ctotal(`ctotal') stata(`srows') ///
+        wall(`=`now' - `start'') info(`inforows') threads(`threads') openmp(`openmp')
 end
 
 * =============================================================================
@@ -369,7 +771,8 @@ end
 
 * saving(filename [, replace]): the format follows the extension.
 program define _csql_saving, rclass
-    syntax anything(name=path id="filename") [, REPLACE]
+    syntax anything(name=path id="filename") [, REPLACE PARTition(string) COMPression(name) ///
+        ROWGROUPsize(integer 0)]
     local path `path'
     local low = lower(`"`path'"')
     local fmt
@@ -388,9 +791,43 @@ program define _csql_saving, rclass
             exit 198
         }
     }
+    * COPY options: PARTITION_BY, COMPRESSION, ROW_GROUP_SIZE
+    local opts
+    if "`partition'" != "" {
+        * the columns as SQL names ("" doubled), in any case
+        local cols
+        foreach c of local partition {
+            local c : subinstr local c `"""' `""""', all
+            local cols = cond(`"`cols'"' == "", `""`c'""', `"`cols', "`c'""')
+        }
+        local opts `"PARTITION_BY (`cols')"'
+        if "`replace'" != "" local opts `"`opts', OVERWRITE_OR_IGNORE"'
+        * a folder, named by the file name less its extension; .dta files
+        * are written by csql's COPY to .dta
+        local dot = strrpos(`"`path'"', ".")
+        local slash = max(strrpos(`"`path'"', "/"), strrpos(`"`path'"', "\"))
+        if `dot' > `slash' + 1 local path = substr(`"`path'"', 1, `dot' - 1)
+        if "`fmt'" == "" local fmt "dta"
+    }
+    if "`compression'" != "" {
+        if inlist("`fmt'", "", "dta") {
+            di as error "saving(): compression() is for Parquet, CSV and JSON files"
+            exit 198
+        }
+        local opts = cond("`opts'" == "", "COMPRESSION `compression'", "`opts', COMPRESSION `compression'")
+    }
+    if `rowgroupsize' != 0 {
+        if "`fmt'" != "parquet" | `rowgroupsize' < 1 {
+            di as error "saving(): rowgroupsize() is for Parquet files and must be positive"
+            exit 198
+        }
+        local opts = cond("`opts'" == "", "ROW_GROUP_SIZE `rowgroupsize'", "`opts', ROW_GROUP_SIZE `rowgroupsize'")
+    }
     return local path `"`path'"'
     return local format "`fmt'"
     return local replace "`replace'"
+    return local copyopts `"`opts'"'
+    return local partition "`partition'"
 end
 
 * =============================================================================
@@ -402,31 +839,30 @@ string scalar _csql_field(string scalar s)
     return(strofreal(strlen(s)) + ":" + s)
 }
 
-void _csql_meta(string scalar path, real scalar labels)
+// The data in memory for the plugin: V per variable of vars, and with
+// labels L per value label entry, D the data label, C per characteristic
+// (of _dta and of each variable).
+void _csql_meta(string scalar path, real scalar labels, string rowvector vars,
+    string rowvector vlnames, string scalar dlabel)
 {
-    real scalar fh, j, i, k
-    string scalar vl, line
-    string rowvector done
+    real scalar fh, j, i, v, c
+    string scalar line, vl, owner
     real colvector vals
-    string colvector txt
+    string colvector txt, names
 
-    k = st_nvar()
     fh = fopen(path, "w")
-    for (j = 1; j <= k; j++) {
-        line = "V " + _csql_field(st_varname(j)) + _csql_field(st_vartype(j)) +
-            _csql_field(st_varformat(j)) +
-            _csql_field(labels ? st_varvaluelabel(j) : "") +
-            _csql_field(labels ? st_varlabel(j) : "")
+    for (j = 1; j <= cols(vars); j++) {
+        v = st_varindex(vars[j])
+        line = "V " + _csql_field(vars[j]) + _csql_field(st_vartype(v)) +
+            _csql_field(st_varformat(v)) +
+            _csql_field(labels ? st_varvaluelabel(v) : "") +
+            _csql_field(labels ? st_varlabel(v) : "")
         fwrite(fh, line + char(10))
     }
     if (labels) {
-        done = J(1, 0, "")
-        for (j = 1; j <= k; j++) {
-            vl = st_varvaluelabel(j)
-            if (vl == "") continue
-            if (anyof(done, vl)) continue
+        for (j = 1; j <= cols(vlnames); j++) {
+            vl = vlnames[j]
             if (!st_vlexists(vl)) continue
-            done = done, vl
             st_vlload(vl, vals, txt)
             for (i = 1; i <= rows(vals); i++) {
                 if (vals[i] >= .) continue
@@ -434,8 +870,303 @@ void _csql_meta(string scalar path, real scalar labels)
                     _csql_field(txt[i]) + char(10))
             }
         }
+        if (dlabel != "") fwrite(fh, "D " + _csql_field(dlabel) + char(10))
+        for (j = 0; j <= cols(vars); j++) {
+            owner = j ? vars[j] : "_dta"
+            names = st_dir("char", owner, "*")
+            for (c = 1; c <= rows(names); c++) {
+                fwrite(fh, "C " + _csql_field(owner) + _csql_field(names[c]) +
+                    _csql_field(st_global(owner + "[" + names[c] + "]")) + char(10))
+            }
+        }
     }
     fclose(fh)
+}
+
+// args(): one "A <type> <text>" record per value. A quoted value ("" or
+// compound quotes) is text, . is NULL, a number is a number, anything else
+// is text. (tokens() would drop the quotes that tell text from numbers.)
+void _csql_args(string scalar s, string scalar path)
+{
+    real scalar fh, pos, n, e
+    string scalar q, cq, cqe, type, v
+
+    q = char(34)
+    cq = char(96) + char(34)
+    cqe = char(34) + char(39)
+    n = strlen(s)
+    pos = 1
+    fh = fopen(path, "w")
+    while (pos <= n) {
+        if (substr(s, pos, 1) == " ") {
+            pos++
+            continue
+        }
+        if (substr(s, pos, 2) == cq) {
+            e = strpos(substr(s, pos + 2, .), cqe)
+            if (!e) e = n - pos
+            v = substr(s, pos + 2, e - 1)
+            type = "s"
+            pos = pos + e + 3
+        }
+        else if (substr(s, pos, 1) == q) {
+            e = strpos(substr(s, pos + 1, .), q)
+            if (!e) e = n - pos + 1
+            v = substr(s, pos + 1, e - 1)
+            type = "s"
+            pos = pos + e + 1
+        }
+        else {
+            e = strpos(substr(s, pos, .), " ")
+            if (!e) e = n - pos + 2
+            v = substr(s, pos, e - 1)
+            pos = pos + e
+            if (v == ".") {
+                v = ""
+                type = "z"
+            }
+            else type = strtoreal(v) < . ? "n" : "s"
+        }
+        fwrite(fh, "A " + _csql_field(type) + _csql_field(v) + char(10))
+    }
+    fclose(fh)
+}
+
+// matrix(): the plugin's file (uint32 rows, uint32 columns, then doubles
+// row by row, little-endian) as Stata matrix name, its columns named.
+void _csql_matrix(string scalar path, string scalar name, string scalar names)
+{
+    real scalar fh, r, k
+    real colvector C
+    real matrix X
+    string scalar h
+    string rowvector nm
+
+    C = bufio()
+    bufbyteorder(C, 2)
+    fh = fopen(path, "r")
+    h = fread(fh, 8)
+    r = bufget(C, h, 0, "%4bu")
+    k = bufget(C, h, 4, "%4bu")
+    if (r == 0 | k == 0) {
+        fclose(fh)
+        errprintf("matrix(): the result has no rows\n")
+        exit(2000)
+    }
+    X = bufget(C, fread(fh, 8 * r * k), 0, "%8z", r, k)
+    fclose(fh)
+    st_matrix(name, X)
+    nm = tokens(names)
+    if (cols(nm) == k) st_matrixcolstripe(name, (J(k, 1, ""), nm'))
+}
+
+// One "<len>:<bytes>" field of s at byte pos, which moves past it.
+string scalar _csql_take(string scalar s, real scalar pos)
+{
+    real scalar n, c, len
+
+    n = 0
+    len = strlen(s)
+    while (1) {
+        if (pos > len) _error(3498, "csql: the plan is damaged")
+        c = ascii(substr(s, pos, 1))
+        if (c == 58) break
+        if (c < 48 | c > 57) _error(3498, "csql: the plan is damaged")
+        n = n * 10 + c - 48
+        pos++
+    }
+    pos = pos + 1 + n
+    return(substr(s, pos - n, n))
+}
+
+string scalar _csql_slurp(string scalar path)
+{
+    real scalar fh, n
+    string scalar s
+
+    fh = fopen(path, "r")
+    fseek(fh, 0, 1)
+    n = ftell(fh)
+    fseek(fh, 0, -1)
+    s = n > 0 ? fread(fh, n) : ""
+    fclose(fh)
+    return(s)
+}
+
+// generate, replace: the plan the plugin wrote. N (rows, observations),
+// T per target (name, new|recast|old, type, format, value label, variable
+// label), L per value label entry. Defines the labels, adds the new
+// variables (unfilled when every observation gets a value), and leaves the
+// targets, new, replaced and recast variables in locals.
+void _csql_plan(string scalar path)
+{
+    real scalar n, pos, total, nobs, nl, cap, i, j, nofill
+    string scalar s, rec, name, kind, type, fmt, vl, lab, recast
+    string rowvector tg, nn, nt, nf, nv, nlb, old
+    string colvector lnames, ltexts
+    string colvector cown, cnam, ctxt
+    real colvector lvals
+
+    s = _csql_slurp(path)
+    n = strlen(s)
+    pos = 1
+    total = 0
+    nobs = 0
+    tg = J(1, 0, "")
+    nn = tg
+    nt = tg
+    nf = tg
+    nv = tg
+    nlb = tg
+    old = tg
+    recast = ""
+    cap = 64
+    lnames = J(cap, 1, "")
+    cown = J(0, 1, "")
+    cnam = cown
+    ctxt = cown
+    ltexts = J(cap, 1, "")
+    lvals = J(cap, 1, .)
+    nl = 0
+    while (pos <= n) {
+        rec = substr(s, pos, 1)
+        pos = pos + 2
+        if (rec == "N") {
+            total = strtoreal(_csql_take(s, pos))
+            nobs = strtoreal(_csql_take(s, pos))
+        }
+        else if (rec == "T") {
+            name = _csql_take(s, pos)
+            kind = _csql_take(s, pos)
+            type = _csql_take(s, pos)
+            fmt = _csql_take(s, pos)
+            vl = _csql_take(s, pos)
+            lab = _csql_take(s, pos)
+            tg = tg, name
+            if (kind == "new") {
+                nn = nn, name
+                nt = nt, type
+                nf = nf, fmt
+                nv = nv, vl
+                nlb = nlb, lab
+            }
+            else {
+                old = old, name
+                if (kind == "recast") recast = recast + " " + type + " " + name
+            }
+        }
+        else if (rec == "C") {
+            cown = cown \ _csql_take(s, pos)
+            cnam = cnam \ _csql_take(s, pos)
+            ctxt = ctxt \ _csql_take(s, pos)
+        }
+        else if (rec == "L") {
+            if (nl == cap) {
+                lnames = lnames \ J(cap, 1, "")
+                ltexts = ltexts \ J(cap, 1, "")
+                lvals = lvals \ J(cap, 1, .)
+                cap = 2 * cap
+            }
+            nl++
+            lnames[nl] = _csql_take(s, pos)
+            lvals[nl] = strtoreal(_csql_take(s, pos))
+            ltexts[nl] = _csql_take(s, pos)
+        }
+        else _error(3498, "csql: the plan is damaged")
+        pos++
+    }
+    // value labels: one call each
+    i = 1
+    while (i <= nl) {
+        j = i
+        while (j < nl) {
+            if (lnames[j + 1] != lnames[i]) break
+            j++
+        }
+        st_vlmodify(lnames[i], lvals[|i \ j|], ltexts[|i \ j|])
+        i = j + 1
+    }
+    if (cols(nn)) {
+        nofill = (total == nobs & nobs > 0)
+        for (i = 1; i <= cols(nt); i++) {
+            if (substr(nt[i], 1, 3) == "str") nofill = 0
+        }
+        (void) st_addvar(nt, nn, nofill)
+        for (i = 1; i <= cols(nn); i++) {
+            if (nf[i] != "") st_varformat(nn[i], nf[i])
+            if (nlb[i] != "") st_varlabel(nn[i], nlb[i])
+            if (nv[i] != "") st_varvaluelabel(nn[i], nv[i])
+        }
+    }
+    // characteristics of the new variables
+    for (i = 1; i <= rows(cown); i++) st_global(cown[i] + "[" + cnam[i] + "]", ctxt[i])
+    st_local("__csql_targets", invtokens(tg))
+    st_local("__csql_new", invtokens(nn))
+    st_local("__csql_old", invtokens(old))
+    st_local("__csql_recast", strtrim(recast))
+}
+
+// strL values of a store (the SPI cannot write strL): per strL target its
+// 1-based index among targets, then (observation, length, bytes) records
+// ending with (0, 0); 4-byte little-endian integers.
+void _csql_strls(string scalar path, string scalar targets)
+{
+    real scalar fh, t, obs, len, v
+    real colvector C
+    string scalar h
+    string rowvector tg
+
+    tg = tokens(targets)
+    C = bufio()
+    bufbyteorder(C, 2)
+    fh = fopen(path, "r")
+    while ((h = fread(fh, 4)) != J(0, 0, "")) {
+        t = bufget(C, h, 0, "%4bu")
+        v = st_varindex(tg[t])
+        while (1) {
+            h = fread(fh, 8)
+            obs = bufget(C, h, 0, "%4bu")
+            len = bufget(C, h, 4, "%4bu")
+            if (obs == 0) break
+            st_sstore(obs, v, len ? fread(fh, len) : "")
+        }
+    }
+    fclose(fh)
+}
+
+// The frames the SQL names as frames.<name> (Stata 16 and later): locals
+// __csql_framelist (other frames) and __csql_curframe (the current one).
+// The caller lists the frames (__csql_allframes, from frames dir) and the
+// current one (__csql_thisframe, c(frame)).
+void _csql_frames_used(string scalar sqlpath)
+{
+    real scalar i, j
+    string scalar s, q, pat, cur, used
+    string colvector fr, hit
+
+    st_local("__csql_framelist", "")
+    st_local("__csql_curframe", "")
+    s = _csql_slurp(sqlpath)
+    if (!strpos(ustrlower(s), "frames")) return
+    fr = tokens(st_local("__csql_allframes"))'
+    cur = st_local("__csql_thisframe")
+    q = char(34)
+    hit = J(0, 1, "")
+    used = ""
+    for (i = 1; i <= rows(fr); i++) {
+        pat = "(?<![\w" + q + "])" + q + "?frames" + q + "?\s*\.\s*" + q + "?" + fr[i] + q + "?(?![\w])"
+        if (!ustrregexm(s, pat, 1)) continue
+        for (j = 1; j <= rows(hit); j++) {
+            if (ustrlower(hit[j]) == ustrlower(fr[i])) {
+                errprintf("frames %s and %s differ only in case, which SQL does not tell apart\n", hit[j], fr[i])
+                exit(198)
+            }
+        }
+        hit = hit \ fr[i]
+        if (fr[i] == cur) st_local("__csql_curframe", cur)
+        else used = used + " " + fr[i]
+    }
+    st_local("__csql_framelist", strtrim(used))
 }
 end
 
@@ -568,5 +1299,115 @@ program define _ctools_load
     c_local __ctools_plugin_hdfe_markout = ("`ctools_plugin_hdfe_markout'" == "1")
     c_local __ctools_plugin_hdfe_fvlevels = ("`ctools_plugin_hdfe_fvlevels'" == "1")
     capture confirm number 0
+end
+
+* ctools: the timing breakdown that verbose displays
+* _ctools_timing <title> [, C(rows) CTOTal(#) STata(rows) WALL(#) INFO(rows)
+*     THReads(#) OPENmp(#)]
+* draws the layout every ctools command uses for verbose:
+*
+*     -------------------------------------------------------
+*     <title> timing breakdown:
+*     -------------------------------------------------------
+*       C plugin internals:
+*         Data load:                0.0012 sec
+*       -----------------------------------------------------
+*         C plugin total:           0.0012 sec
+*
+*       Stata overhead:
+*         Pre-plugin setup:         0.0010 sec
+*       -----------------------------------------------------
+*         Stata overhead total:     0.0010 sec
+*     -------------------------------------------------------
+*         Wall clock total:         0.0022 sec
+*     -------------------------------------------------------
+*
+*       Observations:             2000
+*
+*       Thread diagnostics:
+*         OpenMP enabled:                1
+*         Max threads available:        16
+*     -------------------------------------------------------
+*
+* c() and stata() hold "label" seconds pairs; each seconds is one number
+* (empty or missing shows as 0), optionally followed by a note in
+* parentheses shown after it, as in "IRLS loop" 0.31 "(5 iterations)". A
+* label that starts with spaces is part of the row above it: it is indented
+* by those spaces and left out of the section total. ctotal() defaults to the sum of the C rows and wall() to the
+* two totals; give them when the rows do not add up to the measured total.
+* The C section is shown when c() or ctotal() is given, the Stata section
+* when stata() is. info() holds "label" "value" pairs shown below the totals,
+* and threads() (with openmp()) adds the thread diagnostics. Display only:
+* r(), s() and e() are left alone.
+program define _ctools_timing
+    version 14.1
+    syntax anything(name=title) [, C(string asis) CTOTal(string) STata(string asis) ///
+        WALL(string) INFO(string asis) THReads(string) OPENmp(string)]
+    local csum 0
+    local ssum 0
+    di as text ""
+    di as text "{hline 55}"
+    di as text `"`title' timing breakdown:"'
+    di as text "{hline 55}"
+    local hasc = `"`c'"' != "" | "`ctotal'" != ""
+    if `hasc' {
+        di as text "  C plugin internals:"
+        _ctools_timing_rows csum `c'
+        if "`ctotal'" == "" local ctotal `csum'
+        di as text "  {hline 53}"
+        _ctools_timing_rows csum "C plugin total" `ctotal'
+    }
+    if `"`stata'"' != "" {
+        if `hasc' di as text ""
+        di as text "  Stata overhead:"
+        _ctools_timing_rows ssum `stata'
+        di as text "  {hline 53}"
+        _ctools_timing_rows ssum "Stata overhead total" `ssum'
+    }
+    if "`wall'" == "" local wall = `csum' + `ssum'
+    di as text "{hline 55}"
+    _ctools_timing_rows wall "Wall clock total" `wall'
+    di as text "{hline 55}"
+    if `"`info'"' != "" {
+        di as text ""
+        while `"`info'"' != "" {
+            gettoken label info : info
+            gettoken value info : info
+            di as text `"  `label':"' _col(29) as result `"`value'"'
+        }
+    }
+    if "`threads'" != "" {
+        di as text ""
+        di as text "  Thread diagnostics:"
+        if "`openmp'" != "" di as text "    OpenMP enabled:" _col(29) as result %8.0f `openmp'
+        di as text "    Max threads available:" _col(29) as result %8.0f `threads'
+        di as text "{hline 55}"
+    }
+end
+
+* _ctools_timing_rows <total> ["label" seconds ["(note)"] ...] shows the rows
+* of one section and puts the sum of its top-level seconds in the caller's
+* <total>.
+program define _ctools_timing_rows
+    version 14.1
+    gettoken total 0 : 0
+    local sum 0
+    while `"`0'"' != "" {
+        gettoken label 0 : 0
+        gettoken value 0 : 0
+        if "`value'" == "" | "`value'" == "." local value 0
+        local note
+        gettoken next rest : 0
+        if substr(`"`next'"', 1, 1) == "(" {
+            local note `"  `next'"'
+            local 0 `"`rest'"'
+        }
+        local name = strltrim(`"`label'"')
+        local indent = strlen(`"`label'"') - strlen(`"`name'"')
+        if !`indent' local sum = `sum' + `value'
+        di as text _col(`=5 + `indent'') `"`name':"' _col(29) as result %8.4f `value' ///
+            " sec" as text `"`note'"'
+    }
+    c_local `total' `sum'
 end
 * ctools-helpers:end

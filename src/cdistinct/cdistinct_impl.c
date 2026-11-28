@@ -1,6 +1,7 @@
 /* Exact tuple counts. Loaded rows and permutations use zero-based indices.
  * All allocations are local to a call. */
 #include "cdistinct_impl.h"
+#include "ctools_config.h"
 #include "ctools_types.h"
 #include "ctools_alloc.h"
 #include "ctools_order.h"
@@ -195,31 +196,55 @@ static ST_retcode cdistinct_fast_count(stata_data *d, const int *keys, int nk, i
     return 0;
 }
 
+/* Phase times of one call, in seconds, for verbose. The ado adds them up over
+ * its calls (one per variable, or one for joint) and drops the scalars. */
+static ST_retcode cdistinct_save_times(double t_start, double t_parse, double t_load,
+                                       double t_count, double t_end)
+{
+    ST_retcode rc = SF_scal_save("_cdistinct_time_parse", t_parse - t_start);
+    if (!rc)
+        rc = SF_scal_save("_cdistinct_time_load", t_load - t_parse);
+    if (!rc)
+        rc = SF_scal_save("_cdistinct_time_count", t_count - t_load);
+    if (!rc)
+        rc = SF_scal_save("_cdistinct_time_cleanup", t_end - t_count);
+    if (!rc)
+        rc = SF_scal_save("_cdistinct_time_total", t_end - t_start);
+    if (!rc)
+        rc = SF_scal_save("_cdistinct_threads_max", (double)ctools_get_max_threads());
+    if (!rc)
+        rc = SF_scal_save("_cdistinct_openmp_enabled", (double)CTOOLS_OPENMP_ENABLED);
+    return rc;
+}
+
 ST_retcode cdistinct_main(const char *args)
 {
+    double t_start = ctools_timer_seconds();
     int nk = 0;
     if (ctools_parse_int_option(args, "nkeys", &nk) != CTOOLS_PARSE_OK || nk < 1 ||
         nk >= SF_nvars() || SF_nvars() != nk + 1 || SF_var_is_string(nk + 1))
         return 198;
+    int missing = ctools_parse_bool_option(args, "missing");
+    int verbose = ctools_parse_bool_option(args, "verbose");
     ctools_filtered_data fd;
     ctools_filtered_data_init(&fd);
     int *cols = malloc((size_t)nk * sizeof(*cols));
     ST_retcode rc = 920;
+    double t_parse = 0, t_load = 0, t_count = 0;
     if (!cols)
         goto done;
     for (int k = 0; k < nk; k++)
         cols[k] = k + 1;
-    double start = ctools_timer_seconds();
+    t_parse = ctools_timer_seconds();
     rc = ctools_stata_rc(ctools_data_load(&fd, cols, nk, 1, SF_nobs(),
                                           CTOOLS_LOAD_MARKER | CTOOLS_LOAD_NO_SORT_ORDER));
     if (rc)
         goto done;
-    double loaded = ctools_timer_seconds();
+    t_load = ctools_timer_seconds();
     for (int k = 0; k < nk; k++)
         cols[k] = k;
     size_t total, distinct;
-    rc = cdistinct_fast_count(&fd.data, cols, nk, ctools_parse_bool_option(args, "missing"), &total,
-                              &distinct);
+    rc = cdistinct_fast_count(&fd.data, cols, nk, missing, &total, &distinct);
     if (rc)
         goto done;
     char value[32];
@@ -229,11 +254,11 @@ ST_retcode cdistinct_main(const char *args)
         goto done;
     snprintf(value, sizeof(value), "%zu", distinct);
     rc = SF_macro_save("_ctools_count_distinct", value);
-    if (ctools_parse_bool_option(args, "verbose"))
-        ctools_msg("cdistinct", "Load %.3fs; count %.3fs", loaded - start,
-                   ctools_timer_seconds() - loaded);
+    t_count = ctools_timer_seconds();
 done:
     free(cols);
     ctools_filtered_data_free(&fd);
+    if (!rc && verbose)
+        rc = cdistinct_save_times(t_start, t_parse, t_load, t_count, ctools_timer_seconds());
     return rc;
 }

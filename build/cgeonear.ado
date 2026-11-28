@@ -343,14 +343,23 @@ program define _cgeonear_impl
     global CTOOLS_cgeonear_plugin "`__ctools_plugin'"
     local threadopt
     if `threads' local threadopt threads(`threads')
+    * verbose: the plugin saves its phase times, and the wall time of each
+    * plugin call is kept (__t_c*) for the timing breakdown
     local timing = "`verbose'" != ""
+    local vopt
+    if `timing' local vopt verbose
     quietly _ctools_lap __time_setup __ct_lap `__ct_lap'
 
     * 1. The base locations: one per identifier with coordinates
     local cgeonear_fail
     _ctools_strw `varlist'
-    capture plugin call ctools_plugin `varlist', "cgeonear `threadopt' base"
+    if `timing' quietly _ctools_clock __ct_call
+    capture plugin call ctools_plugin `varlist', "cgeonear `threadopt' base `vopt'"
     if _rc _cgeonear_fail `=_rc' "`cgeonear_fail'" base `varlist'
+    if `timing' {
+        quietly _ctools_clock __ct_done
+        local __t_cbase = `__ct_done' - `__ct_call'
+    }
     local baseN = scalar(__cgeonear_nbase)
     local basestr = substr("`: type `baseid''", 1, 3) == "str"
     quietly _ctools_lap __time_base __ct_lap `__ct_lap'
@@ -359,7 +368,7 @@ program define _cgeonear_impl
     * (Stata 16 or later) or in place of the master data
     local longopt
     if !`wide' local longopt long baseid(`baseid')
-    local usingopts names(`neighbors') threadopt(`threadopt') `longopt'
+    local usingopts names(`neighbors') threadopt(`threadopt') `longopt' `vopt'
     if c(stata_version) >= 16 {
         tempname uframe
         frame create `uframe'
@@ -412,8 +421,10 @@ program define _cgeonear_impl
         mata: (void) st_addvar(tokens(st_local("newtypes")), tokens(st_local("newvars")), 1)
         c_local cgeonear_newvars `newvars'
         _ctools_strw `newvars'
+        if `timing' quietly _ctools_clock __ct_call
         plugin call ctools_plugin `newvars', "cgeonear `threadopt' compute wide `copts'"
         quietly _ctools_lap __time_compute __ct_lap `__ct_lap'
+        if `timing' local __t_ccompute = `__ct_lap' - `__ct_call'
         * geonear orders the data by baseid; csort (stable) only when the
         * observations are not in that order already
         if !scalar(__cgeonear_inorder) quietly csort `baseid'
@@ -434,9 +445,11 @@ program define _cgeonear_impl
             dis as err "variable `dname' already defined"
             exit 110
         }
+        if `timing' quietly _ctools_clock __ct_call
         plugin call ctools_plugin, "cgeonear `threadopt' compute long `copts'"
         local nout = scalar(__cgeonear_nout)
         quietly _ctools_lap __time_compute __ct_lap `__ct_lap'
+        if `timing' local __t_ccompute = `__ct_lap' - `__ct_call'
         * What geonear's result keeps of the base data: the identifier with
         * everything that describes it, the data label, the dataset's
         * characteristics and notes. Of the value labels only baseid's:
@@ -460,8 +473,13 @@ program define _cgeonear_impl
             sort `baseid' `dname' `nborid'
             quietly set obs `nout'
             _ctools_strw `rnames'
-            capture noisily plugin call ctools_plugin `rnames', "cgeonear `threadopt' store"
+            if `timing' quietly _ctools_clock __ct_call
+            capture noisily plugin call ctools_plugin `rnames', "cgeonear `threadopt' store `vopt'"
             local rc = _rc
+            if `timing' {
+                quietly _ctools_clock __ct_done
+                local __t_cstore = `__ct_done' - `__ct_call'
+            }
             mata: _cgeonear_apply_var("b_id", st_local("baseid"))
             mata: _cgeonear_apply_var("n_id", st_local("nborid"))
             label data `"`dlabel'"'
@@ -499,27 +517,42 @@ program define _cgeonear_impl
     dis "{hline 79}"
 
     if `timing' {
-        di as text ""
-        di as text "{hline 60}"
-        di as text "cgeonear timing breakdown:"
-        di as text "{hline 60}"
-        di as text "  Stata setup:              " as result %8.4f `__time_setup' " sec"
-        di as text "  Base locations:           " as result %8.4f `__time_base' " sec"
-        di as text "  Neighbor file:            " as result %8.4f `__time_using' " sec"
-        di as text "  Nearest neighbors:        " as result %8.4f `__time_compute' " sec"
-        di as text "    Index:                  " as result %8.4f scalar(__cgeonear_time_index) " sec"
-        di as text "    Search:                 " as result %8.4f scalar(__cgeonear_time_search) " sec"
-        if `wide' {
-            di as text "    Write:                  " as result %8.4f scalar(__cgeonear_time_store) " sec"
-            di as text "  Order by baseid:          " as result %8.4f `__time_store' " sec"
-        }
-        else {
-            di as text "  Result dataset:           " as result %8.4f `__time_store' " sec"
-        }
-        di as text "{hline 60}"
-        di as text "  Total:                    " as result %8.4f `__time_end' " sec"
-        di as text "{hline 60}"
+        local __t_calls = `__t_cbase' + `__t_cusing' + `__t_ccompute'
+        if `wide' local __t_cstore 0
+        else local __t_calls = `__t_calls' + `__t_cstore'
+        _cgeonear_timing `wide' `__ct_start' `__time_end' `__time_setup' ///
+            `=`__time_base' - `__t_cbase'' `=`__time_using' - `__t_cusing'' ///
+            `=`__time_compute' - `__t_ccompute'' `=`__time_store' - `__t_cstore'' `__t_calls'
     }
+end
+
+* verbose: the timing breakdown (_ctools_timing). The C rows are the phases
+* the plugin saved (__cgeonear_time_*, dropped with cgeonear's other scalars);
+* the Stata rows are the wall clock outside the plugin calls: the setup, the
+* neighbor file, the new variables (wide) or the result dataset (long), the
+* calls beyond the plugin's own time, the order by baseid (wide) and the
+* summary above. Not rclass, so r() stays as cgeonear leaves it.
+program define _cgeonear_timing
+    version 14.1
+    args wide end run setup base using compute store calls
+    quietly _ctools_clock now
+    local display = `now' - `end'
+    foreach p in base using index search store {
+        local c_`p' = scalar(__cgeonear_time_`p')
+    }
+    local ctotal = `c_base' + `c_using' + `c_index' + `c_search' + `c_store'
+    local overhead = `calls' - `ctotal'
+    if `wide' {
+        local stata `""New variables" `compute' "Plugin call overhead" `overhead' "Order by baseid" `store'"'
+    }
+    else {
+        local stata `""Result dataset" `=`compute' + `store'' "Plugin call overhead" `overhead'"'
+    }
+    _ctools_timing cgeonear, c("Base locations" `c_base' "Neighbor locations" `c_using' ///
+        "Index" `c_index' "Search" `c_search' "Write" `c_store') ctotal(`ctotal') ///
+        stata("Pre-plugin setup" `=`setup' + `base'' "Read neighbor file" `using' ///
+        `stata' "Display output" `display') wall(`=`run' + `display'') ///
+        threads(`=scalar(__cgeonear_threads_max)') openmp(`=scalar(__cgeonear_openmp_enabled)')
 end
 
 * Read the neighbor locations from the file, in the current (empty or
@@ -528,7 +561,8 @@ end
 * caller.
 program define _cgeonear_using
     version 14.1
-    syntax anything(name=files), names(string) [threadopt(string) long baseid(string)]
+    syntax anything(name=files), names(string) [threadopt(string) long baseid(string) ///
+        verbose]
     gettoken using : files
     * The varlist-using form of use rescans macro characters in its file
     * name: such names are loaded whole, then the variables are selected
@@ -556,13 +590,18 @@ program define _cgeonear_using
     if _rc != 0 & _rc != 110 exit 601
     local cgeonear_fail
     _ctools_strw `nid' `nlat' `nlon'
-    capture plugin call ctools_plugin `nid' `nlat' `nlon', "cgeonear `threadopt' using"
+    if "`verbose'" != "" quietly _ctools_clock __ct_call
+    capture plugin call ctools_plugin `nid' `nlat' `nlon', "cgeonear `threadopt' using `verbose'"
     if _rc {
         * geonear names the variables as the neighbors() option gave them
         * in wide form, and in full in long form
         local shown `names'
         if "`long'" != "" local shown `full'
         _cgeonear_fail `=_rc' "`cgeonear_fail'" nbor `shown'
+    }
+    if "`verbose'" != "" {
+        quietly _ctools_clock __ct_done
+        c_local __t_cusing = `__ct_done' - `__ct_call'
     }
     mata: _cgeonear_stash("n_dta", _cgeonear_chars("_dta"))
     if "`long'" != "" {
@@ -829,9 +868,15 @@ program define _cgeonear_dist
         local outvar `generate'
     }
     _ctools_strw `vars'
+    local vopt
+    if `timing' {
+        local vopt verbose
+        quietly _ctools_clock __ct_call
+    }
     capture noisily plugin call ctools_plugin `vars' `outvar' `markvar' `inopt', ///
-        "cgeonear `threadopt' dist vars kinds=`kinds' check=4 `modelopt' `out' `markopt' `allopt'"
+        "cgeonear `threadopt' dist vars kinds=`kinds' check=4 `modelopt' `out' `markopt' `allopt' `vopt'"
     local rc = _rc
+    if `timing' quietly _ctools_clock __ct_done
     if `rc' | "`cgeonear_dviol'" != "0" {
         if "`out'" != "" capture drop `generate'
         if `rc' exit `rc'
@@ -845,15 +890,34 @@ program define _cgeonear_dist
         * geodist's generate fails here: the name is in use
         confirm new variable `generate'
     }
-    if `timing' {
-        quietly _ctools_lap __time_total __ct_start `__ct_start'
-        di as text "cgeonear: " as result %8.4f `__time_total' as text " sec"
-    }
     if "`model'" != "sphere" & "`cgeonear_dnfail'" != "" & "`cgeonear_dnfail'" != "0" {
         dis as err "Warning: failed to converge due to near-antipodal points"
         dis as err "Replaced distance(s) with missing value .a"
         dis as err "Number of distance(s) affected = " `cgeonear_dnfail'
     }
+    if `timing' _cgeonear_dist_timing `__ct_start' `__ct_call' `__ct_done'
+end
+
+* verbose, distance form: the timing breakdown (_ctools_timing). The C rows
+* are the phases of the plugin call (__cgeonear_dtime_*); the Stata rows are
+* the checks before it, the call beyond the plugin's own time, and the checks
+* and messages after it.
+program define _cgeonear_dist_timing
+    version 14.1
+    args start call done
+    quietly _ctools_clock now
+    foreach p in load check dist store {
+        local c_`p' = scalar(__cgeonear_dtime_`p')
+    }
+    local ctotal = `c_load' + `c_check' + `c_dist' + `c_store'
+    _ctools_timing cgeonear, c("Data load" `c_load' "Range checks" `c_check' ///
+        "Distances" `c_dist' "Write distances" `c_store') ctotal(`ctotal') ///
+        stata("Pre-plugin setup" `=`call' - `start'' ///
+        "Plugin call overhead" `=`done' - `call' - `ctotal'' ///
+        "Post-plugin checks" `=`now' - `done'') wall(`=`now' - `start'') ///
+        info("Observations in sample" `=scalar(__cgeonear_dnsample)') ///
+        threads(`=scalar(__cgeonear_d_threads_max)') ///
+        openmp(`=scalar(__cgeonear_d_openmp_enabled)')
 end
 
 * geodist's message for a variable outside its range: coordinate j (1-4)
@@ -1061,5 +1125,115 @@ program define _ctools_strw
         local __sep ","
     }
     c_local __ctools_strw `__strw'
+end
+
+* ctools: the timing breakdown that verbose displays
+* _ctools_timing <title> [, C(rows) CTOTal(#) STata(rows) WALL(#) INFO(rows)
+*     THReads(#) OPENmp(#)]
+* draws the layout every ctools command uses for verbose:
+*
+*     -------------------------------------------------------
+*     <title> timing breakdown:
+*     -------------------------------------------------------
+*       C plugin internals:
+*         Data load:                0.0012 sec
+*       -----------------------------------------------------
+*         C plugin total:           0.0012 sec
+*
+*       Stata overhead:
+*         Pre-plugin setup:         0.0010 sec
+*       -----------------------------------------------------
+*         Stata overhead total:     0.0010 sec
+*     -------------------------------------------------------
+*         Wall clock total:         0.0022 sec
+*     -------------------------------------------------------
+*
+*       Observations:             2000
+*
+*       Thread diagnostics:
+*         OpenMP enabled:                1
+*         Max threads available:        16
+*     -------------------------------------------------------
+*
+* c() and stata() hold "label" seconds pairs; each seconds is one number
+* (empty or missing shows as 0), optionally followed by a note in
+* parentheses shown after it, as in "IRLS loop" 0.31 "(5 iterations)". A
+* label that starts with spaces is part of the row above it: it is indented
+* by those spaces and left out of the section total. ctotal() defaults to the sum of the C rows and wall() to the
+* two totals; give them when the rows do not add up to the measured total.
+* The C section is shown when c() or ctotal() is given, the Stata section
+* when stata() is. info() holds "label" "value" pairs shown below the totals,
+* and threads() (with openmp()) adds the thread diagnostics. Display only:
+* r(), s() and e() are left alone.
+program define _ctools_timing
+    version 14.1
+    syntax anything(name=title) [, C(string asis) CTOTal(string) STata(string asis) ///
+        WALL(string) INFO(string asis) THReads(string) OPENmp(string)]
+    local csum 0
+    local ssum 0
+    di as text ""
+    di as text "{hline 55}"
+    di as text `"`title' timing breakdown:"'
+    di as text "{hline 55}"
+    local hasc = `"`c'"' != "" | "`ctotal'" != ""
+    if `hasc' {
+        di as text "  C plugin internals:"
+        _ctools_timing_rows csum `c'
+        if "`ctotal'" == "" local ctotal `csum'
+        di as text "  {hline 53}"
+        _ctools_timing_rows csum "C plugin total" `ctotal'
+    }
+    if `"`stata'"' != "" {
+        if `hasc' di as text ""
+        di as text "  Stata overhead:"
+        _ctools_timing_rows ssum `stata'
+        di as text "  {hline 53}"
+        _ctools_timing_rows ssum "Stata overhead total" `ssum'
+    }
+    if "`wall'" == "" local wall = `csum' + `ssum'
+    di as text "{hline 55}"
+    _ctools_timing_rows wall "Wall clock total" `wall'
+    di as text "{hline 55}"
+    if `"`info'"' != "" {
+        di as text ""
+        while `"`info'"' != "" {
+            gettoken label info : info
+            gettoken value info : info
+            di as text `"  `label':"' _col(29) as result `"`value'"'
+        }
+    }
+    if "`threads'" != "" {
+        di as text ""
+        di as text "  Thread diagnostics:"
+        if "`openmp'" != "" di as text "    OpenMP enabled:" _col(29) as result %8.0f `openmp'
+        di as text "    Max threads available:" _col(29) as result %8.0f `threads'
+        di as text "{hline 55}"
+    }
+end
+
+* _ctools_timing_rows <total> ["label" seconds ["(note)"] ...] shows the rows
+* of one section and puts the sum of its top-level seconds in the caller's
+* <total>.
+program define _ctools_timing_rows
+    version 14.1
+    gettoken total 0 : 0
+    local sum 0
+    while `"`0'"' != "" {
+        gettoken label 0 : 0
+        gettoken value 0 : 0
+        if "`value'" == "" | "`value'" == "." local value 0
+        local note
+        gettoken next rest : 0
+        if substr(`"`next'"', 1, 1) == "(" {
+            local note `"  `next'"'
+            local 0 `"`rest'"'
+        }
+        local name = strltrim(`"`label'"')
+        local indent = strlen(`"`label'"') - strlen(`"`name'"')
+        if !`indent' local sum = `sum' + `value'
+        di as text _col(`=5 + `indent'') `"`name':"' _col(29) as result %8.4f `value' ///
+            " sec" as text `"`note'"'
+    }
+    c_local `total' `sum'
 end
 * ctools-helpers:end

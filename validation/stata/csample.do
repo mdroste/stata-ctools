@@ -351,6 +351,20 @@ capture noisily csample 50, verbose
 if _rc == 0 test_pass "verbose option runs without error"
 else test_fail "verbose option runs without error" "rc=`=_rc'"
 
+* verbose prints the deletion message and then one standard timing
+* breakdown, and changes nothing else (10% of the whole dataset is moved to
+* the top by the plugin; by() sorts in the plugin)
+do "validation/support/timing_layout.do"
+clear
+set obs 3000
+gen long id = _n
+gen byte g = mod(_n, 7)
+foreach call in "50" "10" "30, by(g)" "20 if g < 3, count" "40 in 100/2000" {
+    local comma = cond(strpos("`call'", ","), "", ",")
+    noisily _ct_timing_layout "verbose layout: csample `call'" csample _csample_ "c s threads" ///
+        `"csample `call'"' `"csample `call'`comma' verbose"'
+}
+
 * Threads option should not crash
 clear
 set obs 100

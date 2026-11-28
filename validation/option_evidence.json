@@ -479,6 +479,44 @@
           "anchor": "/* Format switches must affect file bytes, not just equivalent read-back. */"
         }
       ]
+    },
+    "compression": {
+      "kind": "contract",
+      "reason": "Each codec's file is read back by cimport parquet with every value equal, gzip files are smaller than uncompressed ones, and unsupported codecs are rejected with r(198).",
+      "evidence": [
+        {
+          "path": "validation/stata/cexport.do",
+          "anchor": "_pq_same \"compression(`c')\""
+        },
+        {
+          "path": "validation/stata/cexport.do",
+          "anchor": "_pq_rc \"bad compression\""
+        }
+      ]
+    },
+    "rowgroupsize": {
+      "kind": "contract",
+      "reason": "Files with row groups of 700 and of 1 row, and of 150,000 rows over 400,000, read back with every value equal (also through import parquet); rowgroupsize(0) is rejected.",
+      "evidence": [
+        {
+          "path": "validation/stata/cexport.do",
+          "anchor": "_pq_same \"one row per group\""
+        },
+        {
+          "path": "validation/stata/cexport.do",
+          "anchor": "_pq_rc \"bad rowgroupsize\""
+        }
+      ]
+    },
+    "nometadata": {
+      "kind": "contract",
+      "reason": "DuckDB's parquet_kv_metadata() finds no parqit keys in a file written with nometadata; without it csql restores labels, formats and the data label.",
+      "evidence": [
+        {
+          "path": "validation/stata/cexport.do",
+          "anchor": "_pq_check \"nometadata\""
+        }
+      ]
     }
   },
   "cimport": {
@@ -660,6 +698,28 @@
     }
   },
   "civreghdfe": {
+    "vce": {
+      "kind": "contract",
+      "reason": "robust, unadjusted and cluster are compared with ivreghdfe in the option cases. vce(conley) has no reference that ivreghdfe implements; acreg (2SLS, with and without pfe1()/pfe2()) matched within 1e-14 when it was written. The suite checks e(V) against a pairwise Mata reference of the 2SLS Conley sandwich (P_Z X, structural residuals, both conventions, lags, lagdistcutoff(), hac), the identities with vce(robust) and vce(cluster) and with creghdfe's OLS, the e() results, sample, refusals and vce(con)/vce(conv).",
+      "evidence": [
+        {
+          "path": "validation/stata/civreghdfe.do",
+          "anchor": "test_pass \"IV vce(conley `1', `opts') vs pairwise reference"
+        },
+        {
+          "path": "validation/stata/civreghdfe.do",
+          "anchor": "test_pass \"IV tiny cutoff `wgt' = vce(robust) / N/df_r"
+        },
+        {
+          "path": "validation/stata/civreghdfe.do",
+          "anchor": "test_pass \"IV clusters at points = vce(cluster)"
+        },
+        {
+          "path": "validation/stata/civreghdfe.do",
+          "anchor": "test_pass \"vce(conley) with `o' exits with 198\""
+        }
+      ]
+    },
     "center": {
       "kind": "differential",
       "reason": "Centered moments: e(b), e(V), e(S) and the statistics are compared with ivreg2 and ivreghdfe.",
@@ -1469,6 +1529,28 @@
           "anchor": "\"absorb(id1 id2) algorithm(cg)\" \"absorb(id1 id2) slopemethod(foo)\""
         }
       ]
+    },
+    "vce": {
+      "kind": "contract",
+      "reason": "robust, unadjusted and cluster are covered by the ppmlhdfe option cases. vce(conley) has no reference implementation for PPML: a cutoff below every distance gives the robust VCE without N/(N-1), clusters placed at separate points give the one-way cluster VCE without G/(G-1) (both conventions, with weights), e(V) matches an independent Mata computation of the PPML sandwich with the Hsiang and acreg kernels, serial lags and weights, and the e() results, header, refusals and vce(con)/vce(conv) are checked.",
+      "evidence": [
+        {
+          "path": "validation/stata/cppmlhdfe.do",
+          "anchor": "test_pass \"conley: tiny cutoff is the robust VCE without N/(N-1) (rel `worst')\""
+        },
+        {
+          "path": "validation/stata/cppmlhdfe.do",
+          "anchor": "test_pass \"conley: clusters at separate points give the cluster VCE without G/(G-1) (rel `worst')\""
+        },
+        {
+          "path": "validation/stata/cppmlhdfe.do",
+          "anchor": "test_pass \"conley: e(V) matches an independent PPML sandwich in `n' specs (rel `worst')\""
+        },
+        {
+          "path": "validation/stata/cppmlhdfe.do",
+          "anchor": "test_pass \"conley: sample, refusals and vce(con)/vce(conv)\""
+        }
+      ]
     }
   },
   "cppmlhdfe_p": {
@@ -1992,6 +2074,28 @@
     }
   },
   "crangestat": {
+    "excludeby": {
+      "kind": "contract",
+      "reason": "rangestat has no excludeby(). Every statistic, with each weight type, by(), if, scalar and variable bounds and numeric, string, two-variable and strL classes, is compared with a brute-force Mata reference over the same windows; leave-firm-out sums and means with totals; the weighted formulas with collapse and summarize, detail on the kept rows of sampled windows; excludeby() of a unique variable with excludeself; (corr) with correlate on the kept rows.",
+      "evidence": [
+        {
+          "path": "validation/stata/crangestat.do",
+          "anchor": "excludeby() and weights against the reference"
+        },
+        {
+          "path": "validation/stata/crangestat.do",
+          "anchor": "excludeby(id) is excludeself"
+        },
+        {
+          "path": "validation/stata/crangestat.do",
+          "anchor": "windows match collapse of their kept rows"
+        },
+        {
+          "path": "validation/stata/crangestat.do",
+          "anchor": "(corr) with excludeby()"
+        }
+      ]
+    },
     "snapshot": {
       "kind": "contract",
       "reason": "Failures injected after the first change are undone from a preserve snapshot: data, variable order, labels, notes, characteristics, sort marker and c(changed) equal a copy saved before; successful results equal the default mode.",
@@ -2247,6 +2351,206 @@
         {
           "path": "validation/stata/cinterpolate.do",
           "anchor": "cubic rejects extrapolation without creating output"
+        }
+      ]
+    }
+  },
+  "cineq": {
+    "by": {
+      "kind": "differential",
+      "reason": "The command suite compares each by() group's row of r(stats) with ineqdeco run on that group alone.",
+      "evidence": [
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "by(): each group's row against ineqdeco on the group"
+        }
+      ]
+    },
+    "lorenz": {
+      "kind": "differential",
+      "reason": "The command suite compares the Lorenz ordinates with lorenz 1.0.3 (Jann), with and without weights.",
+      "evidence": [
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "_ci_near \"lorenz L("
+        }
+      ]
+    },
+    "glorenz": {
+      "kind": "differential",
+      "reason": "The command suite checks each generalized Lorenz ordinate against the mean times the Lorenz ordinate compared with lorenz 1.0.3.",
+      "evidence": [
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "_ci_near \"glorenz GL("
+        }
+      ]
+    },
+    "shares": {
+      "kind": "differential",
+      "reason": "The command suite compares shares(4) with pshare 1.2.8's quartile shares, with and without weights.",
+      "evidence": [
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "shares(4) `s' equals pshare's quartile share"
+        }
+      ]
+    },
+    "reps": {
+      "kind": "contract",
+      "reason": "The command suite checks that bootstrap results are the same on one thread and on the full team, and that fweights resample as the expanded data.",
+      "evidence": [
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "bootstrap on any team"
+        },
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "fweight bootstrap = expanded data"
+        }
+      ]
+    },
+    "seed": {
+      "kind": "contract",
+      "reason": "The command suite checks that seed() fixes the replications on any team and that set seed governs them without seed().",
+      "evidence": [
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "bootstrap on any team"
+        },
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "set seed governs the bootstrap"
+        }
+      ]
+    },
+    "cluster": {
+      "kind": "contract",
+      "reason": "The command suite runs cluster() and cluster() with strata() on one thread and on the full team and requires the same results.",
+      "evidence": [
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "\"cluster(cl)\" \"strata(st)\" \"cluster(cl) strata(st)\""
+        }
+      ]
+    },
+    "strata": {
+      "kind": "contract",
+      "reason": "The command suite runs strata() and strata() with cluster() on one thread and on the full team and requires the same results.",
+      "evidence": [
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "\"cluster(cl)\" \"strata(st)\" \"cluster(cl) strata(st)\""
+        }
+      ]
+    },
+    "percentile": {
+      "kind": "contract",
+      "reason": "The command suite runs percentile intervals on one thread and on the full team and requires the same bounds.",
+      "evidence": [
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "\"cluster(cl) strata(st)\" \"percentile\""
+        }
+      ]
+    },
+    "level": {
+      "kind": "contract",
+      "reason": "The command suite checks the normal interval at level(90) against the estimate and standard error.",
+      "evidence": [
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "level(90) sets the normal interval"
+        }
+      ]
+    },
+    "saving": {
+      "kind": "contract",
+      "reason": "The command suite requires the saved file to equal the dataset clear leaves.",
+      "evidence": [
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "saving() = clear"
+        }
+      ]
+    },
+    "clear": {
+      "kind": "contract",
+      "reason": "The command suite requires the dataset of results to hold r(stats), the group sizes and the by() variables' labels.",
+      "evidence": [
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "clear holds r(stats) and the by() metadata"
+        },
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "clear with the bootstrap"
+        }
+      ]
+    },
+    "frame": {
+      "kind": "contract",
+      "reason": "The command suite requires the frame of results to hold r(stats), the group sizes, value labels and variable labels.",
+      "evidence": [
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "frame() holds r(stats), labels and formats"
+        }
+      ]
+    },
+    "sgini": {
+      "kind": "contract",
+      "reason": "S-Gini values match their definition computed with Stata commands (weighted and unweighted, with ties) to 1e-11, sgini2 equals the Gini, by() groups equal separate runs, bootstrap S-Gini(2) replicates equal the Gini's; nonpositive parameters are rejected.",
+      "evidence": [
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "_cx_near \"S-Gini(`nu') `v' `wt'\""
+        },
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "_cx_rc \"sgini() parameter must be positive\""
+        }
+      ]
+    },
+    "sumdist": {
+      "kind": "differential",
+      "reason": "Every sh#, cush#, gl#, q# and qrel# equals SSC sumdist 2.1.0's (and its missing values where xtile leaves groups empty) for 2 to 17 groups and every weight type; by() groups and the bootstrap keep the groups.",
+      "evidence": [
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "sumdist `data' `wexp' ngps(`ng')"
+        }
+      ]
+    },
+    "sources": {
+      "kind": "contract",
+      "reason": "Contributions add up to the Gini and S-Gini, shares and Shorrocks shares to one, elasticities to zero; means, shares, Shorrocks shares and concentration indices match their definitions computed with Stata commands; by() groups equal separate runs; tied totals do not depend on row order; invalid combinations are rejected.",
+      "evidence": [
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "contributions add up to the Gini"
+        },
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "concentration of `s', nu = `nu'"
+        },
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "sources that do not add up"
+        }
+      ]
+    },
+    "graph": {
+      "kind": "contract",
+      "reason": "lorenz, glorenz and pen graphs are drawn with and without by() and bygroup(), twoway options pass through, an unknown type and more than 20 curves are rejected, and the data in memory keep their signature.",
+      "evidence": [
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "graph() leaves the data alone"
+        },
+        {
+          "path": "validation/stata/cineq.do",
+          "anchor": "_cx_rc \"graph() type\""
         }
       ]
     }
@@ -3322,7 +3626,7 @@
     },
     "clear": {
       "kind": "contract",
-      "reason": "Every storage type, missing values, formats and labels of the data in memory come back unchanged through SELECT * ... clear; extended missing values come back as .",
+      "reason": "Every storage type, missing values, formats and labels of the data in memory come back unchanged through SELECT * ... clear; extended missing values come back as . The data label, notes and characteristics of the first source read come through.",
       "evidence": [
         {
           "path": "validation/stata/csql.do",
@@ -3331,12 +3635,16 @@
         {
           "path": "validation/stata/csql.do",
           "anchor": "csql extended missing values read as NULL and come back as ."
+        },
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [clear] the data label, notes and characteristics of the first source read come through"
         }
       ]
     },
     "saving": {
       "kind": "contract",
-      "reason": "saving() writes .dta (equal to the data read), Parquet, CSV and JSON files that read back with the same values; an existing file needs replace; with clear the saved .dta is loaded.",
+      "reason": "saving() writes .dta (equal to the data read), Parquet, CSV and JSON files that read back with the same values; an existing file needs replace; with clear the saved .dta is loaded. Parquet files carry the Stata description in parqit's keys; partition(), compression() and rowgroupsize() pass to the writer.",
       "evidence": [
         {
           "path": "validation/stata/csql.do",
@@ -3353,6 +3661,22 @@
         {
           "path": "validation/stata/csql.do",
           "anchor": "csql saving() with clear loads the saved file"
+        },
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [saving] a Parquet file gets the Stata description in parqit's keys"
+        },
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [saving] partition() writes a folder of .dta files, one per value"
+        },
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [saving] compression() and rowgroupsize() set the Parquet writer's options"
+        },
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [saving] partition() writes a folder of Parquet files, each with the description"
         }
       ]
     },
@@ -3378,11 +3702,15 @@
     },
     "nodatetime": {
       "kind": "contract",
-      "reason": "%td and %tc variables read as DATE and TIMESTAMP (date arithmetic and formats round-trip); with nodatetime they read as numbers.",
+      "reason": "%td and %tc variables read as DATE and TIMESTAMP, and %tm, %tq, %th and %tw as the DATE their period starts on (date arithmetic and formats round-trip); with nodatetime they read as numbers.",
       "evidence": [
         {
           "path": "validation/stata/csql.do",
           "anchor": "csql [nodatetime] %td and %tc read as DATE and TIMESTAMP unless nodatetime"
+        },
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [nodatetime] %tm reads as a number and keeps its format"
         }
       ]
     },
@@ -3398,11 +3726,15 @@
     },
     "database": {
       "kind": "contract",
-      "reason": "Tables created in a database file remain for the next call.",
+      "reason": "A database file is attached for its call only; tables created in it remain for the next call.",
       "evidence": [
         {
           "path": "validation/stata/csql.do",
           "anchor": "csql [database] keeps tables between calls"
+        },
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [database] the file is attached for its call only"
         }
       ]
     },
@@ -3418,21 +3750,29 @@
     },
     "memory": {
       "kind": "contract",
-      "reason": "A 2-million-group aggregation under memory(64MB) spills to tempdir() and gives the same counts as threads(1) without a limit.",
+      "reason": "A 2-million-group aggregation under memory(64MB) spills to tempdir() and gives the same counts as threads(1) without a limit. memory() applies to its own call.",
       "evidence": [
         {
           "path": "validation/stata/csql.do",
           "anchor": "csql [memory] [tempdir] [threads] large aggregations under a memory limit"
+        },
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [memory] memory() applies to its own call"
         }
       ]
     },
     "tempdir": {
       "kind": "contract",
-      "reason": "The spilling aggregation writes to the tempdir() given.",
+      "reason": "The spilling aggregation writes to the tempdir() given. close leaves the folder tempdir() names.",
       "evidence": [
         {
           "path": "validation/stata/csql.do",
           "anchor": "csql [memory] [tempdir] [threads] large aggregations under a memory limit"
+        },
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [tempdir] close leaves the folder tempdir() names"
         }
       ]
     },
@@ -3498,11 +3838,141 @@
     },
     "replace": {
       "kind": "contract",
-      "reason": "install replace overwrites an installed library.",
+      "reason": "install replace overwrites an installed library; with a query, the rows replace values of existing variables by _n, widening their types and clearing a sort they change, and leave observations without a row alone.",
       "evidence": [
         {
           "path": "validation/stata/csql.do",
           "anchor": "csql [install] [from] [replace] checks the archive and copies a library"
+        },
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [replace] existing variables are widened, never narrowed, and a sort is cleared"
+        },
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [replace] observations without a row keep their values; NULL clears"
+        }
+      ]
+    },
+    "close": {
+      "kind": "contract",
+      "reason": "The session keeps temporary tables and variables between calls; close ends it, and they are gone.",
+      "evidence": [
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [close] a session keeps tables and settings until close"
+        }
+      ]
+    },
+    "generate": {
+      "kind": "contract",
+      "reason": "The rows go into new variables, each into the observation its _n names, in any row order, as egen and by-group expressions compute them; observations without a row are missing; refusals leave the data unchanged.",
+      "evidence": [
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [generate] window functions over stata_n store into new variables"
+        },
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [generate] rows in any order go to the observation _n names"
+        },
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [generate] [replace] refusals leave the data in memory unchanged"
+        },
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [generate] with if stores the observations selected only"
+        }
+      ]
+    },
+    "scalar": {
+      "kind": "contract",
+      "reason": "scalar() takes the first row's numbers, in column order; a text column is refused.",
+      "evidence": [
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [scalar] [local] take the first row's values"
+        }
+      ]
+    },
+    "local": {
+      "kind": "contract",
+      "reason": "local() takes the first row's values as text, in column order, numbers with every digit they need.",
+      "evidence": [
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [scalar] [local] take the first row's values"
+        }
+      ]
+    },
+    "matrix": {
+      "kind": "contract",
+      "reason": "matrix() puts every row in a Stata matrix whose columns are named after the result's; a text column is refused.",
+      "evidence": [
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [matrix] puts the rows in a matrix named after its columns; text is refused"
+        }
+      ]
+    },
+    "args": {
+      "kind": "contract",
+      "reason": "args() binds its values to $1, $2, ... (or ?) of the statements: unquoted numbers as numbers, quoted values as text, . as NULL; too few values are refused.",
+      "evidence": [
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [args] binds numbers, text and NULL to the statements' parameters"
+        }
+      ]
+    },
+    "explain": {
+      "kind": "contract",
+      "reason": "explain runs the last statement under EXPLAIN ANALYZE and lists the plan with its timings; it goes with no result option.",
+      "evidence": [
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [explain] shows the plan with timings, and goes with no result option"
+        }
+      ]
+    },
+    "noprogress": {
+      "kind": "contract",
+      "reason": "noprogress runs the query without the progress lines long statements show.",
+      "evidence": [
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [noprogress] runs the query without progress lines"
+        }
+      ]
+    },
+    "frame": {
+      "kind": "contract",
+      "reason": "frame() loads the rows into another frame (replace for an existing one), with the labels of the frames the query read; frames.<name> reads other frames.",
+      "evidence": [
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [frame] frames.name reads another frame, with its labels; frame() takes the rows"
+        },
+        {
+          "path": "validation/stata/csql.do",
+          "anchor": "csql [frame] frames.<current frame> is the data in memory; frame() needs replace for an existing frame"
+        }
+      ]
+    }
+  },
+  "cegen": {
+    "cutpoints": {
+      "kind": "differential",
+      "reason": "xtile(), cutpoints() equals Stata's xtile command with cutpoints() (values and storage type) for double, float, byte and int sources, with if, in and by(), repeated cut points, cut points below every value, more than 100 categories, and the all-missing error r(2000); its combinations with the other xtile() options are refused.",
+      "evidence": [
+        {
+          "path": "validation/stata/cegen.do",
+          "anchor": "test_pass \"cegen_xtile cutpoints `src' `sample'\""
+        },
+        {
+          "path": "validation/stata/cegen.do",
+          "anchor": "cegen_xtile cutpoints all missing"
         }
       ]
     }

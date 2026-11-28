@@ -548,23 +548,21 @@ cleanup:
     return retval;
 }
 
-static readstat_error_t xport_process_row(xport_ctx_t *ctx, const char *row, size_t row_length) {
+/* ctools: decodes one row with the caller's string scratch (4 bytes per byte
+ * of the widest string, plus 1), converter and value handler, so that rows can
+ * be decoded in parallel (see readstat.h). */
+static readstat_error_t xport_decode_row(xport_ctx_t *ctx, const char *row, long row_index,
+        char *string, iconv_t converter, readstat_value_handler handler, void *user_ctx) {
     readstat_error_t retval = READSTAT_OK;
     int i;
     off_t pos = 0;
-    char *string = NULL;
     for (i=0; i<ctx->var_count; i++) {
         readstat_variable_t *variable = ctx->variables[i];
         readstat_value_t value = { .type = variable->type };
 
         if (variable->type == READSTAT_TYPE_STRING) {
-            string = readstat_realloc(string, 4*variable->storage_width+1);
-            if (string == NULL) {
-                retval = READSTAT_ERROR_MALLOC;
-                goto cleanup;
-            }
             retval = readstat_convert(string, 4*variable->storage_width+1,
-                    &row[pos], variable->storage_width, ctx->converter);
+                    &row[pos], variable->storage_width, converter);
             if (retval != READSTAT_OK)
                 goto cleanup;
 
@@ -596,22 +594,45 @@ static readstat_error_t xport_process_row(xport_ctx_t *ctx, const char *row, siz
         }
         pos += variable->storage_width;
 
-        if (ctx->handle.value && !ctx->variables[i]->skip && !ctx->row_offset) {
-            if (ctx->handle.value(ctx->parsed_row_count, variable, value, ctx->user_ctx) != READSTAT_HANDLER_OK) {
+        if (handler && !ctx->variables[i]->skip) {
+            if (handler(row_index, variable, value, user_ctx) != READSTAT_HANDLER_OK) {
                 retval = READSTAT_ERROR_USER_ABORT;
                 goto cleanup;
             }
         }
     }
+
+cleanup:
+    return retval;
+}
+
+static size_t xport_string_scratch(const xport_ctx_t *ctx) {
+    size_t widest = 0;
+    int i;
+    for (i=0; i<ctx->var_count; i++) {
+        if (ctx->variables[i]->type == READSTAT_TYPE_STRING && ctx->variables[i]->storage_width > widest)
+            widest = ctx->variables[i]->storage_width;
+    }
+    return 4*widest+1;
+}
+
+static readstat_error_t xport_process_row(xport_ctx_t *ctx, const char *row, char *string) {
+    readstat_error_t retval = xport_decode_row(ctx, row, ctx->parsed_row_count, string,
+            ctx->converter, ctx->row_offset ? NULL : ctx->handle.value, ctx->user_ctx);
+    if (retval != READSTAT_OK)
+        return retval;
     if (ctx->row_offset) {
         ctx->row_offset--;
     } else {
         ctx->parsed_row_count++;
     }
-
-cleanup:
-    free(string);
     return retval;
+}
+
+static readstat_error_t xport_ctools_decode(void *reader, const unsigned char *row, long index,
+        void *scratch, void *converter, readstat_value_handler handler, void *user_ctx) {
+    return xport_decode_row(reader, (const char *)row, index, scratch, (iconv_t)converter,
+            handler, user_ctx);
 }
 
 static readstat_error_t xport_read_data(xport_ctx_t *ctx) {
@@ -622,11 +643,30 @@ static readstat_error_t xport_read_data(xport_ctx_t *ctx) {
         return READSTAT_OK;
 
     readstat_error_t retval = READSTAT_OK;
+
+    /* ctools: the caller may take the rows */
+    if (ctx->handle.ctools_rows && !ctx->row_offset && ctx->row_limit <= 0) {
+        readstat_ctools_rows_t rows = {
+            .reader = ctx,
+            .data_offset = ctx->io->seek(0, READSTAT_SEEK_CUR, ctx->io->io_ctx),
+            .row_length = ctx->row_length,
+            .row_count = -1,
+            .input_encoding = ctx->input_encoding,
+            .output_encoding = ctx->output_encoding,
+            .converts = ctx->converter != NULL,
+            .scratch_size = xport_string_scratch(ctx),
+            .decode = &xport_ctools_decode };
+        int handled = rows.data_offset < 0 ? 0 : ctx->handle.ctools_rows(&rows, ctx->user_ctx);
+        if (handled)
+            return handled < 0 ? READSTAT_ERROR_USER_ABORT : READSTAT_OK;
+    }
+
     char *row = readstat_malloc(ctx->row_length);
     char *blank_row = readstat_malloc(ctx->row_length);
+    char *string = readstat_malloc(xport_string_scratch(ctx));
     int num_blank_rows = 0;
 
-    if (row == NULL || blank_row == NULL) {
+    if (row == NULL || blank_row == NULL || string == NULL) {
         retval = READSTAT_ERROR_MALLOC;
         goto cleanup;
     }
@@ -658,7 +698,7 @@ static readstat_error_t xport_read_data(xport_ctx_t *ctx) {
         }
 
         while (num_blank_rows) {
-            retval = xport_process_row(ctx, blank_row, ctx->row_length);
+            retval = xport_process_row(ctx, blank_row, string);
             if (retval != READSTAT_OK)
                 goto cleanup;
 
@@ -668,7 +708,7 @@ static readstat_error_t xport_read_data(xport_ctx_t *ctx) {
             num_blank_rows--;
         }
 
-        retval = xport_process_row(ctx, row, ctx->row_length);
+        retval = xport_process_row(ctx, row, string);
         if (retval != READSTAT_OK)
             goto cleanup;
 
@@ -685,6 +725,7 @@ cleanup:
         free(row);
     if (blank_row)
         free(blank_row);
+    free(string);
     return retval;
 }
 

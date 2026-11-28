@@ -20,12 +20,14 @@ program define ccollapse
         exit 920
     }
 
-    quietly _ctools_clock __ct_start
-
     * clist, qualifiers, weights and options are collapse's. frame() is in
     * its syntax, undocumented and unused; it is accepted here the same way.
     syntax [anything(name=clist id=clist equalok)] [if] [in] [aw fw iw pw] ///
         [, BY(varlist) CW FAST CLABEL frame(name) Verbose THReads(integer 0)]
+    * verbose: wall-clock stamps around the plugin calls (shown by
+    * _ccollapse_timing)
+    local __timing = "`verbose'" != ""
+    if `__timing' quietly _ctools_clock __ct_start
     if !inrange(`threads', 0, 256) {
         di as error "threads() must be between 0 and 256"
         exit 198
@@ -104,8 +106,14 @@ program define ccollapse
         local options
         if "`by'" != "" local options `options' by(`by')
         if "`frame'" != "" local options `options' frame(`frame')
-        if "`verbose'" != "" di as text "ccollapse: used collapse for data with strL variables"
+        if `__timing' quietly _ctools_clock __ct_call
         collapse `command', `options' `cw' `fast' `clabel'
+        if `__timing' {
+            quietly _ctools_clock __ct_now
+            _ctools_timing ccollapse, stata("Setup" `=`__ct_call' - `__ct_start'' ///
+                "collapse (strL data)" `=`__ct_now' - `__ct_call'') ///
+                info("Computed by" "collapse, for the strL variables")
+        }
         exit
     }
 
@@ -232,18 +240,17 @@ program define ccollapse
     if _rc != 0 & _rc != 110 exit 601
     capture confirm number 0
 
-    quietly _ctools_lap __time_setup __ct_start `__ct_start'
-
     * compute: every statistic, in the plugin; the dataset is not changed
     _ctools_strw `by' `srclist' `wvar' `touse'
+    if `__timing' quietly _ctools_clock __ct_call
     capture noisily plugin call ctools_plugin `by' `srclist' `wvar' `touse' `range', ///
         "ccollapse `threadopt' compute nby=`nby' nsrc=`nsrc' wtype=`wtype' tlen=`tlen' `markeropt' `cw' `verbose'"
     local rc = _rc
+    if `__timing' quietly _ctools_clock __ct_post
     * the sample errors are collapse's, with Stata's messages
     if inlist(`rc', 401, 402, 2000) error `rc'
     if `rc' exit `rc'
     local ngroups = scalar(_ccollapse_ngroups)
-    quietly _ctools_lap __time_compute __ct_start `__ct_start'
 
     * store: one observation per group. Nothing before this point changed
     * the data, and Break waits until the collapsed dataset is complete.
@@ -289,8 +296,10 @@ program define ccollapse
         mata: (void) st_addvar(tokens(st_local("bytypes")), tokens(st_local("bylist")), 1)
         mata: (void) st_addvar(tokens(st_local("types")), tokens(st_local("targets")), 1)
         _ctools_strw `by' `targets'
+        if `__timing' quietly _ctools_clock __ct_s0
         capture noisily plugin call ctools_plugin `by' `targets', "ccollapse `threadopt' store"
         local rc = _rc
+        if `__timing' quietly _ctools_clock __ct_s1
         local i 0
         foreach v of local bylist {
             local ++i
@@ -326,34 +335,43 @@ program define ccollapse
     if `rc' exit `rc'
     global S_FN
     global S_FNDATE
-    quietly _ctools_lap __time_store __ct_start `__ct_start'
 
-    if "`verbose'" != "" {
-        di as text ""
-        di as text "{hline 60}"
-        di as text "ccollapse timing breakdown:"
-        di as text "{hline 60}"
-        di as text "  Stata setup:              " as result %8.4f `__time_setup' " sec"
-        di as text "  {hline 58}"
-        di as text "  C plugin phases:"
-        di as text "    Data load:              " as result %8.4f scalar(_ccollapse_time_load) " sec"
-        di as text "    Sample (weights, cw):   " as result %8.4f scalar(_ccollapse_time_sample) " sec"
-        di as text "    Groups (`ccollapse_method'):" _col(31) as result %8.4f scalar(_ccollapse_time_group) " sec"
-        di as text "    Statistics:             " as result %8.4f scalar(_ccollapse_time_stats) " sec"
-        di as text "    Data store:             " as result %8.4f scalar(_ccollapse_time_store) " sec"
-        di as text "  {hline 58}"
-        di as text "  Compute call:             " as result %8.4f `__time_compute' " sec"
-        di as text "  Replace dataset:          " as result %8.4f `__time_store' " sec"
-        di as text "{hline 60}"
-        di as text "    Wall clock total:       " as result %8.4f `__time_setup' + `__time_compute' + `__time_store' " sec"
-        di as text "{hline 60}"
-        di as text ""
-        di as text "  Observations: " as result %12.0fc scalar(_ccollapse_nobs)
-        di as text "  Groups:       " as result %12.0fc scalar(_ccollapse_ngroups)
-        di as text "  Threads:      " as result %12.0f scalar(_ccollapse_threads)
-        di as text "{hline 60}"
-    }
     if `count_note' di as text "(note: {bf:aweight}s not used to compute {bf:count}s)"
+    if `__timing' _ccollapse_timing `__ct_start' `__ct_call' `__ct_post' `__ct_s0' `__ct_s1' ///
+        "`ccollapse_method'"
+end
+
+* verbose: the timing breakdown (_ctools_timing). The C rows are the phases
+* of the plugin's two calls, compute and store; the Stata rows are the setup
+* up to the first call, the calls beyond the plugin's own time, and the
+* replacement of the dataset around the store call. The scalars documented
+* as stored results stay; the thread scalars saved for verbose alone are
+* dropped. Not rclass.
+program define _ccollapse_timing
+    version 14.1
+    args start call post s0 s1 method
+    quietly _ctools_clock now
+    foreach p in load sample group stats store total {
+        local `p' = scalar(_ccollapse_time_`p')
+    }
+    * (saved for verbose only: a plugin older than this ado saves none)
+    foreach s in threads_max openmp_enabled {
+        local `s'
+        capture confirm scalar _ccollapse_`s'
+        if !_rc {
+            local `s' = scalar(_ccollapse_`s')
+            scalar drop _ccollapse_`s'
+        }
+    }
+    local ctotal = `total' + `store'
+    _ctools_timing ccollapse, c("Data load" `load' "Sample (weights, cw)" `sample' ///
+        "Groups" `group' "(`method')" "Statistics" `stats' "Data store" `store') ///
+        ctotal(`ctotal') stata("Pre-plugin setup" `=`call' - `start'' ///
+        "Plugin call overhead" `=`post' - `call' + `s1' - `s0' - `ctotal'' ///
+        "Replace dataset" `=`s0' - `post' + `now' - `s1'') wall(`=`now' - `start'') ///
+        info("Observations" `=scalar(_ccollapse_nobs)' "Groups" `=scalar(_ccollapse_ngroups)' ///
+        "Threads used" `=scalar(_ccollapse_threads)') ///
+        threads(`threads_max') openmp(`openmp_enabled')
 end
 
 * A leading (stat) of the clist, if there is one; otherwise the statistic in
@@ -477,21 +495,6 @@ program define _ctools_clock
     _return restore `held'
     if `rc' exit `rc'
     c_local `target' `ctools_clock_value'
-end
-
-* ctools: seconds since the previous lap of a caller-local wall clock
-* _ctools_lap <target> <clock> <clock value> stores the elapsed seconds in the
-* caller's local <target> and restarts the clock, a local the caller starts
-* with _ctools_clock <clock> and passes back expanded:
-*     _ctools_clock __ct_lap
-*     ...
-*     _ctools_lap __time_setup __ct_lap `__ct_lap'
-program define _ctools_lap
-    version 14.1
-    args target clock start
-    quietly _ctools_clock now
-    c_local `target' = `now' - `start'
-    c_local `clock' `now'
 end
 
 * Shared plugin loader and identity contract
@@ -633,5 +636,115 @@ program define _ctools_strw
         local __sep ","
     }
     c_local __ctools_strw `__strw'
+end
+
+* ctools: the timing breakdown that verbose displays
+* _ctools_timing <title> [, C(rows) CTOTal(#) STata(rows) WALL(#) INFO(rows)
+*     THReads(#) OPENmp(#)]
+* draws the layout every ctools command uses for verbose:
+*
+*     -------------------------------------------------------
+*     <title> timing breakdown:
+*     -------------------------------------------------------
+*       C plugin internals:
+*         Data load:                0.0012 sec
+*       -----------------------------------------------------
+*         C plugin total:           0.0012 sec
+*
+*       Stata overhead:
+*         Pre-plugin setup:         0.0010 sec
+*       -----------------------------------------------------
+*         Stata overhead total:     0.0010 sec
+*     -------------------------------------------------------
+*         Wall clock total:         0.0022 sec
+*     -------------------------------------------------------
+*
+*       Observations:             2000
+*
+*       Thread diagnostics:
+*         OpenMP enabled:                1
+*         Max threads available:        16
+*     -------------------------------------------------------
+*
+* c() and stata() hold "label" seconds pairs; each seconds is one number
+* (empty or missing shows as 0), optionally followed by a note in
+* parentheses shown after it, as in "IRLS loop" 0.31 "(5 iterations)". A
+* label that starts with spaces is part of the row above it: it is indented
+* by those spaces and left out of the section total. ctotal() defaults to the sum of the C rows and wall() to the
+* two totals; give them when the rows do not add up to the measured total.
+* The C section is shown when c() or ctotal() is given, the Stata section
+* when stata() is. info() holds "label" "value" pairs shown below the totals,
+* and threads() (with openmp()) adds the thread diagnostics. Display only:
+* r(), s() and e() are left alone.
+program define _ctools_timing
+    version 14.1
+    syntax anything(name=title) [, C(string asis) CTOTal(string) STata(string asis) ///
+        WALL(string) INFO(string asis) THReads(string) OPENmp(string)]
+    local csum 0
+    local ssum 0
+    di as text ""
+    di as text "{hline 55}"
+    di as text `"`title' timing breakdown:"'
+    di as text "{hline 55}"
+    local hasc = `"`c'"' != "" | "`ctotal'" != ""
+    if `hasc' {
+        di as text "  C plugin internals:"
+        _ctools_timing_rows csum `c'
+        if "`ctotal'" == "" local ctotal `csum'
+        di as text "  {hline 53}"
+        _ctools_timing_rows csum "C plugin total" `ctotal'
+    }
+    if `"`stata'"' != "" {
+        if `hasc' di as text ""
+        di as text "  Stata overhead:"
+        _ctools_timing_rows ssum `stata'
+        di as text "  {hline 53}"
+        _ctools_timing_rows ssum "Stata overhead total" `ssum'
+    }
+    if "`wall'" == "" local wall = `csum' + `ssum'
+    di as text "{hline 55}"
+    _ctools_timing_rows wall "Wall clock total" `wall'
+    di as text "{hline 55}"
+    if `"`info'"' != "" {
+        di as text ""
+        while `"`info'"' != "" {
+            gettoken label info : info
+            gettoken value info : info
+            di as text `"  `label':"' _col(29) as result `"`value'"'
+        }
+    }
+    if "`threads'" != "" {
+        di as text ""
+        di as text "  Thread diagnostics:"
+        if "`openmp'" != "" di as text "    OpenMP enabled:" _col(29) as result %8.0f `openmp'
+        di as text "    Max threads available:" _col(29) as result %8.0f `threads'
+        di as text "{hline 55}"
+    }
+end
+
+* _ctools_timing_rows <total> ["label" seconds ["(note)"] ...] shows the rows
+* of one section and puts the sum of its top-level seconds in the caller's
+* <total>.
+program define _ctools_timing_rows
+    version 14.1
+    gettoken total 0 : 0
+    local sum 0
+    while `"`0'"' != "" {
+        gettoken label 0 : 0
+        gettoken value 0 : 0
+        if "`value'" == "" | "`value'" == "." local value 0
+        local note
+        gettoken next rest : 0
+        if substr(`"`next'"', 1, 1) == "(" {
+            local note `"  `next'"'
+            local 0 `"`rest'"'
+        }
+        local name = strltrim(`"`label'"')
+        local indent = strlen(`"`label'"') - strlen(`"`name'"')
+        if !`indent' local sum = `sum' + `value'
+        di as text _col(`=5 + `indent'') `"`name':"' _col(29) as result %8.4f `value' ///
+            " sec" as text `"`note'"'
+    }
+    c_local `total' `sum'
 end
 * ctools-helpers:end

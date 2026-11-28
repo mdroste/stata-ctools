@@ -1,5 +1,6 @@
 *! version 1.4.0 20261127 github.com/mdroste/stata-ctools
 *! original: Stata's egen (egen.ado 3.4.2, April 13, 2020)
+*! original: egen xtile() 2.1 (January 14, 2019) from egenmore by Ulrich Kohler and Nicholas J. Cox
 *! original: see help cegen for details
 
 * Value label of group(varlist), label: the text of each group, from one
@@ -125,7 +126,7 @@ program define _cegen_impl
     local pos : list posof "`fcn'" in old
     if `pos' local fcn : word `pos' of `new'
 
-    local f_stat count mean total sd min max median pctile iqr mad mdev kurt skew std pc rank
+    local f_stat count mean total sd min max median pctile iqr mad mdev kurt skew std pc rank xtile
     local f_row rowtotal rowmean rowsd rowmin rowmax rowfirst rowlast rowmiss rownonmiss ///
         rowmedian rowpctile anycount anymatch anyvalue diff
     local f_other mode seq group tag cut fill ma concat ends
@@ -164,6 +165,16 @@ program define _cegen_impl
     local fopts `"`options'"'
     local nthreads `threads'
     local verb `verbose'
+    * verbose: wall-clock stamps, and the plugin's phase times added up over
+    * its calls (shown by _cegen_timing)
+    local __timing = "`verb'" != ""
+    if `__timing' {
+        quietly _ctools_clock __t_start
+        local __t_call 0
+        foreach __p in load compute report store {
+            local __t_`__p' 0
+        }
+    }
     if `nthreads' < 0 {
         di as error "cegen: threads() must be a positive integer"
         exit 198
@@ -203,8 +214,6 @@ program define _cegen_impl
         exit 190
     }
 
-    if "`verb'" != "" quietly _ctools_clock __t_start
-
     * What each branch below decides
     local src ""          // source variables, in plugin order
     local fnopts ""       // function options for the plugin
@@ -230,7 +239,13 @@ program define _cegen_impl
             syntax [, MISSing]
         }
         else if "`fcn'" == "pctile" {
-            syntax [, P(real 50) AUTOTYPE]
+            syntax [, P(real 50) AUTOTYPE ALTdef Weights(string)]
+        }
+        else if "`fcn'" == "xtile" {
+            * egenmore's xtile() (_gxtile.ado 2.1), with the cutpoints() of
+            * the xtile command
+            syntax [, Percentiles(string) Nquantiles(string) Weights(string) ALTdef ///
+                Cutpoints(varname numeric)]
         }
         else if inlist("`fcn'", "median", "iqr") {
             syntax [, AUTOTYPE]
@@ -252,6 +267,90 @@ program define _cegen_impl
                 exit 198
             }
             local fnopts "p=`p'"
+            if "`altdef'" != "" & `"`weights'"' != "" {
+                di as error "weights are not allowed with altdef"
+                exit 111
+            }
+            * _pctile's rules within each group instead of egen's
+            if "`altdef'" != "" local fnopts "`fnopts' altdef"
+        }
+        local cutvar ""
+        if "`fcn'" == "xtile" {
+            if "`altdef'" != "" & `"`weights'"' != "" {
+                di as error "weights are not allowed with altdef"
+                exit 111
+            }
+            if `"`percentiles'"' != "" & `"`nquantiles'"' != "" {
+                di as error "do not specify percentiles and nquantiles"
+                exit 198
+            }
+            if "`cutpoints'" != "" {
+                if `"`percentiles'`nquantiles'"' != "" {
+                    di as error "both " cond(`"`nquantiles'"' != "", "nquantiles()", "percentiles()") ///
+                        " and cutpoints() cannot be specified"
+                    exit 198
+                }
+                if `"`weights'"' != "" | "`altdef'" != "" {
+                    di as error "cutpoints() may not be combined with " ///
+                        cond(`"`weights'"' != "", "weights()", "altdef")
+                    exit 198
+                }
+                local cutvar `cutpoints'
+            }
+            else if `"`percentiles'"' != "" {
+                capture numlist `"`percentiles'"'
+                if _rc {
+                    di as error "option percentiles() incorrectly specified"
+                    exit 198
+                }
+                local cegen_list "`r(numlist)'"
+                local prev .
+                foreach q of local cegen_list {
+                    if `q' <= 0 | `q' >= 100 {
+                        di as error "percentiles must be between 0 and 100"
+                        exit 198
+                    }
+                    if `prev' < . & `q' < `prev' {
+                        di as error "percentiles() must be in ascending order"
+                        exit 198
+                    }
+                    local prev `q'
+                }
+                * numlist shows 13 significant digits; the plugin takes the
+                * values _pctile reads from the text as typed
+                local cegen_praw `"`percentiles'"'
+                local prawlen : length local cegen_praw
+                local fnopts "`fnopts' prawlen=`prawlen'"
+            }
+            else {
+                * egenmore's default is the median: nquantiles(2)
+                if `"`nquantiles'"' == "" local nquantiles 2
+                * a number such as 1e1 is accepted, as egenmore takes it
+                capture confirm number `nquantiles'
+                if _rc == 0 & `: word count `nquantiles'' == 1 {
+                    if `nquantiles' != int(`nquantiles') local rc_nq 7
+                    else local rc_nq 0
+                }
+                else local rc_nq 7
+                if `rc_nq' {
+                    di as error "option nquantiles() incorrectly specified"
+                    exit 198
+                }
+                if `nquantiles' < 2 {
+                    di as error "nquantiles() must be greater than or equal to 2"
+                    exit 198
+                }
+                * 2^24: a float result holds every category up to it
+                if `nquantiles' > 16777216 {
+                    di as error "nquantiles() must be less than or equal to 16,777,216"
+                    exit 198
+                }
+                local fnopts "nq=`=`nquantiles''"
+            }
+            if "`altdef'" != "" local fnopts "`fnopts' altdef"
+            * egen generates the variable with its type and replace widens
+            * an integer type that cannot hold a category
+            local rule "promote"
         }
         if "`fcn'" == "std" {
             if "`sd'" != "" & "`std'" != "" {
@@ -300,6 +399,24 @@ program define _cegen_impl
             if "`byvars'" != "" & `bysensitive' _cegen_byeval `byvars' : `gen'
             else quietly generate `gen'
             local src `x'
+        }
+        * weights(): aweights, a numeric variable as it is or an expression
+        * (the second source); they do not restrict the sample
+        if inlist("`fcn'", "pctile", "xtile") & `"`weights'"' != "" {
+            capture unab wvar : `weights', max(1)
+            if _rc == 0 {
+                capture confirm numeric variable `wvar'
+                if _rc {
+                    di as error "type mismatch"
+                    exit 109
+                }
+            }
+            else {
+                tempvar wvar
+                quietly generate double `wvar' = (`weights')
+            }
+            local src `src' `wvar'
+            local fnopts "`fnopts' weighted"
         }
 
         if "`fcn'" == "std" {
@@ -761,7 +878,7 @@ program define _cegen_impl
     local stats = cond(inlist("`rule'", "promote", "auto"), "stats", "")
     local listlen : length local cegen_list
     mata: st_local("punctlen", strofreal(strlen(st_local("cegen_punct"))))
-    if "`verb'" != "" quietly _ctools_clock __t_plugin
+    if `__timing' quietly _ctools_clock __t_plugin
 
     * The loop is left through these flags: exit does not leave a program
     * from inside a loop
@@ -770,7 +887,9 @@ program define _cegen_impl
     forvalues attempt = 1/2 {
         local nsrc : word count `src'
         local nby : word count `byvars'
-        local plugvars `src' `byvars' `marker'
+        * xtile's cutpoints() variable comes before the sample marker
+        local plugvars `src' `byvars' `cutvar' `marker'
+        if "`cutvar'" != "" local fnopts "`fnopts' cutvar"
         local __ctools_strw ""
         local anystrl 0
         foreach v of local plugvars {
@@ -781,9 +900,19 @@ program define _cegen_impl
         * A strL value the plugin cannot read (binary, or longer than 2,045
         * bytes) comes back as r(109), without a message, and is egen's
         local show = cond(`anystrl', "", "noisily")
+        if `__timing' quietly _ctools_clock __t_c0
         capture `show' plugin call ctools_plugin `plugvars' `inrange', ///
-            "cegen `threads_opt' compute fn=`fcn' nsrc=`nsrc' nby=`nby' type=`type0' `select' `stats' listlen=`listlen' punctlen=`punctlen' `fnopts'"
+            "cegen `threads_opt' compute fn=`fcn' nsrc=`nsrc' nby=`nby' type=`type0' `select' `stats' listlen=`listlen' punctlen=`punctlen' `fnopts' `verb'"
         local plugin_rc = _rc
+        if `__timing' {
+            quietly _ctools_clock __t_c1
+            local __t_call = `__t_call' + `__t_c1' - `__t_c0'
+            if !`plugin_rc' {
+                foreach __p in load compute report {
+                    if "`cegen_t_`__p''" != "" local __t_`__p' = `__t_`__p'' + `cegen_t_`__p''
+                }
+            }
+        }
         if `plugin_rc' == 109 & `anystrl' {
             local use_egen 1
             local plugin_rc 0
@@ -828,6 +957,19 @@ program define _cegen_impl
     if "`fcn'" == "cut" & `cegen_allmiss' {
         * group() over a sample with no nonmissing values: pctile's error
         di as error "no observations"
+        exit 2000
+    }
+    if inlist("`fcn'", "xtile", "pctile") & `cegen_badgroups' {
+        di as error "negative weights encountered"
+        exit 402
+    }
+    if "`fcn'" == "xtile" & `cegen_allmiss' == 2 {
+        * cutpoints() over a sample without a nonmissing value: xtile's error
+        di as error "no observations"
+        exit 2000
+    }
+    if "`fcn'" == "xtile" & `cegen_allmiss' {
+        di as error "cutpoints() all missing"
         exit 2000
     }
     if "`fcn'" == "group" & `cegen_overflow' {
@@ -937,8 +1079,13 @@ program define _cegen_impl
     * ------------------------------------------------------------------
     tempvar dummy
     mata: (void) st_addvar(st_local("ftype"), st_local("dummy"), 1)
+    if `__timing' quietly _ctools_clock __t_c0
     plugin call ctools_plugin `dummy', "cegen `threads_opt' store type=`stype'"
-    if "`verb'" != "" quietly _ctools_clock __t_stored
+    if `__timing' {
+        quietly _ctools_clock __t_c1
+        local __t_call = `__t_call' + `__t_c1' - `__t_c0'
+        local __t_store = `cegen_t_store'
+    }
 
     if "`setformat'" != "" format `dummy' `setformat'
     if `setlabel' label variable `dummy' `"`varlabel'"'
@@ -995,26 +1142,16 @@ program define _cegen_impl
         di as text "(`shown' missing value" cond(`cegen_nmiss' > 1, "s", "") " generated)"
     }
 
-    if "`verb'" != "" {
+    if `__timing' {
         quietly _ctools_clock __t_end
-        di as text ""
-        di as text "{hline 60}"
-        di as text "cegen timing breakdown:"
-        di as text "{hline 60}"
-        di as text "  Stata pre-plugin:         " as result %8.4f `__t_plugin' - `__t_start' " sec"
-        di as text "  C plugin phases:"
-        di as text "    Data load:              " as result %8.4f `cegen_t_load' " sec"
-        di as text "    Compute `fcn'():" _col(29) as result %8.4f `cegen_t_compute' " sec"
-        di as text "    Data store:             " as result %8.4f `cegen_t_store' " sec"
-        di as text "  Stata post-plugin:        " as result %8.4f `__t_end' - `__t_stored' " sec"
-        di as text "{hline 60}"
-        di as text "    Wall clock total:       " as result %8.4f `__t_end' - `__t_start' " sec"
-        di as text "{hline 60}"
-        di as text "  Sample:  " as result `cegen_n' as text " of " as result _N as text " observations"
-        di as text "  Groups:  " as result `cegen_ngroups'
-        di as text "  Type:    " as result "`ftype'"
-        di as text "  Threads: " as result `cegen_threads'
-        di as text "{hline 60}"
+        _ctools_timing cegen, c("Data load" `__t_load' "Compute `fcn'()" `__t_compute' ///
+            "Result summary" `__t_report' "Data store" `__t_store') ///
+            stata("Pre-plugin setup" `=`__t_plugin' - `__t_start'' ///
+            "Plugin call overhead" `=`__t_call' - `__t_load' - `__t_compute' - `__t_report' - `__t_store'' ///
+            "Post-plugin cleanup" `=`__t_end' - `__t_plugin' - `__t_call'') ///
+            wall(`=`__t_end' - `__t_start'') ///
+            info("Observations used" "`cegen_n' of `=_N'" "Groups" `cegen_ngroups' ///
+            "Storage type" "`ftype'") threads(`cegen_threads') openmp(`cegen_openmp')
     }
 end
 
@@ -1243,5 +1380,115 @@ program define _ctools_strw
         local __sep ","
     }
     c_local __ctools_strw `__strw'
+end
+
+* ctools: the timing breakdown that verbose displays
+* _ctools_timing <title> [, C(rows) CTOTal(#) STata(rows) WALL(#) INFO(rows)
+*     THReads(#) OPENmp(#)]
+* draws the layout every ctools command uses for verbose:
+*
+*     -------------------------------------------------------
+*     <title> timing breakdown:
+*     -------------------------------------------------------
+*       C plugin internals:
+*         Data load:                0.0012 sec
+*       -----------------------------------------------------
+*         C plugin total:           0.0012 sec
+*
+*       Stata overhead:
+*         Pre-plugin setup:         0.0010 sec
+*       -----------------------------------------------------
+*         Stata overhead total:     0.0010 sec
+*     -------------------------------------------------------
+*         Wall clock total:         0.0022 sec
+*     -------------------------------------------------------
+*
+*       Observations:             2000
+*
+*       Thread diagnostics:
+*         OpenMP enabled:                1
+*         Max threads available:        16
+*     -------------------------------------------------------
+*
+* c() and stata() hold "label" seconds pairs; each seconds is one number
+* (empty or missing shows as 0), optionally followed by a note in
+* parentheses shown after it, as in "IRLS loop" 0.31 "(5 iterations)". A
+* label that starts with spaces is part of the row above it: it is indented
+* by those spaces and left out of the section total. ctotal() defaults to the sum of the C rows and wall() to the
+* two totals; give them when the rows do not add up to the measured total.
+* The C section is shown when c() or ctotal() is given, the Stata section
+* when stata() is. info() holds "label" "value" pairs shown below the totals,
+* and threads() (with openmp()) adds the thread diagnostics. Display only:
+* r(), s() and e() are left alone.
+program define _ctools_timing
+    version 14.1
+    syntax anything(name=title) [, C(string asis) CTOTal(string) STata(string asis) ///
+        WALL(string) INFO(string asis) THReads(string) OPENmp(string)]
+    local csum 0
+    local ssum 0
+    di as text ""
+    di as text "{hline 55}"
+    di as text `"`title' timing breakdown:"'
+    di as text "{hline 55}"
+    local hasc = `"`c'"' != "" | "`ctotal'" != ""
+    if `hasc' {
+        di as text "  C plugin internals:"
+        _ctools_timing_rows csum `c'
+        if "`ctotal'" == "" local ctotal `csum'
+        di as text "  {hline 53}"
+        _ctools_timing_rows csum "C plugin total" `ctotal'
+    }
+    if `"`stata'"' != "" {
+        if `hasc' di as text ""
+        di as text "  Stata overhead:"
+        _ctools_timing_rows ssum `stata'
+        di as text "  {hline 53}"
+        _ctools_timing_rows ssum "Stata overhead total" `ssum'
+    }
+    if "`wall'" == "" local wall = `csum' + `ssum'
+    di as text "{hline 55}"
+    _ctools_timing_rows wall "Wall clock total" `wall'
+    di as text "{hline 55}"
+    if `"`info'"' != "" {
+        di as text ""
+        while `"`info'"' != "" {
+            gettoken label info : info
+            gettoken value info : info
+            di as text `"  `label':"' _col(29) as result `"`value'"'
+        }
+    }
+    if "`threads'" != "" {
+        di as text ""
+        di as text "  Thread diagnostics:"
+        if "`openmp'" != "" di as text "    OpenMP enabled:" _col(29) as result %8.0f `openmp'
+        di as text "    Max threads available:" _col(29) as result %8.0f `threads'
+        di as text "{hline 55}"
+    }
+end
+
+* _ctools_timing_rows <total> ["label" seconds ["(note)"] ...] shows the rows
+* of one section and puts the sum of its top-level seconds in the caller's
+* <total>.
+program define _ctools_timing_rows
+    version 14.1
+    gettoken total 0 : 0
+    local sum 0
+    while `"`0'"' != "" {
+        gettoken label 0 : 0
+        gettoken value 0 : 0
+        if "`value'" == "" | "`value'" == "." local value 0
+        local note
+        gettoken next rest : 0
+        if substr(`"`next'"', 1, 1) == "(" {
+            local note `"  `next'"'
+            local 0 `"`rest'"'
+        }
+        local name = strltrim(`"`label'"')
+        local indent = strlen(`"`label'"') - strlen(`"`name'"')
+        if !`indent' local sum = `sum' + `value'
+        di as text _col(`=5 + `indent'') `"`name':"' _col(29) as result %8.4f `value' ///
+            " sec" as text `"`note'"'
+    }
+    c_local `total' `sum'
 end
 * ctools-helpers:end

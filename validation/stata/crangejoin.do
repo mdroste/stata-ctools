@@ -257,6 +257,14 @@ foreach pair in "str3 str4" "float double" "byte long" "long float" {
     else test_fail "DATA-13 by() type `mtype' with using `utype'" "type `: type g' vs `native_type', cf r(`=_rc')"
 }
 }
+* Rejected options say why
+do "validation/support/message_helpers.do"
+sysuse auto, clear
+tempfile msg_using
+save `msg_using'
+_ct_says "threads() may not be negative" 198 : crangejoin mpg -1 1 using `msg_using', threads(-1)
+_ct_says "the interval must be a key variable and two bounds" 198 : crangejoin mpg -1 using `msg_using'
+_ct_says "a bound must be a numeric variable, a number, or ." 198 : crangejoin mpg nosuchbound 1 using `msg_using'
 do "validation/support/audit_four_regressions.do" crangejoin
 print_summary "crangejoin"
 global CTOOLS_COMPONENT_COMPLETE "crangejoin"

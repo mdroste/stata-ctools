@@ -28,10 +28,12 @@
 
 #include "stplugin.h"
 #include "csql/csql_internal.h"
+#include "csql/csql_json.h"
 #include "formats/ctools_dta.h"
 #include "ctools_config.h"
 #include "ctools_runtime.h"
 #include "ctools_cancel.h"
+#include "ctools_file.h"
 
 /* ------------------------------------------------------------ columns */
 
@@ -83,6 +85,10 @@ typedef struct
     char format[CSQL_FORMAT_BYTES];
     char vlabel[CSQL_NAME_BYTES];
     char label[CSQL_LABEL_BYTES];
+    char period; /* K_DATE stored as a %tm, %tq, %th or %tw period: 'm', ... */
+    /* the source variable the column takes its description from */
+    const csql_source *vsrc;
+    const csql_meta_var *vmeta;
 } res_col;
 
 /* The rows: chunks held here (fetched from a streaming result), or, with
@@ -264,6 +270,7 @@ static double value_at(const res_col *c, const void *d, size_t i)
         int32_t days = ((const duckdb_date *)d)[i].days;
         /* +-infinity dates */
         if (days == INT32_MAX || days == -INT32_MAX) return csql_missing();
+        if (c->period) return (double)csql_period_of_day((int64_t)days + CSQL_DAYS_1960_1970, c->period);
         return (double)days + CSQL_DAYS_1960_1970;
     }
     case K_TS: {
@@ -475,28 +482,37 @@ static void inherit(csql_ctx *ctx, res_col *c, int labels, const csql_source **l
     /* the column as SQL named it; an exact match first, then one that
      * differs only in case (SELECT PRICE reads price) */
     for (int pass = 0; pass < 2 && !bv; pass++)
-        for (const csql_source *s = ctx->sources; s; s = s->next) {
-            if (!s->used) continue;
-            for (size_t j = 0; j < s->nvars; j++)
-                if (pass ? csql_name_eq_ci(s->vars[j].sqlname, want) : !strcmp(s->vars[j].sqlname, want)) {
-                    if (!best || s->order < best->order) best = s, bv = &s->vars[j];
-                    break;
-                }
-        }
+        for (int list = 0; list < 3; list++)
+            for (const csql_source *s = list == 0 ? ctx->sources : list == 1 ? ctx->files : ctx->frames; s;
+                 s = s->next) {
+                if (!s->used) continue;
+                for (size_t j = 0; j < s->nvars; j++)
+                    if (pass ? csql_name_eq_ci(s->vars[j].sqlname, want) : !strcmp(s->vars[j].sqlname, want)) {
+                        if (!best || s->order < best->order) best = s, bv = &s->vars[j];
+                        break;
+                    }
+            }
     if (bv) {
         int src_string = bv->type == CTOOLS_DTA_CODE_STRL || bv->type <= CSQL_STR_MAX;
         int dst_string = !numeric_stype(c->stype);
+        c->vsrc = best;
+        c->vmeta = bv;
         if (labels && bv->label[0]) label_copy(c->label, bv->label);
         if (!src_string && !dst_string && format_ok(bv->format, 0)) {
             /* a date keeps its date format, a plain number its number format;
              * a %td or %tc source read as DATE or TIMESTAMP gives no format to
-             * a plain number of the same name (year(date) AS date, say) */
+             * a plain number of the same name (year(date) AS date, say); a
+             * DATE named like a %tm (%tq, %th, %tw) source is that period */
             int src_date = fmt_kind(bv->format, "td"), src_tc = fmt_kind(bv->format, "tc");
+            char per = ctx->datetime ? csql_period_format(bv->format) : 0;
             int copy;
-            if (c->kind == K_DATE) copy = src_date;
+            if (c->kind == K_DATE && per) {
+                copy = 1;
+                c->period = per;
+            } else if (c->kind == K_DATE) copy = src_date;
             else if (c->kind == K_TS) copy = src_tc;
             else if (c->kind == K_TIME || c->kind == K_ENUM || c->kind == K_BOOL) copy = 0;
-            else copy = !(ctx->datetime && (src_date || src_tc));
+            else copy = !(ctx->datetime && (src_date || src_tc || per));
             if (copy) snprintf(c->format, sizeof(c->format), "%s", bv->format);
         }
         if (src_string && dst_string && bv->format[1] == '-' && c->stype == CTOOLS_DTA_STR)
@@ -910,6 +926,858 @@ static int display_rows(res_col *cols, size_t ncols, const res_rows *r, uint64_t
     return 0;
 }
 
+/* ------------------------------------------------------------ description */
+
+/* Characteristics for the result (pointers into sources and the query). */
+typedef struct
+{
+    ctools_dta_char *v;
+    size_t n, cap;
+} char_list;
+
+static int chars_add(char_list *l, const char *owner, const char *name, const char *text)
+{
+    if (l->n == l->cap) {
+        size_t cap = l->cap ? l->cap * 2 : 16;
+        ctools_dta_char *x = realloc(l->v, cap * sizeof(*x));
+        if (!x) return 920;
+        l->v = x, l->cap = cap;
+    }
+    l->v[l->n++] = (ctools_dta_char){owner, name, text};
+    return 0;
+}
+
+/* Stata's own (label languages) and csql's provenance (written anew). */
+static int char_skipped(const char *name)
+{
+    return !strncmp(name, "_lang", 5) || !strcmp(name, "csql_query") || !strcmp(name, "csql_duckdb");
+}
+
+/* The first source the statements read: the used one first in order. */
+static const csql_source *first_source(const csql_ctx *ctx)
+{
+    const csql_source *best = NULL;
+    for (int list = 0; list < 3; list++)
+        for (const csql_source *s = list == 0 ? ctx->sources : list == 1 ? ctx->files : ctx->frames; s; s = s->next)
+            if (s->used && (!best || s->order < best->order)) best = s;
+    return best;
+}
+
+/* The query text for the csql_query characteristic: at most 67,783 bytes
+ * (Stata's limit), cut at a character. Allocated; NULL without a query. */
+static char *query_char_text(const csql_ctx *ctx)
+{
+    if (!ctx->query_text || !ctx->query_len) return NULL;
+    size_t n = ctx->query_len;
+    if (n > 67783) {
+        n = 67783;
+        while (n && ((unsigned char)ctx->query_text[n] & 0xC0) == 0x80) n--;
+    }
+    char *t = malloc(n + 1);
+    if (!t) return NULL;
+    memcpy(t, ctx->query_text, n);
+    t[n] = '\0';
+    return t;
+}
+
+/* The result's characteristics: the dataset's (_dta) of the first source
+ * read, each column's from its source variable, and csql_query and
+ * csql_duckdb. */
+static int result_chars(const csql_ctx *ctx, const res_col *cols, size_t ncols, int labels, char_list *out,
+                        const char *query, const char *version)
+{
+    const csql_source *first = labels ? first_source(ctx) : NULL;
+    int rc = 0;
+    for (size_t i = 0; first && i < first->nchars && !rc; i++)
+        if (!strcmp(first->chars[i].owner, "_dta") && !char_skipped(first->chars[i].name))
+            rc = chars_add(out, "_dta", first->chars[i].name, first->chars[i].text);
+    for (size_t j = 0; labels && j < ncols && !rc; j++) {
+        const res_col *c = &cols[j];
+        if (!c->vsrc || !c->vmeta) continue;
+        for (size_t i = 0; i < c->vsrc->nchars && !rc; i++)
+            if (!strcmp(c->vsrc->chars[i].owner, c->vmeta->name) && !char_skipped(c->vsrc->chars[i].name))
+                rc = chars_add(out, c->name, c->vsrc->chars[i].name, c->vsrc->chars[i].text);
+    }
+    if (!rc && query) rc = chars_add(out, "_dta", "csql_query", query);
+    if (!rc && version) rc = chars_add(out, "_dta", "csql_duckdb", version);
+    return rc;
+}
+
+/* ------------------------------------------------------------ first row */
+
+/* The first row, for r() (one row), scalar() and local(): numbers in
+ * scalars __csql_v<j>, every value as text in locals _csql_t<j>, the
+ * names in _csql_vnames and kinds (n, s) in _csql_vkinds. */
+#define CSQL_FIRSTROW_MAX 500
+
+static void number_text(double v, char *buf, size_t cap)
+{
+    if (csql_is_missing(v)) {
+        snprintf(buf, cap, ".");
+        return;
+    }
+    for (int p = 15; p <= 17; p++) {
+        snprintf(buf, cap, "%.*g", p, v);
+        if (strtod(buf, NULL) == v) return;
+    }
+}
+
+static void save_first_row(const res_col *cols, size_t ncols, duckdb_data_chunk chunk)
+{
+    csql_buf names = {0}, kinds = {0};
+    char mname[48], text[64];
+    size_t n = ncols < CSQL_FIRSTROW_MAX ? ncols : CSQL_FIRSTROW_MAX;
+    for (size_t j = 0; j < n; j++) {
+        const res_col *c = &cols[j];
+        duckdb_vector vec = DK(data_chunk_get_vector)(chunk, (idx_t)j);
+        const void *d = DK(vector_get_data)(vec);
+        const uint64_t *valid = DK(vector_get_validity)(vec);
+        int ok = row_valid(valid, 0);
+        int str = c->kind == K_STRING || c->kind == K_BLOB || c->kind == K_ENUM || c->kind == K_OTHER;
+        csql_buf_str(&names, j ? " " : "");
+        csql_buf_str(&names, c->name);
+        csql_buf_str(&kinds, j ? " " : "");
+        csql_buf_str(&kinds, str ? "s" : "n");
+        snprintf(mname, sizeof(mname), "_csql_t%llu", (unsigned long long)j + 1);
+        if (str) {
+            const char *s = "";
+            size_t len = 0;
+            if (ok && (c->kind == K_STRING || c->kind == K_BLOB)) string_at(d, 0, &s, &len);
+            else if (ok && c->kind == K_ENUM) {
+                uint32_t k = enum_at(d, c->internal, 0);
+                s = c->dict && k < c->ndict && c->dict[k] ? c->dict[k] : "";
+                len = strlen(s);
+            }
+            char *t = malloc(len + 1);
+            if (t) {
+                memcpy(t, s, len);
+                t[len] = '\0';
+                SF_macro_save(mname, t);
+                free(t);
+            }
+        } else {
+            double v = csql_missing();
+            if (ok && c->kind != K_NULL) {
+                v = value_at(c, d, 0);
+                double lim = c->kind == K_FLOAT ? 0x1p127 : 0x1p1023;
+                if (!(v < lim && v > -lim)) v = csql_missing();
+            }
+            char sname[48];
+            snprintf(sname, sizeof(sname), "__csql_v%llu", (unsigned long long)j + 1);
+            SF_scal_save(sname, v);
+            number_text(v, text, sizeof(text));
+            SF_macro_save(mname, text);
+        }
+    }
+    SF_macro_save("_csql_vnames", names.p ? names.p : "");
+    SF_macro_save("_csql_vkinds", kinds.p ? kinds.p : "");
+    csql_buf_free(&names);
+    csql_buf_free(&kinds);
+}
+
+/* ------------------------------------------------------------ matrix */
+
+/* matrix(): every row, numbers only, to a file the ado reads with Mata:
+ * uint32 rows, uint32 columns, then the doubles row by row (little-endian,
+ * as on every host ctools builds for; missing as Stata's .). */
+static int write_matrix(csql_ctx *ctx, const res_col *cols, size_t ncols, const res_rows *rows,
+                        const csql_out_opts *opts)
+{
+    for (size_t j = 0; j < ncols; j++)
+        if (cols[j].kind == K_STRING || cols[j].kind == K_BLOB || cols[j].kind == K_OTHER) {
+            snprintf(ctx->error, sizeof(ctx->error), "matrix(): column %s holds text; a matrix holds numbers",
+                     cols[j].orig ? cols[j].orig : cols[j].name);
+            return 109;
+        }
+    if (rows->nrows > (uint64_t)opts->maxrows || ncols > (size_t)opts->maxrows) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "matrix(): the result has %llu rows and %llu columns; a Stata matrix holds at most %lld of either",
+                 (unsigned long long)rows->nrows, (unsigned long long)ncols, (long long)opts->maxrows);
+        return 908;
+    }
+    FILE *f = ctools_fopen(opts->path, "wb");
+    if (!f) {
+        snprintf(ctx->error, sizeof(ctx->error), "could not write %s", opts->path);
+        return 603;
+    }
+    unsigned char hdr[8];
+    uint32_t r = (uint32_t)rows->nrows, k = (uint32_t)ncols;
+    for (int b = 0; b < 4; b++) hdr[b] = (unsigned char)(r >> (8 * b)), hdr[4 + b] = (unsigned char)(k >> (8 * b));
+    int rc = fwrite(hdr, 1, 8, f) == 8 ? 0 : 693;
+    double *line = malloc((ncols ? ncols : 1) * sizeof(double));
+    if (!line) rc = 920;
+    for (size_t ch = 0; !rc && ch < rows->nchunks; ch++) {
+        size_t m = (size_t)(rows->starts[ch + 1] - rows->starts[ch]);
+        for (size_t i = 0; i < m && !rc; i++) {
+            for (size_t j = 0; j < ncols; j++) {
+                const res_col *c = &cols[j];
+                duckdb_vector vec = DK(data_chunk_get_vector)(rows->chunks[ch], (idx_t)j);
+                double v = csql_missing();
+                if (c->kind != K_NULL && row_valid(DK(vector_get_validity)(vec), i)) {
+                    v = value_at(c, DK(vector_get_data)(vec), i);
+                    double lim = c->kind == K_FLOAT ? 0x1p127 : 0x1p1023;
+                    if (!(v < lim && v > -lim)) v = csql_missing();
+                }
+                line[j] = v;
+            }
+            if (fwrite(line, sizeof(double), ncols, f) != ncols) rc = 693;
+        }
+    }
+    free(line);
+    if (fclose(f) != 0 && !rc) rc = 693;
+    if (rc) snprintf(ctx->error, sizeof(ctx->error), rc == 920 ? "out of memory" : "could not write %s", opts->path);
+    return rc;
+}
+
+/* ------------------------------------------------------------ store */
+
+/*
+ * generate and replace: the rows of the last statement go into the data in
+ * memory, row by row into the observation its _n column names. The run
+ * measures the columns as for a .dta, checks _n (a whole number from 1 to
+ * _N, each at most once), decides each target variable's type (a new one as
+ * for clear; an existing one promoted, never demoted, to hold the new
+ * values), and writes a plan for the ado, which creates the variables,
+ * defines their value labels and widens the existing ones. The result stays
+ * in the session until the store call puts the values in, through the SPI
+ * on every thread (strL values go to a file that the ado stores through
+ * Mata: the SPI cannot write strL).
+ */
+typedef struct
+{
+    int active;
+    duckdb_result res;
+    size_t nchunks;
+    int64_t nobs;
+    res_col ncol;            /* the _n column */
+    size_t jn;               /* its index */
+    size_t ntargets;
+    res_col *tcol;           /* per target: the column (kind, conversion) */
+    size_t *tsrc;            /* per target: its column in the result */
+    ctools_dta_type *ttype;  /* per target: the variable's storage type */
+    unsigned char *tnew;     /* per target: a new variable */
+} store_state;
+
+static store_state g_store;
+
+int csql_store_pending(void)
+{
+    return g_store.active;
+}
+
+void csql_store_free(void)
+{
+    if (g_store.active) DK(destroy_result)(&g_store.res);
+    free(g_store.tcol);
+    free(g_store.tsrc);
+    free(g_store.ttype);
+    free(g_store.tnew);
+    memset(&g_store, 0, sizeof(g_store));
+}
+
+/* A storage type code of the data in memory as a writer type (and width). */
+static ctools_dta_type code_type(uint16_t code, int *width)
+{
+    *width = 0;
+    if (code >= 1 && code <= CSQL_STR_MAX) {
+        *width = code;
+        return CTOOLS_DTA_STR;
+    }
+    switch (code) {
+    case CTOOLS_DTA_CODE_STRL: return CTOOLS_DTA_STRL;
+    case CTOOLS_DTA_CODE_BYTE: return CTOOLS_DTA_BYTE;
+    case CTOOLS_DTA_CODE_INT: return CTOOLS_DTA_INT;
+    case CTOOLS_DTA_CODE_LONG: return CTOOLS_DTA_LONG;
+    case CTOOLS_DTA_CODE_FLOAT: return CTOOLS_DTA_FLOAT;
+    default: return CTOOLS_DTA_DOUBLE;
+    }
+}
+
+/* The narrowest numeric type that holds the values of both a and b. */
+static ctools_dta_type promote(ctools_dta_type a, ctools_dta_type b)
+{
+    if (a == b) return a;
+    if (a == CTOOLS_DTA_DOUBLE || b == CTOOLS_DTA_DOUBLE) return CTOOLS_DTA_DOUBLE;
+    if (a == CTOOLS_DTA_FLOAT || b == CTOOLS_DTA_FLOAT) {
+        ctools_dta_type o = a == CTOOLS_DTA_FLOAT ? b : a;
+        return o == CTOOLS_DTA_LONG ? CTOOLS_DTA_DOUBLE : CTOOLS_DTA_FLOAT;
+    }
+    return a > b ? a : b; /* byte < int < long */
+}
+
+static void type_text(ctools_dta_type t, int width, char *buf, size_t cap)
+{
+    switch (t) {
+    case CTOOLS_DTA_BYTE: snprintf(buf, cap, "byte"); break;
+    case CTOOLS_DTA_INT: snprintf(buf, cap, "int"); break;
+    case CTOOLS_DTA_LONG: snprintf(buf, cap, "long"); break;
+    case CTOOLS_DTA_FLOAT: snprintf(buf, cap, "float"); break;
+    case CTOOLS_DTA_DOUBLE: snprintf(buf, cap, "double"); break;
+    case CTOOLS_DTA_STR: snprintf(buf, cap, "str%d", width > 0 ? width : 1); break;
+    default: snprintf(buf, cap, "strL"); break;
+    }
+}
+
+static void plan_field(FILE *f, const char *s)
+{
+    size_t n = s ? strlen(s) : 0;
+    fprintf(f, "%llu:", (unsigned long long)n);
+    if (n) fwrite(s, 1, n, f);
+}
+
+/* Value labels the plan defines for new variables. */
+typedef struct
+{
+    char name[CSQL_NAME_BYTES];
+    const csql_source *src; /* the source it comes from; NULL for an ENUM's */
+    const char *orig;       /* its name there */
+    size_t n;
+    const int32_t *values;
+    char *const *texts;
+} plan_label;
+
+typedef struct
+{
+    char (*mem)[CSQL_NAME_BYTES]; /* labels in memory */
+    size_t nmem;
+    plan_label *labs;
+    size_t nlabs;
+} plan_labels;
+
+static int plan_name_taken(const plan_labels *p, const char *name)
+{
+    for (size_t i = 0; i < p->nmem; i++)
+        if (!strcmp(p->mem[i], name)) return 1;
+    for (size_t i = 0; i < p->nlabs; i++)
+        if (!strcmp(p->labs[i].name, name)) return 1;
+    return 0;
+}
+
+/* base, or base_1, base_2, ... (cut to whole characters within 32) when a
+ * label in memory or of the plan has that name. */
+static void plan_name_free(const plan_labels *p, const char *base, char out[CSQL_NAME_BYTES])
+{
+    snprintf(out, CSQL_NAME_BYTES, "%s", base);
+    for (int k = 1; plan_name_taken(p, out); k++) {
+        char suffix[16];
+        int sl = snprintf(suffix, sizeof(suffix), "_%d", k);
+        size_t o = 0, chars = 0;
+        for (const char *q = base; *q;) {
+            size_t len = 1;
+            while (q[len] && ((unsigned char)q[len] & 0xC0) == 0x80) len++;
+            if (chars + 1 + (size_t)sl > 32 || o + len + (size_t)sl >= CSQL_NAME_BYTES) break;
+            memcpy(out + o, q, len);
+            o += len, q += len, chars++;
+        }
+        memcpy(out + o, suffix, (size_t)sl + 1);
+    }
+}
+
+static int vlabel_same(const csql_vlabel *a, const plan_label *b)
+{
+    if (a->n != b->n) return 0;
+    for (size_t k = 0; k < a->n; k++)
+        if (a->values[k] != b->values[k] || strcmp(a->texts[k], b->texts[k])) return 0;
+    return 1;
+}
+
+static int store_plan(csql_ctx *ctx, duckdb_result *res, const csql_out_opts *opts, res_col *cols, size_t ncols,
+                      size_t nchunks, uint64_t total)
+{
+    const csql_source *mem = ctx->stata;
+    int64_t nobs = ctx->stata_N; /* _N: _n names any observation */
+    size_t jn = ncols;
+    int rc = 0;
+    if (!mem || !mem->nvars) {
+        snprintf(ctx->error, sizeof(ctx->error), "there are no data in memory to store the result into");
+        return 198;
+    }
+    for (size_t j = 0; j < ncols; j++)
+        if (cols[j].orig && csql_name_eq_ci(cols[j].orig, "_n")) {
+            if (jn < ncols) {
+                snprintf(ctx->error, sizeof(ctx->error), "the result has more than one column named _n");
+                return 198;
+            }
+            jn = j;
+        }
+    if (jn == ncols) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "the result needs the observation number _n to store its rows: select it from stata_n "
+                 "(SELECT _n, ... FROM stata_n)");
+        return 198;
+    }
+    col_kind nk = cols[jn].kind;
+    if (nk != K_INT && nk != K_UINT && nk != K_HUGE && nk != K_UHUGE && nk != K_DECIMAL && nk != K_DOUBLE &&
+        nk != K_FLOAT) {
+        snprintf(ctx->error, sizeof(ctx->error), "_n must be a number: the observation of each row");
+        return 109;
+    }
+
+    /* every row names one observation, and no observation twice */
+    {
+        uint64_t words = ((uint64_t)(nobs > 0 ? nobs : 0) + 63) / 64;
+        uint64_t *seen = calloc(words ? words : 1, sizeof(uint64_t));
+        int bad = 0;
+        double badv = 0;
+        int nt = ctx->threads > 0 ? ctx->threads : 1;
+        if (nt > (int)nchunks) nt = nchunks ? (int)nchunks : 1;
+        if (!seen) return 920;
+#ifdef _OPENMP
+#pragma omp parallel for num_threads(nt) schedule(dynamic, 8)
+#endif
+        for (long ch = 0; ch < (long)nchunks; ch++) {
+            int stop;
+#ifdef _OPENMP
+#pragma omp atomic read
+#endif
+            stop = bad;
+            if (stop) continue;
+            duckdb_data_chunk chunk = DK(result_get_chunk)(*res, (idx_t)ch);
+            if (!chunk) {
+#ifdef _OPENMP
+#pragma omp atomic write
+#endif
+                bad = 4;
+                continue;
+            }
+            size_t m = (size_t)DK(data_chunk_get_size)(chunk);
+            duckdb_vector vec = DK(data_chunk_get_vector)(chunk, (idx_t)jn);
+            const void *d = DK(vector_get_data)(vec);
+            const uint64_t *valid = DK(vector_get_validity)(vec);
+            for (size_t i = 0; i < m; i++) {
+                int why = 0;
+                double v = 0;
+                if (!row_valid(valid, i)) why = 1;
+                else {
+                    v = value_at(&cols[jn], d, i);
+                    if (!(v >= 1 && v <= (double)nobs) || v != floor(v)) why = 2;
+                    else {
+                        uint64_t o = (uint64_t)v - 1, bit = UINT64_C(1) << (o & 63);
+                        uint64_t old = __atomic_fetch_or(&seen[o >> 6], bit, __ATOMIC_RELAXED);
+                        if (old & bit) why = 3;
+                    }
+                }
+                if (why) {
+#ifdef _OPENMP
+#pragma omp critical(csql_store_bad)
+#endif
+                    {
+                        if (!bad) bad = why, badv = v;
+                    }
+                    break;
+                }
+            }
+            DK(destroy_data_chunk)(&chunk);
+        }
+        free(seen);
+        if (bad == 4) return 920;
+        if (bad == 1) {
+            snprintf(ctx->error, sizeof(ctx->error), "_n is NULL in a row of the result: each row needs the observation it goes to");
+            return 459;
+        }
+        if (bad == 2) {
+            snprintf(ctx->error, sizeof(ctx->error), "_n = %.17g is not an observation of the data in memory (1 to %lld)",
+                     badv, (long long)nobs);
+            return 459;
+        }
+        if (bad == 3) {
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "observation %.0f appears in more than one row of the result; each observation takes at most one",
+                     badv);
+            return 459;
+        }
+    }
+
+    /* the targets: every other column, a new variable or (replace) an
+     * existing one */
+    size_t ntg = ncols - 1;
+    res_col *tcol = calloc(ntg ? ntg : 1, sizeof(*tcol));
+    size_t *tsrc = calloc(ntg ? ntg : 1, sizeof(*tsrc));
+    ctools_dta_type *ttype = calloc(ntg ? ntg : 1, sizeof(*ttype));
+    int *twidth = calloc(ntg ? ntg : 1, sizeof(*twidth));
+    unsigned char *tnew = calloc(ntg ? ntg : 1, 1);
+    unsigned char *recast = calloc(ntg ? ntg : 1, 1);
+    const csql_source **csrc = calloc(ntg ? ntg : 1, sizeof(*csrc));
+    int32_t **enum_vals = calloc(ntg ? ntg : 1, sizeof(*enum_vals));
+    plan_labels pl = {0};
+    if (!tcol || !tsrc || !ttype || !twidth || !tnew || !recast || !csrc || !enum_vals) rc = 920;
+    int strl_min = opts->strl_min > 0 && opts->strl_min < CSQL_STR_MAX ? opts->strl_min : CSQL_STR_MAX;
+    for (size_t j = 0, t = 0; !rc && j < ncols; j++) {
+        if (j == jn) continue;
+        res_col *c = &cols[j];
+        const csql_meta_var *ev = NULL;
+        for (size_t v = 0; v < mem->nvars && !ev; v++)
+            if (!strcmp(mem->vars[v].name, c->name)) ev = &mem->vars[v];
+        if (ev && !opts->replace) {
+            snprintf(ctx->error, sizeof(ctx->error), "variable %s already defined (replace overwrites it)", c->name);
+            rc = 110;
+            break;
+        }
+        decide(c, strl_min);
+        tsrc[t] = j;
+        if (ev) {
+            int ew;
+            ctools_dta_type et = code_type(ev->type, &ew);
+            /* a DATE into a %tm (%tq, %th, %tw) variable: its periods */
+            if (c->kind == K_DATE && ctx->datetime) c->period = csql_period_format(ev->format);
+            int estr = !numeric_stype(et), cstr = !numeric_stype(c->stype);
+            if (c->kind == K_NULL) {
+                /* NULL clears a variable of either kind */
+                ttype[t] = et, twidth[t] = ew;
+            } else if (estr != cstr) {
+                snprintf(ctx->error, sizeof(ctx->error), "type mismatch: %s is a %s variable, and its column holds %s",
+                         c->name, estr ? "string" : "numeric", cstr ? "text" : "numbers");
+                rc = 109;
+                break;
+            } else if (!estr) {
+                ttype[t] = promote(et, c->stype);
+            } else if (et == CTOOLS_DTA_STRL || c->stype == CTOOLS_DTA_STRL) {
+                ttype[t] = CTOOLS_DTA_STRL;
+            } else {
+                ttype[t] = CTOOLS_DTA_STR;
+                twidth[t] = ew > c->width ? ew : c->width;
+            }
+            recast[t] = ttype[t] != et || (ttype[t] == CTOOLS_DTA_STR && twidth[t] != ew);
+        } else {
+            tnew[t] = 1;
+            inherit(ctx, c, opts->labels, &csrc[t]);
+            ttype[t] = c->stype;
+            twidth[t] = c->stype == CTOOLS_DTA_STR ? c->width : 0;
+        }
+        tcol[t] = *c;
+        tcol[t].dict = NULL;
+        tcol[t].ndict = 0;
+        t++;
+    }
+
+    /* value labels of new variables: an ENUM's codes, or the label of the
+     * source the variable takes its description from; a name already in
+     * memory (with other contents) or in the plan gets _1, _2, ... */
+    if (!rc) {
+        size_t nm = 0;
+        const char *p = opts->vlnames ? opts->vlnames : "";
+        for (const char *q = p; *q;) {
+            while (*q == ' ') q++;
+            if (!*q) break;
+            nm++;
+            while (*q && *q != ' ') q++;
+        }
+        pl.mem = calloc(nm ? nm : 1, CSQL_NAME_BYTES);
+        pl.labs = calloc(ntg ? ntg : 1, sizeof(*pl.labs));
+        if (!pl.mem || !pl.labs) rc = 920;
+        for (const char *q = p; !rc && *q;) {
+            while (*q == ' ') q++;
+            if (!*q) break;
+            const char *e = q;
+            while (*e && *e != ' ') e++;
+            snprintf(pl.mem[pl.nmem++], CSQL_NAME_BYTES, "%.*s", (int)(e - q), q);
+            q = e;
+        }
+    }
+    for (size_t t = 0; !rc && t < ntg; t++) {
+        res_col *c = &tcol[t];
+        const res_col *full = &cols[tsrc[t]];
+        if (!tnew[t]) continue;
+        if (c->kind == K_ENUM && full->ndict) {
+            plan_label *L = &pl.labs[pl.nlabs];
+            plan_name_free(&pl, c->name, L->name);
+            enum_vals[t] = malloc(full->ndict * sizeof(int32_t));
+            if (!enum_vals[t]) {
+                rc = 920;
+                break;
+            }
+            for (size_t k = 0; k < full->ndict; k++) enum_vals[t][k] = (int32_t)(k + 1);
+            L->src = NULL, L->orig = NULL;
+            L->n = full->ndict, L->values = enum_vals[t], L->texts = full->dict;
+            snprintf(c->vlabel, sizeof(c->vlabel), "%s", L->name);
+            pl.nlabs++;
+        } else if (c->vlabel[0] && csrc[t]) {
+            const csql_source *lsrc = csrc[t];
+            if (lsrc == mem) continue; /* the label in memory itself */
+            const csql_vlabel *vl = csql_source_label(lsrc, c->vlabel);
+            if (!vl) {
+                c->vlabel[0] = '\0';
+                continue;
+            }
+            size_t l = 0;
+            /* the same label of the same source, in the plan already */
+            for (; l < pl.nlabs; l++)
+                if (pl.labs[l].src == lsrc && !strcmp(pl.labs[l].orig, vl->name)) break;
+            /* one of the same name and contents, in the plan */
+            if (l == pl.nlabs)
+                for (l = 0; l < pl.nlabs; l++)
+                    if (!strcmp(pl.labs[l].name, vl->name)) {
+                        if (!vlabel_same(vl, &pl.labs[l])) l = pl.nlabs;
+                        break;
+                    }
+            if (l < pl.nlabs) {
+                snprintf(c->vlabel, sizeof(c->vlabel), "%s", pl.labs[l].name);
+                continue;
+            }
+            /* one of the same name and contents, in memory */
+            const csql_vlabel *ml = csql_source_label(mem, vl->name);
+            if (ml) {
+                plan_label probe = {{0}, NULL, NULL, vl->n, vl->values, vl->texts};
+                if (vlabel_same(ml, &probe)) {
+                    snprintf(c->vlabel, sizeof(c->vlabel), "%s", vl->name);
+                    continue;
+                }
+            }
+            plan_label *L = &pl.labs[pl.nlabs];
+            plan_name_free(&pl, vl->name, L->name);
+            L->src = lsrc, L->orig = vl->name;
+            L->n = vl->n, L->values = vl->values, L->texts = vl->texts;
+            snprintf(c->vlabel, sizeof(c->vlabel), "%s", L->name);
+            pl.nlabs++;
+        }
+    }
+
+    /* notes the user should see */
+    for (size_t t = 0; !rc && t < ntg; t++) {
+        const res_col *c = &tcol[t];
+        if (c->imprecise)
+            ctools_msg("", "{txt}note: %s has %llu integer value%s beyond 2^53, stored as double and rounded", c->name,
+                       (unsigned long long)c->imprecise, c->imprecise == 1 ? "" : "s");
+        if (c->nonfinite)
+            ctools_msg("", "{txt}note: %s has %llu value%s that Stata cannot hold (NaN, infinite or too large), "
+                       "stored as missing", c->name, (unsigned long long)c->nonfinite, c->nonfinite == 1 ? "" : "s");
+    }
+
+    /* the plan */
+    if (!rc) {
+        FILE *f = ctools_fopen(opts->path, "wb");
+        char num[64], type[32];
+        if (!f) {
+            snprintf(ctx->error, sizeof(ctx->error), "could not write %s", opts->path);
+            rc = 603;
+        } else {
+            fputs("N ", f);
+            snprintf(num, sizeof(num), "%llu", (unsigned long long)total);
+            plan_field(f, num);
+            snprintf(num, sizeof(num), "%lld", (long long)nobs);
+            plan_field(f, num);
+            fputc('\n', f);
+            for (size_t t = 0; t < ntg; t++) {
+                const res_col *c = &tcol[t];
+                type_text(ttype[t], twidth[t], type, sizeof(type));
+                fputs("T ", f);
+                plan_field(f, c->name);
+                plan_field(f, tnew[t] ? "new" : recast[t] ? "recast" : "old");
+                plan_field(f, type);
+                plan_field(f, tnew[t] ? c->format : "");
+                plan_field(f, tnew[t] ? c->vlabel : "");
+                plan_field(f, tnew[t] ? c->label : "");
+                fputc('\n', f);
+            }
+            /* characteristics of new variables, from their source variables */
+            for (size_t t2 = 0; opts->labels && t2 < ntg; t2++) {
+                const res_col *c = &tcol[t2];
+                if (!tnew[t2] || !c->vsrc || !c->vmeta) continue;
+                for (size_t i = 0; i < c->vsrc->nchars; i++) {
+                    const csql_char *ch = &c->vsrc->chars[i];
+                    if (strcmp(ch->owner, c->vmeta->name) || char_skipped(ch->name)) continue;
+                    fputs("C ", f);
+                    plan_field(f, c->name);
+                    plan_field(f, ch->name);
+                    plan_field(f, ch->text);
+                    fputc('\n', f);
+                }
+            }
+            for (size_t l = 0; l < pl.nlabs; l++)
+                for (size_t k = 0; k < pl.labs[l].n; k++) {
+                    fputs("L ", f);
+                    plan_field(f, pl.labs[l].name);
+                    snprintf(num, sizeof(num), "%ld", (long)pl.labs[l].values[k]);
+                    plan_field(f, num);
+                    plan_field(f, pl.labs[l].texts[k] ? pl.labs[l].texts[k] : "");
+                    fputc('\n', f);
+                }
+            if (fclose(f) != 0) {
+                snprintf(ctx->error, sizeof(ctx->error), "could not write %s", opts->path);
+                rc = 603;
+            }
+        }
+    }
+
+    for (size_t t = 0; enum_vals && t < ntg; t++) free(enum_vals[t]);
+    free(enum_vals);
+    free(pl.mem);
+    free(pl.labs);
+    free(csrc);
+    free(recast);
+    free(twidth);
+    if (rc) {
+        free(tcol), free(tsrc), free(ttype), free(tnew);
+        return rc;
+    }
+    csql_store_free();
+    g_store.active = 1;
+    g_store.res = *res;
+    g_store.nchunks = nchunks;
+    g_store.nobs = nobs;
+    g_store.ncol = cols[jn];
+    g_store.ncol.dict = NULL;
+    g_store.ncol.ndict = 0;
+    g_store.jn = jn;
+    g_store.ntargets = ntg;
+    g_store.tcol = tcol;
+    g_store.tsrc = tsrc;
+    g_store.ttype = ttype;
+    g_store.tnew = tnew;
+    return 0;
+}
+
+static void put_u32(unsigned char *p, uint32_t v)
+{
+    p[0] = (unsigned char)v, p[1] = (unsigned char)(v >> 8), p[2] = (unsigned char)(v >> 16),
+    p[3] = (unsigned char)(v >> 24);
+}
+
+int csql_store_values(csql_ctx *ctx, const char *strl_path, int *nstrl)
+{
+    store_state *g = &g_store;
+    int err = 0, nt = ctx->threads > 0 ? ctx->threads : 1, any_strl = 0;
+    *nstrl = 0;
+    if (!g->active) return 198;
+    if (SF_nvars() != (ST_int)g->ntargets || (int64_t)SF_nobs() != g->nobs) {
+        snprintf(ctx->error, sizeof(ctx->error), "the data in memory changed between the query and the store");
+        return 198;
+    }
+    for (size_t k = 0; k < g->ntargets; k++) {
+        int str = !numeric_stype(g->ttype[k]), strl = g->ttype[k] == CTOOLS_DTA_STRL;
+        if ((SF_var_is_string((ST_int)k + 1) != 0) != str || (str && (SF_var_is_strl((ST_int)k + 1) != 0) != strl)) {
+            snprintf(ctx->error, sizeof(ctx->error), "variable %s does not have the planned type", g->tcol[k].name);
+            return 198;
+        }
+        any_strl |= strl;
+    }
+    if (nt > (int)g->nchunks) nt = g->nchunks ? (int)g->nchunks : 1;
+    const ST_IIID vstore = (_stata_)->safestore;
+    const ST_IIIS sstore = (_stata_)->sstore;
+    const double miss = csql_missing();
+#ifdef _OPENMP
+#pragma omp parallel for num_threads(nt) schedule(dynamic, 4)
+#endif
+    for (long ch = 0; ch < (long)g->nchunks; ch++) {
+        int stop;
+#ifdef _OPENMP
+#pragma omp atomic read
+#endif
+        stop = err;
+        if (stop) continue;
+        duckdb_data_chunk chunk = DK(result_get_chunk)(g->res, (idx_t)ch);
+        size_t m = chunk ? (size_t)DK(data_chunk_get_size)(chunk) : 0;
+        ST_int *ob = chunk ? malloc((m ? m : 1) * sizeof(ST_int)) : NULL;
+        char *sbuf = ob ? malloc(CSQL_STR_MAX + 1) : NULL;
+        int e = !chunk || !ob || !sbuf ? 920 : 0;
+        if (!e) {
+            duckdb_vector nv = DK(data_chunk_get_vector)(chunk, (idx_t)g->jn);
+            const void *nd = DK(vector_get_data)(nv);
+            for (size_t i = 0; i < m; i++) ob[i] = (ST_int)value_at(&g->ncol, nd, i);
+        }
+        for (size_t k = 0; !e && k < g->ntargets; k++) {
+            if (g->ttype[k] == CTOOLS_DTA_STRL) continue;
+            const res_col *c = &g->tcol[k];
+            duckdb_vector vec = DK(data_chunk_get_vector)(chunk, (idx_t)g->tsrc[k]);
+            const void *d = DK(vector_get_data)(vec);
+            const uint64_t *valid = DK(vector_get_validity)(vec);
+            ST_int var = (ST_int)k + 1;
+            if (numeric_stype(g->ttype[k])) {
+                double lim = c->kind == K_FLOAT ? 0x1p127 : 0x1p1023;
+                for (size_t i = 0; i < m; i++) {
+                    double v = miss;
+                    if (c->kind != K_NULL && row_valid(valid, i)) {
+                        v = value_at(c, d, i);
+                        if (!(v < lim && v > -lim)) v = miss;
+                    }
+                    if (vstore(var, ob[i], v)) {
+                        e = 198;
+                        break;
+                    }
+                }
+            } else {
+                for (size_t i = 0; i < m; i++) {
+                    size_t len = 0;
+                    const char *s = "";
+                    if ((c->kind == K_STRING || c->kind == K_BLOB) && row_valid(valid, i)) string_at(d, i, &s, &len);
+                    if (len > CSQL_STR_MAX) len = CSQL_STR_MAX;
+                    memcpy(sbuf, s, len);
+                    sbuf[len] = '\0';
+                    if (sstore(var, ob[i], sbuf)) {
+                        e = 198;
+                        break;
+                    }
+                }
+            }
+        }
+        free(sbuf);
+        free(ob);
+        if (chunk) DK(destroy_data_chunk)(&chunk);
+        if (e) {
+#ifdef _OPENMP
+#pragma omp atomic write
+#endif
+            err = e;
+        }
+    }
+    if (err) {
+        if (!ctx->error[0])
+            snprintf(ctx->error, sizeof(ctx->error), err == 920 ? "out of memory" : "could not store a value");
+        return err;
+    }
+
+    /* strL values, for the ado: per strL target its 1-based index, then
+     * (observation, length, bytes) records, ending with (0, 0); integers
+     * are 4-byte little-endian */
+    if (any_strl) {
+        FILE *f = ctools_fopen(strl_path, "wb");
+        unsigned char hdr[8];
+        if (!f) {
+            snprintf(ctx->error, sizeof(ctx->error), "could not write %s", strl_path);
+            return 603;
+        }
+        for (size_t k = 0; !err && k < g->ntargets; k++) {
+            if (g->ttype[k] != CTOOLS_DTA_STRL) continue;
+            const res_col *c = &g->tcol[k];
+            put_u32(hdr, (uint32_t)(k + 1));
+            fwrite(hdr, 1, 4, f);
+            (*nstrl)++;
+            for (size_t ch = 0; !err && ch < g->nchunks; ch++) {
+                duckdb_data_chunk chunk = DK(result_get_chunk)(g->res, (idx_t)ch);
+                if (!chunk) {
+                    err = 920;
+                    break;
+                }
+                size_t m = (size_t)DK(data_chunk_get_size)(chunk);
+                duckdb_vector nv = DK(data_chunk_get_vector)(chunk, (idx_t)g->jn);
+                const void *nd = DK(vector_get_data)(nv);
+                duckdb_vector vec = DK(data_chunk_get_vector)(chunk, (idx_t)g->tsrc[k]);
+                const void *d = DK(vector_get_data)(vec);
+                const uint64_t *valid = DK(vector_get_validity)(vec);
+                for (size_t i = 0; i < m; i++) {
+                    size_t len = 0;
+                    const char *s = "";
+                    if ((c->kind == K_STRING || c->kind == K_BLOB) && row_valid(valid, i)) string_at(d, i, &s, &len);
+                    /* a new variable is "" already */
+                    if (!len && g->tnew[k]) continue;
+                    put_u32(hdr, (uint32_t)value_at(&g->ncol, nd, i));
+                    put_u32(hdr + 4, (uint32_t)len);
+                    if (fwrite(hdr, 1, 8, f) != 8 || (len && fwrite(s, 1, len, f) != len)) err = 603;
+                }
+                DK(destroy_data_chunk)(&chunk);
+            }
+            memset(hdr, 0, sizeof(hdr));
+            fwrite(hdr, 1, 8, f);
+        }
+        if (fclose(f) != 0 && !err) err = 603;
+        if (err) {
+            snprintf(ctx->error, sizeof(ctx->error), err == 920 ? "out of memory" : "could not write %s", strl_path);
+            return err;
+        }
+    }
+    return 0;
+}
+
 /* ------------------------------------------------------------ output */
 
 static int rows_push(res_rows *r, duckdb_data_chunk chunk, size_t n)
@@ -972,7 +1840,7 @@ int csql_result_output(csql_ctx *ctx, duckdb_result *res, int streaming, const c
         c->orig = (char *)nm;
         c->renamed = csql_stata_name(nm ? nm : "", c->name, names, j);
         memcpy(names[j], c->name, CSQL_NAME_BYTES);
-        if (c->kind == K_OTHER && opts->mode == CSQL_OUT_DTA) {
+        if (c->kind == K_OTHER && opts->mode != CSQL_OUT_DISPLAY) {
             snprintf(ctx->error, sizeof(ctx->error),
                      "column %s has a type csql cannot store in Stata; cast it in the query "
                      "(for example CAST(%s AS VARCHAR))",
@@ -985,7 +1853,8 @@ int csql_result_output(csql_ctx *ctx, duckdb_result *res, int streaming, const c
     /* rows */
     uint64_t limit = opts->mode == CSQL_OUT_DISPLAY ? (uint64_t)(opts->rows > 0 ? opts->rows : 0) : UINT64_MAX;
     uint64_t total = 0;
-    int random = opts->mode == CSQL_OUT_DTA && !streaming && DK(result_get_chunk) && DK(result_chunk_count);
+    int random = (opts->mode == CSQL_OUT_DTA || opts->mode == CSQL_OUT_STORE) && !streaming && DK(result_get_chunk) &&
+                 DK(result_chunk_count);
     if (!rc && random) {
         rows.random = 1;
         rows.res = res;
@@ -1002,12 +1871,13 @@ int csql_result_output(csql_ctx *ctx, duckdb_result *res, int streaming, const c
             continue;
         }
         total += n;
-        if (opts->mode == CSQL_OUT_DISPLAY && rows.nrows >= limit) {
+        /* a listing keeps the rows it shows (and the first, for r()) */
+        if (opts->mode == CSQL_OUT_DISPLAY && rows.nrows >= (limit ? limit : 1)) {
             DK(destroy_data_chunk)(&chunk);
         } else if ((rc = rows_push(&rows, chunk, n)) != 0) {
             DK(destroy_data_chunk)(&chunk);
         }
-        if (!rc && ctools_cancel_requested()) {
+        if (!rc && csql_break_requested(ctx)) {
             atomic_store(&ctx->cancelled, 1);
             DK(interrupt)(ctx->con);
             rc = 1;
@@ -1022,10 +1892,19 @@ int csql_result_output(csql_ctx *ctx, duckdb_result *res, int streaming, const c
     }
     double t_fetch = ctools_timer_seconds();
 
-    if (!rc && opts->mode == CSQL_OUT_DISPLAY) {
+    if (!rc && (opts->firstrow || total == 1) && rows.nchunks && !random &&
+        (opts->mode == CSQL_OUT_DISPLAY || opts->mode == CSQL_OUT_MATRIX))
+        save_first_row(cols, ncols, rows.chunks[0]);
+    if (!rc && opts->mode == CSQL_OUT_MATRIX) {
+        rc = write_matrix(ctx, cols, ncols, &rows, opts);
+    } else if (!rc && opts->mode == CSQL_OUT_DISPLAY) {
         for (size_t j = 0; j < ncols; j++) decide(&cols[j], CSQL_STR_MAX);
         uint64_t shown = rows.nrows < limit ? rows.nrows : limit;
         if (ncols) rc = display_rows(cols, ncols, &rows, shown, total, opts->linesize);
+        if (ctx->verbose) {
+            ctx->t_fetch += t_fetch - t0;
+            ctx->t_display += ctools_timer_seconds() - t_fetch;
+        }
     } else if (!rc) {
         /* measure, in parallel over chunks */
         col_stats *part = NULL;
@@ -1077,6 +1956,23 @@ int csql_result_output(csql_ctx *ctx, duckdb_result *res, int streaming, const c
         }
         free(part);
         double t_stats = ctools_timer_seconds();
+        if (!rc && (opts->firstrow || total == 1) && total && rows.nchunks) {
+            duckdb_data_chunk c0 = DK(result_get_chunk)(*res, 0);
+            if (c0) {
+                save_first_row(cols, ncols, c0);
+                DK(destroy_data_chunk)(&c0);
+            }
+        }
+
+        if (opts->mode == CSQL_OUT_STORE) {
+            if (!rc && !random) rc = 198;
+            if (!rc) rc = store_plan(ctx, res, opts, cols, ncols, rows.nchunks, total);
+            if (ctx->verbose && !rc) {
+                ctx->t_fetch += t_fetch - t0;
+                ctx->t_types += ctools_timer_seconds() - t_fetch;
+            }
+            goto store_done;
+        }
 
         /* the dataset's description */
         ctools_dta_column *dcols = calloc(ncols ? ncols : 1, sizeof(*dcols));
@@ -1182,6 +2078,16 @@ int csql_result_output(csql_ctx *ctx, duckdb_result *res, int streaming, const c
             spec.labels = labs;
             spec.nlabels = nlabs;
             spec.producer = &pr;
+            /* the description beyond the variables, and csql's provenance */
+            char_list chl = {0};
+            char *qtext = query_char_text(ctx);
+            char version[96];
+            snprintf(version, sizeof(version), "DuckDB %s", csql_db.version);
+            const csql_source *first = opts->labels ? first_source(ctx) : NULL;
+            if (result_chars(ctx, cols, ncols, opts->labels, &chl, qtext, version)) rc = 920;
+            spec.chars = chl.v;
+            spec.nchars = chl.n;
+            spec.data_label = first && first->datalabel ? first->datalabel : NULL;
             spec.threads = ctx->threads;
             spec.temporary = opts->temporary;
             if (!rc) {
@@ -1190,10 +2096,14 @@ int csql_result_output(csql_ctx *ctx, duckdb_result *res, int streaming, const c
                 if (rc) snprintf(ctx->error, sizeof(ctx->error), "%s", wres.message[0] ? wres.message : "could not write the result");
             }
             free(starts);
-            if (ctx->verbose)
-                ctools_msg("csql", "rows %.3f s, types %.3f s, .dta %.3f s (%.0f MB)", t_fetch - t0,
-                           t_stats - t_fetch, ctools_timer_seconds() - t_stats,
-                           (double)wres.file_bytes / 1e6);
+            free(chl.v);
+            free(qtext);
+            if (ctx->verbose && !rc) {
+                ctx->t_fetch += t_fetch - t0;
+                ctx->t_types += t_stats - t_fetch;
+                ctx->t_write += ctools_timer_seconds() - t_stats;
+                ctx->dta_bytes += (double)wres.file_bytes;
+            }
         }
         for (size_t j = 0; enum_vals && j < ncols; j++) free(enum_vals[j]);
         free(enum_vals);
@@ -1203,13 +2113,16 @@ int csql_result_output(csql_ctx *ctx, duckdb_result *res, int streaming, const c
         free(lab_orig);
         free(col_src);
     }
+store_done:
     if (!rc) {
+        int store = opts->mode == CSQL_OUT_STORE;
         *nrows_out = (int64_t)total;
-        *ncols_out = (int64_t)ncols;
+        *ncols_out = (int64_t)ncols - (store ? 1 : 0);
         /* renamed columns, for the ado's report */
         csql_buf b = {0};
         for (size_t j = 0; j < ncols; j++)
-            if (cols[j].renamed && opts->mode == CSQL_OUT_DTA) {
+            if (cols[j].renamed && opts->mode != CSQL_OUT_DISPLAY &&
+                !(store && cols[j].orig && csql_name_eq_ci(cols[j].orig, "_n"))) {
                 csql_buf_str(&b, b.len ? " " : "");
                 csql_buf_str(&b, cols[j].name);
             }
@@ -1218,5 +2131,218 @@ int csql_result_output(csql_ctx *ctx, duckdb_result *res, int streaming, const c
     }
     rows_free(&rows);
     cols_free(cols, ncols);
+    return rc;
+}
+
+/* ------------------------------------------------------------ Parquet metadata */
+
+/* The kind and a Stata storage type of a column from its DuckDB type, for
+ * the description a Parquet file gets (its values are not measured). */
+static void kind_from_type(duckdb_type t, res_col *c)
+{
+    c->stype = CTOOLS_DTA_DOUBLE;
+    switch (t) {
+    case DUCKDB_TYPE_BOOLEAN: c->kind = K_BOOL, c->stype = CTOOLS_DTA_BYTE; break;
+    case DUCKDB_TYPE_TINYINT: c->kind = K_INT, c->bytes = 1, c->stype = CTOOLS_DTA_BYTE; break;
+    case DUCKDB_TYPE_SMALLINT: c->kind = K_INT, c->bytes = 2, c->stype = CTOOLS_DTA_INT; break;
+    case DUCKDB_TYPE_INTEGER: c->kind = K_INT, c->bytes = 4, c->stype = CTOOLS_DTA_LONG; break;
+    case DUCKDB_TYPE_BIGINT: c->kind = K_INT, c->bytes = 8; break;
+    case DUCKDB_TYPE_UTINYINT: c->kind = K_UINT, c->bytes = 1, c->stype = CTOOLS_DTA_INT; break;
+    case DUCKDB_TYPE_USMALLINT: c->kind = K_UINT, c->bytes = 2, c->stype = CTOOLS_DTA_LONG; break;
+    case DUCKDB_TYPE_UINTEGER: case DUCKDB_TYPE_UBIGINT: c->kind = K_UINT, c->bytes = 8; break;
+    case DUCKDB_TYPE_HUGEINT: case DUCKDB_TYPE_UHUGEINT: c->kind = K_HUGE; break;
+    case DUCKDB_TYPE_FLOAT: c->kind = K_FLOAT, c->stype = CTOOLS_DTA_FLOAT; break;
+    case DUCKDB_TYPE_DOUBLE: case DUCKDB_TYPE_DECIMAL: c->kind = K_DOUBLE; break;
+    case DUCKDB_TYPE_DATE: c->kind = K_DATE, c->stype = CTOOLS_DTA_LONG; break;
+    case DUCKDB_TYPE_TIMESTAMP: case DUCKDB_TYPE_TIMESTAMP_TZ: case DUCKDB_TYPE_TIMESTAMP_S:
+    case DUCKDB_TYPE_TIMESTAMP_MS: case DUCKDB_TYPE_TIMESTAMP_NS: case DUCKDB_TYPE_TIMESTAMP_TZ_NS:
+        c->kind = K_TS; break;
+    case DUCKDB_TYPE_TIME: case DUCKDB_TYPE_TIME_NS: c->kind = K_TIME; break;
+    case DUCKDB_TYPE_VARCHAR: case DUCKDB_TYPE_ENUM: c->kind = K_STRING, c->stype = CTOOLS_DTA_STR, c->width = 1; break;
+    case DUCKDB_TYPE_BLOB: c->kind = K_BLOB, c->stype = CTOOLS_DTA_STRL; break;
+    default: c->kind = K_OTHER, c->stype = CTOOLS_DTA_STRL; break;
+    }
+}
+
+typedef struct
+{
+    const csql_source *src;
+    const csql_vlabel *vl;
+    char name[CSQL_NAME_BYTES];
+} kv_label;
+
+static int kv_label_taken(const kv_label *labs, size_t n, const char *name)
+{
+    for (size_t i = 0; i < n; i++)
+        if (!strcmp(labs[i].name, name)) return 1;
+    return 0;
+}
+
+static int vl_same(const csql_vlabel *a, const csql_vlabel *b)
+{
+    if (a->n != b->n) return 0;
+    for (size_t k = 0; k < a->n; k++)
+        if (a->values[k] != b->values[k] || strcmp(a->texts[k], b->texts[k])) return 0;
+    return 1;
+}
+
+/* the JSON text b as an SQL string literal */
+static int kv_entry(csql_buf *kv, const char *key, const csql_buf *json, int first)
+{
+    int rc = csql_buf_str(kv, first ? "'" : ", '");
+    rc = rc ? rc : csql_buf_str(kv, key);
+    rc = rc ? rc : csql_buf_str(kv, "': ");
+    return rc ? rc : csql_buf_literal(kv, json->p ? json->p : "");
+}
+
+int csql_parquet_kv(csql_ctx *ctx, duckdb_prepared_statement stmt, int labels, csql_buf *kv)
+{
+    if (!DK(prepared_statement_column_count) || !DK(prepared_statement_column_type) ||
+        !DK(prepared_statement_column_name))
+        return 0;
+    /* parameters leave the columns unknown until bound: no description */
+    if (DK(nparams) && DK(nparams)(stmt) > 0) return 0;
+    size_t n = (size_t)DK(prepared_statement_column_count)(stmt);
+    res_col *cols = calloc(n ? n : 1, sizeof(*cols));
+    char (*taken)[CSQL_NAME_BYTES] = calloc(n ? n : 1, CSQL_NAME_BYTES);
+    const csql_source **lsrc = calloc(n ? n : 1, sizeof(*lsrc));
+    kv_label *labs = calloc(n ? n : 1, sizeof(*labs));
+    size_t nlabs = 0;
+    csql_buf schema = {0}, vallabs = {0}, chars = {0}, dlab = {0};
+    int rc = !cols || !taken || !lsrc || !labs ? 920 : 0;
+
+    for (size_t j = 0; !rc && j < n; j++) {
+        res_col *c = &cols[j];
+        const char *nm = DK(prepared_statement_column_name)(stmt, (idx_t)j);
+        c->orig = strdup(nm ? nm : "");
+        if (nm) DK(free)((void *)nm);
+        if (!c->orig) {
+            rc = 920;
+            break;
+        }
+        kind_from_type(DK(prepared_statement_column_type)(stmt, (idx_t)j), c);
+        c->renamed = csql_stata_name(c->orig, c->name, taken, j);
+        memcpy(taken[j], c->name, CSQL_NAME_BYTES);
+        inherit(ctx, c, labels, &lsrc[j]);
+        /* value labels: one per source and name; a name another source's
+         * different label has gets _1, _2, ... */
+        if (c->vlabel[0] && lsrc[j]) {
+            const csql_vlabel *vl = csql_source_label(lsrc[j], c->vlabel);
+            size_t l = 0;
+            for (; l < nlabs; l++)
+                if (labs[l].src == lsrc[j] && labs[l].vl == vl) break;
+            if (l == nlabs)
+                for (l = 0; l < nlabs; l++)
+                    if (!strcmp(labs[l].vl->name, vl->name) && vl_same(labs[l].vl, vl)) break;
+            if (l < nlabs) {
+                snprintf(c->vlabel, sizeof(c->vlabel), "%s", labs[l].name);
+            } else {
+                kv_label *L = &labs[nlabs++];
+                L->src = lsrc[j], L->vl = vl;
+                snprintf(L->name, sizeof(L->name), "%s", vl->name);
+                for (int k = 1; kv_label_taken(labs, nlabs - 1, L->name); k++)
+                    snprintf(L->name, sizeof(L->name), "%.24s_%d", vl->name, k);
+                snprintf(c->vlabel, sizeof(c->vlabel), "%s", L->name);
+            }
+        }
+    }
+
+    /* parqit.schema */
+    if (!rc) {
+        rc = csql_buf_str(&schema, "{\"version\":1,\"vars\":[");
+        for (size_t j = 0; !rc && j < n; j++) {
+            const res_col *c = &cols[j];
+            rc = csql_buf_str(&schema, j ? ",{\"name\":" : "{\"name\":");
+            rc = rc ? rc : csql_json_put_string(&schema, c->name, strlen(c->name));
+            rc = rc ? rc : csql_buf_str(&schema, ",\"src\":");
+            rc = rc ? rc : csql_json_put_string(&schema, c->orig, strlen(c->orig));
+            rc = rc ? rc : csql_buf_str(&schema, ",\"fmt\":");
+            rc = rc ? rc : csql_json_put_string(&schema, c->format, strlen(c->format));
+            rc = rc ? rc : csql_buf_str(&schema, ",\"varlab\":");
+            rc = rc ? rc : csql_json_put_string(&schema, c->label, strlen(c->label));
+            rc = rc ? rc : csql_buf_str(&schema, ",\"vallab\":");
+            rc = rc ? rc : csql_json_put_string(&schema, c->vlabel, strlen(c->vlabel));
+            rc = rc ? rc : csql_buf_str(&schema, "}");
+        }
+        rc = rc ? rc : csql_buf_str(&schema, "],\"sortedby\":[]}");
+    }
+    /* parqit.vallabs */
+    if (!rc) {
+        rc = csql_buf_str(&vallabs, "{");
+        for (size_t l = 0; !rc && l < nlabs; l++) {
+            const csql_vlabel *vl = labs[l].vl;
+            rc = csql_buf_str(&vallabs, l ? "," : "");
+            rc = rc ? rc : csql_json_put_string(&vallabs, labs[l].name, strlen(labs[l].name));
+            rc = rc ? rc : csql_buf_str(&vallabs, ":{\"entries\":[");
+            for (size_t k = 0; !rc && k < vl->n; k++) {
+                char num[24];
+                snprintf(num, sizeof(num), "%ld", (long)vl->values[k]);
+                rc = csql_buf_str(&vallabs, k ? ",[" : "[");
+                rc = rc ? rc : csql_json_put_string(&vallabs, num, strlen(num));
+                rc = rc ? rc : csql_buf_str(&vallabs, ",");
+                rc = rc ? rc : csql_json_put_string(&vallabs, vl->texts[k], strlen(vl->texts[k]));
+                rc = rc ? rc : csql_buf_str(&vallabs, "]");
+            }
+            rc = rc ? rc : csql_buf_str(&vallabs, "]}");
+        }
+        rc = rc ? rc : csql_buf_str(&vallabs, "}");
+    }
+    /* parqit.chars: the dataset's (with csql's provenance), then each
+     * variable's, grouped by owner */
+    if (!rc) {
+        char_list chl = {0};
+        char *qtext = query_char_text(ctx);
+        char version[96];
+        snprintf(version, sizeof(version), "DuckDB %s", csql_db.version);
+        rc = result_chars(ctx, cols, n, labels, &chl, qtext, version);
+        rc = rc ? rc : csql_buf_str(&chars, "{");
+        int first_owner = 1;
+        for (size_t i = 0; !rc && i < chl.n; i++) {
+            /* owners in first-seen order; each written once */
+            size_t k = 0;
+            while (k < i && strcmp(chl.v[k].owner, chl.v[i].owner)) k++;
+            if (k < i) continue;
+            rc = csql_buf_str(&chars, first_owner ? "" : ",");
+            first_owner = 0;
+            rc = rc ? rc : csql_json_put_string(&chars, chl.v[i].owner, strlen(chl.v[i].owner));
+            rc = rc ? rc : csql_buf_str(&chars, ":{");
+            int first_name = 1;
+            for (size_t m = i; !rc && m < chl.n; m++) {
+                if (strcmp(chl.v[m].owner, chl.v[i].owner)) continue;
+                rc = csql_buf_str(&chars, first_name ? "" : ",");
+                first_name = 0;
+                rc = rc ? rc : csql_json_put_string(&chars, chl.v[m].name, strlen(chl.v[m].name));
+                rc = rc ? rc : csql_buf_str(&chars, ":");
+                rc = rc ? rc : csql_json_put_string(&chars, chl.v[m].text, strlen(chl.v[m].text));
+            }
+            rc = rc ? rc : csql_buf_str(&chars, "}");
+        }
+        rc = rc ? rc : csql_buf_str(&chars, "}");
+        free(chl.v);
+        free(qtext);
+    }
+    /* parqit.dtalabel */
+    if (!rc) {
+        const csql_source *first = labels ? first_source(ctx) : NULL;
+        const char *d = first && first->datalabel ? first->datalabel : "";
+        rc = csql_json_put_string(&dlab, d, strlen(d));
+    }
+    if (!rc) {
+        rc = csql_buf_str(kv, "KV_METADATA {");
+        rc = rc ? rc : kv_entry(kv, "parqit.schema", &schema, 1);
+        rc = rc ? rc : kv_entry(kv, "parqit.vallabs", &vallabs, 0);
+        rc = rc ? rc : kv_entry(kv, "parqit.chars", &chars, 0);
+        rc = rc ? rc : kv_entry(kv, "parqit.dtalabel", &dlab, 0);
+        rc = rc ? rc : csql_buf_str(kv, "}");
+    }
+    for (size_t j = 0; cols && j < n; j++) free(cols[j].orig);
+    free(cols);
+    free(taken);
+    free(lsrc);
+    free(labs);
+    csql_buf_free(&schema);
+    csql_buf_free(&vallabs);
+    csql_buf_free(&chars);
+    csql_buf_free(&dlab);
     return rc;
 }

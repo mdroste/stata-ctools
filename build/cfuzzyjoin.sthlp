@@ -79,7 +79,7 @@ Groups of similar strings (as {cmd:strgroup})
 {synopt:{opt upr:efix(string)}}prefix of the matching variables brought from {it:filename}; default {cmd:U}{p_end}
 {synopt:{opt _m:erge(newvarname)}}name of the merge variable; default {cmd:_merge}{p_end}
 {synopt:{opt deb:ug(filename)}}save the pairs found (idmaster, score, idusing) to {it:filename}{p_end}
-{synopt:{opt verbose}}display detailed timing information{p_end}
+{synopt:{opt verbose}}display a timing breakdown{p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads to use{p_end}
 {synoptline}
 
@@ -99,7 +99,7 @@ Groups of similar strings (as {cmd:strgroup})
 {synopt:{opt ti:me}}display the date and time at the start and the end{p_end}
 {synopt:{opt f:lag(#)}}accepted for compatibility (progress reports){p_end}
 {synopt:{opt keepm:ata}}accepted for compatibility; there are no Mata objects to keep{p_end}
-{synopt:{opt verbose}}display detailed timing information{p_end}
+{synopt:{opt verbose}}display a timing breakdown{p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads to use{p_end}
 {synoptline}
 
@@ -110,7 +110,7 @@ Groups of similar strings (as {cmd:strgroup})
 {synopt:{opt first}}match only strings with the same first character{p_end}
 {synopt:{opt noclean}}do not trim leading and trailing blanks before comparing{p_end}
 {synopt:{opt force}}accepted for compatibility; {cmd:cfuzzyjoin group} has no observation limit{p_end}
-{synopt:{opt verbose}}display detailed timing information{p_end}
+{synopt:{opt verbose}}display a timing breakdown{p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads to use{p_end}
 {synoptline}
 
@@ -140,18 +140,19 @@ Blasnik; {cmd:matchit} 1.5.2 (May 2020) by Julio D. Raffo; and {cmd:strgroup}
 {pstd}
 {cmd:cfuzzyjoin} joins records whose keys are similar rather than equal:
 names spelled differently, addresses typed in different ways. Its three
-subcommands do the work of three community commands, with their syntax,
-options, results and messages, in compiled code that runs on all processors.
+subcommands replace three community commands, with the same syntax and
+options, and run in parallel.
 
 {pstd}
 {cmd:cfuzzyjoin link} finds, for each observation in memory (the master data),
 the observations of {it:filename} (the using data) most similar to it on the
 variables of {varlist}, as {cmd:reclink} does. String variables are compared
-with reclink's bigram comparator, numeric variables (and strings in
-{opt exactstr()}) as equal or not, and the agreement of each variable counts
-with its weights; the score of a pair goes from 0 to 1. Records equal on every
-variable match with score 1. The using records with the highest score, when it
-exceeds {opt minscore()}, are the match; all of them when they tie. The result
+with reclink's bigram comparator, and numeric variables (and strings in
+{opt exactstr()}) as equal or not. The agreement of each variable is weighted
+by {opt wmatch()} and {opt wnomatch()}, and the score of a pair ranges from 0
+to 1; records equal on every variable score 1. The match is the using record
+with the highest score, if that score exceeds {opt minscore()}; if several
+records tie for the highest score, all of them are matches. The result
 keeps every master observation and adds the score, {opt idusing()}, the using
 data's variables (its matching variables with the prefix {cmd:U}) and a
 {cmd:_merge} variable (3 matched, 1 not).
@@ -235,8 +236,8 @@ settings on what is left. They stay in the result without a match.
 
 {phang}
 {opt minbigram(#)} is the bigram score at which two strings count as agreeing;
-default 0.6. The bigram score of a variable becomes its weights of agreement
-and disagreement with a sharp change at this value.
+default 0.6. A variable's bigram score is converted into its agreement and
+disagreement weights, which change sharply at this value.
 
 {phang}
 {opt uvarlist(varlist)} names the matching variables of {it:filename} when they
@@ -256,8 +257,12 @@ data already have are not brought in.
 {opt idusing()}, sorted by {opt idmaster()}, as {cmd:reclink} does.
 
 {phang}
-{opt verbose} displays the time each step took; {opt threads(#)} sets the
-maximum number of threads, from 1 to 256 (see {help ctools##threads:ctools}).
+{opt verbose} displays a timing breakdown after the results. {cmd:match} and
+{cmd:group} accept it too.
+
+{phang}
+{opt threads(#)} sets the maximum number of threads, from 1 to 256; see
+{help ctools##threads:ctools}.
 
 
 {marker options_match}{...}
@@ -364,23 +369,16 @@ trailing blanks are removed first, and strings that are blank become missing.
 {title:Remarks}
 
 {pstd}
-{bf:Speed.} {cmd:link} scores the candidate pairs of each master observation
-in parallel, from the distinct value combinations of the using variables and
-with indexes for the blocking variables; {cmd:reclink} reads the using data
-once per master observation. {cmd:match} builds an inverted index of the using
-grams and accumulates the dot products of each master string in one pass over
-the strings that share a gram with it. {cmd:group} compares each distinct
-string only with strings whose length leaves room for a match, skips pairs
-already in one group and pairs that a count of their characters rules out,
-and computes the remaining distances with a bit-parallel algorithm; it needs
-memory in proportion to the number of strings, where {cmd:strgroup} needs
-it in proportion to its square.
+{bf:Memory.} {cmd:cfuzzyjoin group} needs memory in proportion to the number
+of strings; {cmd:strgroup} needs memory in proportion to the square of that
+number.
 
 {pstd}
-{bf:Results.} {cmd:link} computes reclink's scores with reclink's rounding of
-each step to {cmd:float}, and {cmd:match} matchit's scores: without weights
-they are equal to the last bit; with weights they differ by at most 1e-13
-(relative) in the validation suite, because sums run in another order. {cmd:group} gives strgroup's group numbers.
+{bf:Results.} {cmd:link} gives the same scores as {cmd:reclink}, and
+{cmd:group} the same group numbers as {cmd:strgroup}. {cmd:match} gives the
+same scores as {cmd:matchit} without weights; with weights, scores can differ
+by up to about 1e-13 (relative) because sums are computed in a different
+order.
 
 {pstd}
 {bf:Order of observations.} {cmd:link} sorts the result by {opt idusing()}, as
@@ -394,34 +392,32 @@ are those {help compress} leaves, as with {cmd:matchit}.
 {bf:Differences from the original commands.}
 
 {phang2}
-{cmd:link}: when a using value combination that several using records share
-matches several master observations, every master observation gets every
+{cmd:link}: When several using records share a value combination that matches
+several master observations, every master observation is matched to every
 such record; {cmd:reclink}'s many-to-many merge pairs them off in an arbitrary
-order instead. Master values are compared as values, where {cmd:reclink}
-writes them into macros: master strings with double quotes work
-({cmd:reclink} stops with r(132)), and equal numbers that are not integers
-agree ({cmd:reclink} compares a {cmd:float} 0.1 with the text of its value
-and scores the pair as disagreeing). Master strings still reach the bigram
-comparator as {cmd:reclink}'s {cmd:syntax} passes them: trimmed, with runs of
-blanks and tabs made one blank. {opt orblock()} with all or-blocking strings
-empty gives no candidates where {cmd:reclink} stops with a syntax error.
-{opt wnomatch()} weights must be numbers.
+order. Master strings that contain double quotes are allowed ({cmd:reclink}
+exits with error 132), and equal numbers that are not integers agree
+({cmd:reclink} scores equal {cmd:float} values such as 0.1 as disagreeing). As
+in {cmd:reclink}, master strings are trimmed and runs of blanks and tabs are
+reduced to one blank before the bigram comparison. When all or-blocking
+strings are empty, {cmd:cfuzzyjoin link} finds no candidates; {cmd:reclink}
+exits with a syntax error. {opt wnomatch()} weights must be numbers.
 
 {phang2}
-{cmd:match}: {it:filename} may omit the {cmd:.dta} extension. Gram frequencies
-missing from {opt wgtfile()} count as 1 also with {cmd:using}, where
-{cmd:matchit} stops with a Mata error. {opt diagnose} lists the grams that both
-datasets have. Only the built-in similarity, score and weight functions are
-available; {cmd:matchit} also runs Mata functions a user adds. When
-{opt txtusing()} is named like the score variable, the score is named
-{cmd:similscore1}; {cmd:matchit} never returns.
+{cmd:match}: {it:filename} may omit the {cmd:.dta} extension. With
+{cmd:using}, grams missing from {opt wgtfile()} count as 1 ({cmd:matchit}
+stops with a Mata error). {opt diagnose} lists the grams that both datasets
+have. Only the built-in similarity, score, and weight functions are available;
+{cmd:matchit} also accepts user-written Mata functions. When {opt txtusing()}
+has the name of the score variable, the score variable is named
+{cmd:similscore1} ({cmd:matchit} never finishes).
 
 {phang2}
 {cmd:group}: blanks are trimmed unless {opt noclean} is given, as
 {cmd:strgroup}'s help file says; {cmd:strgroup} 1.0.4 never trims them (its
 {opt noclean} has no effect). There is no 10,000-observation limit and no
 warning about duplicate values. When no observation is selected, the new
-variable is all missing ({cmd:strgroup} stops with r(198)). {cmd:strgroup}'s
+variable is all missing ({cmd:strgroup} exits with error 198). {cmd:strgroup}'s
 plugin reads only the first 244 bytes of each string; {cmd:cfuzzyjoin group}
 compares whole strings.
 
@@ -433,29 +429,42 @@ to 2,045 bytes, and longer {cmd:strL} values on their first 2,045 bytes.
 {marker examples}{...}
 {title:Examples}
 
-{pstd}Link firms by name and address, blocking on the ZIP code or the city:{p_end}
-{phang2}{cmd:. use firms_a, clear}{p_end}
-{phang2}{cmd:. cfuzzyjoin link name address zip city using firms_b, idmaster(id) idusing(rid) gen(score) wmatch(10 8 2 2) wnomatch(8 4 1 1)}{p_end}
-{phang2}{cmd:. list name Uname score if _merge == 3 & score < .8}{p_end}
+{pstd}Setup: the car names of the auto data, and a copy with a typo in most names:{p_end}
+{phang2}{cmd:. sysuse auto, clear}{p_end}
+{phang2}{cmd:. keep make foreign price}{p_end}
+{phang2}{cmd:. generate rid = _n}{p_end}
+{phang2}{cmd:. save cars_b}{p_end}
+{phang2}{cmd:. rename rid id}{p_end}
+{phang2}{cmd:. replace make = subinstr(make, "a", "e", 1)}{p_end}
+{phang2}{cmd:. save cars_a}{p_end}
 
-{pstd}A second pass without blocking, on what the first pass left:{p_end}
+{pstd}Link the cars by name, blocking on {cmd:foreign}:{p_end}
+{phang2}{cmd:. cfuzzyjoin link make foreign using cars_b, idmaster(id) idusing(rid) gen(score) wmatch(10 2) wnomatch(8 1)}{p_end}
+{phang2}{cmd:. list make Umake score if _merge == 3 & score < .9}{p_end}
+
+{pstd}A second pass on the name alone, on what the first pass left:{p_end}
 {phang2}{cmd:. keep if _merge == 3}{p_end}
 {phang2}{cmd:. save pass1}{p_end}
-{phang2}{cmd:. use firms_a, clear}{p_end}
-{phang2}{cmd:. cfuzzyjoin link name address using firms_b, idmaster(id) idusing(rid) gen(score) orblock(none) exclude(pass1)}{p_end}
+{phang2}{cmd:. use cars_a, clear}{p_end}
+{phang2}{cmd:. cfuzzyjoin link make using cars_b, idmaster(id) idusing(rid) gen(score) exclude(pass1)}{p_end}
 
 {pstd}Every pair of names with a bigram similarity of at least 0.7:{p_end}
-{phang2}{cmd:. use names_a, clear}{p_end}
-{phang2}{cmd:. cfuzzyjoin match id name using names_b, idusing(rid) txtusing(rname) threshold(0.7)}{p_end}
+{phang2}{cmd:. use cars_b, clear}{p_end}
+{phang2}{cmd:. rename make rname}{p_end}
+{phang2}{cmd:. save names_b}{p_end}
+{phang2}{cmd:. use cars_a, clear}{p_end}
+{phang2}{cmd:. cfuzzyjoin match id make using names_b, idusing(rid) txtusing(rname) threshold(0.7)}{p_end}
 
 {pstd}Token similarity weighted by rarity, ignoring frequent words:{p_end}
-{phang2}{cmd:. cfuzzyjoin match id name using names_b, idusing(rid) txtusing(rname) similmethod(token) weights(log) stopwordsauto}{p_end}
+{phang2}{cmd:. use cars_a, clear}{p_end}
+{phang2}{cmd:. cfuzzyjoin match id make using names_b, idusing(rid) txtusing(rname) similmethod(token) weights(log) stopwordsauto}{p_end}
 
 {pstd}The similarity of two columns:{p_end}
-{phang2}{cmd:. cfuzzyjoin match name1 name2, similmethod(ngram, 3) generate(sim3)}{p_end}
+{phang2}{cmd:. cfuzzyjoin match make rname, similmethod(ngram, 3) generate(sim3)}{p_end}
 
-{pstd}Group spellings of firm names within each state:{p_end}
-{phang2}{cmd:. bysort state: cfuzzyjoin group name, generate(firm) threshold(0.2)}{p_end}
+{pstd}Group spellings of car names within each origin:{p_end}
+{phang2}{cmd:. use cars_a, clear}{p_end}
+{phang2}{cmd:. bysort foreign: cfuzzyjoin group make, generate(model) threshold(0.2)}{p_end}
 
 
 {marker results}{...}
@@ -498,8 +507,8 @@ Michael Droste{break}
 by Michael Blasnik, as {cmd:cfuzzyjoin link}; {cmd:matchit}, written by Julio
 D. Raffo (World Intellectual Property Organization), as
 {cmd:cfuzzyjoin match}; and {cmd:strgroup}, written by Julian Reif (University
-of Illinois), as {cmd:cfuzzyjoin group}. The syntax, options, scores, results,
-and messages of each subcommand follow its original.
+of Illinois), as {cmd:cfuzzyjoin group}. Each subcommand follows the syntax
+and results of its original.
 
 {pstd}
 {cmd:cfuzzyjoin} is pinned to these versions:
@@ -543,10 +552,10 @@ Julian Reif's GitHub repository (github.com/reifjulian/strgroup) has a newer
 1.0.4, which {cmd:cfuzzyjoin group} follows.
 
 {pstd}
-{cmd:cfuzzyjoin} changes only when ctools is updated to newer versions of
-these commands and tested against them. {cmd:which} shows the version of each
-command installed on your machine. {help ctools##acknowledgments:help ctools}
-lists the pinned versions of all ctools commands.
+{cmd:cfuzzyjoin} follows these versions even if others are installed.
+{cmd:which} shows the version of each command installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the pinned versions of all
+ctools commands.
 
 {pstd}
 Please report bugs and questions about {cmd:cfuzzyjoin} at
@@ -598,3 +607,11 @@ Damerau edit distances. {it:Nordic Journal of Computing} 10(1): 29-39.{p_end}
 {phang2}Ukkonen, E. 1985. Algorithms for approximate string matching.
 {it:Information and Control} 64(1-3): 100-118.{p_end}
 {* ctools-attribution:end}{...}
+
+
+{title:Also see}
+
+{psee}
+Online: {help reclink} (if installed), {help matchit} (if installed),
+{help strgroup} (if installed), {help merge}, {help joinby}, {help ctools}
+{p_end}

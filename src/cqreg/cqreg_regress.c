@@ -783,15 +783,13 @@ static ST_retcode estimate_fitted_per_obs_density(ST_double *obs_density,
      *
      * If (xb_hi - xb_lo) is too small, set f_i = 0 (Stata uses sqrt(c(epsdouble)))
      *
-     * OPTIMIZATION: Parallelize over observations with reduction for total_density.
-     * Each observation's density is independent.
+     * Parallel over observations: each observation's density is independent.
      */
     /* qreg's sqrt(c(epsdouble)), applied in the scaled response units */
     ST_double eps_sqrt = sqrt(DBL_EPSILON);
-    ST_double total_density = 0.0;
     ST_double two_h = 2.0 * h;
 
-    #pragma omp parallel for reduction(+:total_density) if(N > 1000)
+    #pragma omp parallel for if(N > 1000)
     for (ST_int i = 0; i < N; i++) {
         /* Compute xb_lo = x_i' * beta_lo and xb_hi = x_i' * beta_hi
          * OPTIMIZATION: Compute both dot products in a single pass with 4x unrolling */
@@ -821,22 +819,15 @@ static ST_retcode estimate_fitted_per_obs_density(ST_double *obs_density,
         } else {
             obs_density[i] = 0.0;
         }
-
-        total_density += obs_density[i];
     }
 
     /* Cleanup */
     free(beta_lo);
     free(beta_hi);
 
-    /* Return average sparsity (reported only; the VCE uses obs_density) */
-    ST_double avg_density = total_density / N;
-    if (avg_density < 1e-10) avg_density = 1e-10;
-
-    main_debug_log("Fitted per-obs density: avg_density=%.6f, sparsity=%.6f\n",
-                   avg_density, 1.0 / avg_density);
-
-    *out_sparsity = 1.0 / avg_density;
+    /* qreg reports no sparsity for the fitted robust and cluster VCEs, and
+     * the VCE uses obs_density, so no average is formed. */
+    *out_sparsity = SV_missval;
     return 0;
 }
 

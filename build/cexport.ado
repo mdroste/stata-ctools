@@ -37,6 +37,13 @@ program define cexport, rclass
         exit
     }
 
+    if inlist("`subcmd'", "parq", "parqu", "parque") local subcmd "parquet"
+    if "`subcmd'" == "parquet" {
+        _cexport_parquet `macval(0)'
+        return add
+        exit
+    }
+
     if "`subcmd'" == "excel" {
         * Dispatch to Excel export handler
         cexport_excel `macval(0)'
@@ -45,7 +52,7 @@ program define cexport, rclass
     }
     else if "`subcmd'" != "delimited" {
         di as error "cexport: unknown subcommand `subcmd'"
-        di as error "Supported file formats: delimited, excel, spss, sasxport5, sasxport8, dbase, shp, sas"
+        di as error "Supported file formats: delimited, excel, parquet, spss, sasxport5, sasxport8, dbase, shp, sas"
         exit 198
     }
 
@@ -1140,7 +1147,10 @@ program define _cio_export, rclass
         confirm new file `"`macval(using)'"'
     }
     * Native's only explicit legacy version is version(3); IV is the default.
-    if "`version'" != "" & "`version'" != "3" exit 198
+    if "`version'" != "" & "`version'" != "3" {
+        di as error "version() must be 3 (dBase III); the default is dBase IV"
+        exit 198
+    }
     if "`version'" == "3" local version "III"
     local __cio_rename = ("`rename'" != "")
     local __cio_version "`version'"
@@ -1155,7 +1165,10 @@ program define _cio_export, rclass
         foreach full in xpf sascode both none {
             if "`vallabfile'" != "" & substr("`full'",1,strlen("`vallabfile'")) == "`vallabfile'" local vallabfile "`full'"
         }
-        if !inlist("`vallabfile'","xpf","sascode","both","none") exit 198
+        if !inlist("`vallabfile'","xpf","sascode","both","none") {
+            di as error "vallabfile() must be xpf, sascode, both or none"
+            exit 198
+        }
         if inlist("`vallabfile'","xpf","both") {
             * formats.xpf beside the file, using only Stata 14.1 Mata functions.
             mata: st_local("__cio_xpfoutput",substr(st_local("using"),1,strlen(st_local("using"))-strlen(pathbasename(st_local("using"))))+"formats.xpf")
@@ -1322,6 +1335,135 @@ program define _cio_shp_export, rclass
     }
     if _rc exit _rc
     return local filename `"`using'"'
+end
+
+* cexport parquet: a native C Parquet writer (src/io/parquet_export.c).
+* Stata has no export parquet; the files are read back by cimport parquet,
+* import parquet, csql, Arrow and DuckDB. Storage types, formats and labels
+* reach the plugin as locals (cpq_*), and value labels as label save output.
+program define _cexport_parquet, rclass
+    version 14.1
+    if c(k) == 0 {
+        di as error "no variables defined"
+        exit 102
+    }
+    local syntax_opts "REPLACE COMPression(string) ROWGroupsize(string) NOLabel NOMETAdata THReads(integer 0) Verbose"
+    * As export delimited: [varlist] using filename, or just the filename
+    capture syntax [varlist] using/ [if] [in] [, `syntax_opts']
+    if _rc {
+        local 0 `"using `macval(0)'"'
+        syntax using/ [if] [in] [, `syntax_opts']
+        unab varlist : _all
+    }
+    if "`verbose'" != "" _ctools_clock __cpq_t0
+
+    local compression = lower(strtrim(`"`compression'"'))
+    if "`compression'" == "" local compression "snappy"
+    if inlist("`compression'", "none", "uncompressed") local codec 0
+    else if "`compression'" == "snappy" local codec 1
+    else if "`compression'" == "gzip" local codec 2
+    else {
+        di as error "compression() must be snappy, gzip or uncompressed"
+        if inlist("`compression'", "zstd", "lz4", "brotli") {
+            di as error "{p 4 4 2}Zstd, LZ4 and Brotli files can be written with csql, which saves through DuckDB; cimport parquet reads them all.{p_end}"
+        }
+        exit 198
+    }
+    if `"`rowgroupsize'"' == "" local rowgroupsize 1048576
+    capture confirm integer number `rowgroupsize'
+    if _rc | real(`"`rowgroupsize'"') < 1 | real(`"`rowgroupsize'"') > 2147483647 {
+        di as error "rowgroupsize() must be a positive integer"
+        exit 198
+    }
+    if `threads' < 0 | `threads' > 256 {
+        di as error "threads() must be an integer from 1 through 256"
+        exit 198
+    }
+
+    * The file: ~ is the home directory; .parquet is added when the name has
+    * no extension; the plugin gets an absolute path
+    _ctools_home using `"`macval(using)'"'
+    local slash = max(strrpos(`"`macval(using)'"', "/"), strrpos(`"`macval(using)'"', "\"))
+    if !strpos(substr(`"`macval(using)'"', `slash' + 1, .), ".") local using `"`macval(using)'.parquet"'
+    if "`replace'" == "" confirm new file `"`macval(using)'"'
+    local cpq_file `"`macval(using)'"'
+    if !regexm(`"`macval(using)'"', "^([A-Za-z]:)?[/\\]") local cpq_file `"`c(pwd)'`c(dirsep)'`macval(using)'"'
+
+    * Rows: an if is marked and passed last, as a sample marker the plugin
+    * reads in parallel; an in range goes to the plugin as it is
+    local touse ""
+    local select "all"
+    if `"`if'"' != "" {
+        marksample touse, novarlist
+        local select "marker"
+    }
+
+    * Variables, as the plugin cannot read them: names, storage types,
+    * formats, labels and value label names; string widths for the loader
+    local k 0
+    local used ""
+    local __ctools_strw ""
+    foreach v of local varlist {
+        local ++k
+        local cpq_n`k' `v'
+        local cpq_t`k' : type `v'
+        local cpq_f`k' : format `v'
+        local cpq_l`k' : variable label `v'
+        local cpq_v`k' : value label `v'
+        if "`cpq_v`k''" != "" local used `used' `cpq_v`k''
+        local w = cond(substr("`cpq_t`k''", 1, 3) == "str", real(substr("`cpq_t`k''", 4, .)), 0)
+        local __ctools_strw "`__ctools_strw'`=cond(`k' > 1, ",", "")'`=cond(missing(`w'), 0, `w')'"
+    }
+    if "`touse'" != "" local __ctools_strw "`__ctools_strw',0"
+    local cpq_lblfile ""
+    local opts ""
+    if "`nometadata'" != "" local opts "`opts' nometa"
+    if "`nolabel'" != "" local opts "`opts' nolabel"
+    if "`nolabel'`nometadata'" == "" & "`used'" != "" {
+        local used : list uniq used
+        quietly label dir
+        local defined `r(names)'
+        local used : list used & defined
+        if "`used'" != "" {
+            tempfile lbl
+            quietly label save `used' using `"`lbl'.do"', replace
+            local cpq_lblfile `"`lbl'.do"'
+        }
+    }
+    local cpq_dtalabel : data label
+    local cpq_sortedby : sortedby
+    local threads_code ""
+    if `threads' > 0 local threads_code "threads(`threads')"
+
+    _ctools_load
+    capture program ctools_plugin, plugin using("`__ctools_plugin'")
+    if _rc != 0 & _rc != 110 exit 601
+    if "`verbose'" != "" _ctools_clock __cpq_t1
+    capture noisily plugin call ctools_plugin `varlist' `touse' `in', ///
+        "cparquet `threads_code' write nvars=`k' codec=`codec' rowgroup=`rowgroupsize' select=`select'`opts'"
+    local rc = _rc
+    if `"`cpq_lblfile'"' != "" capture erase `"`cpq_lblfile'"'
+    if `rc' exit `rc'
+    if "`verbose'" != "" _ctools_clock __cpq_t2
+
+    return local filename `"`macval(using)'"'
+    return scalar N = `cpq_N'
+    return scalar k = `cpq_k'
+    di as text `"file `macval(using)' saved"'
+    if "`verbose'" != "" {
+        _ctools_clock __cpq_t3
+        local mb : di %12.1f `cpq_bytes' / 1048576
+        _ctools_timing cexport parquet, ///
+            c("Row selection" `cpq_t_select' "Open and metadata" `cpq_t_open' "Data load" `cpq_t_load' ///
+              "Encode and compress" `cpq_t_encode' "Waiting for writes" `cpq_t_write' ///
+              "  written in background" `cpq_t_background') ///
+            ctotal(`cpq_t_total') ///
+            stata("Parse and metadata" `=`__cpq_t1' - `__cpq_t0'' "Results" `=`__cpq_t3' - `__cpq_t2'') ///
+            wall(`=`__cpq_t3' - `__cpq_t0'') ///
+            info("Observations" "`cpq_N'" "Variables" "`cpq_k'" "Row groups" "`cpq_groups'" ///
+                 "Compression" "`cpq_codec'" "File size (MB)" "`=strtrim("`mb'")'") ///
+            threads(`cpq_threads') openmp(`cpq_openmp')
+    }
 end
 
 * ctools-helpers:begin (generated by scripts/sync_release.py from src/ado; edit those files)
@@ -1513,5 +1655,115 @@ program define _ctools_strw
         local __sep ","
     }
     c_local __ctools_strw `__strw'
+end
+
+* ctools: the timing breakdown that verbose displays
+* _ctools_timing <title> [, C(rows) CTOTal(#) STata(rows) WALL(#) INFO(rows)
+*     THReads(#) OPENmp(#)]
+* draws the layout every ctools command uses for verbose:
+*
+*     -------------------------------------------------------
+*     <title> timing breakdown:
+*     -------------------------------------------------------
+*       C plugin internals:
+*         Data load:                0.0012 sec
+*       -----------------------------------------------------
+*         C plugin total:           0.0012 sec
+*
+*       Stata overhead:
+*         Pre-plugin setup:         0.0010 sec
+*       -----------------------------------------------------
+*         Stata overhead total:     0.0010 sec
+*     -------------------------------------------------------
+*         Wall clock total:         0.0022 sec
+*     -------------------------------------------------------
+*
+*       Observations:             2000
+*
+*       Thread diagnostics:
+*         OpenMP enabled:                1
+*         Max threads available:        16
+*     -------------------------------------------------------
+*
+* c() and stata() hold "label" seconds pairs; each seconds is one number
+* (empty or missing shows as 0), optionally followed by a note in
+* parentheses shown after it, as in "IRLS loop" 0.31 "(5 iterations)". A
+* label that starts with spaces is part of the row above it: it is indented
+* by those spaces and left out of the section total. ctotal() defaults to the sum of the C rows and wall() to the
+* two totals; give them when the rows do not add up to the measured total.
+* The C section is shown when c() or ctotal() is given, the Stata section
+* when stata() is. info() holds "label" "value" pairs shown below the totals,
+* and threads() (with openmp()) adds the thread diagnostics. Display only:
+* r(), s() and e() are left alone.
+program define _ctools_timing
+    version 14.1
+    syntax anything(name=title) [, C(string asis) CTOTal(string) STata(string asis) ///
+        WALL(string) INFO(string asis) THReads(string) OPENmp(string)]
+    local csum 0
+    local ssum 0
+    di as text ""
+    di as text "{hline 55}"
+    di as text `"`title' timing breakdown:"'
+    di as text "{hline 55}"
+    local hasc = `"`c'"' != "" | "`ctotal'" != ""
+    if `hasc' {
+        di as text "  C plugin internals:"
+        _ctools_timing_rows csum `c'
+        if "`ctotal'" == "" local ctotal `csum'
+        di as text "  {hline 53}"
+        _ctools_timing_rows csum "C plugin total" `ctotal'
+    }
+    if `"`stata'"' != "" {
+        if `hasc' di as text ""
+        di as text "  Stata overhead:"
+        _ctools_timing_rows ssum `stata'
+        di as text "  {hline 53}"
+        _ctools_timing_rows ssum "Stata overhead total" `ssum'
+    }
+    if "`wall'" == "" local wall = `csum' + `ssum'
+    di as text "{hline 55}"
+    _ctools_timing_rows wall "Wall clock total" `wall'
+    di as text "{hline 55}"
+    if `"`info'"' != "" {
+        di as text ""
+        while `"`info'"' != "" {
+            gettoken label info : info
+            gettoken value info : info
+            di as text `"  `label':"' _col(29) as result `"`value'"'
+        }
+    }
+    if "`threads'" != "" {
+        di as text ""
+        di as text "  Thread diagnostics:"
+        if "`openmp'" != "" di as text "    OpenMP enabled:" _col(29) as result %8.0f `openmp'
+        di as text "    Max threads available:" _col(29) as result %8.0f `threads'
+        di as text "{hline 55}"
+    }
+end
+
+* _ctools_timing_rows <total> ["label" seconds ["(note)"] ...] shows the rows
+* of one section and puts the sum of its top-level seconds in the caller's
+* <total>.
+program define _ctools_timing_rows
+    version 14.1
+    gettoken total 0 : 0
+    local sum 0
+    while `"`0'"' != "" {
+        gettoken label 0 : 0
+        gettoken value 0 : 0
+        if "`value'" == "" | "`value'" == "." local value 0
+        local note
+        gettoken next rest : 0
+        if substr(`"`next'"', 1, 1) == "(" {
+            local note `"  `next'"'
+            local 0 `"`rest'"'
+        }
+        local name = strltrim(`"`label'"')
+        local indent = strlen(`"`label'"') - strlen(`"`name'"')
+        if !`indent' local sum = `sum' + `value'
+        di as text _col(`=5 + `indent'') `"`name':"' _col(29) as result %8.4f `value' ///
+            " sec" as text `"`note'"'
+    }
+    c_local `total' `sum'
 end
 * ctools-helpers:end

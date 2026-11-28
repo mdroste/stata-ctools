@@ -160,9 +160,12 @@ static void creshape_error_xi_varies(const creshape_state *st, const unsigned ch
  * ------------------------------------------------------------------------ */
 
 /* 1 when the ado file must use reshape itself: the reason is in the local
- * __creshape_fallback. Nothing stays allocated. */
+ * __creshape_fallback. Nothing stays allocated. With verbose, the thread
+ * diagnostics are saved for the ado's timing breakdown. */
 static int creshape_fall_back(const char *reason)
 {
+    if (state.verbose)
+        CTOOLS_SAVE_THREAD_INFO("_creshape");
     creshape_cleanup_state();
     creshape_set_local("__creshape_fallback", reason);
     return 0;

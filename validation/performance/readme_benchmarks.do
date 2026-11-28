@@ -10,16 +10,13 @@
 *     sizes(numbers)  observation counts; default 1000000 10000000 25000000, the
 *                     README sizes. Each must be at least 1000 and a multiple of 200.
 *     quick           smoke test with 10,000 observations.
-*     pairs(names)    comparisons to run, named by the Stata command; default all:
-*                     export import sort merge joinby sample bsample encode
-*                     decode destring distinct ipolate cipolate split rangejoin
-*                     geonear geodist winsor winsor2 rangestat binscatter
-*                     binscatter2 binsreg reghdfe fereg ivreghdfe ppmlhdfe
-*                     feppml hdfe psmatch2 qreg (winsor is gstats winsor). A ctools command with several
-*                     Stata counterparts has one comparison for each: cwinsor
-*                     (winsor, winsor2), cbinscatter (binscatter, binscatter2,
-*                     binsreg), creghdfe (reghdfe, fereg), cppmlhdfe (ppmlhdfe,
-*                     feppml).
+*     pairs(names)    comparisons to run, named by the Stata command; default all
+*                     (the allpairs list below). A pair named <command>_<case>
+*                     is another workload for the same two commands, such as
+*                     reghdfe_cluster or import_excel. A ctools command with
+*                     several Stata counterparts has one comparison for each,
+*                     for example ccollapse (collapse, gcollapse, fcollapse).
+*                     winsor is gstats winsor.
 *     processors(#)   Stata/MP processors for the Stata commands; default 4 (or
 *                     all available, if fewer), as in the published run. ctools
 *                     commands use their default thread count.
@@ -28,8 +25,9 @@
 * The timed workloads are the profile_readme block of profiles.do, which
 * produced the published numbers; this file adds checks and a report.
 *
-* qreg, ppmlhdfe and geonear take minutes per run at 25M observations, so
-* those comparisons are not run above 10M observations.
+* The slowest comparisons (qreg, the ppmlhdfe cases, geonear, the extra file
+* formats and matching cases) are not run above 10M observations, and the
+* Excel comparisons not above 1M (an Excel sheet holds 1,048,576 rows).
 *
 * Run time: a comparison times only the command itself. Making the test data
 * for each size, reloading it before each command and checking each result are
@@ -54,11 +52,29 @@
 
 * Messages print with noisily; quietly blocks keep the code out of the output.
 quietly {
-    local allpairs "export import sort merge joinby sample bsample encode decode destring distinct ipolate cipolate split rangejoin geonear geodist winsor winsor2 rangestat binscatter binscatter2 binsreg reghdfe fereg ivreghdfe ppmlhdfe feppml hdfe psmatch2 qreg"
+    local allpairs "export export_excel export_spss export_sasxport8 export_dbase export_pq import import_excel import_spss import_sas import_sasxport8 import_dbase import_parquet import_pq sort sort_str hashsort merge merge_11 fmerge join joinby reshape_wide reshape_long greshape_wide greshape_long fastreshape_wide fastreshape_long collapse_mean collapse_stats collapse_str collapse_w gcollapse_mean gcollapse_stats gcollapse_str gcollapse_w fcollapse_mean fcollapse_stats fcollapse_str fcollapse_w egen_mean egen_tag egen_group egen_median gegen_mean gegen_tag gegen_group gegen_median fegen_group sample bsample encode decode destring distinct gdistinct ineqdeco ineqdec0 ipolate cipolate split rangejoin rangejoin_wide geonear geodist winsor winsor2 rangestat rangestat_stats rangestat_x binscatter binscatter_controls binscatter2 binsreg binsreg_absorb binsreg_controls reghdfe reghdfe_1fe reghdfe_3fe reghdfe_cluster reghdfe_aw fereg gregress ivreghdfe ivreghdfe_3fe ivreghdfe_cluster givregress ppmlhdfe ppmlhdfe_1fe ppmlhdfe_3fe ppmlhdfe_cluster feppml gpoisson hdfe hdfe_1fe hdfe_3fe hdfe_many psmatch2 psmatch2_nn5 psmatch2_probit psmatch2_ate qreg"
     * Largest size at which these comparisons run, as in profiles.do.
     local limit_qreg 10000000
     local limit_ppmlhdfe 10000000
+    local limit_ppmlhdfe_1fe 10000000
+    local limit_ppmlhdfe_3fe 10000000
+    local limit_ppmlhdfe_cluster 10000000
+    local limit_gpoisson 10000000
     local limit_geonear 10000000
+    local limit_export_excel 1000000
+    local limit_import_excel 1000000
+    local limit_export_spss 10000000
+    local limit_export_sasxport8 10000000
+    local limit_export_dbase 10000000
+    local limit_import_spss 10000000
+    local limit_import_sas 10000000
+    local limit_import_sasxport8 10000000
+    local limit_import_dbase 10000000
+    local limit_rangejoin_wide 10000000
+    local limit_rangestat_x 10000000
+    local limit_psmatch2_nn5 10000000
+    local limit_psmatch2_probit 10000000
+    local limit_psmatch2_ate 10000000
 
     capture confirm file "validation/performance/profiles.do"
     if _rc {
@@ -143,6 +159,8 @@ quietly {
 
     * User-written reference commands, and the packages they call.
     local need_distinct    distinct
+    local need_ineqdeco    ineqdeco
+    local need_ineqdec0    ineqdec0
     local need_cipolate    cipolate
     local need_rangejoin   rangejoin rangestat
     local need_geonear     geonear
@@ -160,6 +178,21 @@ quietly {
     local need_ppmlhdfe    ppmlhdfe reghdfe ftools
     local need_feppml      feppml
     local need_hdfe        hdfe
+    local need_hashsort    hashsort
+    local need_fmerge      fmerge ftools
+    local need_join        join ftools
+    local need_greshape    greshape
+    local need_fastreshape fastreshape
+    local need_gcollapse   gcollapse
+    local need_fcollapse   fcollapse ftools
+    local need_gegen       gegen
+    local need_fegen       fegen ftools
+    local need_gdistinct   gdistinct
+    local need_gregress    gregress
+    local need_givregress  givregress
+    local need_gpoisson    gpoisson
+    local need_export      
+    local need_pq          pq
     * Packages that are not on SSC.
     local from_binsreg     "net install binsreg, from(https://raw.githubusercontent.com/nppackages/binsreg/main/stata)"
     local from_binscatter2 "net install binscatter2, from(https://raw.githubusercontent.com/mdroste/stata-binscatter2/master/)"
@@ -170,7 +203,11 @@ quietly {
     local missing
     foreach pair of local pairs {
         local absent
-        foreach ado of local need_`pair' {
+        gettoken base : pair, parse("_")
+        local needed `need_`base''
+        * pq is the reference of export_pq and import_pq.
+        if inlist("`pair'", "export_pq", "import_pq") local needed pq
+        foreach ado of local needed {
             capture which `ado'
             if _rc local absent `absent' `ado'
         }
@@ -201,7 +238,10 @@ quietly {
         if "`missing'" != "" {
             noisily di as text "To include them, install the missing packages and rerun:"
             foreach ado of local missing {
-                local package = cond("`ado'" == "gstats", "gtools", "`ado'")
+                local package "`ado'"
+                if inlist("`ado'", "gstats", "hashsort", "greshape", "gcollapse", "gegen") local package gtools
+                if inlist("`ado'", "gdistinct", "gregress", "givregress", "gpoisson") local package gtools
+                if inlist("`ado'", "fmerge", "join", "fcollapse", "fegen") local package ftools
                 if `"`from_`ado''"' == "" noisily di as text "    ssc install `package'"
                 else noisily di as text `"    `ado': `from_`ado''"'
             }
@@ -268,6 +308,21 @@ quietly {
     local count : word count `sizes'
 
     * Speedups, from timings.csv
+    * The Stata and ctools command of each pair, from profiles.do.
+    tempfile pairnames
+    capture import delimited pair stata_command ctools_command using `"`output'/pairs.csv"', ///
+        clear varnames(nonames) rowrange(2) stringcols(_all)
+    if !_rc {
+        rename pair command
+        save `pairnames'
+    }
+    else {
+        clear
+        generate str1 command = ""
+        generate str1 stata_command = ""
+        generate str1 ctools_command = ""
+        save `pairnames'
+    }
     local have_speedups 0
     capture import delimited using `"`output'/timings.csv"', clear varnames(1) ///
         stringcols(1 3) numericcols(2 4 5 6) asdouble
@@ -283,23 +338,16 @@ quietly {
         generate byte ok = rcref == 0 & rcc == 0 & check_rcref == 0 & check_rcc == 0 & ///
             !missing(secondsref, secondsc) & secondsref > 0 & secondsc > 0
         generate double speedup = secondsref / secondsc if ok
-        generate str15 stata_command = command
-        generate str19 ctools_command = "c" + command
-        replace stata_command = "gstats winsor" if command == "winsor"
-        replace ctools_command = "cinterpolate" if command == "ipolate"
-        replace ctools_command = "cinterpolate, cubic" if command == "cipolate"
-        replace ctools_command = "cpsmatch" if command == "psmatch2"
-        replace ctools_command = "cwinsor" if command == "winsor2"
-        replace ctools_command = "cbinscatter" if inlist(command, "binscatter2", "binsreg")
-        replace ctools_command = "creghdfe" if command == "fereg"
-        replace ctools_command = "cppmlhdfe" if command == "feppml"
+        merge m:1 command using `pairnames', keep(master match) nogenerate
+        replace stata_command = command if stata_command == ""
+        replace ctools_command = "c" + command if ctools_command == ""
         sort order observations
 
         noisily di as text _n "Timed seconds; speedup = Stata time / ctools time"
-        noisily di as text "{hline 92}"
-        noisily di as text %-15s "Stata command" %-21s "ctools command" %14s "Observations" ///
+        noisily di as text "{hline 98}"
+        noisily di as text %-21s "Stata command" %-21s "ctools command" %14s "Observations" ///
             %12s "Stata (s)" %12s "ctools (s)" %18s "Speedup"
-        noisily di as text "{hline 92}"
+        noisily di as text "{hline 98}"
         forvalues i = 1/`=_N' {
             if ok[`i'] local result = strtrim(string(speedup[`i'], "%9.2f")) + "x"
             else if missing(rcref[`i']) | missing(rcc[`i']) local result "not run"
@@ -308,11 +356,11 @@ quietly {
             else if rcc[`i'] local result "ctools r(`=rcc[`i']')"
             else if check_rcref[`i'] | check_rcc[`i'] local result "check failed"
             else local result "too fast to time"
-            noisily di as text %-15s stata_command[`i'] %-21s ctools_command[`i'] ///
+            noisily di as text %-21s stata_command[`i'] %-21s ctools_command[`i'] ///
                 as result %14.0fc observations[`i'] ///
                 %12.3f secondsref[`i'] %12.3f secondsc[`i'] %18s "`result'"
         }
-        noisily di as text "{hline 92}"
+        noisily di as text "{hline 98}"
 
         * Ranges are rounded outward as in the README: tenths below 2x, whole
         * numbers below 10x, then tens. A range needs every size the
@@ -321,9 +369,9 @@ quietly {
         if "`limited'" != "" {
             noisily di as text "Largest size run for the slowest comparisons: `limited'"
         }
-        noisily di as text "{hline 54}"
-        noisily di as text %-15s "Stata command" %-21s "ctools command" %18s "Approx. speedup"
-        noisily di as text "{hline 54}"
+        noisily di as text "{hline 60}"
+        noisily di as text %-21s "Stata command" %-21s "ctools command" %18s "Approx. speedup"
+        noisily di as text "{hline 60}"
         foreach pair of local run {
             count if command == "`pair'"
             if r(N) == 0 continue
@@ -346,11 +394,11 @@ quietly {
                 else local range "`low'-`high'x"
             }
             else local range "-"
-            levelsof stata_command if command == "`pair'", local(stata_name) clean
+            local command_name "`pair'"
             levelsof ctools_command if command == "`pair'", local(ctools_name) clean
-            noisily di as text %-15s "`stata_name'" %-21s "`ctools_name'" as result %18s "`range'"
+            noisily di as text %-21s "`command_name'" %-21s "`ctools_name'" as result %18s "`range'"
         }
-        noisily di as text "{hline 54}"
+        noisily di as text "{hline 60}"
         tempfile speedups
         save `speedups'
     }
@@ -369,16 +417,10 @@ quietly {
             if _rc generate double `v' = .
         }
         egen double total = rowtotal(secondssetup secondsload secondsrun secondscheck)
-        generate str19 name = command
-        replace name = "c" + command if method == "c"
-        replace name = "gstats winsor" if command == "winsor" & method == "ref"
-        replace name = "cinterpolate" if command == "ipolate" & method == "c"
-        replace name = "cinterpolate, cubic" if command == "cipolate" & method == "c"
-        replace name = "cpsmatch" if command == "psmatch2" & method == "c"
-        replace name = "cwinsor" if command == "winsor2" & method == "c"
-        replace name = "cbinscatter" if inlist(command, "binscatter2", "binsreg") & method == "c"
-        replace name = "creghdfe" if command == "fereg" & method == "c"
-        replace name = "cppmlhdfe" if command == "feppml" & method == "c"
+        merge m:1 command using `pairnames', keep(master match) nogenerate
+        generate str40 name = cond(method == "c", ctools_command, stata_command)
+        replace name = cond(method == "c", "c", "") + command if name == ""
+        drop stata_command ctools_command
         replace name = "make test data" if command == "setup"
         sort order
         summarize total, meanonly
@@ -387,10 +429,10 @@ quietly {
 
         noisily di as text _n "Run time of each step, in the order run (seconds)"
         noisily di as text "Command is the timed part; loading the data and checking the result are not timed."
-        noisily di as text "{hline 92}"
+        noisily di as text "{hline 98}"
         noisily di as text %-21s "Step" %14s "Observations" %11s "Load data" %11s "Command" ///
             %11s "Checks" %12s "Total" %12s "Share"
-        noisily di as text "{hline 92}"
+        noisily di as text "{hline 98}"
         forvalues i = 1/`=_N' {
             if command[`i'] == "setup" {
                 noisily di as text %-21s name[`i'] as result %14.0fc observations[`i'] ///
@@ -402,7 +444,7 @@ quietly {
                     %12.3f total[`i'] %11.1f share[`i'] "%"
             }
         }
-        noisily di as text "{hline 92}"
+        noisily di as text "{hline 98}"
         noisily di as text %-21s "Total" as result %59s "" %12.3f `grand'
 
         tempfile steps
@@ -410,7 +452,7 @@ quietly {
         generate double stata_total = total if method == "ref"
         generate double ctools_total = total if method == "c"
         collapse (sum) stata_total ctools_total total (min) order, by(command)
-        generate str15 label = command
+        generate str32 label = command
         replace label = "gstats winsor" if command == "winsor"
         replace label = "make test data" if command == "setup"
         generate double share = 100 * total / `grand'

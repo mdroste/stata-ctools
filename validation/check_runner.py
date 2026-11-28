@@ -1,6 +1,7 @@
 """Check runner: executable checks and their negative controls."""
 
 import contextlib
+import csv
 import io
 import json
 import os
@@ -43,24 +44,48 @@ class performance_ProfileEvidence(unittest.TestCase):
             _, ranges = bench_profiles.profile_summarize(path, [1000000], ["distinct"])
             self.assertEqual(ranges, {"distinct": "—"})
 
-    def test_selected_readme_update_preserves_other_rows(self):
+    def test_selected_publish_keeps_other_pairs_and_draws_chart(self):
         with tempfile.TemporaryDirectory() as directory:
-            out = Path(directory)
+            out = Path(directory) / "run"
+            published = Path(directory) / "published"
+            out.mkdir()
+            published.mkdir()
             (out / "profile.log").write_text("PROFILE_COMPLETE\nPROFILE_EXIT rc=0\n")
-            rows = "command,observations,method,seconds,rc,check_rc\n"
-            for n in bench_profiles.profile_SIZES:
-                rows += f"distinct,{n},ref,1,0,0\ndistinct,{n},c,0.1,0,0\n"
-            (out / "timings.csv").write_text(rows)
-            readme = out / "README.md"
-            other = "| `sort` | `csort` | Sort | 1–4× |\n"
-            readme.write_text(other + "| `distinct` | `cdistinct` | Count | — |\n")
-            with contextlib.redirect_stdout(io.StringIO()):
-                bench_profiles.profile_main(
-                    [str(out), "--pairs", "distinct", "--update-readme", str(readme)]
-                )
-            self.assertEqual(
-                readme.read_text(), other + "| `distinct` | `cdistinct` | Count | 10× |\n"
+            header = "command,observations,method,seconds,rc,check_rc\n"
+            sort_rows = "".join(
+                f"sort,{n},ref,2,0,0\nsort,{n},c,1,0,0\n" for n in bench_profiles.profile_SIZES
             )
+            (published / "timings.csv").write_text(
+                header + sort_rows + "".join(
+                    f"distinct,{n},ref,1,0,0\ndistinct,{n},c,0.5,0,0\n" for n in bench_profiles.profile_SIZES
+                )
+            )
+            (out / "timings.csv").write_text(
+                header + "".join(
+                    f"distinct,{n},ref,1,0,0\ndistinct,{n},c,0.1,0,0\n" for n in bench_profiles.profile_SIZES
+                )
+            )
+            (published / "other_workloads.csv").write_text(
+                "ctools,reference,low,high,page\nccollapse,collapse,1.1,21,x\n"
+            )
+            with patch.multiple(
+                bench_profiles,
+                profile_PUBLISHED=published,
+                profile_OTHER=published / "other_workloads.csv",
+                profile_CHART_FILE=published / "speedups.svg",
+            ), contextlib.redirect_stdout(io.StringIO()):
+                bench_profiles.profile_main([str(out), "--pairs", "distinct", "--publish"])
+            timings = (published / "timings.csv").read_text()
+            self.assertIn("distinct,1000000,c,0.1,0,0", timings)
+            self.assertNotIn("distinct,1000000,c,0.5,0,0", timings)
+            self.assertIn(sort_rows, timings)
+            chart = (published / "speedups.svg").read_text(encoding="utf-8")
+            self.assertTrue(chart.startswith("<svg"))
+            self.assertNotIn("<rect width", chart)  # no background fill
+            # Each ctools command is named once; collapse comes from other_workloads.csv.
+            for name, label in (("cdistinct", "10×"), ("csort", "2×"), ("ccollapse", "1.1–30×")):
+                self.assertEqual(chart.count(f">{name}<"), 1)
+                self.assertIn(f">{label}<", chart)
 
     def test_limited_pair_runs_at_fewer_sizes(self):
         sizes = list(bench_profiles.profile_SIZES)
@@ -81,29 +106,63 @@ class performance_ProfileEvidence(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     bench_profiles.profile_summarize(path, sizes, ["qreg"])
 
-    def test_readme_update_of_stacked_rows(self):
-        two, three = "\u00b2", "\u00b3"  # footnote markers that follow a speedup
-        readme = (
-            "| Stata command | Replaced with | Description | Approx. speedup\u00b9 |\r\n"
-            f"| `sort` | `csort` | Sort | 1\u20134\u00d7{two} |\r\n"
-            "| `reghdfe`<br>`fereg` | `creghdfe` | OLS | 9\u201320\u00d7<br>\u2014 |\r\n"
-            f"| `qreg` | `cqreg` | Quantile | 3\u20134\u00d7{three} |\r\n"
+    def test_chart_places_every_benchmarked_command(self):
+        charted = [ref for _, commands in bench_profiles.profile_CHART for _, refs in commands for ref in refs]
+        self.assertEqual(len(charted), len(set(charted)))
+        with bench_profiles.profile_OTHER.open(encoding="utf-8", newline="") as source:
+            other = [row["reference"] for row in csv.DictReader(source)]
+        self.assertFalse(set(charted) & bench_profiles.profile_CHART_HIDDEN)
+        self.assertEqual(
+            set(charted) | bench_profiles.profile_CHART_HIDDEN,
+            {*bench_profiles.profile_COMMANDS.values(), *other},
         )
-        updated = bench_profiles.profile_update_readme(
-            readme, {"fereg": "0.5\u20130.7\u00d7", "sort": "2\u00d7", "qreg": "5\u20139\u00d7"}
-        )
-        # Only the named command's line of the cell changes; footnote markers stay.
-        expected = readme.replace("<br>\u2014 |", "<br>0.5\u20130.7\u00d7 |")
-        expected = expected.replace(f"1\u20134\u00d7{two}", f"2\u00d7{two}")
-        expected = expected.replace(f"3\u20134\u00d7{three}", f"5\u20139\u00d7{three}")
-        self.assertEqual(updated, expected)
-        for text, ranges in [
-            (readme, {"hdfe": "2×"}),  # no row
-            (readme + "| `sort` | `csort` | Sort | 1× |\r\n", {"sort": "2×"}),  # two rows
-            ("| `a`<br>`b` | `c` | d | 1× |\n", {"a": "2×"}),  # one speedup, two commands
-        ]:
+        # Above the cap, the label says so rather than giving the ratio.
+        self.assertEqual(bench_profiles.profile_range_text(2825, 16193), ">1,000×")
+        self.assertEqual(bench_profiles.profile_range_text(470, 1500), "470–>1,000×")
+        self.assertEqual(bench_profiles.profile_range_text(9.6, 9.9), "9–10×")
+
+    def test_refresh_names_and_best_of_passes(self):
+        select = bench_profiles.profile_select
+        self.assertEqual(select(["sort"]), ["sort", "sort_str"])
+        self.assertEqual(select(["csort"]), ["sort", "sort_str"])  # hashsort is not charted
+        self.assertEqual(select(["hashsort", "reghdfe_3fe"]), ["hashsort", "reghdfe_3fe"])
+        self.assertIn("gregress", select(["creghdfe"]))
+        for wrong in ("cfuzzyjoin", "reclink", "nosuchcommand"):
             with self.assertRaises(ValueError):
-                bench_profiles.profile_update_readme(text, ranges)
+                select([wrong])
+        sizes = bench_profiles.profile_SIZES
+        header = "command,observations,method,seconds,rc,check_rc\n"
+        with tempfile.TemporaryDirectory() as directory:
+            files = []
+            for i, seconds in enumerate(("2", "1.5")):
+                files.append(Path(directory) / f"{i}.csv")
+                files[-1].write_text(header + "".join(
+                    f"distinct,{n},{m},{seconds},0,0\n" for n in sizes for m in ("ref", "c")
+                ))
+            best = bench_profiles.profile_best(files, ["distinct"], sizes)
+            self.assertEqual(best.count(",1.5,0,0"), 2 * len(sizes))
+            with self.assertRaises(ValueError):
+                bench_profiles.profile_best(files, ["distinct", "sort"], sizes)
+
+    def test_cases_of_one_command_share_a_bar(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "timings.csv"
+            rows = "command,observations,method,seconds,rc,check_rc\n"
+            for n in bench_profiles.profile_SIZES:
+                rows += f"reghdfe,{n},ref,4,0,0\nreghdfe,{n},c,1,0,0\n"
+                rows += f"reghdfe_cluster,{n},ref,9,0,0\nreghdfe_cluster,{n},c,1,0,0\n"
+                # A failed case is left out rather than shrinking the range.
+                rows += f"reghdfe_3fe,{n},ref,1,0,0\nreghdfe_3fe,{n},c,1,9,0\n"
+            path.write_text(rows)
+            with patch.object(bench_profiles, "profile_OTHER", Path(directory) / "none.csv"):
+                found = bench_profiles.profile_speedups(path)
+            self.assertEqual(found["reghdfe"][:2], (4.0, 9.0))
+
+    def test_pair_names_match_profiles_do(self):
+        text = (bench_profiles.ROOT / "validation/performance/profiles.do").read_text(encoding="utf-8")
+        for pair, name in (("winsor", "gstats winsor"), ("export_pq", "pq save"), ("import_pq", "pq use")):
+            self.assertIn(f'local stata_{pair} "{name}"', text)
+            self.assertEqual(bench_profiles.profile_COMMANDS[pair], name)
 
     def test_pairs_and_limits_match_the_stata_workload(self):
         folder = bench_profiles.ROOT / "validation/performance"

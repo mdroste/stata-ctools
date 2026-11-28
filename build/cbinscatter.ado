@@ -53,6 +53,11 @@ program define cbinscatter, eclass
         exit
     }
 
+    * verbose: wall-clock stamps for the timing breakdown (with several y,
+    * each run hands its times to the one breakdown of _cbinscatter_multi)
+    local __timing = "`verbose'" != ""
+    if `__timing' quietly _ctools_clock __ct_start
+
     * =========================================================================
     * UPFRONT VALIDATION - check all options before any data manipulation
     * This ensures errors don't leave the dataset in a bad state
@@ -298,9 +303,9 @@ program define cbinscatter, eclass
 
     * Stata counts the sample and drops incomplete observations only where
     * the ado needs them before the plugin runs (by-groups, discrete bins,
-    * the verbose header, the reportreg regressions, xq() bins, the size of
-    * a random subsample); otherwise the plugin does both while it loads
-    local stata_sample = ("`by'" != "" | "`discrete'" != "" | "`verbose'" != "" | ///
+    * the reportreg regressions, xq() bins, the size of a random subsample);
+    * otherwise the plugin does both while it loads
+    local stata_sample = ("`by'" != "" | "`discrete'" != "" | ///
         "`reportreg'" != "" | "`xq'" != "" | `rand_mode' > 0)
     if `stata_sample' {
         qui count if `touse'
@@ -460,29 +465,6 @@ program define cbinscatter, eclass
         matrix __cbinscatter_rd = (`rd_row')
     }
 
-    * Display info if verbose
-    if "`verbose'" != "" {
-        di as text ""
-        di as text "{hline 60}"
-        di as text "cbinscatter: C-Accelerated Binned Scatter"
-        di as text "{hline 60}"
-        di as text "Y variable: " as result "`depvar'"
-        di as text "X variable: " as result "`xvar'"
-        if `num_controls' > 0 {
-            di as text "Controls:   " as result "`controls'"
-        }
-        if `num_absorb' > 0 {
-            di as text "Absorb:     " as result "`absorb'"
-        }
-        if "`by'" != "" {
-            di as text "By:         " as result "`by'"
-        }
-        di as text "Bins:       " as result `nquantiles'
-        di as text "Obs:        " as result `nobs'
-        di as text "{hline 60}"
-        di ""
-    }
-
     * Create matrices for C plugin to fill
     local bin_rows = `nquantiles' * `num_by_groups'
     if "`xq'" != "" {
@@ -559,14 +541,16 @@ program define cbinscatter, eclass
         local threads_code "threads(`threads')"
     }
 
-    * Record start time
-    quietly _ctools_clock __ct_lap99
-
-    * Call the C plugin
+    * Call the C plugin (verbose: no iteration count left by an earlier run)
+    if `__timing' {
+        capture scalar drop __cbinscatter_hdfe_iterations
+        quietly _ctools_clock __ct_call
+    }
     capture noisily plugin call ctools_plugin `plugin_varlist', ///
         "cbinscatter `threads_code' compute_bins"
 
     local plugin_rc = _rc
+    if `__timing' quietly _ctools_clock __ct_called
     if `plugin_rc' {
         * The plugin itself reports an empty sample and invalid weights
         capture local reported = __cbinscatter_reported
@@ -594,8 +578,6 @@ program define cbinscatter, eclass
             matrix __cbinscatter_bins = __cbinscatter_bins[1..`bins_used', 1...]
         }
     }
-
-    _ctools_lap elapsed __ct_lap99 `__ct_lap99'
 
     * Retrieve results from scalars
     local N_used = __cbinscatter_N
@@ -625,40 +607,6 @@ program define cbinscatter, eclass
     else if `linetype_num' > 0 & `n_rd' > 0 {
         forvalues r = 1/`=rowsof(__cbinscatter_coefs)' {
             if missing(__cbinscatter_coefs[`r', 1]) di as error "no observations for one of the fit lines. add 'reportreg' for more info."
-        }
-    }
-
-    * Display timing if requested
-    if "`verbose'" != "" {
-        local plugin_overhead = `elapsed' - __cbinscatter_time_total
-        if `plugin_overhead' < 0 local plugin_overhead = 0
-        di as text ""
-        di as text "{hline 55}"
-        di as text "cbinscatter timing breakdown:"
-        di as text "{hline 55}"
-        di as text "  C plugin internals:"
-        di as text "    Data load:              " as result %8.4f __cbinscatter_time_load " sec"
-        di as text "    Residualize:            " as result %8.4f __cbinscatter_time_resid " sec"
-        di as text "    Bin computation:        " as result %8.4f __cbinscatter_time_bins " sec"
-        di as text "    Line fitting:           " as result %8.4f __cbinscatter_time_fit " sec"
-        di as text "  {hline 53}"
-        di as text "    C plugin total:         " as result %8.4f __cbinscatter_time_total " sec"
-        di as text "  {hline 53}"
-        di as text "  Plugin call overhead:     " as result %8.4f `plugin_overhead' " sec"
-        di as text "{hline 55}"
-        di as text "    Wall clock total:       " as result %8.4f `elapsed' " sec"
-        di as text "{hline 55}"
-
-        * Display thread diagnostics
-        capture local __threads_max = __cbinscatter_threads_max
-        if _rc == 0 {
-            capture local __openmp_enabled = __cbinscatter_openmp_enabled
-            if _rc != 0 local __openmp_enabled = 0
-            di as text ""
-            di as text "  Thread diagnostics:"
-            di as text "    OpenMP enabled:         " as result %8.0f `__openmp_enabled'
-            di as text "    Max threads available:  " as result %8.0f `__threads_max'
-            di as text "{hline 55}"
         }
     }
 
@@ -715,6 +663,7 @@ program define cbinscatter, eclass
     }
 
     * Create graph if not suppressed
+    if `__timing' quietly _ctools_clock __ct_graph
     local graphcmd
     if "`nograph'" == "" {
         * Default colors (same as binscatter)
@@ -873,6 +822,8 @@ program define cbinscatter, eclass
         }
     }
 
+    if `__timing' quietly _ctools_clock __ct_graphed
+
     * binscatter's e(sample), e(y1_coefs) (each fit's coefficients, x terms
     * first, rows by#:rd#) and, for a numeric by(), e(byvalues)
     markout `touse' `depvar' `xvar' `controls' `weight_var'
@@ -942,6 +893,54 @@ program define cbinscatter, eclass
     if "`by_isnum'" == "1" ereturn matrix byvalues = `byvalues'
     ereturn local cmd "cbinscatter"
     ereturn local cmdline "cbinscatter `0'"
+
+    * verbose: the timing breakdown (_ctools_timing), before the plugin's
+    * scalars are dropped: the plugin's phases (the HDFE iterations of the
+    * residualization noted), then Stata's setup up to the call, the call
+    * beyond the plugin's own time, the steps after it (reportreg, savedata),
+    * the graph and the ereturn posting. A run of _cbinscatter_multi, whose
+    * sample marker is $CBINSCATTER_TIMING, hands its times to it instead.
+    if `__timing' {
+        quietly _ctools_clock __ct_end
+        foreach __t in load resid bins fit total {
+            local __cb_`__t' 0
+            capture confirm scalar __cbinscatter_time_`__t'
+            if !_rc local __cb_`__t' = scalar(__cbinscatter_time_`__t')
+        }
+        local __cb_threads
+        local __cb_openmp
+        capture confirm scalar __cbinscatter_threads_max
+        if !_rc {
+            local __cb_threads = scalar(__cbinscatter_threads_max)
+            local __cb_openmp = scalar(__cbinscatter_openmp_enabled)
+        }
+        if `"$CBINSCATTER_TIMING"' != "" & `"`if'"' == `"if $CBINSCATTER_TIMING"' {
+            c_local __cbt_run `=`__ct_call' - `__ct_start'' `=`__ct_called' - `__ct_call'' ///
+                `__cb_load' `__cb_resid' `__cb_bins' `__cb_fit' `__cb_total' `__cb_threads' `__cb_openmp'
+        }
+        else {
+            * (the iterations of the fixed-effects solver; one absorbed
+            * factor is projected out without iterating)
+            local __note
+            capture confirm scalar __cbinscatter_hdfe_iterations
+            if !_rc {
+                local __it = scalar(__cbinscatter_hdfe_iterations)
+                local __note `""(`__it' iteration`=cond(`__it' == 1, "", "s")')""'
+            }
+            local __stata `""Pre-plugin setup" `=`__ct_call' - `__ct_start'' "Plugin call overhead" `=`__ct_called' - `__ct_call' - `__cb_total''"'
+            local __stata `"`__stata' "Post-plugin results" `=`__ct_graph' - `__ct_called''"'
+            if "`nograph'" == "" local __stata `"`__stata' "Graph" `=`__ct_graphed' - `__ct_graph''"'
+            local __stata `"`__stata' "ereturn posting" `=`__ct_end' - `__ct_graphed''"'
+            local __info `""Method" "`=cond(`method_num' == 1, "binsreg", "classic")'""'
+            local __info `"`__info' "Bins" "`=cond(e(discrete), "discrete", "`nquantiles'")'""'
+            local __info `"`__info' "Observations" "`N_used'""'
+            if "`by'" != "" local __info `"`__info' "By groups" "`actual_num_groups'""'
+            _ctools_timing cbinscatter, c("Data load" `__cb_load' "Residualize" `__cb_resid' `__note' ///
+                "Bin computation" `__cb_bins' "Line fitting" `__cb_fit') ctotal(`__cb_total') ///
+                stata(`__stata') wall(`=`__ct_end' - `__ct_start'') info(`__info') ///
+                threads(`__cb_threads') openmp(`__cb_openmp')
+        }
+    }
 
     _ctools_cleanup cbinscatter
 end
@@ -1428,6 +1427,9 @@ program define _cbinscatter_multi, eclass
          MColors(string) LColors(string) savegraph(string) nofastxtile ///
          randvar(varname numeric) randcut(real 1) randn(integer -1) ///
          nbins(integer 20) create_xq x_q(varname numeric) symbols(string) unique(string) *]
+    * verbose: one timing breakdown for all the y, from the runs' own times
+    local __timing = "`verbose'" != ""
+    if `__timing' quietly _ctools_clock __ct_start
 
     local nvars : word count `varlist'
     local xvar : word `nvars' of `varlist'
@@ -1515,6 +1517,15 @@ program define _cbinscatter_multi, eclass
     local redraw = (`randcut' != 1 | `randn' != -1) & "`randvar'" == ""
     if `redraw' local rand_state `"`c(rngstate)'"'
 
+    * verbose: each run hands its times back (__cbt_run) while
+    * $CBINSCATTER_TIMING names the common sample marker
+    if `__timing' {
+        quietly _ctools_clock __ct_loop
+        foreach __t in setup call load resid bins fit total {
+            local __s_`__t' 0
+        }
+        global CBINSCATTER_TIMING `touse'
+    }
     local k = 0
     foreach y of local yvars {
         local ++k
@@ -1526,6 +1537,16 @@ program define _cbinscatter_multi, eclass
         capture noisily cbinscatter `y' `xvar' `wgt' if `touse', nograph `copts' `first_opts'
         local run_rc = _rc
         if `k' == `ynum' | `run_rc' global CBINSCATTER_NOTES_SHOWN
+        if `k' == `ynum' | `run_rc' global CBINSCATTER_TIMING
+        if `__timing' & !`run_rc' {
+            local __run `__cbt_run'
+            foreach __t in setup call load resid bins fit total {
+                gettoken __v __run : __run
+                local __s_`__t' = `__s_`__t'' + `__v'
+            }
+            gettoken __s_threads __run : __run
+            gettoken __s_openmp __run : __run
+        }
         if `run_rc' {
             if `k' > 1 & "`genxq'" != "" capture drop `genxq'
             exit `run_rc'
@@ -1645,6 +1666,7 @@ program define _cbinscatter_multi, eclass
         }
     }
 
+    if `__timing' quietly _ctools_clock __ct_graph
     if "`nograph'" == "" {
         local colorlist "navy maroon forest_green dkorange teal cranberry lavender khaki sienna emidblue emerald brown erose gold bluishgray"
         if "`colors'" == "" local colors "`colorlist'"
@@ -1754,6 +1776,8 @@ program define _cbinscatter_multi, eclass
         }
     }
 
+    if `__timing' quietly _ctools_clock __ct_graphed
+
     * binscatter's e(sample), e(y#_coefs) and e(byvalues)
     ereturn post, esample(`touse')
     ereturn scalar N = `N'
@@ -1784,6 +1808,29 @@ program define _cbinscatter_multi, eclass
     if "`nograph'" == "" ereturn local graphcmd `"`graphcmd'"'
     ereturn local cmd "cbinscatter"
     ereturn local cmdline `"cbinscatter `0'"'
+
+    * verbose: the timing breakdown (_ctools_timing): the plugin's phases added
+    * up over the runs, one for each y; Stata's setup (here and in each run up
+    * to its plugin call), the calls beyond the plugin's own time, the steps
+    * after them (the rest of the runs, the bins of every y), the graph and
+    * the ereturn posting
+    if `__timing' {
+        quietly _ctools_clock __ct_end
+        local __stata `""Pre-plugin setup" `=`__ct_loop' - `__ct_start' + `__s_setup''"'
+        local __stata `"`__stata' "Plugin call overhead" `=`__s_call' - `__s_total''"'
+        local __stata `"`__stata' "Post-plugin results" `=`__ct_graph' - `__ct_loop' - `__s_setup' - `__s_call''"'
+        if "`nograph'" == "" local __stata `"`__stata' "Graph" `=`__ct_graphed' - `__ct_graph''"'
+        local __stata `"`__stata' "ereturn posting" `=`__ct_end' - `__ct_graphed''"'
+        local __binsreg = regexm(lower(`"`method'"'), "\((binsreg|b|conditional)\)$")
+        local __info `""Y variables" "`ynum'" "Method" "`=cond(`__binsreg', "binsreg", "classic")'""'
+        local __info `"`__info' "Bins" "`=cond(`discrete_used', "discrete", "`nq'")'" "Observations" "`N'""'
+        if "`by'" != "" local __info `"`__info' "By groups" "`ngroups'""'
+        local __info `"`__info' "Plugin calls" "`ynum'""'
+        _ctools_timing cbinscatter, c("Data load" `__s_load' "Residualize" `__s_resid' ///
+            "Bin computation" `__s_bins' "Line fitting" `__s_fit') ctotal(`__s_total') ///
+            stata(`__stata') wall(`=`__ct_end' - `__ct_start'') info(`__info') ///
+            threads(`__s_threads') openmp(`__s_openmp')
+    }
 end
 
 * ctools-helpers:begin (generated by scripts/sync_release.py from src/ado; edit those files)
@@ -2039,21 +2086,6 @@ void _ctools_group_label(string scalar varlist, string scalar reps, string scala
 }
 end
 
-* ctools: seconds since the previous lap of a caller-local wall clock
-* _ctools_lap <target> <clock> <clock value> stores the elapsed seconds in the
-* caller's local <target> and restarts the clock, a local the caller starts
-* with _ctools_clock <clock> and passes back expanded:
-*     _ctools_clock __ct_lap
-*     ...
-*     _ctools_lap __time_setup __ct_lap `__ct_lap'
-program define _ctools_lap
-    version 14.1
-    args target clock start
-    quietly _ctools_clock now
-    c_local `target' = `now' - `start'
-    c_local `clock' `now'
-end
-
 * Shared plugin loader and identity contract
 program define _ctools_load
     version 14.1
@@ -2193,6 +2225,116 @@ program define _ctools_strw
         local __sep ","
     }
     c_local __ctools_strw `__strw'
+end
+
+* ctools: the timing breakdown that verbose displays
+* _ctools_timing <title> [, C(rows) CTOTal(#) STata(rows) WALL(#) INFO(rows)
+*     THReads(#) OPENmp(#)]
+* draws the layout every ctools command uses for verbose:
+*
+*     -------------------------------------------------------
+*     <title> timing breakdown:
+*     -------------------------------------------------------
+*       C plugin internals:
+*         Data load:                0.0012 sec
+*       -----------------------------------------------------
+*         C plugin total:           0.0012 sec
+*
+*       Stata overhead:
+*         Pre-plugin setup:         0.0010 sec
+*       -----------------------------------------------------
+*         Stata overhead total:     0.0010 sec
+*     -------------------------------------------------------
+*         Wall clock total:         0.0022 sec
+*     -------------------------------------------------------
+*
+*       Observations:             2000
+*
+*       Thread diagnostics:
+*         OpenMP enabled:                1
+*         Max threads available:        16
+*     -------------------------------------------------------
+*
+* c() and stata() hold "label" seconds pairs; each seconds is one number
+* (empty or missing shows as 0), optionally followed by a note in
+* parentheses shown after it, as in "IRLS loop" 0.31 "(5 iterations)". A
+* label that starts with spaces is part of the row above it: it is indented
+* by those spaces and left out of the section total. ctotal() defaults to the sum of the C rows and wall() to the
+* two totals; give them when the rows do not add up to the measured total.
+* The C section is shown when c() or ctotal() is given, the Stata section
+* when stata() is. info() holds "label" "value" pairs shown below the totals,
+* and threads() (with openmp()) adds the thread diagnostics. Display only:
+* r(), s() and e() are left alone.
+program define _ctools_timing
+    version 14.1
+    syntax anything(name=title) [, C(string asis) CTOTal(string) STata(string asis) ///
+        WALL(string) INFO(string asis) THReads(string) OPENmp(string)]
+    local csum 0
+    local ssum 0
+    di as text ""
+    di as text "{hline 55}"
+    di as text `"`title' timing breakdown:"'
+    di as text "{hline 55}"
+    local hasc = `"`c'"' != "" | "`ctotal'" != ""
+    if `hasc' {
+        di as text "  C plugin internals:"
+        _ctools_timing_rows csum `c'
+        if "`ctotal'" == "" local ctotal `csum'
+        di as text "  {hline 53}"
+        _ctools_timing_rows csum "C plugin total" `ctotal'
+    }
+    if `"`stata'"' != "" {
+        if `hasc' di as text ""
+        di as text "  Stata overhead:"
+        _ctools_timing_rows ssum `stata'
+        di as text "  {hline 53}"
+        _ctools_timing_rows ssum "Stata overhead total" `ssum'
+    }
+    if "`wall'" == "" local wall = `csum' + `ssum'
+    di as text "{hline 55}"
+    _ctools_timing_rows wall "Wall clock total" `wall'
+    di as text "{hline 55}"
+    if `"`info'"' != "" {
+        di as text ""
+        while `"`info'"' != "" {
+            gettoken label info : info
+            gettoken value info : info
+            di as text `"  `label':"' _col(29) as result `"`value'"'
+        }
+    }
+    if "`threads'" != "" {
+        di as text ""
+        di as text "  Thread diagnostics:"
+        if "`openmp'" != "" di as text "    OpenMP enabled:" _col(29) as result %8.0f `openmp'
+        di as text "    Max threads available:" _col(29) as result %8.0f `threads'
+        di as text "{hline 55}"
+    }
+end
+
+* _ctools_timing_rows <total> ["label" seconds ["(note)"] ...] shows the rows
+* of one section and puts the sum of its top-level seconds in the caller's
+* <total>.
+program define _ctools_timing_rows
+    version 14.1
+    gettoken total 0 : 0
+    local sum 0
+    while `"`0'"' != "" {
+        gettoken label 0 : 0
+        gettoken value 0 : 0
+        if "`value'" == "" | "`value'" == "." local value 0
+        local note
+        gettoken next rest : 0
+        if substr(`"`next'"', 1, 1) == "(" {
+            local note `"  `next'"'
+            local 0 `"`rest'"'
+        }
+        local name = strltrim(`"`label'"')
+        local indent = strlen(`"`label'"') - strlen(`"`name'"')
+        if !`indent' local sum = `sum' + `value'
+        di as text _col(`=5 + `indent'') `"`name':"' _col(29) as result %8.4f `value' ///
+            " sec" as text `"`note'"'
+    }
+    c_local `total' `sum'
 end
 
 * ctools weight-expression staging; caller owns generate() tempvar

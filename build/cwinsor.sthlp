@@ -10,7 +10,7 @@
 {title:Title}
 
 {phang}
-{bf:cwinsor} {hline 2} C-accelerated parallel winsorization for Stata variables
+{bf:cwinsor} {hline 2} C-accelerated parallel winsorization
 
 
 {marker syntax}{...}
@@ -97,8 +97,8 @@ leave observations outside that sample unchanged.
 For example, {cmd:cuts(5 95)} winsorizes at the 5th and 95th percentiles. This
 option takes precedence over {opt p()} and {opt q()}. Cutoffs must lie between
 0 and 100, the lower first. Use 0 or 100 to leave that tail unchanged. A
-reversed pair such as {cmd:cuts(99 1)} exits with r(198), as in
-{cmd:gstats winsor} ({cmd:winsor2} meant to swap it, but stops with r(111)).
+reversed pair such as {cmd:cuts(99 1)} causes error 198, as in
+{cmd:gstats winsor} ({cmd:winsor2} exits with error 111).
 
 {phang}
 {opt p(#)} specifies the lower percentile cutoff. The default is 1, meaning values
@@ -144,13 +144,6 @@ variables w_{it:varname} containing the winsorized values. With {opt suffix()}
 too, as in {cmd:gstats winsor}, the new variables are
 {it:prefix}{it:varname}{it:suffix}.
 
-{pstd}
-The display format of a new variable follows the reference command that has
-the option used: with {opt prefix()}, {opt generate()} or weights, which only
-{cmd:gstats winsor} has, it is the source's format, as there; otherwise it is
-the default format of its storage type, as {cmd:winsor2}'s {cmd:generate}
-gives.
-
 {phang}
 {opt generate(namelist)} generates the named variables, the {it:i}th holding
 the winsorized {it:i}th variable of {it:varlist}, as in {cmd:gstats winsor}.
@@ -160,13 +153,15 @@ It takes as many names as {it:varlist} has variables and cannot be combined with
 {phang}
 {opt replace} replaces the original variables with winsorized values. This is the
 default behavior when none of {opt suffix()}, {opt prefix()} and {opt generate()}
-is specified. With them, as in {cmd:gstats winsor}, it lets the new variables
-overwrite existing ones (otherwise an existing one exits with r(110)): an
-existing target keeps its place in the data and gets the values, storage type,
-label and format a new one would, missing outside the sample. A target may not
-be another source variable; a source as its own target (for example
-{cmd:generate(x) replace} for {cmd:x}) is winsorized in place, but not with
-{cmd:if}, {cmd:in} or weights.
+is specified. With {opt suffix()}, {opt prefix()}, or {opt generate()},
+{opt replace} allows the new variables to overwrite existing ones, as in
+{cmd:gstats winsor}; without {opt replace}, an existing variable causes error
+110. An overwritten variable keeps its position in the dataset and otherwise
+matches what a new variable would get: values, storage type, label, and
+format, and missing outside the sample. A target may not be another source
+variable. A source variable may be its own target (for example,
+{cmd:generate(x) replace} for {cmd:x}) and is then winsorized in place, but
+not with {cmd:if}, {cmd:in}, or weights.
 
 {phang}
 {opt label} appends the cuts to the target's variable label (its name when
@@ -176,6 +171,12 @@ or {cmd:-Trim(...)} with {opt trim}, with a 0 before a lower percentile below 1
 each further variable in {it:varlist} ({cmd:p00.5} for the second); {cmd:cwinsor}
 writes every label as {cmd:winsor2} writes the first.
 
+{pstd}
+With {opt prefix()}, {opt generate()}, or weights (which only
+{cmd:gstats winsor} has), a new variable takes the display format of its
+source variable, as in {cmd:gstats winsor}. Otherwise, it takes the default
+format of its storage type, as in {cmd:winsor2}.
+
 {dlgtab:Data recovery}
 
 {pstd}
@@ -184,9 +185,9 @@ In-place operations retain a copy of the values being changed until completion.
 
 {phang}
 {opt snapshot} uses {help preserve} to copy the whole dataset for recovery.
-The default also uses this recovery method when {opt replace} is combined
-with {opt generate()}, {opt suffix()}, or {opt prefix()}, so existing output
-values, storage types, and metadata survive a failed call.
+By default, {cmd:preserve} is also used when {opt replace} is combined with
+{opt generate()}, {opt suffix()}, or {opt prefix()}, so that overwritten
+variables are restored after an error.
 Stata may write this copy to disk when it exceeds {cmd:c(max_preservemem)}.
 
 {phang}
@@ -202,19 +203,19 @@ with {opt snapshot}.
 The default follows the {help ctools##threads:ctools thread setting}.
 
 {phang}
-{opt verbose} displays progress and elapsed times.
+{opt verbose} displays a timing breakdown after the message.
 
 {dlgtab:gtools options}
 
 {pstd}
 {cmd:gstats winsor}'s gtools options are accepted so that its scripts run
 unchanged. {opt benchmark} and {opt benchmarklevel(#)} display the timing
-breakdown of {opt verbose}. {opt compress} and {opt forcestrl} concern how gtools
-reads strL variables and have no effect. {opt hashmethod()} ({cmd:0}, {cmd:1},
-{cmd:2}, {cmd:default}, {cmd:biject} or {cmd:spooky}; anything else exits with
-r(111), as there) and {opt oncollision()} ({cmd:fallback} or {cmd:error}, else
-r(198)) choose how gtools hashes the {opt by()} groups, which {cmd:cwinsor} sorts
-instead; they are checked and have no effect.
+breakdown of {opt verbose}. {opt compress} and {opt forcestrl} have no effect.
+{opt hashmethod()} and {opt oncollision()} have no effect, but their values
+are checked as in {cmd:gstats winsor}: {opt hashmethod()} must be {cmd:0},
+{cmd:1}, {cmd:2}, {cmd:default}, {cmd:biject}, or {cmd:spooky} (otherwise
+error 111), and {opt oncollision()} must be {cmd:fallback} or {cmd:error}
+(otherwise error 198).
 
 
 {marker remarks}{...}
@@ -222,8 +223,7 @@ instead; they are checked and have no effect.
 
 {pstd}
 Percentiles are computed from nonmissing observations, separately for each
-variable and, with {opt by()}, each group. Groups with one or two nonmissing
-observations are included. Missing numeric or string group values form groups.
+variable and, with {opt by()}, each group.
 
 {pstd}
 The percentile rule follows {cmd:winsor2}. For sorted nonmissing values x[1],
@@ -237,14 +237,15 @@ With weights, the cutoffs are weighted percentiles, as {cmd:gstats winsor}
 computes them (and {cmd:_pctile} with weights): with W[i] the cumulative weight
 of the sorted values and P = W[N]*p/100, the cutoff is the first x[i] whose
 W[i] reaches P, or (x[i]+x[i+1])/2 when W[i] equals P; the endpoints are the
-minimum and maximum. Observations with missing or zero weights are left out (as
-outside {cmd:if}/{cmd:in}); negative weights exit with r(402), also for
-{opt iweight}s, which {cmd:gstats winsor} accepts, and noninteger
-{opt fweight}s with r(401). The weighted cutoffs are used as computed, not
-rounded through local macros or stored in the source's type with {opt by()}.
-{cmd:gstats winsor} sets every value to 0 with weights and {cmd:cuts(0 100)};
-{cmd:cwinsor} leaves the values unchanged then. Unlike {cmd:gstats winsor},
-the weighted result can replace the variables in place, the default.
+minimum and maximum. Observations with missing or zero weights are treated
+like observations outside {cmd:if} and {cmd:in}. Negative weights cause error
+402, also with {opt iweight}s, which {cmd:gstats winsor} accepts; noninteger
+{opt fweight}s cause error 401. Weighted cutoffs are used as computed
+(unweighted cutoffs can be rounded through local macros, or stored in the
+source's type with {opt by()}). With weights and {cmd:cuts(0 100)},
+{cmd:gstats winsor} sets every value to 0; {cmd:cwinsor} leaves the values
+unchanged. Unlike {cmd:gstats winsor}, {cmd:cwinsor} can replace the
+variables in place with weights, which is the default.
 
 {pstd}
 New variables from grouped winsorization use Stata's default numeric storage
@@ -253,8 +254,8 @@ cutoff replaces values in an integer variable: its storage type changes from
 {cmd:byte} or {cmd:int} to {cmd:float}, or from {cmd:long} to {cmd:double},
 following Stata's {cmd:replace}. With {opt by()}, each group's cutoffs are
 first stored in the source's type, as {cmd:winsor2} stores them: truncated for
-byte, int, and long, and rounded for float. Missing source values do not enter
-percentile calculations; generated outputs use system missing for them.
+byte, int, and long, and rounded for float. New variables are system missing
+({cmd:.}) where the source value is missing.
 
 
 {marker examples}{...}
@@ -366,10 +367,10 @@ which may have a newer development version.{p_end}
 {p2colreset}{...}
 
 {pstd}
-{cmd:cwinsor} changes only when ctools is updated to newer versions of these
-commands and tested against them. {cmd:which} shows the version of each
-command installed on your machine. {help ctools##acknowledgments:help ctools}
-lists the pinned versions of all ctools commands.
+{cmd:cwinsor} follows these versions even if others are installed. {cmd:which}
+shows the version of each command installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the pinned versions of all
+ctools commands.
 
 {pstd}
 Please report bugs and questions about {cmd:cwinsor} at

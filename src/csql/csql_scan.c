@@ -16,8 +16,9 @@ size_t csql_map_width(csql_map m)
     case CSQL_MAP_TINYINT: return 1;
     case CSQL_MAP_SMALLINT: return 2;
     case CSQL_MAP_INTEGER: case CSQL_MAP_FLOAT: case CSQL_MAP_DATE: return 4;
+    case CSQL_MAP_DATE_M: case CSQL_MAP_DATE_Q: case CSQL_MAP_DATE_H: case CSQL_MAP_DATE_W: return 4;
     case CSQL_MAP_VARCHAR: return sizeof(duckdb_string_t);
-    default: return 8;
+    default: return 8; /* DOUBLE, TIMESTAMP, BIGINT */
     }
 }
 
@@ -225,7 +226,7 @@ static int serve(const csql_scan_def *def, const scan_global *g, const csql_pre 
             continue;
         }
         if (def->deferred && def->deferred[j]) {
-            int rc = csql_read_strls(def->ctx, (int)j + 1, pre->r0 + 1, n, vec);
+            int rc = csql_read_strls(def->ctx, def->vars ? def->vars[j] : (int)j + 1, pre->r0 + 1, n, vec);
             if (rc) return rc;
             continue;
         }

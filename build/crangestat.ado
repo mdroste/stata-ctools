@@ -42,10 +42,31 @@ program define _crangestat_impl
     }
 
     * Parse the syntax as rangestat does:
-    * crangestat (stat) [newvar=]varname [...] [if] [in], interval(keyvar low high) [by(varlist) excludeself verbose threads(#)]
-    syntax anything(name=stat_part id="statistics" equalok) [if] [in], ///
-        Interval(string) [BY(varlist) EXCLudeself CASEwise Describe local(name) noCHeck ///
-        Verbose THReads(integer 0) SNAPshot FAST]
+    * crangestat (stat) [newvar=]varname [...] [if] [in] [weight], interval(keyvar low high) [by(varlist) excludeself verbose threads(#)]
+    * Weights and excludeby() are ctools additions.
+    syntax anything(name=stat_part id="statistics" equalok) [if] [in] ///
+        [aweight fweight iweight pweight], ///
+        Interval(string) [BY(varlist) EXCLudeself EXCLUDEBy(varlist) CASEwise Describe ///
+        local(name) noCHeck Verbose THReads(integer 0) SNAPshot FAST]
+
+    * Weights follow collapse: a row with a missing or zero weight joins no
+    * window, as if its values were missing, but gets results of its own.
+    * A weight variable goes to the plugin as it is, an expression as a
+    * double copy; the plugin checks them as collapse does (r(401), r(402)).
+    local wcode 0
+    if "`weight'" != "" {
+        local wcode = 1 * ("`weight'" == "aweight") + 2 * ("`weight'" == "fweight") + ///
+            3 * ("`weight'" == "iweight") + 4 * ("`weight'" == "pweight")
+        local wname = strtrim(substr(`"`exp'"', 2, .))
+        capture confirm numeric variable `wname'
+        if !_rc & regexm(`"`wname'"', "^[A-Za-z_][A-Za-z0-9_]*$") {
+            unab wvar : `wname', max(1)
+        }
+        else {
+            tempvar wvar
+            quietly generate double `wvar' `exp'
+        }
+    }
 
     * Freeze incoming-r() qualifiers before parsing helpers replace r().
     if `"`if'"' != "" {
@@ -115,7 +136,9 @@ program define _crangestat_impl
         foreach __b in low high {
             capture confirm numeric variable `int_`__b''
             if !_rc {
-                quietly generate double `bound_`__b'' = cond(`int_`__b'' > ., ., `int_`__b'')
+                * the variable itself: the plugin and the Mata statistics
+                * read any missing code as unbounded
+                local bound_`__b' `int_`__b''
             }
             else if "`int_`__b''" == "." {
                 quietly generate double `bound_`__b'' = .
@@ -255,6 +278,20 @@ program define _crangestat_impl
         if `stat_code' == -1 & !`is_flex' {
             di as error "crangestat: unknown statistic '`stat_name''"
             exit 3499
+        }
+        * Weights: collapse refuses sd with pweights; summarize, detail
+        * computes skewness and kurtosis with aweights and fweights only
+        if "`weight'" == "pweight" & inlist(`stat_code', 5, 6, 21, 22) {
+            di as error "`stat_name' not allowed with pweights"
+            exit 135
+        }
+        if "`weight'" == "iweight" & inlist(`stat_code', 21, 22) {
+            di as error "`stat_name' not allowed with iweights"
+            exit 135
+        }
+        if `is_flex' & "`weight'" != "" {
+            di as error "weights not allowed with (`stat_name')"
+            exit 101
         }
         if `is_flex' {
             local next_paren = strpos("`remaining'", "(")
@@ -400,9 +437,10 @@ program define _crangestat_impl
         local source_label : word `spec_j' of `spec_labels'
         local stat_code_j = `stat_code'
         if "`cw_n'" != "" {
+            * the number of complete rows (25: unweighted, also with weights)
             if inlist(`stat_code', 23, 24) {
                 local source_var `cw_complete'
-                local stat_code_j = 0
+                local stat_code_j = cond(`wcode', 25, 0)
             }
             else if `stat_code' == 9 local stat_code_j = 11
             else if `stat_code' == 10 local stat_code_j = 12
@@ -460,7 +498,7 @@ program define _crangestat_impl
                 local src_idx = `nsource'
             }
             local source_var_map "`source_var_map' `=`src_idx' - 1'"
-            local stat_codes "`stat_codes' 0"
+            local stat_codes "`stat_codes' `=cond(`wcode', 25, 0)'"
             local result_vars "`result_vars' `cw_n'"
             local result_label_`=`nstats'+1' "complete observations"
             local nstats = `nstats' + 1
@@ -487,17 +525,32 @@ program define _crangestat_impl
     * The sample follows rangestat: if/in and a nonmissing key. Excluded rows
     * take a missing key, so they neither join a window nor get a result.
     if `"`if'`in'"' != "" {
-        marksample touse, novarlist
+        * mark, not marksample: a row whose weight is missing or zero still
+        * gets results
+        tempvar touse
+        mark `touse' `if' `in'
         tempvar sample_key
         quietly generate double `sample_key' = `keyvar' if `touse'
         local keyvar `sample_key'
     }
-    quietly count if !missing(`keyvar')
-    if r(N) == 0 error 2000
+    * Without a nonmissing key the plugin stops with r(2000) (as does this
+    * check when only Mata statistics are asked for); the plugin also checks
+    * the weights of the sample
+    if `nstats' == 0 {
+        quietly count if !missing(`keyvar')
+        if r(N) == 0 error 2000
+    }
+    * The plugin writes every observation (it is called without if or in),
+    * so the results are created without filling them. Under fast nothing
+    * drops them after an error, and unfilled memory would read as results,
+    * so they start missing there.
+    if "`result_vars'" != "" {
+        if "`fast'" != "" mata: (void) st_addvar("double", tokens(st_local("result_vars")))
+        else mata: (void) st_addvar("double", tokens(st_local("result_vars")), 1)
+    }
     local result_index=0
     foreach output of local result_vars {
         local ++result_index
-        quietly generate double `output' = .
         label variable `output' "`result_label_`result_index''"
     }
     * Validation hook: fail as Break would once the result variables exist
@@ -523,6 +576,16 @@ program define _crangestat_impl
         _ctools_strlkey `by', generate(`stubs')
         local plugin_by `__ctools_keys'
     }
+    local plugin_excl `excludeby'
+    if "`excludeby'" != "" & `nstats' > 0 {
+        local stubs
+        foreach v of local excludeby {
+            tempvar stub
+            local stubs `stubs' `stub'
+        }
+        _ctools_strlkey `excludeby', generate(`stubs')
+        local plugin_excl `__ctools_keys'
+    }
 
     * Get variable indices
     * Build list of ALL dataset variables - this determines plugin varlist order
@@ -533,13 +596,23 @@ program define _crangestat_impl
     * order). Look up only the variables used: a local named after each
     * dataset variable is an invalid name once a name has 24+ characters.
     _crangestat_varpos key_idx : `keyvar'
-    * Variable bounds: two more sources after the statistics' ones
+    * Variable bounds: two more sources after the statistics' ones, then the
+    * weights
     if `var_bounds' {
+        local lowsrc = `nsource'
+        local highsrc = `nsource' + 1
         local source_var_list `source_var_list' `bound_low' `bound_high'
         local nsource = `nsource' + 2
     }
+    if `wcode' {
+        local wsrc = `nsource'
+        local source_var_list `source_var_list' `wvar'
+        local ++nsource
+    }
     _crangestat_varpos source_indices : `source_var_list'
     _crangestat_varpos result_indices : `result_vars'
+    local nexcl : word count `plugin_excl'
+    _crangestat_varpos excl_indices : `plugin_excl'
 
     * By-variable indices
     local nby = 0
@@ -556,7 +629,12 @@ program define _crangestat_impl
     local opts "`opts' low=`int_low_val' high=`int_high_val'"
     if `low_is_missing' local opts "`opts' low_miss"
     if `high_is_missing' local opts "`opts' high_miss"
-    if `var_bounds' local opts "`opts' varbounds lowsrc=`=`nsource'-2' highsrc=`=`nsource'-1'"
+    if `var_bounds' local opts "`opts' varbounds lowsrc=`lowsrc' highsrc=`highsrc'"
+    if `wcode' local opts "`opts' wtype=`wcode' wsrc=`wsrc'"
+    if `nexcl' local opts "`opts' nexcl=`nexcl'"
+    * The plugin's general path (excludeby(), weights) confirms itself
+    local need_general = `nexcl' > 0 | `wcode' > 0
+    capture scalar drop _crangestat_general
 
     local threads_opt ""
     if `threads' > 0 {
@@ -564,8 +642,8 @@ program define _crangestat_impl
     }
 
     * Build argument string for plugin
-    * Format: nstats nsource nby key_idx source_indices... result_indices... by_indices... stat_types... source_var_map... [options]
-    local plugin_args "`nstats' `nsource' `nby' `key_idx' `source_indices' `result_indices' `by_indices' `stat_codes' `source_var_map' `opts'"
+    * Format: nstats nsource nby key_idx source_indices... result_indices... by_indices... stat_types... source_var_map... excl_indices... [options]
+    local plugin_args "`nstats' `nsource' `nby' `key_idx' `source_indices' `result_indices' `by_indices' `stat_codes' `source_var_map' `excl_indices' `opts'"
 
     * Call plugin
     if `__do_timing' {
@@ -575,6 +653,17 @@ program define _crangestat_impl
         quietly _ctools_clock __ct_start92
     }
     if `nstats' > 0 plugin call ctools_plugin `all_vars', "crangestat `threads_opt' `plugin_args'"
+    if `nstats' > 0 & `need_general' {
+        * An older plugin ignores excludeby() and weights
+        capture confirm scalar _crangestat_general
+        local general_rc = _rc
+        capture scalar drop _crangestat_general
+        if `general_rc' {
+            di as error "crangestat: the loaded plugin does not support excludeby() or weights."
+            di as error "  Reinstall ctools so its ado files and plugins come from the same release, then restart Stata."
+            exit 9
+        }
+    }
     * casewise: a window without complete observations has no result (obs
     * is their count; missing is 0 when there are some)
     while "`cw_fix'" != "" {
@@ -598,6 +687,12 @@ program define _crangestat_impl
         if "`by'" != "" quietly egen long `flex_group' = group(`by'), missing
         else quietly generate byte `flex_group' = 1
         quietly generate byte `flex_touse' = !missing(`keyvar')
+        * excludeby() classes, numbered
+        local flex_classes
+        if "`excludeby'" != "" {
+            tempvar flex_classes
+            quietly egen long `flex_classes' = group(`excludeby'), missing
+        }
         forvalues f = 1/`nflex' {
             local fname `flex_name_`f''
             local fvars `flex_vars_`f''
@@ -605,7 +700,8 @@ program define _crangestat_impl
             local cw = `builtin' | "`casewise'" != ""
             local xs = "`excludeself'" != ""
             mata: _crangestat_flex("`keyvar'", "`flex_low'", "`flex_high'", "`flex_group'", ///
-                "`flex_touse'", "`fvars'", "`fname'", `builtin', `cw', `xs', "flex_tmp")
+                "`flex_touse'", "`fvars'", "`fname'", `builtin', `cw', `xs', "`flex_classes'", ///
+                "flex_tmp")
             local ntmp : word count `flex_tmp'
             if `builtin' {
                 local want : word count `flex_out_`f''
@@ -752,8 +848,9 @@ end
 * The flexible statistics of rangestat, for each observation of the sample:
 * the rows of xvars whose key lies in [low, high] within its group (a
 * missing low is unbounded below, a missing high above), with the current
-* row's values missing under excludeself and rows with a missing value
-* dropped under casewise deletion. A nonempty window gives the function's
+* row's values missing under excludeself (with excludeby(), the values of
+* every row of the current row's class, numbered in classvar) and rows with
+* a missing value dropped under casewise deletion. A nonempty window gives the function's
 * row vector; the result columns grow to the widest one. The tempvars that
 * hold the results are returned in the local named by outlocal.
 capture mata: mata drop _crangestat_flex()
@@ -834,9 +931,10 @@ real scalar _crangestat_last(real colvector K, real scalar a, real scalar b, rea
 
 void _crangestat_flex(string scalar keyvar, string scalar lowvar, string scalar highvar,
     string scalar groupvar, string scalar touse, string scalar xvars, string scalar fname,
-    real scalar builtin, real scalar casewise, real scalar exself, string scalar outlocal)
+    real scalar builtin, real scalar casewise, real scalar exself, string scalar classvar,
+    string scalar outlocal)
 {
-    real colvector K, L, H, G, ord, Ks
+    real colvector K, L, H, G, ord, Ks, C, sel
     real matrix X, R, Xsub, info
     real rowvector res
     real scalar n, g, i, a, b, ws, we, lo, hi, row
@@ -855,6 +953,7 @@ void _crangestat_flex(string scalar keyvar, string scalar lowvar, string scalar 
     H = st_data(., highvar, touse)
     G = st_data(., groupvar, touse)
     X = st_data(., tokens(xvars), touse)
+    if (classvar != "") C = st_data(., classvar, touse)
     n = rows(K)
     ord = order((G, K, (1::n)), (1, 2, 3))
     Ks = K[ord]
@@ -871,7 +970,11 @@ void _crangestat_flex(string scalar keyvar, string scalar lowvar, string scalar 
             we = (hi >= .) ? b : _crangestat_last(Ks, a, b, hi)
             if (we < ws) continue
             Xsub = X[ord[ws..we], .]
-            if (exself & i >= ws & i <= we) Xsub[i - ws + 1, .] = J(1, cols(X), .)
+            if (classvar != "") {
+                sel = selectindex(C[ord[ws..we]] :== C[row])
+                if (length(sel)) Xsub[sel, .] = J(length(sel), cols(X), .)
+            }
+            else if (exself & i >= ws & i <= we) Xsub[i - ws + 1, .] = J(1, cols(X), .)
             if (casewise) Xsub = select(Xsub, rowmissing(Xsub) :== 0)
             if (!rows(Xsub)) continue
             res = (*f)(Xsub)

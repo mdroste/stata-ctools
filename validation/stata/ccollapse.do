@@ -542,6 +542,21 @@ capture cf _all using `"`quiet'"'
 if _rc == 0 & strpos(`"`text'"', "ccollapse timing breakdown") & scalar(_ccollapse_threads) == 2 test_pass "verbose and threads()"
 else test_fail "verbose and threads()" `"cf `=_rc', threads `=scalar(_ccollapse_threads)'"'
 restore
+* verbose prints what ccollapse prints (the note on aweights) and then one
+* standard timing breakdown, and changes nothing else; when collapse does
+* the work for strL variables, the breakdown has Stata's steps alone
+do "validation/support/timing_layout.do"
+foreach call in "(mean) x r (p50) k, by(g)" "(sum) x [aw=wr]" "(count) x (mean) r [aw=wr], by(g)" ///
+    "(first) s (max) x if g > 3, by(g2)" "(mean) x r if g > 3, by(g2) cw" {
+    local comma = cond(strpos("`call'", ","), "", ",")
+    noisily _ct_timing_layout "verbose layout: `call'" ccollapse _ccollapse_ "c s threads" ///
+        `"ccollapse `call'"' `"ccollapse `call'`comma' verbose"'
+}
+preserve
+generate strL sl = "key " + string(g)
+noisily _ct_timing_layout "verbose layout: strL by()" ccollapse . "s" ///
+    `"ccollapse (mean) x, by(sl)"' `"ccollapse (mean) x, by(sl) verbose"'
+restore
 * stored results
 preserve
 quietly count if !missing(wr) & wr != 0 & f > 10

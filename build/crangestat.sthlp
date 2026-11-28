@@ -21,6 +21,7 @@
 {cmdab:crangestat}
 {it:stat_specification} [{it:stat_specification} ...]
 {ifin}
+{weight}
 {cmd:,}
 {opt i:nterval(keyvar low high)}
 [{it:options}]
@@ -50,10 +51,11 @@ around the dash ({cmd:(mean) x1 - x3}), as in {cmd:rangestat}.
 {syntab:Optional}
 {synopt:{opt by(varlist)}}compute statistics within groups{p_end}
 {synopt:{opt excl:udeself}}exclude current observation from calculations{p_end}
+{synopt:{opt excludeb:y(varlist)}}exclude every observation whose {it:varlist} values equal the current observation's{p_end}
 {synopt:{opt casew:ise}}use only the observations with no missing value in the statistic's variables{p_end}
 {synopt:{opt d:escribe}}describe the new variables{p_end}
 {synopt:{opt local(name)}}store the names of the new variables in local {it:name}{p_end}
-{synopt:{opt noch:eck}}accepted, as in {cmd:rangestat}; changes no result{p_end}
+{synopt:{opt noch:eck}}accepted for compatibility with {cmd:rangestat}; has no effect{p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads to use{p_end}
 {synopt:{opt v:erbose}}display timing breakdown{p_end}
 
@@ -61,6 +63,11 @@ around the dash ({cmd:(mean) x1 - x3}), as in {cmd:rangestat}.
 {synopt:{opt snap:shot}}use {help preserve} to restore data after an error or interruption{p_end}
 {synopt:{opt fast}}skip data recovery after an error or interruption{p_end}
 {synoptline}
+
+{pstd}
+{cmd:aweight}s, {cmd:fweight}s, {cmd:iweight}s, and {cmd:pweight}s are allowed;
+see {help weight} and {help crangestat##weights:Weights} below. Weights and
+{opt excludeby()} are additions in ctools; {cmd:rangestat} has neither.
 
 
 {marker description}{...}
@@ -76,8 +83,7 @@ Picard, Nicholas J. Cox, and Roberto Ferrer. See
 {pstd}
 {cmd:crangestat} calculates statistics for each observation using all observations
 where a numeric key variable is within the low and high bounds defined for the
-current observation. The result variables are added to the current dataset; observation order is
-preserved.
+current observation. The results are added to the dataset as new variables.
 
 {pstd}
 For each observation, {cmd:crangestat} finds all observations where:
@@ -95,6 +101,8 @@ Applications include:
 {p 8 12 2}- Rolling window statistics over time series{p_end}
 {p 8 12 2}- Computing statistics using observations with similar values{p_end}
 {p 8 12 2}- Calculating leave-one-out statistics with {opt excludeself}{p_end}
+{p 8 12 2}- Peer statistics that leave out a whole firm, household or region
+with {opt excludeby()}, optionally weighted{p_end}
 
 
 {marker options}{...}
@@ -133,14 +141,12 @@ functions {opt casewise} applies to the variables passed to them.
 {phang}
 {opt describe} runs {help describe} on the new variables, and {opt local(name)}
 stores their names in the caller's local {it:name}, as in {cmd:rangestat}.
-{opt nocheck} turns off {cmd:rangestat}'s shortcut for observations with the
-same interval bounds, which only saves time there; {cmd:crangestat} accepts it
-and gives the same results.
+{opt nocheck} is accepted for compatibility with {cmd:rangestat} and has no
+effect.
 
 {phang}
 {opt by(varlist)} specifies that statistics should be computed separately
-within groups defined by the variables in {it:varlist}. Observations in
-different groups are never included in each other's calculations.
+within groups defined by the variables in {it:varlist}.
 {cmd:strL} group variables may hold text of any length and binary values.
 
 {phang}
@@ -148,8 +154,26 @@ different groups are never included in each other's calculations.
 giving statistics such as the mean of the other observations in the interval.
 
 {phang}
-{opt threads(#)} sets the maximum number of threads, from 1 to 256. Zero uses the default.
-The default follows the {help ctools##threads:ctools thread setting}.
+{opt excludeby(varlist)} excludes from each observation's window every
+observation whose values of {it:varlist} equal the current observation's,
+the current observation included. With {cmd:by(market year)} and
+{cmd:excludeby(firm_id)}, each observation gets statistics of the other firms
+in its market and year, however many observations its own firm has there.
+Values compare as {opt by()} groups them: strings exactly, and each missing
+value only with the same missing value, so observations with {cmd:.} in
+{it:varlist} exclude each other and {cmd:.a} is a value of its own.
+{it:varlist} may hold numeric and string variables, {cmd:strL} included.
+Excluded observations are treated as {opt excludeself} treats the current
+observation: {opt obs} still counts them, {opt missing} counts them as
+missing, and {opt first} or {opt last} is missing when the first or last
+observation of the window is excluded. With a variable that is unique,
+{opt excludeby()} gives the results of {opt excludeself}, and with both
+options {opt excludeself} adds nothing. {opt excludeby()} also applies to
+{cmd:(cov)}, {cmd:(corr)}, {cmd:(reg)} and user-written Mata functions.
+
+{phang}
+{opt threads(#)} sets the maximum number of threads, from 1 to 256. Omitting it
+or specifying zero uses the {help ctools##threads:ctools thread setting}.
 
 {phang}
 {opt verbose} displays progress and elapsed times.
@@ -165,8 +189,9 @@ interruption.
 Stata may write this copy to disk when it exceeds {cmd:c(max_preservemem)}.
 
 {phang}
-{opt fast} skips recovery. An error or interruption can leave partially filled
-result variables. It cannot be combined with {opt snapshot}.
+{opt fast} skips recovery. An error or interruption can leave the result
+variables in the data, with missing values where no result was stored. It
+cannot be combined with {opt snapshot}.
 
 
 {marker statistics}{...}
@@ -219,7 +244,54 @@ Percentiles, {opt median} and {opt iqr} follow Stata's default definition, as
 in {help pctile:_pctile}, {cmd:summarize, detail} and {cmd:collapse}: for the
 n nonmissing values of a window in order, x(1) <= ... <= x(n), and h = n*p/100,
 the pth percentile is (x(h) + x(h+1))/2 when h is an integer and x(ceil(h))
-otherwise. {opt iqr} is p75 - p25.
+otherwise.
+
+
+{marker weights}{...}
+{title:Weights}
+
+{pstd}
+With weights, each window's statistics are those {help collapse} would compute
+from the window's observations. For a window with n nonmissing values of
+total weight W:
+
+{synoptset 15 tabbed}{...}
+{p2col :{it:statname}}With weights{p_end}
+{p2line}
+{p2col :{opt count}}n with {cmd:aweight}s; W with {cmd:fweight}s, {cmd:iweight}s and {cmd:pweight}s{p_end}
+{p2col :{opt sum}}sum(w*x); with {cmd:aweight}s sum(w*x)*n/W{p_end}
+{p2col :{opt mean}}sum(w*x)/W{p_end}
+{p2col :{opt variance}}sum(w*(x-mean)^2)/(W-1); with {cmd:aweight}s sum(w*(x-mean)^2)*(n/W)/(n-1){p_end}
+{p2col :{opt sd}}square root of {opt variance}{p_end}
+{p2col :{opt skewness}, {opt kurtosis}}weighted moments sum(w*(x-mean)^k)/W, as {cmd:summarize, detail}{p_end}
+{p2col :percentiles}the first value whose cumulative weight exceeds W*p/100, or the
+mean of it and the next value when a cumulative weight equals W*p/100, as
+{cmd:collapse} and {cmd:summarize, detail}{p_end}
+{p2col :others}{opt min}, {opt max}, {opt first}, {opt last}, {opt firstnm}, {opt lastnm}, {opt obs} and {opt missing} do not use the weight's size, only whether it is positive (see below){p_end}
+{p2line}
+
+{pstd}
+An observation with a missing or zero weight is treated in every window as if
+its values were missing: {opt obs} counts it, {opt missing} counts it as
+missing, and {opt first} or {opt last} is missing when it falls on that
+observation. The observation still receives its own results. As in
+{cmd:collapse}, {cmd:fweight}s must be integers, {cmd:aweight}s,
+{cmd:fweight}s and {cmd:pweight}s may not be negative, and {opt sd} and
+{opt variance} are not allowed with {cmd:pweight}s; as in
+{cmd:summarize, detail}, {opt skewness} and {opt kurtosis} take {cmd:aweight}s
+and {cmd:fweight}s only. Weights are not allowed with {cmd:(cov)},
+{cmd:(corr)}, {cmd:(reg)} or user-written Mata functions. A weight may be an
+expression. With negative {cmd:iweight}s whose total in a window is zero or
+less, percentiles follow {cmd:collapse}'s rescaled rule. {cmd:crangestat} sums
+in key order and {cmd:collapse} in observation order, so results can differ in
+the last digits.
+
+{pstd}
+{opt sd} and {opt variance} come from running sums over each by-group, which
+are exact only to about 8 significant digits: against {cmd:rangestat}, the
+largest relative differences seen are 1e-8 to 2e-8. A window whose running-sum
+result could lose more than that is recomputed from its values. Counts, sums,
+means and percentiles agree to about 12 digits or better.
 
 
 {marker remarks}{...}
@@ -229,7 +301,7 @@ otherwise. {opt iqr} is p75 - p25.
 Output names must be distinct new variable names. {cmd:if} and {cmd:in} select
 the observations that enter windows and receive results, as in {cmd:rangestat};
 the others get missing values. With no observation selected, or no nonmissing
-key, the command exits with r(2000). Weights are not allowed.
+key, the command exits with error 2000.
 
 {pstd}
 Missing interval keys are excluded from all windows and receive missing
@@ -262,6 +334,15 @@ use population moments and are missing when the variance is zero.
 
 {pstd}Leave-one-out mean (exclude current observation):{p_end}
 {phang2}{cmd:. crangestat (mean) loo_wage=ln_wage, interval(age -1 1) excludeself}{p_end}
+
+{pstd}Peer statistics that leave out a whole group: the mean wage and total
+hours of the other occupations in each industry and year, and the
+hours-weighted mean wage:{p_end}
+{phang2}{cmd:. crangestat (mean) peer_wage=ln_wage (sum) peer_hours=hours, interval(year 0 0) by(ind_code) excludeby(occ_code)}{p_end}
+{phang2}{cmd:. crangestat (mean) wpeer_wage=ln_wage [aw=hours], interval(year 0 0) by(ind_code) excludeby(occ_code)}{p_end}
+
+{pstd}Leave-occupation-out median over the previous three years:{p_end}
+{phang2}{cmd:. crangestat (median) peer_med=ln_wage, interval(year -3 -1) by(ind_code) excludeby(occ_code)}{p_end}
 
 {pstd}Multiple statistics at once:{p_end}
 {phang2}{cmd:. crangestat (mean) mean_wage=ln_wage (sd) sd_wage=ln_wage (count) n_wage=ln_wage, interval(year -2 0)}{p_end}
@@ -306,7 +387,6 @@ following in global scalars:
 {synopt:{cmd:_crangestat_nobs}}number of observations processed{p_end}
 {synopt:{cmd:_crangestat_nstats}}number of statistics computed{p_end}
 {synopt:{cmd:_crangestat_ngroups}}number of groups{p_end}
-{synopt:{cmd:_crangestat_threads}}number of threads used{p_end}
 
 
 {title:Author}
@@ -322,10 +402,9 @@ Michael Droste{break}
 
 {pstd}
 {cmd:crangestat} reimplements {cmd:rangestat}, written by Robert Picard,
-Nicholas J. Cox (Durham University), and Roberto Ferrer. Its syntax, interval
-specification, statistics, and stored results follow {cmd:rangestat}. The
-percentile statistics ({cmd:p1} to {cmd:p99}, {cmd:iqr}) are additions in
-ctools.
+Nicholas J. Cox (Durham University), and Roberto Ferrer. It follows the
+syntax, interval specification, and results of {cmd:rangestat}. The percentile
+statistics ({cmd:p1} to {cmd:p99}, {cmd:iqr}) are additions in ctools.
 
 {pstd}
 {cmd:crangestat} is pinned to this version of {cmd:rangestat}:
@@ -342,8 +421,8 @@ ctools.
 {p2colreset}{...}
 
 {pstd}
-{cmd:crangestat} changes only when ctools is updated to a newer version of
-{cmd:rangestat} and tested against it. {cmd:which rangestat} shows the version
+{cmd:crangestat} follows this version even if another version of
+{cmd:rangestat} is installed. {cmd:which rangestat} shows the version
 installed on your machine. {help ctools##acknowledgments:help ctools} lists
 the pinned versions of all ctools commands.
 
@@ -369,5 +448,5 @@ Components S458161, Boston College Department of Economics. Revised May 11,
 
 {psee}
 Online: {browse "https://ideas.repec.org/c/boc/bocode/s458161.html":rangestat} (if installed),
-{help summarize}, {help egen}, {help tsegen}, {help ctools}
+{help summarize}, {help egen}, {help tsegen} (if installed), {help ctools}
 {p_end}

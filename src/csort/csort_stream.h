@@ -99,7 +99,10 @@ typedef struct {
     @param str_widths        [in] Array of string widths per variable (0=numeric), or NULL
     @param timings           [out] Optional timing breakdown (can be NULL)
 
-    @return STATA_OK on success, error code otherwise
+    @return STATA_OK on success, error code otherwise. On any failure every
+            variable is back in its original rows (see Rollback in
+            csort_stream.c); if that restore itself fails, an error message
+            says the data may be inconsistent.
 */
 stata_retcode csort_stream_sort(
     int *key_var_indices,
@@ -130,8 +133,8 @@ stata_retcode csort_stream_sort(
 
     This avoids the read-after-write hazard of block-based streaming.
     csort_stream_sort performs the same allocation before it writes the keys.
-    An SPI error may occur after earlier variables have been permuted. The
-    caller must restore its recovery snapshot; the public ado wrapper owns it.
+    An SPI error after earlier variables were permuted puts every variable
+    back in its original rows before the error is returned.
 
     @param perm              [in] Permutation array (sorted_idx -> original_idx)
     @param nobs              [in] Number of observations
@@ -156,5 +159,12 @@ stata_retcode csort_stream_apply_permutation(
     const int *nonkey_str_widths,
     csort_stream_timings *timings
 );
+
+/*
+    Validation hook: the store of plugin variable var fails after its first
+    row output rows are written (var 0 turns it off). csort_main sets it from
+    the plugin argument fault=<var>:<row> and clears it after the call.
+*/
+void csort_stream_set_fault(int var, size_t row);
 
 #endif /* CSORT_STREAM_H */

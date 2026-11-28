@@ -61,10 +61,8 @@ are reported as already numeric and left alone. {opt generate()} must then
 name a new variable for every variable in the dataset.
 
 {pstd}
-{cmd:cdestring} reports each variable as {cmd:destring} does, in the same
-words: the characters removed, the storage type, nonnumeric values, and
-"({it:#} missing values generated)". Errors have {cmd:destring}'s messages and
-return codes.
+{cmd:cdestring} displays the same messages and return codes as
+{cmd:destring}.
 
 {pstd}
 {cmd:cdestring} creates new numeric variables (when using {opt generate()}) or
@@ -93,16 +91,13 @@ variable unless {opt force} is specified; see {opt force}.
 {phang}
 {opth generate(newvarlist)} creates new numeric variables. The number of names
 in {it:newvarlist} must equal the number of variables in {it:varlist}; ranges
-such as {cmd:n1-n3} are allowed. This option may not be combined with
-{opt replace}.
+such as {cmd:n1-n3} are allowed. Each new variable is placed right after its
+source variable. This option may not be combined with {opt replace}.
 
 {phang}
-{opt replace} replaces string variables with numeric variables of the same name,
-in the same positions, with their notes and characteristics.
-This option may not be combined with {opt generate()}. As with {cmd:destring},
-{opth generate(newvarlist)} places each new variable right after its source, and
-each converted variable gets the characteristics {cmd:destring} (the characters
-removed) and {cmd:destring_cmd} (the {cmd:cdestring} command).
+{opt replace} replaces the string variables with numeric variables of the same
+name, keeping their positions, notes, and characteristics. {opt replace} may
+not be combined with {opt generate()}.
 
 {dlgtab:Options}
 
@@ -126,11 +121,11 @@ The string must be quoted when it contains a comma or suboptions are given.
 {phang}
 {opt force} forces conversion of strings that contain nonnumeric characters not
 specified in {opt ignore()}. Such strings are converted to missing values.
-Without {opt force}, a variable containing any such string is left unchanged:
-no variable is generated for it and it is not replaced. A message such as
-{cmd:x: contains nonnumeric characters; no generate} is displayed, the other
-variables are still converted, and the return code is 0, as with
-{cmd:destring}. Numbers outside the range of a {cmd:double} (for example,
+Without {opt force}, such a variable is not converted, and {cmd:cdestring}
+displays a message such as
+{cmd:x: contains nonnumeric characters; no generate}. The other variables are
+still converted, and the return code is 0. Numbers outside the range of a
+{cmd:double} (for example,
 {cmd:"1e400"}), or of a {cmd:float} with {opt float}, count as nonnumeric.
 
 {phang}
@@ -164,13 +159,14 @@ The default follows the {help ctools##threads:ctools thread setting}.
 
 {pstd}
 Both fixed-width strings ({cmd:str#}) and long strings ({cmd:strL}) are supported.
-The plugin reads {cmd:strL} text of at most 2,045 bytes; a {cmd:strL} variable
-holding longer text or binary values is converted in Stata, by the steps
-{cmd:destring} takes, with the same results.
+A {cmd:strL} variable holding text longer than 2,045 bytes, or binary values,
+is converted in Stata instead of the plugin.
 Only observations selected by {cmd:if}/{cmd:in} are converted. Generated
 variables are missing outside that sample. With {opt replace}, unselected
 observations also become numeric missing because the source variable changes
-from string to numeric. Already numeric variables are skipped.
+from string to numeric. Already numeric variables are skipped. Each converted
+variable gets the characteristics {cmd:destring} (the characters removed) and
+{cmd:destring_cmd} (the {cmd:cdestring} command).
 
 
 {pstd}

@@ -24,8 +24,8 @@ version 5 member name is checked only for its eight-byte length, because Stata
 names the member after the file name as written.
 
 `zlib/zlib.h` maps the zlib functions used by ReadStat's SPSS `.zsav` reader to
-miniz, the MIT-licensed library in `miniz/` also used for XLSX files. The header
-provides this translation; ctools does not include the zlib library itself.
+miniz, the MIT-licensed library in `miniz/` also used for XLSX files. zlib
+itself is not bundled.
 
 [libdeflate 1.25](https://github.com/ebiggers/libdeflate/tree/v1.25) (MIT)
 provides decompression and CRC-32 checksums. XLSX export uses its fast CRC-32
@@ -52,8 +52,7 @@ and its EOF does not end the sheet. Native Stata reads such sheets the same way.
 The ICU 67.1 adaptation (Unicode license) includes byte maps, frequency tables
 and C implementations of its default encoding detectors. See the
 [ICU guide](icu_charset/README.md) for source files, checksums and instructions
-for regenerating the tables. Building and using ctools requires neither Java
-nor the ICU libraries.
+for regenerating the tables.
 
 ## DuckDB C API header
 

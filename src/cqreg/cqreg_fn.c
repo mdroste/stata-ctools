@@ -45,22 +45,25 @@
 
 #if FN_TIMING
 #include "../ctools_runtime.h"
-static double fn_time_init = 0.0;
-static double fn_time_scaling = 0.0;
-static double fn_time_xtdx = 0.0;
-static double fn_time_cholesky = 0.0;
-static double fn_time_direction = 0.0;
-static double fn_time_steplength = 0.0;
-static double fn_time_corrector = 0.0;
-static double fn_time_update = 0.0;
-static int fn_iter_count = 0;
+/* Thread-local: the two auxiliary fits behind the fitted density run in
+ * parallel sections, so shared counters would race. Each thread reports
+ * only its own fit. */
+static _Thread_local double fn_time_init = 0.0;
+static _Thread_local double fn_time_scaling = 0.0;
+static _Thread_local double fn_time_xtdx = 0.0;
+static _Thread_local double fn_time_cholesky = 0.0;
+static _Thread_local double fn_time_direction = 0.0;
+static _Thread_local double fn_time_steplength = 0.0;
+static _Thread_local double fn_time_corrector = 0.0;
+static _Thread_local double fn_time_update = 0.0;
+static _Thread_local int fn_iter_count = 0;
 /* Detailed corrector timing */
-static double fn_corr_loop1 = 0.0;
-static double fn_corr_loop2 = 0.0;
-static double fn_corr_gemv1 = 0.0;
-static double fn_corr_gemv2 = 0.0;
-static double fn_corr_loop3 = 0.0;
-static double fn_corr_step = 0.0;
+static _Thread_local double fn_corr_loop1 = 0.0;
+static _Thread_local double fn_corr_loop2 = 0.0;
+static _Thread_local double fn_corr_gemv1 = 0.0;
+static _Thread_local double fn_corr_gemv2 = 0.0;
+static _Thread_local double fn_corr_loop3 = 0.0;
+static _Thread_local double fn_corr_step = 0.0;
 
 static void fn_timing_reset(void) {
     fn_time_init = 0.0;
@@ -2065,7 +2068,6 @@ ST_int cqreg_fn_solve(cqreg_ipm_state *ipm, const ST_double *Y,
     /* Retry numerical breakdown with QR. Exhausting maxiter remains an error;
      * the requested gap tolerance is unchanged for both factorizations. */
     if (!ipm->converged && ipm->iterations < ipm->config.maxiter) {
-        if (ipm->config.verbose) ctools_msg("cqreg", "retrying numerical breakdown with weighted QR");
         result = cqreg_fn_solve_core(ipm, Y, X, tau, beta, 1);
     }
     return result;

@@ -26,9 +26,11 @@ if strpos(`"`__header'"', "*! 1.4.3 NJC 3 September 2023") != 1 {
 }
 
 * _cd_output runs a command and returns what it printed (r(text), lines
-* joined by ;), its return code and its stored results. The timing lines of
-* verbose are counted (r(timing)) and left out of the text; r(late) counts
-* those printed after the table began.
+* joined by ;), its return code and its stored results. The timing breakdowns
+* of verbose are counted (r(timing)) and left out of the text; the first is
+* returned in r(block), and r(early) counts those printed before any table
+* line. A breakdown is a blank line, a rule and "cdistinct timing breakdown:",
+* through "  Plugin calls:" and the thread diagnostics that may follow.
 capture program drop _cd_output
 program define _cd_output, rclass
     _ct_loud _cd_output
@@ -45,30 +47,53 @@ program define _cd_output, rclass
         local d = r(ndistinct)
     }
     quietly log close _cdout
-    local text
-    local timing 0
-    local late 0
-    local table 0
+    local lines 0
     file open `handle' using `"`output'"', read text
     file read `handle' line
     while !r(eof) {
-        if substr(`"`macval(line)'"', 1, 10) == "cdistinct:" {
-            local ++timing
-            local late = `late' + `table'
-        }
-        else if substr(`"`macval(line)'"', 1, 5) != "r; t=" {
-            if substr(`"`macval(line)'"', 1, 1) == "-" local table 1
-            local text `"`macval(text)'`macval(line)';"'
+        if substr(`"`macval(line)'"', 1, 5) != "r; t=" {
+            local ++lines
+            local l`lines' `"`macval(line)'"'
         }
         file read `handle' line
     }
     file close `handle'
+    local text
+    local block
+    local timing 0
+    local early 0
+    local table 0
+    local i 1
+    while `i' <= `lines' {
+        local j = `i' + 2
+        if `"`macval(l`i')'"' == "" & `"`macval(l`j')'"' == "cdistinct timing breakdown:" {
+            local ++timing
+            if !`table' local ++early
+            while `j' < `lines' & substr(`"`macval(l`j')'"', 1, 15) != "  Plugin calls:" {
+                local ++j
+            }
+            local k = `j' + 2
+            if `"`macval(l`k')'"' == "  Thread diagnostics:" local j = `j' + 5
+            local j = min(`j', `lines')
+            if `timing' == 1 {
+                forvalues m = `i'/`j' {
+                    local block `"`macval(block)'`macval(l`m')';"'
+                }
+            }
+            local i = `j' + 1
+            continue
+        }
+        if substr(`"`macval(l`i')'"', 1, 1) == "-" local table 1
+        local text `"`macval(text)'`macval(l`i')';"'
+        local ++i
+    }
     return local text `"`macval(text)'"'
+    return local block `"`macval(block)'"'
     return scalar rc = `rc'
     return scalar N = `n'
     return scalar ndistinct = `d'
     return scalar timing = `timing'
-    return scalar late = `late'
+    return scalar early = `early'
 end
 
 * _cd_same passes when the reference command and the ctools command print
@@ -91,7 +116,7 @@ program define _cd_same
     local got_rc = r(rc)
     local got_n = r(N)
     local got_d = r(ndistinct)
-    local late = r(late)
+    local early = r(early)
     capture cf _all using `"`before'"'
     local same_data = !_rc
     local now : sortedby
@@ -101,7 +126,7 @@ program define _cd_same
     if `want_rc' != `got_rc' local why `why' rc(`want_rc' vs `got_rc')
     if `want_n' != `got_n' | `want_d' != `got_d' local why `why' r()
     if !`same_data' local why `why' data
-    if `late' local why `why' timing
+    if `early' local why `why' timing
     if "`why'" == "" test_pass "`name'"
     else {
         di as error `"`name': differs in `why'"'
@@ -280,15 +305,38 @@ foreach options in "abbrev(x)" "minimum(1.5)" "width(a)" "nosuchoption" {
 }
 test_pass "joint table, no observations and syntax errors match distinct"
 
-* verbose prints one timing line for each count, above the table.
+* verbose prints distinct's output, then one timing breakdown laid out as in
+* the other ctools commands, whose plugin rows add up the calls (one per
+* variable, or one for joint). r(), s() and the scalars in memory are as
+* without verbose.
 noisily _cd_output distinct `all', sort(distinct)
 local want `"`r(text)'"'
 noisily _cd_output cdistinct `all', sort(distinct) verbose threads(2)
-assert `"`r(text)'"' == `"`want'"' & r(timing) == 6 & r(late) == 0
+assert `"`r(text)'"' == `"`want'"' & r(timing) == 1 & r(early) == 0
+local block `"`r(block)'"'
+foreach row in ";-------------------------------------------------------;cdistinct timing breakdown:;" ///
+    ";  C plugin internals:;    Argument parsing: " ";    Data load: " ";    Count values: " ///
+    ";    Memory cleanup: " ";    C plugin total: " ";  Stata overhead:;    Pre-plugin setup: " ///
+    ";    Plugin call overhead: " ";    Display output: " ";    Stata overhead total: " ///
+    ";    Wall clock total: " ";  Plugin calls:             6;" ";  Thread diagnostics:;" {
+    assert strpos(`"`block'"', "`row'")
+}
 noisily _cd_output distinct `all', joint
 local want `"`r(text)'"'
 noisily _cd_output cdistinct `all', joint verbose
-assert `"`r(text)'"' == `"`want'"' & r(timing) == 1 & r(late) == 0
+assert `"`r(text)'"' == `"`want'"' & r(timing) == 1 & r(early) == 0
+assert strpos(`"`r(block)'"', ";  Plugin calls:             1;")
+noisily _cd_output distinct `all', minimum(999)
+local want `"`r(text)'"'
+noisily _cd_output cdistinct `all', minimum(999) verbose
+assert `"`r(text)'"' == `"`want'"' & r(timing) == 1
+quietly cdistinct `all', sort(alpha)
+local want_s `"`s(result)'"'
+local want_r `"`r(N)' `r(ndistinct)'"'
+local scalars : all scalars
+quietly cdistinct `all', sort(alpha) verbose
+assert `"`s(result)'"' == `"`want_s'"' & `"`r(N)' `r(ndistinct)'"' == `"`want_r'"'
+assert `"`: all scalars'"' == `"`scalars'"'
 * distinct leaves its table behind as Mata globals; cdistinct creates none.
 capture mata: mata drop mout
 capture mata: mata drop ndistinct
@@ -387,6 +435,9 @@ cdistinct x s
 assert r(N)==5001 & r(ndistinct)==1
 test_pass "hash growth, high-cardinality fallback, and sorted missing keys"
 }
+do "validation/support/message_helpers.do"
+sysuse auto, clear
+_ct_says "threads() must be between 0 and 256" 198 : cdistinct price, threads(999)
 noisily print_summary "cdistinct"
 global CTOOLS_CASE_COMPLETE "cdistinct"
 }

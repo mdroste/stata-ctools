@@ -21,6 +21,9 @@ from validation import ROOT
 # retain additional compiler modes and runtime variants inside their functions.
 ASAN = {
     "test_parquet_paths_native",
+    "test_parquet_write_native",
+    "test_cineq_kernels_native",
+    "test_csql_paths_native",
     "test_newcommands_native",
     "test_cjoinby_paths_native",
     "test_cfuzzyjoin_kernels_native",
@@ -28,6 +31,7 @@ ASAN = {
     "test_sep24_native",
     "test_counting_sort_native",
     "test_csort_ordered_native",
+    "test_csort_stream_recovery_native",
     "test_csort_recovery_native",
     "test_msd_sort_native",
     "test_sort_keys_native",
@@ -183,6 +187,12 @@ def run_stata(selected, out):
             print(error, flush=True)
             failures.append(name)
     commands = set(selected) & {p.stem for p in (ROOT / "build").glob("*.sthlp")}
+    if commands and "option_coverage" not in selected:
+        # a command whose options are covered only by its own suite (no
+        # differential option cases, such as csql) has nothing to run here
+        from validation.options import CASES
+
+        commands &= {c["command"] for c in CASES}
     if not selected or "option_coverage" in selected or commands:
         try:
             from validation.options import run
@@ -217,8 +227,10 @@ STATA_ORDER = (
     "crangestat",
     "cwinsor",
     "cegen",
+    "cineq",
     "cppmlhdfe",
     "cinterpolate",
+    "ctsfill",
     "csplit",
     "crangejoin",
     "cjoinby",

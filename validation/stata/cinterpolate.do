@@ -329,6 +329,12 @@ cinterpolate y x, gen(empty) cubic
 assert _N == 0
 test_pass "cubic empty data"
 }
+* Rejected options say why
+do "validation/support/message_helpers.do"
+sysuse auto, clear
+_ct_says "threads() may not be negative" 198 : cinterpolate price mpg, generate(z) threads(-1)
+sort foreign
+_ct_says "may not be combined with the by prefix" 190 : by foreign: cinterpolate price mpg, generate(z) by(rep78)
 print_summary "cinterpolate"
 global CTOOLS_COMPONENT_COMPLETE "cinterpolate"
     global CTOOLS_CASE_COMPLETE "cinterpolate"

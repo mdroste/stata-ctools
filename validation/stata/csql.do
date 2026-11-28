@@ -21,6 +21,8 @@ if _rc {
     exit
 }
 local __lib `"`r(library)'"'
+* each case starts a session of its own
+quietly csql, close
 
 tempfile __base
 local __dir `"`__base'_csql"'
@@ -354,16 +356,22 @@ quietly log using `__log', text name(csqlv) replace
 csql, query("SELECT 1 AS x") library(`"`__lib'"') verbose
 quietly log close csqlv
 tempname __lh
+* verbose: the standard timing breakdown, with the DuckDB version in it, and
+* no plugin scalars left behind
 local saw 0
+local sawversion 0
 file open `__lh' using `__log', read text
 file read `__lh' line
 while r(eof) == 0 {
-    if strpos(`"`line'"', "csql timing:") local saw 1
+    if strpos(`"`line'"', "csql timing breakdown:") local saw 1
+    if strpos(`"`line'"', "DuckDB version:") & strpos(`"`line'"', `"`v'"') local sawversion 1
     file read `__lh' line
 }
 file close `__lh'
-if `"`v'"' != "" & `saw' test_pass "csql [version] [library] [verbose] report the library and timings"
-else test_fail "csql [version] [library] [verbose] report the library and timings" "version `v', timing `saw'"
+capture confirm scalar _csql_time_total
+local left = !_rc
+if `"`v'"' != "" & `saw' & `sawversion' & !`left' test_pass "csql [version] [library] [verbose] report the library and timings"
+else test_fail "csql [version] [library] [verbose] report the library and timings" "version `v', timing `saw' `sawversion', scalars left `left'"
 
 * install: the archive must match the pinned checksum; a library file is copied
 tempfile __junk
@@ -433,6 +441,9 @@ if _rc {
     global CTOOLS_CASE_COMPLETE "csql_extra"
     exit
 }
+
+* each case starts a session of its own
+quietly csql, close
 
 tempfile __base
 local __dir `"`__base'_csqlx"'
@@ -586,7 +597,8 @@ local ok = 0
 if !`rc' local ok = t[1] == clock("2019-12-31 22:00:00", "YMDhms")
 _cx_ok "csql TIMESTAMPTZ loads in UTC" `=!`ok'' "r(`rc')"
 
-* %tm reads as a number and keeps its format; nodatetime keeps %tc numbers
+* %tm reads as the DATE its month starts on and comes back as %tm; with
+* nodatetime it reads as a number; nodatetime keeps %tc numbers
 clear
 set obs 5
 gen int m = tm(2000m1) + _n
@@ -596,10 +608,15 @@ format t %tc
 replace t = . in 3
 tempfile __tm
 quietly save `__tm'
-csql, query("SELECT m, m + 1 AS m1, typeof(m) AS ty FROM stata") clear
+csql, query("SELECT m, month(m) AS mo, typeof(m) AS ty FROM stata") clear
+capture assert m == tm(2000m1) + _n & mo == month(dofm(m)) & ty == "DATE"
+local ok = !_rc & "`: format m'" == "%tm"
+_cx_ok "csql %tm reads as a DATE and comes back as %tm" `=!`ok'' "m=`=m[1]' ty=`=ty[1]'"
+use `__tm', clear
+csql, query("SELECT m, m + 1 AS m1, typeof(m) AS ty FROM stata") clear nodatetime
 capture assert m == tm(2000m1) + _n & m1 == m + 1 & ty == "SMALLINT"
 local ok = !_rc & "`: format m'" == "%tm"
-_cx_ok "csql %tm reads as a number and keeps its format" `=!`ok''
+_cx_ok "csql [nodatetime] %tm reads as a number and keeps its format" `=!`ok''
 use `__tm', clear
 keep t
 tempfile __tmt
@@ -1176,6 +1193,776 @@ _cx_ok "csql [database] r(changed) counts the rows CREATE TABLE AS stores" `=`ch
 print_summary "csql_extra"
 global CTOOLS_COMPONENT_COMPLETE "csql_extra"
 global CTOOLS_CASE_COMPLETE "csql_extra"
+exit
+}
+
+if "`__case'" == "csql_session" {
+do "validation/support/validate_setup.do"
+
+* The session (tables, settings and views kept between calls until csql,
+* close), storing rows back into the data in memory by _n (generate,
+* replace), and frames (frames.<name> in SQL, frame() for the result).
+* Skipped, as the csql case is, where no DuckDB library is found.
+local __lib : environment CSQL_DUCKDB
+if `"`__lib'"' != "" global CSQL_DUCKDB `"`__lib'"'
+capture quietly csql, version
+if _rc {
+    test_skip "csql_session" "no DuckDB library: type csql, install, or set CSQL_DUCKDB to its file"
+    print_summary "csql_session"
+    global CTOOLS_COMPONENT_COMPLETE "csql_session"
+    global CTOOLS_CASE_COMPLETE "csql_session"
+    exit
+}
+quietly csql, close
+
+tempfile __base
+local __dir `"`__base'_csqls"'
+capture mkdir `"`__dir'"'
+
+capture program drop _cs_ok
+program define _cs_ok
+    args name rc detail
+    if `rc' == 0 test_pass `"`name'"'
+    else test_fail `"`name'"' `"`detail'"'
+end
+
+* _cs_sig: the description of the data in memory, in CSQL_SIG
+capture program drop _cs_sig
+program define _cs_sig
+    local sig "N=`=_N' k=`=c(k)' sort=`: sortedby'"
+    foreach v of varlist * {
+        local sig `"`sig' | `v' `: type `v'' `: format `v'' [`: value label `v''] {`: variable label `v''}"'
+    }
+    global CSQL_SIG `"`sig'"'
+end
+
+* =============================================================================
+* The session
+* =============================================================================
+clear
+csql, query("CREATE TEMP TABLE kept AS SELECT range AS x FROM range(5); SET VARIABLE kept_v = 42")
+csql, query("SELECT sum(x) AS s, getvariable('kept_v') AS v FROM kept") clear
+local ok = s[1] == 10 & v[1] == 42
+quietly csql, version
+local open = r(session)
+csql, close
+quietly csql, version
+local closed = !r(session)
+capture csql, query("SELECT * FROM kept")
+local gone = _rc == 198
+_cs_ok "csql [close] a session keeps tables and settings until close" ///
+    `=!(`ok' & `open' & `closed' & `gone')' "ok `ok' open `open' closed `closed' gone `gone'"
+
+* a view over the data in memory reads the data of each later call
+sysuse auto, clear
+csql, query("CREATE OR REPLACE TEMP VIEW cheap AS SELECT make FROM stata WHERE price < 4000")
+quietly count if price < 4000
+local w1 = r(N)
+quietly count if price < 4000 in 1/20
+local w2 = r(N)
+csql, query("SELECT count(*) AS n FROM cheap") clear
+local n1 = n[1]
+sysuse auto, clear
+quietly keep in 1/20
+csql, query("SELECT count(*) AS n FROM cheap") clear
+local n2 = n[1]
+_cs_ok "csql a view of stata reads the data in memory of the call that uses it" ///
+    `=!(`n1' == `w1' & `n2' == `w2' & `w1' != `w2')' "n1 `n1' n2 `n2' want `w1' `w2'"
+
+* data: the using file of one call is not the data of the next
+sysuse auto, clear
+quietly save `"`__dir'/auto.dta"', replace
+clear
+csql using `"`__dir'/auto.dta"', query("SELECT count(*) AS n FROM data")
+capture csql, query("SELECT count(*) AS n FROM data")
+_cs_ok "csql data names the using file of its own call only" `=_rc != 198' "r(`=_rc')"
+
+* memory(): the limit of one call
+csql, query("SELECT current_setting('memory_limit') AS m") clear
+local m0 = m[1]
+csql, memory(300MB) query("SELECT current_setting('memory_limit') AS m") clear
+local m1 = m[1]
+csql, query("SELECT current_setting('memory_limit') AS m") clear
+local m2 = m[1]
+_cs_ok "csql [memory] memory() applies to its own call" `=!(`"`m2'"' == `"`m0'"' & `"`m1'"' != `"`m0'"')' ///
+    "`m0' / `m1' / `m2'"
+
+* database(): attached for the call, detached after it
+capture erase `"`__dir'/w.duckdb"'
+csql, database(`"`__dir'/w.duckdb"') query("CREATE OR REPLACE TABLE a AS SELECT 7 AS x")
+csql, query("SELECT count(*) AS n FROM duckdb_databases() WHERE database_name = 'w'") clear
+local att = n[1]
+csql, database(`"`__dir'/w.duckdb"') query("SELECT x FROM a") clear
+_cs_ok "csql [database] the file is attached for its call only" `=!(`att' == 0 & x[1] == 7)' "attached `att'"
+
+* threads() can change between calls of one session
+csql, threads(1) query("SELECT current_setting('threads') AS t") clear
+local t1 = t[1]
+csql, threads(2) query("SELECT current_setting('threads') AS t") clear
+local t2 = t[1]
+_cs_ok "csql [threads] threads() sets the session's threads for each call" `=!(`t1' == 1 & `t2' == 2)' "`t1' `t2'"
+
+* tempdir(): close removes csql's own folder only
+capture mkdir `"`__dir'/spill"'
+csql, close
+csql, tempdir(`"`__dir'/spill"') query("SELECT 1 AS one")
+csql, close
+mata: st_local("kept", strofreal(direxists(st_local("__dir") + "/spill")))
+_cs_ok "csql [tempdir] close leaves the folder tempdir() names" `=!`kept'' ""
+
+* =============================================================================
+* stata_n, generate, replace
+* =============================================================================
+sysuse auto, clear
+csql, query("SELECT min(_n) AS a, max(_n) AS b, count(*) AS n, sum(_n) AS s FROM stata_n") clear
+_cs_ok "csql stata_n numbers the observations from 1" `=!(a[1] == 1 & b[1] == 74 & n[1] == 74 & s[1] == 2775)' ""
+
+* window functions into new variables, matched by _n; the sort order stays
+sysuse auto, clear
+sort foreign price
+_cs_sig
+local before `"$CSQL_SIG"'
+csql, query(`"SELECT _n, rank() OVER (PARTITION BY "foreign" ORDER BY price, make) AS r, avg(price) OVER (PARTITION BY "foreign") AS mp, lag(price) OVER (PARTITION BY "foreign" ORDER BY price, make) AS lp FROM stata_n"') generate
+local rN = r(N)
+local rk = r(k)
+quietly {
+    by foreign (price): gen int r2 = _n
+    by foreign: egen double mp2 = mean(price)
+    by foreign (price): gen double lp2 = price[_n - 1]
+    count if r != r2 | reldif(mp, mp2) > 1e-12 | !(lp == lp2)
+}
+local bad = r(N)
+local sorted : sortedby
+_cs_ok "csql [generate] window functions over stata_n store into new variables" ///
+    `=!(`bad' == 0 & `rN' == 74 & `rk' == 3 & "`sorted'" == "foreign price" & "`: type r'" == "byte")' ///
+    "bad `bad' N `rN' k `rk' sorted `sorted' type `: type r'"
+
+* a filter: observations without a row stay missing
+sysuse auto, clear
+csql, query(`"SELECT _n, price * 2.0 AS p2, 'f' AS tag FROM stata_n WHERE "foreign" = 1"') generate
+quietly count if foreign == 1 & p2 == price * 2 & tag == "f"
+local a = r(N)
+quietly count if foreign == 0 & missing(p2) & tag == ""
+_cs_ok "csql [generate] observations the result has no row for are missing" `=!(`a' == 22 & r(N) == 52)' "`a' `r(N)'"
+
+* the rows may come in any order, from a join, a group, a sort
+sysuse auto, clear
+csql, query(`"SELECT s._n, g.n AS same_rep FROM stata_n s JOIN (SELECT rep78, count(*) AS n FROM stata GROUP BY rep78) g ON s.rep78 IS NOT DISTINCT FROM g.rep78 ORDER BY random()"') generate
+quietly bysort rep78: gen int n2 = _N
+quietly count if same_rep != n2
+_cs_ok "csql [generate] rows in any order go to the observation _n names" `=r(N)' "`r(N)' differ"
+
+* replace: promoted, never demoted; a sort variable's new values clear the sort
+sysuse auto, clear
+gen byte b = 1
+gen str3 s3 = "abc"
+gen double d = 0.5
+sort b price
+csql, query("SELECT _n, price::INTEGER * 1000 AS b, make AS s3, 1 AS d FROM stata_n") replace
+local tb : type b
+local ts : type s3
+local td : type d
+quietly count if b != price * 1000 | s3 != make | d != 1
+local bad = r(N)
+local sorted : sortedby
+_cs_ok "csql [replace] existing variables are widened, never narrowed, and a sort is cleared" ///
+    `=!(`bad' == 0 & "`tb'" == "long" & "`ts'" == "str17" & "`td'" == "double" & "`sorted'" == "")' ///
+    "bad `bad' types `tb' `ts' `td' sorted `sorted'"
+
+* replace: rows not returned keep their values; NULL clears a value
+sysuse auto, clear
+gen str5 tag = "keep"
+csql, query(`"SELECT _n, NULL AS tag, NULL AS mpg FROM stata_n WHERE "foreign" = 1"') replace
+quietly count if foreign == 1 & tag == "" & missing(mpg)
+local a = r(N)
+quietly count if foreign == 0 & tag == "keep" & !missing(mpg)
+_cs_ok "csql [replace] observations without a row keep their values; NULL clears" `=!(`a' == 22 & r(N) == 52)' "`a' `r(N)'"
+
+* strL: from the data in memory through stata_n, and long results back
+clear
+set obs 300
+gen strL big = "L" * (mod(_n, 7) * 900) + string(_n)
+gen long id = _n
+csql, query("SELECT _n, length(big) AS lb, big || '!' AS big2 FROM stata_n") generate
+quietly count if lb != strlen(big) | big2 != big + "!"
+_cs_ok "csql [generate] strL values read through stata_n and stored back as strL" ///
+    `=!(r(N) == 0 & "`: type big2'" == "strL")' "`r(N)' differ, `: type big2'"
+csql, query("SELECT _n, 'short' AS big FROM stata_n WHERE _n <= 10") replace
+quietly count if big == "short"
+local a = r(N)
+quietly count if big == "L" * (mod(id, 7) * 900) + string(id) & id > 10
+_cs_ok "csql [replace] a strL variable takes new values in place" `=!(`a' == 10 & r(N) == 290)' "`a' `r(N)'"
+
+* labels: an ENUM's, and those of a source's variables
+sysuse auto, clear
+csql, query("SELECT _n, CAST(CASE WHEN mpg > 25 THEN 'high' ELSE 'low' END AS ENUM('low','high')) AS mpgc FROM stata_n") generate
+local l1 : value label mpgc
+local t1 : label (mpgc) 2
+quietly count if (mpgc == 2) != (mpg > 25)
+local bad = r(N)
+_cs_ok "csql [generate] an ENUM becomes labeled codes" `=!(`bad' == 0 & "`l1'" == "mpgc" & "`t1'" == "high")' "`l1' `t1' `bad'"
+
+* a label named like one in memory: shared when the same, else renamed
+clear
+quietly set obs 74
+gen int obs = _n
+gen byte grp = mod(_n, 2)
+gen byte fgn = _n > 52
+label define origin 0 "even" 1 "odd"
+label define origin_same 0 "Domestic" 1 "Foreign"
+label values grp origin
+label values fgn origin_same
+label variable grp "Parity"
+preserve
+drop fgn
+quietly save `"`__dir'/lab.dta"', replace
+restore
+drop grp
+label drop origin_same
+label define origin 0 "Domestic" 1 "Foreign", replace
+label values fgn origin
+quietly save `"`__dir'/lab2.dta"', replace
+sysuse auto, clear
+csql, query("SELECT s._n, l.grp, m.fgn FROM stata_n s JOIN '`__dir'/lab.dta' l ON s._n = l.obs JOIN '`__dir'/lab2.dta' m ON s._n = m.obs") generate
+local l2 : value label grp
+local t2 : label (grp) 1
+local t3 : label origin 1
+local l4 : value label fgn
+local v2 : variable label grp
+_cs_ok "csql [generate] a value label named like another in memory is renamed; the same one is shared" ///
+    `=!("`l2'" == "origin_1" & "`t2'" == "odd" & "`t3'" == "Foreign" & "`l4'" == "origin" & `"`v2'"' == "Parity")' ///
+    "`l2' `t2' `t3' `l4' `v2'"
+
+* nothing changes when the store is refused
+sysuse auto, clear
+sort price
+_cs_sig
+local before `"$CSQL_SIG"'
+capture csql, query("SELECT _n, 1 AS price FROM stata_n") generate
+local r1 = _rc
+capture csql, query("SELECT 1 AS z") generate
+local r2 = _rc
+capture csql, query("SELECT 1 AS _n, 2 AS z UNION ALL SELECT 1, 3") generate
+local r3 = _rc
+capture csql, query("SELECT _n, make AS price FROM stata_n") replace
+local r4 = _rc
+capture csql, query("SELECT 100 AS _n, 2 AS z") generate
+local r5 = _rc
+capture csql, query("SELECT NULL::INTEGER AS _n, 2 AS z") generate
+local r6 = _rc
+capture csql, query("SELECT _n, 1 AS z FROM stata_n") generate clear
+local r7 = _rc
+capture csql, query("CREATE TEMP TABLE nothing AS SELECT 1") generate
+local r8 = _rc
+_cs_sig
+_cs_ok "csql [generate] [replace] refusals leave the data in memory unchanged" ///
+    `=!(`r1' == 110 & `r2' == 198 & `r3' == 459 & `r4' == 109 & `r5' == 459 & `r6' == 459 & `r7' == 198 & `r8' == 198 & `"`before'"' == `"$CSQL_SIG"')' ///
+    "r(`r1' `r2' `r3' `r4' `r5' `r6' `r7' `r8')"
+
+* an empty result still makes the variables
+sysuse auto, clear
+csql, query("SELECT _n, 1.5 AS z FROM stata_n WHERE false") generate
+quietly count if missing(z)
+_cs_ok "csql [generate] an empty result makes all-missing variables" `=!(r(N) == 74 & r(N) == _N)' "`r(N)'"
+
+* =============================================================================
+* Frames
+* =============================================================================
+if c(stata_version) >= 16 {
+    sysuse auto, clear
+    capture frame drop firms
+    capture frame drop out
+    frame create firms
+    frame firms {
+        quietly set obs 2
+        gen byte foreign = _n - 1
+        gen str10 region = cond(foreign, "abroad", "home")
+        gen strL note = "n" * 3000 + string(_n)
+        label define regl 0 "x"
+        gen byte rcode = _n
+        label define rcl 1 "first" 2 "second"
+        label values rcode rcl
+        label variable region "Region"
+    }
+    csql, query(`"SELECT s.make, f.region, f.rcode, length(f.note) AS ln FROM stata s JOIN frames.firms f USING ("foreign") ORDER BY make"') frame(out)
+    frame out {
+        local nout = _N
+        local rl : value label rcode
+        local vl : variable label region
+        quietly count if ln != 3001
+        local badln = r(N)
+    }
+    local okfr = `nout' == 74 & "`rl'" == "rcl" & `"`vl'"' == "Region" & `badln' == 0 & c(frame) == "default" & _N == 74
+    _cs_ok "csql [frame] frames.name reads another frame, with its labels; frame() takes the rows" `=!`okfr'' ///
+        "N `nout' label `rl' varlabel `vl' ln `badln' frame `c(frame)'"
+
+    csql, query("SELECT count(*) AS n FROM frames.default") frame(out, replace)
+    frame out: local n = n[1]
+    capture csql, query("SELECT 1 AS x") frame(out)
+    local r1 = _rc
+    _cs_ok "csql [frame] frames.<current frame> is the data in memory; frame() needs replace for an existing frame" ///
+        `=!(`n' == 74 & `r1' == 110)' "n `n' r(`r1')"
+
+    csql, query(`"SELECT s._n, f.region FROM stata_n s JOIN frames.firms f USING ("foreign")"') generate
+    quietly count if region != cond(foreign, "abroad", "home")
+    _cs_ok "csql [frame] [generate] a frame joined to stata_n stores into the data" `=r(N)' "`r(N)'"
+
+    csql, query("SELECT count(*) AS n FROM duckdb_tables() WHERE database_name = 'frames'") clear
+    _cs_ok "csql [frame] the copies of frames go when the call ends" `=n[1] != 0' "`=n[1]' left"
+
+    frame create empty
+    sysuse auto, clear
+    capture csql, query("SELECT * FROM frames.empty")
+    local r1 = _rc
+    frame drop empty
+    frame drop firms
+    frame drop out
+    _cs_ok "csql [frame] a frame without variables is refused" `=`r1' != 111' "r(`r1')"
+}
+
+quietly csql, close
+print_summary "csql_session"
+global CTOOLS_COMPONENT_COMPLETE "csql_session"
+global CTOOLS_CASE_COMPLETE "csql_session"
+exit
+}
+
+if "`__case'" == "csql_features" {
+do "validation/support/validate_setup.do"
+
+* varlist/if/in, the description of datasets (data label, notes,
+* characteristics) through .dta and Parquet files (parqit's keys), COPY to
+* .dta and partitions, saving() options, r()/scalar()/local()/matrix(),
+* args(), Stata's functions in SQL and period dates, explain. Skipped, as
+* the csql case is, where no DuckDB library is found.
+local __lib : environment CSQL_DUCKDB
+if `"`__lib'"' != "" global CSQL_DUCKDB `"`__lib'"'
+capture quietly csql, version
+if _rc {
+    test_skip "csql_features" "no DuckDB library: type csql, install, or set CSQL_DUCKDB to its file"
+    print_summary "csql_features"
+    global CTOOLS_COMPONENT_COMPLETE "csql_features"
+    global CTOOLS_CASE_COMPLETE "csql_features"
+    exit
+}
+quietly csql, close
+
+tempfile __base
+local D `"`__base'_csqlf"'
+capture mkdir `"`D'"'
+
+capture program drop _cf_ok
+program define _cf_ok
+    args name rc detail
+    if `rc' == 0 test_pass `"`name'"'
+    else test_fail `"`name'"' `"`detail'"'
+end
+
+* =============================================================================
+* varlist, if, in
+* =============================================================================
+sysuse auto, clear
+quietly count if foreign in 1/70
+local want = r(N)
+csql price mpg if foreign in 1/70, query("SELECT * FROM stata_n") clear
+quietly describe, varlist
+local vars `"`r(varlist)'"'
+local got = _N
+local first = __n[1]
+local ok = `got' == `want' & `"`vars'"' == "__n price mpg" & `first' == 53
+_cf_ok "csql varlist, if and in select the variables and observations of stata; _n keeps the observation" `=!`ok'' ///
+    "N `got' want `want' first `first' `vars'"
+
+sysuse auto, clear
+csql if foreign, query("SELECT _n, price * 2 AS p2 FROM stata_n") generate
+quietly count if !missing(p2)
+local a = r(N)
+quietly count if p2 == 2 * price & foreign
+_cf_ok "csql [generate] with if stores the observations selected only" `=!(`a' == 22 & r(N) == 22)' "`a' `r(N)'"
+
+* =============================================================================
+* What Stata knows, as tables
+* =============================================================================
+sysuse auto, clear
+label data "Cars"
+note: a dataset note
+note price: a note on price
+char price[source] "the 1978 guide"
+label define spare 1 "one"
+csql, query("SELECT count(*) AS n, max(CASE WHEN name = 'foreign' THEN value_label END) AS vl, max(CASE WHEN name = 'make' THEN type END) AS ty FROM stata_vars") clear
+local ok = n[1] == 12 & vl[1] == "origin" & ty[1] == "str18"
+sysuse auto, clear
+label data "Cars"
+note price: a note on price
+char price[source] "the 1978 guide"
+label define spare 1 "one"
+csql, query("SELECT (SELECT count(*) FROM stata_labels WHERE name = 'spare') AS sp, (SELECT text FROM stata_labels WHERE name = 'origin' AND value = 1) AS fo, (SELECT text FROM stata_chars WHERE owner = 'price' AND name = 'source') AS src") clear
+local ok = `ok' & sp[1] == 1 & fo[1] == "Foreign" & src[1] == "the 1978 guide"
+_cf_ok "csql stata_vars, stata_labels and stata_chars describe the data in memory" `=!`ok'' ""
+
+* =============================================================================
+* The description of a result: data label, notes, characteristics
+* =============================================================================
+sysuse auto, clear
+label data "Cars"
+note: a dataset note
+note price: a note on price
+char price[source] "the 1978 guide"
+csql, query(`"SELECT make, price, "foreign" FROM stata WHERE price > 10000"') clear
+local ok = `"`: data label'"' == "Cars" & `"`: char price[source]'"' == "the 1978 guide"
+notes _fetch n2 : _dta 2
+notes _fetch p1 : price 1
+local ok = `ok' & `"`n2'"' == "a dataset note" & `"`p1'"' == "a note on price" & "`: value label foreign'" == "origin"
+_cf_ok "csql [clear] the data label, notes and characteristics of the first source read come through" `=!`ok'' ///
+    `"`: data label' / `n2' / `p1'"'
+
+* csql_query: the last statement only (earlier ones can hold secrets)
+csql, query("CREATE OR REPLACE TEMP TABLE secretive AS SELECT 'k3y' AS k; SELECT 1 AS one") clear
+local q : char _dta[csql_query]
+local v : char _dta[csql_duckdb]
+_cf_ok "csql _dta[csql_query] holds the last statement, _dta[csql_duckdb] the DuckDB version" ///
+    `=!(`"`q'"' == "SELECT 1 AS one" & strpos(`"`v'"', "DuckDB v") == 1)' `"`q' / `v'"'
+
+* Parquet: written in parqit's keys and read back
+sysuse auto, clear
+label data "Cars"
+note price: a note on price
+char price[source] "the 1978 guide"
+csql, query(`"SELECT make, price, "foreign", rep78 FROM stata"') saving(`"`D'/autop.parquet"', replace)
+csql, query("SELECT string_agg(CAST(decode(key) AS VARCHAR), ' ' ORDER BY decode(key)) AS keys, max(CASE WHEN decode(key) = 'parqit.schema' THEN json_extract_string(CAST(decode(value) AS VARCHAR), '\$.vars[1].varlab') END) AS pl, max(CASE WHEN decode(key) = 'parqit.vallabs' THEN json_extract_string(CAST(decode(value) AS VARCHAR), '\$.origin.entries[1][1]') END) AS fo FROM parquet_kv_metadata('`D'/autop.parquet')") clear
+local ok = keys[1] == "parqit.chars parqit.dtalabel parqit.schema parqit.vallabs" & pl[1] == "Price" & fo[1] == "Foreign"
+_cf_ok "csql [saving] a Parquet file gets the Stata description in parqit's keys" `=!`ok'' `"`=keys[1]' / `=pl[1]' / `=fo[1]'"'
+clear
+csql, query("SELECT * FROM '`D'/autop.parquet' WHERE price < 4000") clear
+notes _fetch p1 : price 1
+local ok = `"`: data label'"' == "Cars" & "`: value label foreign'" == "origin" & `"`: variable label price'"' == "Price" ///
+    & `"`p1'"' == "a note on price" & `"`: char price[source]'"' == "the 1978 guide" & "`: label origin 1'" == "Foreign"
+_cf_ok "csql a Parquet file's Stata description comes back with the rows" `=!`ok'' `"`: data label'"'
+
+* a file in parqit's format made without csql (as parqit writes it); the
+* SQL goes through a file (~ stands for a double quote)
+local pq "COPY (SELECT 1::TINYINT AS grp, 'a' AS s UNION ALL SELECT 2, 'b') TO '`D'/parqit_like.parquet' (FORMAT parquet, KV_METADATA {'parqit.schema': '{~version~:1,~vars~:[{~name~:~grp~,~src~:~grp~,~type~:~byte~,~fmt~:~%9.0g~,~varlab~:~Group~,~vallab~:~gl~},{~name~:~s~,~src~:~s~,~type~:~str1~,~fmt~:~%9s~,~varlab~:~Letter~,~vallab~:~~}],~sortedby~:[]}', 'parqit.vallabs': '{~gl~:{~entries~:[[~1~,~first~],[~2~,~second~]]}}', 'parqit.chars': '{~_dta~:{~note0~:~1~,~note1~:~made elsewhere~},~grp~:{~origin~:~test~}}', 'parqit.dtalabel': '~From parqit~'})"
+tempfile __pqsql
+mata: _cf_fh = fopen(st_local("__pqsql"), "w"); fput(_cf_fh, subinstr(st_local("pq"), "~", char(34))); fclose(_cf_fh)
+csql, file(`__pqsql')
+csql using `"`D'/parqit_like.parquet"', query("SELECT * FROM data") clear
+notes _fetch d1 : _dta 1
+local ok = `"`: data label'"' == "From parqit" & "`: value label grp'" == "gl" & "`: label gl 2'" == "second" ///
+    & `"`: variable label s'"' == "Letter" & `"`d1'"' == "made elsewhere" & `"`: char grp[origin]'"' == "test"
+_cf_ok "csql reads the Stata description of Parquet files in parqit's format" `=!`ok'' `"`: data label'"'
+
+* =============================================================================
+* COPY ... TO .dta, partitions, saving() options
+* =============================================================================
+sysuse auto, clear
+quietly count if price > 5000
+local want = r(N)
+capture erase `"`D'/autoc.dta"'
+csql, query(`"COPY (SELECT make, price, "foreign" FROM stata WHERE price > 5000) TO '`D'/autoc.dta'; SELECT count(*) AS n FROM '`D'/autoc.dta'"') clear
+local n1 = n[1]
+use `"`D'/autoc.dta"', clear
+local ok = `n1' == _N & _N == `want' & "`: value label foreign'" == "origin"
+_cf_ok "csql COPY ... TO a .dta file writes it in a script, with labels" `=!`ok'' "n `n1' N `=_N'"
+
+sysuse auto, clear
+capture erase `"`D'/byorigin/foreign=0/data_0.dta"'
+capture erase `"`D'/byorigin/foreign=1/data_0.dta"'
+csql, query(`"COPY (SELECT make, price, "foreign" FROM stata) TO '`D'/byorigin' (FORMAT dta, PARTITION_BY ("foreign"))"')
+local ch = r(changed)
+use `"`D'/byorigin/foreign=1/data_0.dta"', clear
+local ok = _N == 22 & `ch' == 74
+capture confirm variable foreign
+local ok = `ok' & _rc
+sysuse auto, clear
+capture csql, query(`"COPY (SELECT make, "foreign" FROM stata) TO '`D'/byorigin' (FORMAT dta, PARTITION_BY ("foreign"))"')
+local r1 = _rc
+capture csql, query(`"COPY (SELECT make, "foreign" FROM stata) TO '`D'/byorigin' (FORMAT dta, PARTITION_BY ("foreign"), OVERWRITE_OR_IGNORE)"')
+local r2 = _rc
+_cf_ok "csql COPY ... TO .dta with PARTITION_BY writes one file per value; OVERWRITE_OR_IGNORE replaces" ///
+    `=!(`ok' & `r1' == 602 & `r2' == 0)' "N `=_N' r(`r1' `r2')"
+
+sysuse auto, clear
+csql, query("SELECT make, price, rep78 FROM stata") saving(`"`D'/byrep.dta"', partition(rep78) replace)
+csql, query("SELECT count(*) AS n FROM glob('`D'/byrep/*/data_0.dta')") clear
+_cf_ok "csql [saving] partition() writes a folder of .dta files, one per value" `=!(n[1] == 6)' "files `=n[1]'"
+
+clear
+quietly set obs 10000
+gen long id = _n
+gen double x = runiform()
+gen byte g = mod(_n, 3)
+label define gl 0 "zero" 1 "one" 2 "two"
+label values g gl
+csql, query("SELECT * FROM stata") saving(`"`D'/big.parquet"', replace compression(snappy) rowgroupsize(2048))
+csql, query("SELECT max(compression) AS c, count(DISTINCT row_group_id) AS rg FROM parquet_metadata('`D'/big.parquet')") clear
+local ok = c[1] == "SNAPPY" & rg[1] >= 2
+_cf_ok "csql [saving] compression() and rowgroupsize() set the Parquet writer's options" `=!`ok'' "`=c[1]' `=rg[1]'"
+clear
+quietly set obs 10000
+gen long id = _n
+gen byte g = mod(_n, 3)
+label define gl 0 "zero" 1 "one" 2 "two"
+label values g gl
+csql, query("SELECT * FROM stata") saving(`"`D'/bypart.parquet"', partition(g) replace)
+csql, query("SELECT * FROM read_parquet('`D'/bypart/*/*.parquet', hive_partitioning = true) WHERE g = 2") clear
+local ok = _N == 3333 & "`: value label g'" == "gl"
+_cf_ok "csql [saving] partition() writes a folder of Parquet files, each with the description" `=!`ok'' "N `=_N'"
+
+* =============================================================================
+* r(), scalar(), local(), matrix()
+* =============================================================================
+sysuse auto, clear
+csql, query("SELECT count(*) AS n, avg(price) AS mean_price, max(make) AS last_make, NULL::DOUBLE AS nothing FROM stata")
+local ok = r(n) == 74 & reldif(r(mean_price), 6165.256756756757) < 1e-15 & `"`r(last_make)'"' == "Volvo 260" & r(nothing) == .
+quietly summarize price
+local ok = `ok' & r(mean) == 6165.256756756757
+_cf_ok "csql a one-row result leaves its columns in r()" `=!`ok'' ""
+
+sysuse auto, clear
+csql, query("SELECT count(*), avg(price), max(make) FROM stata") scalar(cs_n cs_p) local(ln lp lm)
+local ok = scalar(cs_n) == 74 & reldif(scalar(cs_p), 6165.256756756757) < 1e-15 & "`ln'" == "74" & "`lm'" == "Volvo 260"
+capture csql, query("SELECT max(make) FROM stata") scalar(cs_bad)
+local r1 = _rc
+_cf_ok "csql [scalar] [local] take the first row's values" `=!(`ok' & `r1' == 109)' "`ln' `lp' `lm' r(`r1')"
+
+sysuse auto, clear
+csql, query(`"SELECT "foreign", avg(price) AS p, count(*) AS n FROM stata GROUP BY ALL ORDER BY 1"') matrix(CM)
+local cn : colnames CM
+quietly summarize price if foreign
+local ok = rowsof(CM) == 2 & colsof(CM) == 3 & "`cn'" == "foreign p n" & reldif(CM[2, 2], r(mean)) < 1e-14 & CM[1, 3] == 52
+capture csql, query("SELECT make FROM stata") matrix(CM2)
+_cf_ok "csql [matrix] puts the rows in a matrix named after its columns; text is refused" `=!(`ok' & _rc == 109)' "`cn'"
+
+* =============================================================================
+* args()
+* =============================================================================
+sysuse auto, clear
+csql, query("SELECT count(*) AS n FROM stata WHERE price > ? AND make LIKE ?") args(5000 "B%")
+local n1 = r(n)
+quietly count if price > 5000 & substr(make, 1, 1) == "B"
+local ok = `n1' == r(N)
+csql, query("SELECT ?::VARCHAR AS a, typeof(?) AS b, ? IS NULL AS c") args("007" 7 .)
+local ok = `ok' & `"`r(a)'"' == "007" & `"`r(b)'"' == "BIGINT" & r(c) == 1
+tempfile __sq
+tempname __fh
+file open `__fh' using `__sq', write text replace
+file write `__fh' "SELECT \$1 * 2 AS d, \$2 AS s" _n
+file close `__fh'
+csql, file(`__sq') args(21 `"two words"')
+local ok = `ok' & r(d) == 42 & `"`r(s)'"' == "two words"
+capture csql, query("SELECT ? + ? AS x") args(1)
+_cf_ok "csql [args] binds numbers, text and NULL to the statements' parameters" `=!(`ok' & _rc == 198)' "n `n1'"
+
+* =============================================================================
+* Stata's functions in SQL; period dates
+* =============================================================================
+clear
+quietly set obs 20000
+gen long d = _n * 7 - 60000
+format d %td
+csql, query("SELECT _n, mofd(d) AS m1, qofd(d) AS q1, hofd(d) AS h1, wofd(d) AS w1, dofm(mofd(d)) AS dm, dofw(wofd(d)) AS dw, mdy(month(d), day(d), year(d)) AS dd FROM stata_n") generate
+quietly count if m1 != mofd(d) | q1 != qofd(d) | h1 != hofd(d) | w1 != wofd(d) | dm != dofm(mofd(d)) | dw != dofw(wofd(d)) | dd != d
+local bad = r(N)
+csql, query("SELECT ym(2020, 13) AS a, mdy(2, 30, 2023) AS b, yw(2020, 52) AS c, yq(1960, 1) AS e")
+local ok = `bad' == 0 & r(a) == . & r(b) == . & r(c) == yw(2020, 52) & r(e) == 0
+_cf_ok "csql Stata's date functions in SQL agree with Stata's" `=!`ok'' "`bad' differ"
+
+clear
+quietly set obs 400
+gen double z = (_n - 200) / 25
+gen double p = _n / 401
+gen double df = 1 + mod(_n, 37) / 3
+csql, query("SELECT _n, normal(z) AS a1, normalden(z) AS a2, invnormal(p) AS a3, ttail(df, z) AS a4, invttail(df, p) AS a5, chi2(df, abs(z)) AS a6, chi2tail(df, abs(z)) AS a7, invchi2(df, p) AS a8, invchi2tail(df, p) AS a9, F(df, df + 3, abs(z)) AS a10, Ftail(df, df + 3, abs(z)) AS a11, invF(df, df + 3, p) AS a12, invFtail(df, df + 3, p) AS a13 FROM stata_n") generate
+gen double b1 = normal(z)
+gen double b2 = normalden(z)
+gen double b3 = invnormal(p)
+gen double b4 = ttail(df, z)
+gen double b5 = invttail(df, p)
+gen double b6 = chi2(df, abs(z))
+gen double b7 = chi2tail(df, abs(z))
+gen double b8 = invchi2(df, p)
+gen double b9 = invchi2tail(df, p)
+gen double b10 = F(df, df + 3, abs(z))
+gen double b11 = Ftail(df, df + 3, abs(z))
+gen double b12 = invF(df, df + 3, p)
+gen double b13 = invFtail(df, df + 3, p)
+local worst 0
+forvalues j = 1/13 {
+    quietly gen double r`j' = reldif(a`j', b`j')
+    quietly summarize r`j'
+    if r(max) > `worst' local worst = r(max)
+}
+_cf_ok "csql Stata's distribution functions in SQL agree with Stata's to 1e-12" `=!(`worst' < 1e-12)' "worst reldif `worst'"
+
+clear
+quietly set obs 30
+gen int m = ym(2015, 1) + _n
+format m %tm
+gen int q = yq(2010, 1) + _n
+format q %tq
+gen int h = yh(2000, 1) + _n
+format h %th
+gen int w = yw(2019, 40) + _n
+format w %tw
+csql, query("SELECT m, q, h, w, typeof(m) AS t FROM stata") clear
+local ok = t[1] == "DATE" & "`: format m'" == "%tm" & "`: format w'" == "%tw" & m[1] == ym(2015, 2) & w[30] == yw(2019, 40) + 30 & h[3] == yh(2000, 1) + 3
+clear
+quietly set obs 30
+gen int m = ym(2015, 1) + _n
+format m %tm
+csql, query("SELECT _n, (m + INTERVAL 1 MONTH)::DATE AS m FROM stata_n") replace
+local ok = `ok' & m[1] == ym(2015, 3) & "`: format m'" == "%tm"
+_cf_ok "csql %tm, %tq, %th and %tw read as DATEs and come back as periods" `=!`ok'' "m `=m[1]'"
+
+* =============================================================================
+* explain, noprogress
+* =============================================================================
+sysuse auto, clear
+tempfile __lg
+quietly log using `__lg', text name(cfx) replace
+csql, query(`"SELECT "foreign", count(*) FROM stata GROUP BY ALL"') explain
+quietly log close cfx
+local saw 0
+tempname __lh
+file open `__lh' using `__lg', read text
+file read `__lh' line
+while r(eof) == 0 {
+    if strpos(`"`macval(line)'"', "__CSQL_STATA") local saw 1
+    file read `__lh' line
+}
+file close `__lh'
+capture csql, query("SELECT 1") explain clear
+_cf_ok "csql [explain] shows the plan with timings, and goes with no result option" `=!(`saw' & _rc == 198)' "saw `saw'"
+csql, noprogress query("SELECT 41 + 1 AS a")
+_cf_ok "csql [noprogress] runs the query without progress lines" `=!(r(a) == 42)' ""
+
+quietly csql, close
+print_summary "csql_features"
+global CTOOLS_COMPONENT_COMPLETE "csql_features"
+global CTOOLS_CASE_COMPLETE "csql_features"
+exit
+}
+
+if "`__case'" == "csql_break" {
+do "validation/support/validate_setup.do"
+
+* Break during a query. Stata in batch cannot press Break, so the global
+* CTOOLS_csql_test_break makes a call act as if Break were pressed that many
+* milliseconds after it starts, through the path Break takes (DuckDB
+* interrupted, the statement's scans stopped, the session kept). Skipped, as
+* the csql case is, where no DuckDB library is found.
+local __lib : environment CSQL_DUCKDB
+if `"`__lib'"' != "" global CSQL_DUCKDB `"`__lib'"'
+capture quietly csql, version
+if _rc {
+    test_skip "csql_break" "no DuckDB library: type csql, install, or set CSQL_DUCKDB to its file"
+    print_summary "csql_break"
+    global CTOOLS_COMPONENT_COMPLETE "csql_break"
+    global CTOOLS_CASE_COMPLETE "csql_break"
+    exit
+}
+quietly csql, close
+global CTOOLS_csql_test_break
+
+tempfile __base
+local dir `"`__base'_csqlb"'
+capture mkdir `"`dir'"'
+
+* _cb_break <name> <command>: the command stops with r(1) within 30 seconds
+* when the deadline (300 ms) passes; the data in memory are unchanged
+capture program drop _cb_break
+program define _cb_break
+    gettoken name 0 : 0
+    quietly datasignature
+    local sig `r(datasignature)'
+    local k = c(k)
+    timer clear 91
+    timer on 91
+    global CTOOLS_csql_test_break 300
+    capture noisily `macval(0)'
+    local rc = _rc
+    global CTOOLS_csql_test_break
+    timer off 91
+    quietly timer list 91
+    local secs = r(t91)
+    quietly datasignature
+    if `rc' == 1 & `secs' < 30 & "`r(datasignature)'" == "`sig'" & c(k) == `k' test_pass "`name'"
+    else test_fail "`name'" "rc `rc', `secs' seconds, data changed: `="`r(datasignature)'" != "`sig'"'"
+end
+
+* _cb_alive <name>: the session answers after a Break
+capture program drop _cb_alive
+program define _cb_alive
+    args name
+    capture quietly csql, query("SELECT 41 + 1 AS x") local(x)
+    if _rc == 0 & "`x'" == "42" test_pass "`name'"
+    else test_fail "`name'" "rc `=_rc' x `x'"
+end
+
+clear
+set seed 77
+quietly set obs 200000
+generate long id = _n
+generate double v = runiform()
+generate strL note = "note " + string(_n) + " " + 20 * "x"
+quietly csql, query("CREATE TABLE kept AS SELECT 7 AS k")
+
+* a statement of DuckDB's own
+_cb_break "Break during a long statement" csql, query("SELECT count(*) AS n FROM range(200000000000) t WHERE t.range % 7 = 3")
+_cb_alive "session answers after Break"
+capture quietly csql, query("SELECT k FROM kept") local(k)
+if _rc == 0 & "`k'" == "7" test_pass "session tables survive Break"
+else test_fail "session tables survive Break" "rc `=_rc' k `k'"
+
+* reading the data in memory, strL values served by the Stata thread
+_cb_break "Break while reading strL from memory" csql, query("SELECT count(*) AS n FROM stata a, range(100000) r WHERE length(a.note) > r.range % 50")
+_cb_alive "session answers after Break in a scan"
+capture quietly csql, query("SELECT max(length(note)) AS m, count(*) AS n FROM stata") local(m n)
+if _rc == 0 & "`m'" == "32" & "`n'" == "200000" test_pass "strL reads after Break"
+else test_fail "strL reads after Break" "rc `=_rc' m `m' n `n'"
+
+* storing into the data in memory: nothing is created or changed
+_cb_break "Break before generate stores" csql, query("SELECT s._n, sum(r.range) AS y FROM stata_n s, range(200000) r GROUP BY s._n") generate
+capture confirm variable y
+if _rc test_pass "no variable from a Break"
+else test_fail "no variable from a Break" "y exists"
+_cb_break "Break before replace stores" csql, query("SELECT s._n, sum(r.range) AS v FROM stata_n s, range(200000) r GROUP BY s._n") replace
+
+* a file: an existing file is left as it was
+quietly csql, query("SELECT 1 AS one") saving(`"`dir'/out.parquet"', replace)
+checksum `"`dir'/out.parquet"'
+local before = r(checksum)
+_cb_break "Break while saving" csql, query("SELECT range AS x FROM range(200000000000)") saving(`"`dir'/out.parquet"', replace)
+capture checksum `"`dir'/out.parquet"'
+if _rc == 0 & r(checksum) == `before' test_pass "Break leaves an existing file alone"
+else test_fail "Break leaves an existing file alone" "rc `=_rc'"
+_cb_break "Break while loading rows" csql, query("SELECT a.range AS x FROM range(200000000000) a") clear
+
+* a statement that ends before the deadline is not stopped
+global CTOOLS_csql_test_break 60000
+capture quietly csql, query("SELECT count(*) AS n FROM range(1000)") local(n)
+global CTOOLS_csql_test_break
+if _rc == 0 & "`n'" == "1000" test_pass "no Break before the deadline"
+else test_fail "no Break before the deadline" "rc `=_rc' n `n'"
+* the deadline lasts one call
+global CTOOLS_csql_test_break 1
+capture quietly csql, query("SELECT count(*) AS n FROM range(200000000000)")
+global CTOOLS_csql_test_break
+capture quietly csql, query("SELECT count(*) AS n FROM range(100)") local(n)
+if _rc == 0 & "`n'" == "100" test_pass "the deadline lasts one call"
+else test_fail "the deadline lasts one call" "rc `=_rc' n `n'"
+
+* the session closes and opens again
+capture quietly csql, close
+local rc1 = _rc
+capture quietly csql, query("SELECT 5 AS f") local(f)
+if `rc1' == 0 & _rc == 0 & "`f'" == "5" test_pass "close and reopen after Break"
+else test_fail "close and reopen after Break" "rc `rc1' `=_rc'"
+quietly csql, close
+
+print_summary "csql_break"
+global CTOOLS_COMPONENT_COMPLETE "csql_break"
+global CTOOLS_CASE_COMPLETE "csql_break"
 exit
 }
 

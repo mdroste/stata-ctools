@@ -1,0 +1,110 @@
+# cinterpolate
+
+Fill in missing values by linear or cubic interpolation. `cinterpolate` has
+the syntax and results of Stata's `ipolate` and, with `cubic`, of Nicholas J.
+Cox's `cipolate` (SSC).
+
+`cinterpolate` is pinned to `ipolate.ado` 1.3.5 (April 23, 2020) and, for
+`cubic`, to `cipolate` 1.0.0 (July 4, 2002). See
+[Attribution](../ATTRIBUTION.md#cinterpolate).
+
+## Overview
+
+`cinterpolate` creates a new variable by interpolating `yvar` on `xvar`:
+linearly by default, as `ipolate` does, or by local cubic interpolation with
+`cubic`, as `cipolate` does. Neither `ipolate` nor `cipolate` needs to be
+installed. Missing values of `yvar` between known points are filled in, and
+observations stay in their original order.
+
+## Syntax
+
+```stata
+cinterpolate yvar xvar [if] [in], generate(newvar) ///
+    [by(varlist) epolate cubic threads(#) verbose]
+```
+
+`by varlist:` may be used in place of `by()`, but not together with it
+(error 190).
+
+## Options
+
+| Option | Description |
+|--------|-------------|
+| `generate(newvar)` | Name of the new variable, stored as `double` (required) |
+| `by(varlist)` | Interpolate separately within groups. Group variables may be numeric, string or `strL` (including long and binary values); missing values form groups of their own, with `.`, `.a`, `.b`, … each a separate group |
+| `epolate` | Also extrapolate at both ends, along the line through the nearest two distinct known x values |
+| `cubic` | Local cubic interpolation through the two nearest distinct known x values on each side of a gap. Not allowed with `epolate` |
+| `threads(#)` | Maximum threads; zero uses the ctools thread setting |
+| `verbose` | Display a timing breakdown after the results |
+
+## What the result looks like
+
+- Within each group, nonmissing y values at the same x are averaged.
+- The new variable is missing where `xvar` is missing, outside `if`/`in`,
+  and, without `epolate`, outside the range of the known x values. `if` and
+  `in` restrict both the known points used and the observations filled in.
+- With `epolate`, a group with fewer than two known points cannot
+  extrapolate.
+- With `cubic`, y values at repeated x values are averaged before the four
+  points are chosen. A gap stays missing unless each side has two known
+  points, which includes gaps in the first and last known intervals. This is
+  local Lagrange interpolation, not a spline, so interpolated values can lie
+  outside the range of the known y values. Extended missing values in x and y
+  are treated as missing.
+
+## Examples
+
+```stata
+sysuse xtline1, clear
+replace calories = . if mod(day, 7) == 0
+
+* Linear, separately for each person
+cinterpolate calories day, generate(calories_i) by(person)
+
+* Also extrapolate at the ends, with the by prefix
+bysort person: cinterpolate calories day, generate(calories_e) epolate
+
+* Local cubic interpolation
+cinterpolate calories day, generate(calories_c) by(person) cubic
+```
+
+## Stored results
+
+As `ipolate` does, `cinterpolate` reports "(*#* missing value(s) generated)"
+when the number is not zero and stores it in `r()`:
+
+| Result | Description |
+|--------|-------------|
+| `r(N)` | Number of missing values generated |
+
+## Differences from ipolate and cipolate
+
+- `by()` is an addition; the `by:` prefix also works.
+- Observations keep their order.
+- With `cubic`, y values at repeated x values are averaged before the four
+  points are chosen, and extended missing values are treated as missing.
+- `cubic` does not extrapolate.
+
+## Former ctools `cipolate`
+
+Earlier versions of ctools had a linear-interpolation command named
+`cipolate`; in scripts, replace it with `cinterpolate`. ctools no longer ships
+`cipolate.ado` or `cipolate.sthlp`, so Cox's `cipolate` from SSC can be
+installed alongside ctools. When updating, remove any old ctools copies of
+those two files: find them with `which cipolate`, and check their headers
+before deleting them.
+
+## Performance
+
+Seconds from the README benchmark profile (the profile's 20-variable data;
+StataNow/MP 19.5 on a Ryzen 9 9950X with 16 ctools threads; the smaller time
+of two passes):
+
+| Observations | `ipolate` | `cinterpolate` | Speedup | `cipolate` | `cinterpolate, cubic` | Speedup |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,000,000 | 1.425 | 0.025 | 57× | 1.145 | 0.027 | 42× |
+| 10,000,000 | 17.155 | 0.217 | 79× | 14.327 | 0.224 | 64× |
+| 25,000,000 | 48.366 | 0.575 | 84× | 38.848 | 0.659 | 59× |
+
+See the [published results](../benchmarks/readme_profile/results.md) and
+[how the comparison is run](../performance/README.md).

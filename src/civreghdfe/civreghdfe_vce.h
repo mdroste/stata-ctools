@@ -145,4 +145,34 @@ ST_retcode ivvce_compute_full(
     ST_double *V
 );
 
+/*
+    vce(conley): the robust sandwich of ivvce_compute_full (X_eff = P_Z X,
+    the bread XkX_inv, the residuals and the weights, aw/pw normalized, as
+    there) with the Conley meat of ctools_vce_conley() and no small-sample
+    factor (ols_spatial_HAC and acreg apply none). coords holds the N
+    retained rows' latitude, longitude, [time], [panel], one column of N
+    each; the specification comes from the wrapper's __civreghdfe_conley_*
+    scalars, and the pair, period and unit counts go back there. The
+    columns are [exogenous (K_exog, the constant last), endogenous]; with
+    acreg's convention, whose V keeps the lower triangle of an asymmetric
+    D M' D, the kernel sees them in acreg's (and e(b)'s) order
+    [endogenous, exogenous, constant].
+    Returns 0, 198 (specification), 498 (invalid data) or 920 (memory).
+*/
+ST_retcode ivvce_compute_conley(
+    const ST_double *Z,
+    const ST_double *resid,
+    const ST_double *temp_kiv_ktotal,
+    const ST_double *XkX_inv,
+    const ST_double *weights,
+    ST_int weight_type,
+    ST_int N,
+    ST_int K_total,
+    ST_int K_iv,
+    ST_int K_exog,
+    const ST_double *coords,
+    ST_int ncoords,
+    ST_double *V
+);
+
 #endif /* CIVREGHDFE_VCE_H */

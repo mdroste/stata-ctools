@@ -52,19 +52,22 @@ program define cfuzzyjoin, rclass byable(onecall)
     gettoken sub rest : 0, parse(" ,")
     local byvars
     if _by() local byvars `_byvars'
-    if "`sub'" == "group" {
-        _cfuzzyjoin_group `rest' byvars(`byvars')
-    }
-    else if inlist("`sub'", "link", "match") {
-        if "`byvars'" != "" {
-            di as error "cfuzzyjoin `sub' may not be combined with by"
-            exit 190
-        }
-        _cfuzzyjoin_`sub' `rest'
-    }
-    else {
+    if !inlist("`sub'", "group", "link", "match") {
         di as error `"cfuzzyjoin: unknown subcommand `sub'; use link, match or group"'
         exit 198
+    }
+    if "`sub'" != "group" & "`byvars'" != "" {
+        di as error "cfuzzyjoin `sub' may not be combined with by"
+        exit 190
+    }
+    * A failure after a plugin call can leave the plugin's scalars behind
+    * (_cfuzzyjoin_t_* under verbose); drop them on every error exit.
+    if "`sub'" == "group" capture noisily _cfuzzyjoin_group `rest' byvars(`byvars')
+    else capture noisily _cfuzzyjoin_`sub' `rest'
+    if _rc {
+        local rc = _rc
+        capture _ctools_cleanup cfuzzyjoin
+        exit `rc'
     }
     return add
 end
@@ -90,7 +93,8 @@ program define _cfuzzyjoin_group, rclass
         di as error "threads() must be between 0 and 256"
         exit 198
     }
-    quietly _ctools_clock __ct_start
+    local timing = "`verbose'" != ""
+    if `timing' quietly _ctools_clock __ct_start
     * strgroup excludes missing strings (they would spoil the normalization)
     marksample touse, strok
     confirm new var `generate'
@@ -131,9 +135,9 @@ program define _cfuzzyjoin_group, rclass
     if "`verbose'" != "" local flags `flags' verbose
 
     _cfuzzyjoin_plugin
-    quietly _ctools_lap __time_setup __ct_start `__ct_start'
     quietly gen long `generate' = .
     _ctools_strw `varlist' `byvars' `generate' `touse'
+    if `timing' quietly _ctools_clock __ct_call
     capture noisily plugin call ctools_plugin `varlist' `byvars' `generate' `touse', ///
         "cfuzzyjoin `threadopt' group nby=`nby' normalize=`norm' threshold(`threshold') `flags'"
     local rc = _rc
@@ -141,28 +145,27 @@ program define _cfuzzyjoin_group, rclass
         capture drop `generate'
         exit `rc'
     }
-    quietly _ctools_lap __time_plugin __ct_start `__ct_start'
+    if `timing' quietly _ctools_clock __ct_done
     return scalar N = scalar(_cfuzzyjoin_N)
     return scalar groups = scalar(_cfuzzyjoin_ngroups)
     return scalar distinct = scalar(_cfuzzyjoin_nunique)
-    if "`verbose'" != "" {
-        di as text ""
-        di as text "{hline 60}"
-        di as text "cfuzzyjoin group timing breakdown:"
-        di as text "{hline 60}"
-        di as text "  Stata setup:              " as result %8.4f `__time_setup' " sec"
-        di as text "  C plugin phases:"
-        di as text "    Data load:              " as result %8.4f scalar(_cfuzzyjoin_t_load) " sec"
-        di as text "    Grouping:               " as result %8.4f scalar(_cfuzzyjoin_t_compute) " sec"
-        di as text "    Data store:             " as result %8.4f scalar(_cfuzzyjoin_t_store) " sec"
-        di as text "  Plugin call:              " as result %8.4f `__time_plugin' " sec"
-        di as text "{hline 60}"
-        di as text "  Strings:          " as result %12.0fc scalar(_cfuzzyjoin_N)
-        di as text "  Distinct strings: " as result %12.0fc scalar(_cfuzzyjoin_nunique)
-        di as text "  Distances:        " as result %12.0fc scalar(_cfuzzyjoin_pairs)
-        di as text "  Groups:           " as result %12.0fc scalar(_cfuzzyjoin_ngroups)
-        di as text "  Threads:          " as result %12.0f scalar(_cfuzzyjoin_threads)
-        di as text "{hline 60}"
+    if `timing' {
+        quietly _ctools_clock __ct_now
+        local load = scalar(_cfuzzyjoin_t_load)
+        local group = scalar(_cfuzzyjoin_t_compute)
+        local store = scalar(_cfuzzyjoin_t_store)
+        local ctotal = `load' + `group' + `store'
+        _ctools_timing cfuzzyjoin group, c("Data load" `load' "Grouping" `group' ///
+            "Data store" `store') ctotal(`ctotal') ///
+            stata("Pre-plugin setup" `=`__ct_call' - `__ct_start'' ///
+            "Plugin call overhead" `=`__ct_done' - `__ct_call' - `ctotal'' ///
+            "Post-plugin cleanup" `=`__ct_now' - `__ct_done'') wall(`=`__ct_now' - `__ct_start'') ///
+            info("Strings" `=scalar(_cfuzzyjoin_N)' ///
+            "Distinct strings" `=scalar(_cfuzzyjoin_nunique)' ///
+            "Parts compared" `=scalar(_cfuzzyjoin_nparts)' ///
+            "Distance computations" `=scalar(_cfuzzyjoin_pairs)' ///
+            "Groups" `=scalar(_cfuzzyjoin_ngroups)') ///
+            threads(`=scalar(_cfuzzyjoin_threads)') openmp(`=scalar(_cfuzzyjoin_openmp_enabled)')
     }
     capture _ctools_cleanup cfuzzyjoin
 end
@@ -180,7 +183,13 @@ program define _cfuzzyjoin_match, rclass
         di as error "threads() must be between 0 and 256"
         exit 198
     }
-    quietly _ctools_clock __ct_start
+    * verbose: wall-clock stamps around each plugin call (__ct_*), and the
+    * plugin's phase times (scalars _cfuzzyjoin_t_*)
+    local timing = "`verbose'" != ""
+    if `timing' {
+        quietly _ctools_clock __ct_start
+        local __t_wcall 0
+    }
     if "`using'" == "" {
         local match columns
         tokenize `varlist'
@@ -252,10 +261,13 @@ program define _cfuzzyjoin_match, rclass
     if `threads' > 0 local threadopt threads(`threads')
     local common score(`score') weights(`wopt')
     if `"`wgtfile'"' != "" local common `common' wgtfile
-    if "`verbose'" != "" local common `common' verbose
+    local vflag
+    if `timing' {
+        local vflag verbose
+        local common `common' verbose
+    }
 
     _cfuzzyjoin_plugin
-    quietly _ctools_lap __time_setup __ct_start `__ct_start'
 
     * -------------------------------------------------------------------------
     * Two columns
@@ -275,12 +287,18 @@ program define _cfuzzyjoin_match, rclass
             confirm string variable grams
             confirm numeric variable freq
             _ctools_strw grams freq
-            plugin call ctools_plugin grams freq, "cfuzzyjoin `threadopt' match_weights"
+            if `timing' quietly _ctools_clock __ct_call
+            plugin call ctools_plugin grams freq, "cfuzzyjoin `threadopt' match_weights `vflag'"
+            if `timing' {
+                quietly _ctools_clock __ct_done
+                local __t_wcall = `__ct_done' - `__ct_call'
+            }
             restore
             di "Done!"
         }
         quietly gen double `similscore' = .
         _ctools_strw `str1' `str2' `similscore'
+        if `timing' quietly _ctools_clock __ct_call
         capture noisily plugin call ctools_plugin `str1' `str2' `similscore', ///
             "cfuzzyjoin `threadopt' match_columns `common'"
         local rc = _rc
@@ -289,20 +307,26 @@ program define _cfuzzyjoin_match, rclass
             capture plugin call ctools_plugin, "cfuzzyjoin clear"
             exit `rc'
         }
+        if `timing' quietly _ctools_clock __ct_done
         di "Done!"
-        quietly _ctools_lap __time_plugin __ct_start `__ct_start'
         if "`time'" != "" di c(current_date) " " c(current_time)
-        if "`verbose'" != "" {
-            di as text ""
-            di as text "{hline 60}"
-            di as text "cfuzzyjoin match timing breakdown:"
-            di as text "{hline 60}"
-            di as text "  Stata setup:              " as result %8.4f `__time_setup' " sec"
-            di as text "    Grams:                  " as result %8.4f scalar(_cfuzzyjoin_t_grams) " sec"
-            di as text "    Scores and store:       " as result %8.4f scalar(_cfuzzyjoin_t_compute) " sec"
-            di as text "  Plugin calls:             " as result %8.4f `__time_plugin' " sec"
-            di as text "  Threads:      " as result %12.0f scalar(_cfuzzyjoin_threads)
-            di as text "{hline 60}"
+        if `timing' {
+            quietly _ctools_clock __ct_now
+            local wtime 0
+            if `"`wgtfile'"' != "" local wtime = scalar(_cfuzzyjoin_t_weights)
+            local grams = scalar(_cfuzzyjoin_t_grams)
+            local scores = scalar(_cfuzzyjoin_t_compute)
+            local ctotal = `wtime' + `grams' + `scores'
+            local wrow
+            if `"`wgtfile'"' != "" local wrow `""Weights file" `wtime'"'
+            local calls = `__t_wcall' + `__ct_done' - `__ct_call'
+            _ctools_timing cfuzzyjoin match, c(`wrow' "Grams" `grams' ///
+                "Scores and store" `scores') ctotal(`ctotal') ///
+                stata("Pre-plugin setup" `=`__ct_call' - `__ct_start' - `__t_wcall'' ///
+                "Plugin call overhead" `=`calls' - `ctotal'' ///
+                "Post-plugin cleanup" `=`__ct_now' - `__ct_done'') wall(`=`__ct_now' - `__ct_start'') ///
+                info("Observations" `=_N') ///
+                threads(`=scalar(_cfuzzyjoin_threads)') openmp(`=scalar(_cfuzzyjoin_openmp_enabled)')
         }
         capture _ctools_cleanup cfuzzyjoin
         exit
@@ -316,14 +340,29 @@ program define _cfuzzyjoin_match, rclass
     if "`diagnose'" != "" local mopts `mopts' diagnose
     preserve
     _ctools_strw `idmaster' `txtmaster'
-    plugin call ctools_plugin `idmaster' `txtmaster', "cfuzzyjoin `threadopt' match_master"
+    if `timing' {
+        local __n_master = _N
+        quietly _ctools_clock __ct_call
+    }
+    plugin call ctools_plugin `idmaster' `txtmaster', "cfuzzyjoin `threadopt' match_master `vflag'"
+    if `timing' {
+        quietly _ctools_clock __ct_done
+        local __t_setup = `__ct_call' - `__ct_start'
+        local __t_calls = `__ct_done' - `__ct_call'
+        local __ct_mark `__ct_done'
+    }
     if `"`wgtfile'"' != "" {
         di "Loading `wgtfile' as weights file..." _continue
         quietly use `"`wfile'"', clear
         confirm string variable grams
         confirm numeric variable freq
         _ctools_strw grams freq
-        plugin call ctools_plugin grams freq, "cfuzzyjoin `threadopt' match_mweights"
+        if `timing' quietly _ctools_clock __ct_call
+        plugin call ctools_plugin grams freq, "cfuzzyjoin `threadopt' match_mweights `vflag'"
+        if `timing' {
+            quietly _ctools_clock __ct_done
+            local __t_wcall = `__ct_done' - `__ct_call'
+        }
         di "Done!"
     }
     di "Loading USING file: `using'"
@@ -336,17 +375,25 @@ program define _cfuzzyjoin_match, rclass
     }
     di "Indexing USING file."
     di "Computing results"
-    quietly _ctools_lap __time_load __ct_start `__ct_start'
     _ctools_strw `idusing' `txtusing'
+    if `timing' {
+        local __n_using = _N
+        quietly _ctools_clock __ct_call
+        local __t_read = `__ct_call' - `__ct_mark' - `__t_wcall'
+    }
     capture noisily plugin call ctools_plugin `idusing' `txtusing', ///
         "cfuzzyjoin `threadopt' match_using `mopts'"
     local rc = _rc
+    if `timing' {
+        quietly _ctools_clock __ct_done
+        local __t_calls = `__t_calls' + `__t_wcall' + `__ct_done' - `__ct_call'
+        local __ct_mark `__ct_done'
+    }
     if `rc' {
         capture plugin call ctools_plugin, "cfuzzyjoin clear"
         exit `rc'
     }
     if "`stopwordsauto'" != "" di "Done!"
-    quietly _ctools_lap __time_compute __ct_start `__ct_start'
 
     * Names: matchit renames the using variables (and the score) that clash
     * with the master's
@@ -401,9 +448,11 @@ program define _cfuzzyjoin_match, rclass
             tokens("`idmaster' `txtmaster' `idusing' `txtusing' `similscore'"), 1)
         * matchit makes them double, and compress keeps the format
         format `idmaster' `idusing' `similscore' %10.0g
+        if `timing' quietly _ctools_clock __ct_call
         capture noisily plugin call ctools_plugin `idmaster' `txtmaster' `idusing' `txtusing' `similscore', ///
-            "cfuzzyjoin `threadopt' match_store"
+            "cfuzzyjoin `threadopt' match_store `vflag'"
         local rc = _rc
+        if `timing' quietly _ctools_clock __ct_done
     }
     if `rc' {
         capture plugin call ctools_plugin, "cfuzzyjoin clear"
@@ -414,29 +463,34 @@ program define _cfuzzyjoin_match, rclass
     restore, not
     global S_FN
     global S_FNDATE
-    quietly _ctools_lap __time_store __ct_start `__ct_start'
     if "`time'" != "" di c(current_date) " " c(current_time)
     return scalar N = `npairs'
-    if "`verbose'" != "" {
-        di as text ""
-        di as text "{hline 60}"
-        di as text "cfuzzyjoin match timing breakdown:"
-        di as text "{hline 60}"
-        di as text "  Stata setup:              " as result %8.4f `__time_setup' " sec"
-        di as text "  Load master and using:    " as result %8.4f `__time_load' " sec"
-        di as text "  C plugin phases:"
-        di as text "    Grams:                  " as result %8.4f scalar(_cfuzzyjoin_t_grams) " sec"
-        di as text "    Index:                  " as result %8.4f scalar(_cfuzzyjoin_t_index) " sec"
-        di as text "    Scores:                 " as result %8.4f scalar(_cfuzzyjoin_t_compute) " sec"
-        di as text "  Score call:               " as result %8.4f `__time_compute' " sec"
-        di as text "  Result dataset:           " as result %8.4f `__time_store' " sec"
-        di as text "{hline 60}"
-        di as text "  Distinct grams:   " as result %12.0fc scalar(_cfuzzyjoin_ngrams)
-        di as text "  Stopwords:        " as result %12.0fc scalar(_cfuzzyjoin_nstop)
-        di as text "  Pairs scored:     " as result %12.0fc scalar(_cfuzzyjoin_pairs)
-        di as text "  Pairs kept:       " as result %12.0fc `npairs'
-        di as text "  Threads:          " as result %12.0f scalar(_cfuzzyjoin_threads)
-        di as text "{hline 60}"
+    if `timing' {
+        quietly _ctools_clock __ct_now
+        local master = scalar(_cfuzzyjoin_t_master)
+        local wtime 0
+        local wrow
+        if `"`wgtfile'"' != "" {
+            local wtime = scalar(_cfuzzyjoin_t_weights)
+            local wrow `""Weights file" `wtime'"'
+        }
+        local grams = scalar(_cfuzzyjoin_t_grams)
+        local index = scalar(_cfuzzyjoin_t_index)
+        local scores = scalar(_cfuzzyjoin_t_compute)
+        local store = scalar(_cfuzzyjoin_t_store)
+        local ctotal = `master' + `wtime' + `grams' + `index' + `scores' + `store'
+        local calls = `__t_calls' + `__ct_done' - `__ct_call'
+        _ctools_timing cfuzzyjoin match, c("Load master" `master' `wrow' "Grams" `grams' ///
+            "Index" `index' "Scores" `scores' "Store results" `store') ctotal(`ctotal') ///
+            stata("Pre-plugin setup" `__t_setup' "Read using file" `__t_read' ///
+            "Result dataset" `=`__ct_call' - `__ct_mark'' ///
+            "Plugin call overhead" `=`calls' - `ctotal'' ///
+            "Post-plugin cleanup" `=`__ct_now' - `__ct_done'') wall(`=`__ct_now' - `__ct_start'') ///
+            info("Master / using obs" "`__n_master' / `__n_using'" ///
+            "Distinct grams" `=scalar(_cfuzzyjoin_ngrams)' ///
+            "Stopwords" `=scalar(_cfuzzyjoin_nstop)' ///
+            "Pairs scored" `=scalar(_cfuzzyjoin_pairs)' "Pairs kept" `npairs') ///
+            threads(`=scalar(_cfuzzyjoin_threads)') openmp(`=scalar(_cfuzzyjoin_openmp_enabled)')
     }
     capture _ctools_cleanup cfuzzyjoin
 end
@@ -454,7 +508,13 @@ program define _cfuzzyjoin_link, rclass
         di as error "threads() must be between 0 and 256"
         exit 198
     }
-    quietly _ctools_clock __ct_start
+    * verbose: wall-clock stamps around each plugin call (__ct_*), and the
+    * plugin's phase times (scalars _cfuzzyjoin_t_*)
+    local timing = "`verbose'" != ""
+    if `timing' {
+        quietly _ctools_clock __ct_start
+        local __t_xcall 0
+    }
     * reclink runs under version 8.2, whose syntax keeps a real option as text
     * of about seven significant digits: it compares scores with minscore()
     * and scales bigram scores with minbigram() as that text gives them
@@ -561,20 +621,31 @@ program define _cfuzzyjoin_link, rclass
     local threadopt
     if `threads' > 0 local threadopt threads(`threads')
     local vflag
-    if "`verbose'" != "" local vflag verbose
+    if `timing' local vflag verbose
 
     _cfuzzyjoin_plugin
-    quietly _ctools_lap __time_setup __ct_start `__ct_start'
     unab mastervars : _all
     local mobs = _N
 
     preserve
     _ctools_strw `idmaster' `varlist'
-    plugin call ctools_plugin `idmaster' `varlist', "cfuzzyjoin `threadopt' link_master id(`idmaster')"
+    if `timing' quietly _ctools_clock __ct_call
+    plugin call ctools_plugin `idmaster' `varlist', "cfuzzyjoin `threadopt' link_master id(`idmaster') `vflag'"
+    if `timing' {
+        quietly _ctools_clock __ct_done
+        local __t_setup = `__ct_call' - `__ct_start'
+        local __t_calls = `__ct_done' - `__ct_call'
+        local __ct_mark `__ct_done'
+    }
     if `"`exclude'"' != "" {
         quietly use `idmaster' `idusing' using `"`xfile'"', clear
         _ctools_strw `idmaster' `idusing'
-        plugin call ctools_plugin `idmaster' `idusing', "cfuzzyjoin `threadopt' link_exclude"
+        if `timing' quietly _ctools_clock __ct_call
+        plugin call ctools_plugin `idmaster' `idusing', "cfuzzyjoin `threadopt' link_exclude `vflag'"
+        if `timing' {
+            quietly _ctools_clock __ct_done
+            local __t_xcall = `__ct_done' - `__ct_call'
+        }
     }
     quietly use `"`ufile'"', clear
     confirm variable `idusing'
@@ -619,16 +690,23 @@ program define _cfuzzyjoin_link, rclass
         }
     }
     local npay : word count `payload'
-    quietly _ctools_lap __time_load __ct_start `__ct_start'
     _ctools_strw `idusing' `uvarlist' `payload'
+    if `timing' {
+        quietly _ctools_clock __ct_call
+        local __t_read = `__ct_call' - `__ct_mark' - `__t_xcall'
+    }
     capture noisily plugin call ctools_plugin `idusing' `uvarlist' `payload', ///
         "cfuzzyjoin `threadopt' link_using k=`nvars' p=`npay' id(`idusing') minscore(`minscore') minbigram(`minbigram') biscale(`biscale') `vflag'"
     local rc = _rc
+    if `timing' {
+        quietly _ctools_clock __ct_done
+        local __t_calls = `__t_calls' + `__t_xcall' + `__ct_done' - `__ct_call'
+        local __ct_mark `__ct_done'
+    }
     if `rc' {
         capture plugin call ctools_plugin, "cfuzzyjoin clear"
         exit `rc'
     }
-    quietly _ctools_lap __time_compute __ct_start `__ct_start'
     local perfectn = scalar(_cfuzzyjoin_perfect)
     local tomatch = scalar(_cfuzzyjoin_tomatch)
     local uobs = scalar(_cfuzzyjoin_using_N)
@@ -683,7 +761,12 @@ program define _cfuzzyjoin_link, rclass
         }
         quietly gen byte `_merge' = .
         quietly gen long `cnt' = .
-        plugin call ctools_plugin `cnt', "cfuzzyjoin `threadopt' link_layout"
+        if `timing' quietly _ctools_clock __ct_call
+        plugin call ctools_plugin `cnt', "cfuzzyjoin `threadopt' link_layout `vflag'"
+        if `timing' {
+            quietly _ctools_clock __ct_done
+            local __t_lcall = `__ct_done' - `__ct_call'
+        }
         local rowvar `cnt'
         if `expand' {
             quietly gen long `mrow' = _n
@@ -698,9 +781,17 @@ program define _cfuzzyjoin_link, rclass
             local uflag urow
             local uvar `urow'
         }
+        if `timing' {
+            quietly _ctools_clock __ct_call
+            local __t_result = `__ct_call' - `__ct_mark' - `__t_lcall'
+        }
         capture noisily plugin call ctools_plugin `rowvar' `gen' `idusing' `finals' `_merge' `ord' `uvar', ///
-            "cfuzzyjoin `threadopt' link_store `uflag'"
+            "cfuzzyjoin `threadopt' link_store `uflag' `vflag'"
         local rc = _rc
+        if `timing' {
+            quietly _ctools_clock __ct_done
+            local __t_calls = `__t_calls' + `__t_lcall' + `__ct_done' - `__ct_call'
+        }
         if !`rc' {
             if "`strls'" != "" mata: _cfj_strl_fill("`strlfinal'", "`urow'")
             sort `ord'
@@ -719,7 +810,7 @@ program define _cfuzzyjoin_link, rclass
         exit `rc'
     }
     restore, not
-    quietly _ctools_lap __time_store __ct_start `__ct_start'
+    if `timing' quietly _ctools_clock __ct_fin
 
     if `"`debug'"' != "" {
         preserve
@@ -747,24 +838,32 @@ program define _cfuzzyjoin_link, rclass
     return scalar matched = `mobs' - `nomatch'
     return scalar perfect = `perfectn'
     return scalar unmatched = `nomatch'
-    if "`verbose'" != "" {
-        di as text ""
-        di as text "{hline 60}"
-        di as text "cfuzzyjoin link timing breakdown:"
-        di as text "{hline 60}"
-        di as text "  Stata setup:              " as result %8.4f `__time_setup' " sec"
-        di as text "  Load master and using:    " as result %8.4f `__time_load' " sec"
-        di as text "  C plugin phases:"
-        di as text "    Index:                  " as result %8.4f scalar(_cfuzzyjoin_t_index) " sec"
-        di as text "    Scores:                 " as result %8.4f scalar(_cfuzzyjoin_t_compute) " sec"
-        di as text "    Layout:                 " as result %8.4f scalar(_cfuzzyjoin_t_layout) " sec"
-        di as text "  Match call:               " as result %8.4f `__time_compute' " sec"
-        di as text "  Output:                   " as result %8.4f `__time_store' " sec"
-        di as text "{hline 60}"
-        di as text "  Using combinations: " as result %12.0fc scalar(_cfuzzyjoin_ncomb)
-        di as text "  Pairs scored:       " as result %12.0fc scalar(_cfuzzyjoin_pairs)
-        di as text "  Threads:            " as result %12.0f scalar(_cfuzzyjoin_threads)
-        di as text "{hline 60}"
+    if `timing' {
+        quietly _ctools_clock __ct_now
+        local master = scalar(_cfuzzyjoin_t_master)
+        local xtime 0
+        local xrow
+        if `"`exclude'"' != "" {
+            local xtime = scalar(_cfuzzyjoin_t_exclude)
+            local xrow `""Exclude file" `xtime'"'
+        }
+        local index = scalar(_cfuzzyjoin_t_index)
+        local scores = scalar(_cfuzzyjoin_t_compute)
+        local layout = scalar(_cfuzzyjoin_t_layout)
+        local counts = scalar(_cfuzzyjoin_t_counts)
+        local store = scalar(_cfuzzyjoin_t_store)
+        local ctotal = `master' + `xtime' + `index' + `scores' + `layout' + `counts' + `store'
+        _ctools_timing cfuzzyjoin link, c("Load master" `master' `xrow' "Index" `index' ///
+            "Scores" `scores' "Layout" `layout' "Match counts" `counts' ///
+            "Store results" `store') ctotal(`ctotal') ///
+            stata("Pre-plugin setup" `__t_setup' "Read using file" `__t_read' ///
+            "Result dataset" `__t_result' "Plugin call overhead" `=`__t_calls' - `ctotal'' ///
+            "Finish (strL, sort)" `=`__ct_fin' - `__ct_done'' ///
+            "Report" `=`__ct_now' - `__ct_fin'') wall(`=`__ct_now' - `__ct_start'') ///
+            info("Master / using obs" "`mobs' / `uobs'" ///
+            "Using combinations" `=scalar(_cfuzzyjoin_ncomb)' ///
+            "Perfect matches" `perfectn' "Pairs scored" `=scalar(_cfuzzyjoin_pairs)') ///
+            threads(`=scalar(_cfuzzyjoin_threads)') openmp(`=scalar(_cfuzzyjoin_openmp_enabled)')
     }
     capture _ctools_cleanup cfuzzyjoin
 end
@@ -843,21 +942,6 @@ program define _ctools_clock
     _return restore `held'
     if `rc' exit `rc'
     c_local `target' `ctools_clock_value'
-end
-
-* ctools: seconds since the previous lap of a caller-local wall clock
-* _ctools_lap <target> <clock> <clock value> stores the elapsed seconds in the
-* caller's local <target> and restarts the clock, a local the caller starts
-* with _ctools_clock <clock> and passes back expanded:
-*     _ctools_clock __ct_lap
-*     ...
-*     _ctools_lap __time_setup __ct_lap `__ct_lap'
-program define _ctools_lap
-    version 14.1
-    args target clock start
-    quietly _ctools_clock now
-    c_local `target' = `now' - `start'
-    c_local `clock' `now'
 end
 
 * Shared plugin loader and identity contract
@@ -999,5 +1083,115 @@ program define _ctools_strw
         local __sep ","
     }
     c_local __ctools_strw `__strw'
+end
+
+* ctools: the timing breakdown that verbose displays
+* _ctools_timing <title> [, C(rows) CTOTal(#) STata(rows) WALL(#) INFO(rows)
+*     THReads(#) OPENmp(#)]
+* draws the layout every ctools command uses for verbose:
+*
+*     -------------------------------------------------------
+*     <title> timing breakdown:
+*     -------------------------------------------------------
+*       C plugin internals:
+*         Data load:                0.0012 sec
+*       -----------------------------------------------------
+*         C plugin total:           0.0012 sec
+*
+*       Stata overhead:
+*         Pre-plugin setup:         0.0010 sec
+*       -----------------------------------------------------
+*         Stata overhead total:     0.0010 sec
+*     -------------------------------------------------------
+*         Wall clock total:         0.0022 sec
+*     -------------------------------------------------------
+*
+*       Observations:             2000
+*
+*       Thread diagnostics:
+*         OpenMP enabled:                1
+*         Max threads available:        16
+*     -------------------------------------------------------
+*
+* c() and stata() hold "label" seconds pairs; each seconds is one number
+* (empty or missing shows as 0), optionally followed by a note in
+* parentheses shown after it, as in "IRLS loop" 0.31 "(5 iterations)". A
+* label that starts with spaces is part of the row above it: it is indented
+* by those spaces and left out of the section total. ctotal() defaults to the sum of the C rows and wall() to the
+* two totals; give them when the rows do not add up to the measured total.
+* The C section is shown when c() or ctotal() is given, the Stata section
+* when stata() is. info() holds "label" "value" pairs shown below the totals,
+* and threads() (with openmp()) adds the thread diagnostics. Display only:
+* r(), s() and e() are left alone.
+program define _ctools_timing
+    version 14.1
+    syntax anything(name=title) [, C(string asis) CTOTal(string) STata(string asis) ///
+        WALL(string) INFO(string asis) THReads(string) OPENmp(string)]
+    local csum 0
+    local ssum 0
+    di as text ""
+    di as text "{hline 55}"
+    di as text `"`title' timing breakdown:"'
+    di as text "{hline 55}"
+    local hasc = `"`c'"' != "" | "`ctotal'" != ""
+    if `hasc' {
+        di as text "  C plugin internals:"
+        _ctools_timing_rows csum `c'
+        if "`ctotal'" == "" local ctotal `csum'
+        di as text "  {hline 53}"
+        _ctools_timing_rows csum "C plugin total" `ctotal'
+    }
+    if `"`stata'"' != "" {
+        if `hasc' di as text ""
+        di as text "  Stata overhead:"
+        _ctools_timing_rows ssum `stata'
+        di as text "  {hline 53}"
+        _ctools_timing_rows ssum "Stata overhead total" `ssum'
+    }
+    if "`wall'" == "" local wall = `csum' + `ssum'
+    di as text "{hline 55}"
+    _ctools_timing_rows wall "Wall clock total" `wall'
+    di as text "{hline 55}"
+    if `"`info'"' != "" {
+        di as text ""
+        while `"`info'"' != "" {
+            gettoken label info : info
+            gettoken value info : info
+            di as text `"  `label':"' _col(29) as result `"`value'"'
+        }
+    }
+    if "`threads'" != "" {
+        di as text ""
+        di as text "  Thread diagnostics:"
+        if "`openmp'" != "" di as text "    OpenMP enabled:" _col(29) as result %8.0f `openmp'
+        di as text "    Max threads available:" _col(29) as result %8.0f `threads'
+        di as text "{hline 55}"
+    }
+end
+
+* _ctools_timing_rows <total> ["label" seconds ["(note)"] ...] shows the rows
+* of one section and puts the sum of its top-level seconds in the caller's
+* <total>.
+program define _ctools_timing_rows
+    version 14.1
+    gettoken total 0 : 0
+    local sum 0
+    while `"`0'"' != "" {
+        gettoken label 0 : 0
+        gettoken value 0 : 0
+        if "`value'" == "" | "`value'" == "." local value 0
+        local note
+        gettoken next rest : 0
+        if substr(`"`next'"', 1, 1) == "(" {
+            local note `"  `next'"'
+            local 0 `"`rest'"'
+        }
+        local name = strltrim(`"`label'"')
+        local indent = strlen(`"`label'"') - strlen(`"`name'"')
+        if !`indent' local sum = `sum' + `value'
+        di as text _col(`=5 + `indent'') `"`name':"' _col(29) as result %8.4f `value' ///
+            " sec" as text `"`note'"'
+    }
+    c_local `total' `sum'
 end
 * ctools-helpers:end

@@ -87,12 +87,10 @@ Windows signing jobs to succeed outside pull requests, and calculates checksums
 from the final signed bytes. Missing credentials fail the job; there is no
 unsigned fallback for branch or release distributions.
 
-Once the workflow change is on `main` and credentials are configured, run
-**Actions → Build Plugins → Run workflow** on `main` with **publish_plugins**
-selected. All platform checks, including Windows signing, must pass. This updates
-the binaries served by `net install`; pushing workflow changes alone does not
-replace them. Creating a `v`-prefixed GitHub release builds and attaches a new
-release archive; existing release downloads are not retroactively replaced.
+To update the binaries `net install` serves, run **Actions → Build Plugins → Run
+workflow** on `main` with **publish_plugins** selected; all platform checks,
+including Windows signing, must pass. A `v`-prefixed GitHub release builds and
+attaches a new release archive; earlier releases keep their files.
 
 ## Verification and limitations
 

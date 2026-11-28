@@ -183,11 +183,12 @@ static int parse_sort_vars(const char *args, int **sort_vars, size_t *nsort)
         return -1;
     }
 
-    /* Find where options start - stop at any of: alg=, stream, threads, strw: */
+    /* Find where options start - stop at any of: alg=, stream, threads, strw:, fault= */
     opts_start = strstr(args, "alg=");
     const char *stream_start = strstr(args, "stream");
     const char *threads_start = strstr(args, "threads");
     const char *strw_start = strstr(args, "strw:");
+    const char *fault_start = strstr(args, "fault=");
 
     /* Use the earliest option as the stopping point */
     if (stream_start != NULL && (opts_start == NULL || stream_start < opts_start)) {
@@ -198,6 +199,9 @@ static int parse_sort_vars(const char *args, int **sort_vars, size_t *nsort)
     }
     if (strw_start != NULL && (opts_start == NULL || strw_start < opts_start)) {
         opts_start = strw_start;
+    }
+    if (fault_start != NULL && (opts_start == NULL || fault_start < opts_start)) {
+        opts_start = fault_start;
     }
 
     p = args;
@@ -267,6 +271,32 @@ static int *parse_string_widths(const char *args, size_t nvars)
     }
 
     return widths;
+}
+
+/*
+    Validation hook: fault=<var>:<row> makes a store fail after its first row
+    output rows are written, as a failed SPI write would. In streaming mode
+    only the store of plugin variable var fails (see csort_stream_set_fault);
+    in the row-staged sort every variable is written together, so var only
+    turns the hook on; the column store fails after it wrote every row.
+*/
+static int csort_fault_var;
+static size_t csort_fault_row;
+
+static void parse_fault_option(const char *args)
+{
+    const char *p = strstr(args, "fault=");
+    csort_fault_var = 0;
+    csort_fault_row = 0;
+    if (!p) return;
+    char *end;
+    long var = strtol(p + 6, &end, 10);
+    if (end == p + 6 || *end != ':' || var < 1) return;
+    const char *row_text = end + 1;
+    unsigned long long row = strtoull(row_text, &end, 10);
+    if (end == row_text) return;
+    csort_fault_var = (int)var;
+    csort_fault_row = (size_t)row;
 }
 
 /* An identity order leaves every Stata observation untouched. Random orders
@@ -363,6 +393,70 @@ static stata_retcode csort_compute_order(stata_data *data, int *sort_vars, size_
 }
 
 /*
+    Observations held from "csort hold" to "csort put". Stata sets its sort
+    marker only through sort, which passes over the keys of the whole dataset
+    even when they are already in order. With the rows held here, csort.ado
+    empties the dataset, sorts zero observations (setting the marker),
+    restores the observation count with set obs (which keeps the marker) and
+    put writes the rows in sorted order (SPI stores keep the marker too).
+    The lifecycle (ctools_command_begin) frees them when any other call
+    comes before put.
+*/
+static struct {
+    int held;
+    ctools_rowstage rows; /* every variable, in the original order */
+    perm_idx_t *order;    /* ctools_aligned_alloc'd sorted order of rows */
+    size_t nobs, obs1;
+} csort_hold;
+
+void csort_cleanup_state(void)
+{
+    if (csort_hold.held) {
+        ctools_rowstage_free(&csort_hold.rows);
+        ctools_aligned_free(csort_hold.order);
+    }
+    memset(&csort_hold, 0, sizeof(csort_hold));
+}
+
+/* "put [fault=<var>:<row>]": write the held rows, sorted, into observations
+   obs1.. of the dataset. When the store fails the rows are written back in
+   their original order, so the dataset is what csort found. */
+static ST_retcode csort_put(const char *args)
+{
+    double t0 = ctools_timer_seconds();
+    if (!csort_hold.held) {
+        SF_error("csort: no observations are held for put\n");
+        return 198;
+    }
+    const size_t nobs = csort_hold.nobs, obs1 = csort_hold.obs1;
+    if ((size_t)SF_nobs() != obs1 + nobs - 1 || (size_t)SF_nvars() != csort_hold.rows.nvars) {
+        SF_error("csort: the dataset changed after its observations were held\n");
+        return 198;
+    }
+    parse_fault_option(args);
+    size_t end = csort_fault_var && csort_fault_row < nobs ? csort_fault_row : nobs;
+    stata_retcode rc = ctools_rowstage_store(&csort_hold.rows, csort_hold.order, end, obs1);
+    if (rc == STATA_OK && end < nobs) rc = STATA_ERR_STATA_WRITE;
+    if (rc != STATA_OK) {
+        /* An in-order store allocates nothing (see csort_rowstaged) */
+        if (ctools_rowstage_store(&csort_hold.rows, NULL, nobs, obs1) != STATA_OK)
+            SF_error("csort: could not restore the original observations\n");
+        csort_cleanup_state();
+        return ctools_stata_rc(rc);
+    }
+    double t_store = ctools_timer_seconds() - t0;
+    ctools_rowstage_release(&csort_hold.rows);
+    ctools_aligned_free(csort_hold.order);
+    memset(&csort_hold, 0, sizeof(csort_hold));
+    /* The hold call left its own phases; add this store to them */
+    double t_total = 0.0;
+    SF_scal_use("_csort_time_total", &t_total);
+    SF_scal_save("_csort_time_store", t_store);
+    SF_scal_save("_csort_time_total", t_total + (ctools_timer_seconds() - t0));
+    return 0;
+}
+
+/*
     Sort through row-major staging. The key columns are loaded and sorted
     first, so data already in key order are found without staging anything
     else. Only when rows move is every observation read once into staged rows
@@ -372,10 +466,12 @@ static stata_retcode csort_compute_order(stata_data *data, int *sort_vars, size_
     *modified is set once Stata may have been written. A failure before that
     (a variable that cannot be staged, or no memory for the staged rows) leaves
     the dataset untouched, so the caller can use the column transport instead.
+    With hold set, rows that move are kept in csort_hold for put instead of
+    being written, and *modified stays 0.
 */
 static stata_retcode csort_rowstaged(const int *widths, const int *sort_vars, size_t nsort,
                                      sort_algorithm_t algorithm, size_t obs1, size_t nobs,
-                                     size_t nvars, stata_timer *timer, int *modified)
+                                     size_t nvars, int hold, stata_timer *timer, int *modified)
 {
     ctools_rowstage staged;
     ctools_filtered_data keys;
@@ -431,10 +527,22 @@ static stata_retcode csort_rowstaged(const int *widths, const int *sort_vars, si
         timer->load_time += ctools_timer_seconds() - t_stage;
     }
 
-    if (rc == STATA_OK && !identity) {
+    if (rc == STATA_OK && !identity && hold) {
+        csort_hold.rows = staged;
+        ctools_rowstage_init(&staged);
+        csort_hold.order = keys.data.sort_order;
+        keys.data.sort_order = NULL;
+        csort_hold.nobs = nobs;
+        csort_hold.obs1 = obs1;
+        csort_hold.held = 1;
+    }
+
+    if (rc == STATA_OK && !identity && !hold) {
         timer->store_time = ctools_timer_seconds();
         *modified = 1;
-        rc = ctools_rowstage_store(&staged, keys.data.sort_order, nobs, obs1);
+        size_t end = csort_fault_var && csort_fault_row < nobs ? csort_fault_row : nobs;
+        rc = ctools_rowstage_store(&staged, keys.data.sort_order, end, obs1);
+        if (rc == STATA_OK && end < nobs) rc = STATA_ERR_STATA_WRITE;
         if (rc != STATA_OK) {
             /* The original rows are still staged. An identity store allocates
              * no gather buffers, so it can undo a partial publication even
@@ -491,6 +599,15 @@ ST_retcode csort_main(const char *args)
         return 198;
     }
 
+    /* put writes what an earlier hold kept; hold sorts and keeps the rows.
+       Both lead the arguments (after a threads() token, which the
+       dispatcher removes), as the command lifecycle reads them. */
+    if (strncmp(args, "put", 3) == 0 && (args[3] == '\0' || args[3] == ' '))
+        return csort_put(args + 3);
+    const int hold = strncmp(args, "hold", 4) == 0 && (args[4] == '\0' || args[4] == ' ');
+    csort_cleanup_state();
+    SF_scal_save("_csort_held", 0.0);
+
     /* Parse sort variable indices from arguments */
     if (parse_sort_vars(args, &sort_vars, &nsort) != 0) {
         SF_error("csort: memory allocation failed\n");
@@ -505,6 +622,7 @@ ST_retcode csort_main(const char *args)
 
     /* Parse algorithm option */
     algorithm = parse_algorithm(args);
+    parse_fault_option(args);
 
     /* Get observation range and variable count from Stata */
     obs1 = SF_in1();
@@ -588,9 +706,11 @@ ST_retcode csort_main(const char *args)
         int *strwidths = parse_string_widths(args, nvars);
 
         /* Call streaming sort with batch size */
+        csort_stream_set_fault(csort_fault_var, csort_fault_row);
         rc = csort_stream_sort(sort_vars, nsort, all_var_indices, nvars,
                                 algorithm, 0, stream_batch_size, strwidths,
                                 &stream_timings);
+        csort_stream_set_fault(0, 0);
 
         free(strwidths);
         free(all_var_indices);
@@ -633,11 +753,12 @@ ST_retcode csort_main(const char *args)
         int modified = 0;
         int *strwidths = parse_string_widths(args, nvars);
         rc = csort_rowstaged(strwidths, sort_vars, nsort, algorithm, obs1, obs2 - obs1 + 1,
-                             nvars, &timer, &modified);
+                             nvars, hold, &timer, &modified);
         free(strwidths);
         if (rc == STATA_OK) {
             free(sort_vars);
             timer.total_time = ctools_timer_seconds() - t_start;
+            if (csort_hold.held) SF_scal_save("_csort_held", 1.0);
             SF_scal_save("_csort_stream", 0.0);
             SF_scal_save("_csort_time_load", timer.load_time);
             SF_scal_save("_csort_time_sort", timer.sort_time);
@@ -708,6 +829,7 @@ ST_retcode csort_main(const char *args)
     if (!identity) {
         timer.store_time = ctools_timer_seconds();
         rc = ctools_data_store_sorted(&filtered.data, obs1);
+        if (rc == STATA_OK && csort_fault_var) rc = STATA_ERR_STATA_WRITE;
         timer.store_time = ctools_timer_seconds() - timer.store_time;
     }
 

@@ -267,6 +267,11 @@ int ctools_command_begin(const ctools_command_descriptor *cmd, const char *args)
             if (args && strstr(args, " keep")) next_phase = 1;
         }
         break;
+    case CTOOLS_CMD_CSORT:
+        /* hold keeps the sorted observations for put; any other call frees them */
+        if (!strcmp(op, "hold")) next_phase = 1;
+        else if (!strcmp(op, "put")) required = 1;
+        break;
     case CTOOLS_CMD_CEGEN:
         /* compute keeps the result for store; any other call frees it */
         if (!strcmp(op, "compute")) next_phase = 1;
@@ -295,6 +300,19 @@ int ctools_command_begin(const ctools_command_descriptor *cmd, const char *args)
             if (args && strstr(args, " long")) next_phase = 3;
         }
         else if (!strcmp(op, "store")) required = 3;
+        break;
+    case CTOOLS_CMD_CINEQ:
+        /* compute keeps the results for fetch and store; parse, clear and
+         * any other call free them */
+        if (!strcmp(op, "compute")) next_phase = 1;
+        else if (!strcmp(op, "fetch") || !strcmp(op, "store")) { required = 1; next_phase = 1; }
+        break;
+    case CTOOLS_CMD_CTSFILL:
+        /* plan keeps the layout (and the staged observations) for write or
+         * fill; write keeps the stage until clear or restore */
+        if (!strcmp(op, "plan")) next_phase = 1;
+        else if (!strcmp(op, "write")) { required = 1; next_phase = 1; }
+        else if (!strcmp(op, "fill") || !strcmp(op, "restore")) required = 1;
         break;
     case CTOOLS_CMD_CFUZZYJOIN:
         /* a weights file stays for the master or column call after it; the

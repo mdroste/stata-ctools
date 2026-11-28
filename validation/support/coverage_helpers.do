@@ -872,3 +872,45 @@ program define coverage_count
     if `nr' | `cr' | !`same' coverage_failure "`name'" "reference rc=`nr'; candidate rc=`cr'; counts and data equal=`same'"
     else test_pass "`name'"
 end
+
+* Inequality measures: every scalar the reference stores, to 7 significant
+* figures, in the candidate's r(); the data unchanged. Both failing with the
+* same return code is error compatibility.
+capture program drop coverage_inequality
+program define coverage_inequality
+    syntax, REFerence(string asis) CANDidate(string asis) NAME(string)
+    preserve
+    tempfile original
+    quietly save `original'
+    capture quietly `reference'
+    local nr = _rc
+    local names
+    if !`nr' {
+        local names : r(scalars)
+        foreach s of local names {
+            tempname r_`s'
+            scalar `r_`s'' = r(`s')
+        }
+    }
+    quietly use `original', clear
+    capture quietly `candidate'
+    local cr = _rc
+    local why
+    if `nr' | `cr' {
+        if `nr' != `cr' local why "reference rc=`nr'; candidate rc=`cr'"
+    }
+    else {
+        foreach s of local names {
+            local a = r(`s')
+            local b = scalar(`r_`s'')
+            local d = abs(`a' - `b') / max(abs(`a'), abs(`b'), 1e-300)
+            if missing(`a') & missing(`b') local d 0
+            if !(`d' <= 1e-7) & "`why'" == "" local why "r(`s'): candidate `a', reference `b'"
+        }
+        capture cf _all using `original'
+        if _rc & "`why'" == "" local why "the candidate changed the data"
+    }
+    restore
+    if "`why'" != "" coverage_failure "`name'" "`why'"
+    else test_pass "`name'"
+end

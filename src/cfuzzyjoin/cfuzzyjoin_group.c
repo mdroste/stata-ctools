@@ -15,6 +15,9 @@
         group nby=<k> normalize=<0|1|2> threshold(<text>) [first] [clean]
               [verbose]
 
+    The counts and phase times go to scalars _cfuzzyjoin_*; verbose adds
+    _cfuzzyjoin_openmp_enabled for the ado's timing breakdown.
+
     varlist: the string variable, the k by-variables, the new group variable
     and the sample marker (last). The data are sorted by the by-variables.
 
@@ -446,6 +449,8 @@ ST_retcode cfj_group(const char *args)
             zrc = ctools_scal_save(zero[z], 0.0);
         zrc = zrc ? zrc : ctools_scal_save("_cfuzzyjoin_t_load", t1 - t0);
         zrc = zrc ? zrc : ctools_scal_save("_cfuzzyjoin_threads", (double)threads);
+        if (!zrc && verbose)
+            zrc = ctools_scal_save("_cfuzzyjoin_openmp_enabled", (double)CTOOLS_OPENMP_ENABLED);
         return zrc;
     }
 
@@ -649,11 +654,7 @@ ST_retcode cfj_group(const char *args)
     src = src ? src : ctools_scal_save("_cfuzzyjoin_t_compute", t2 - t1);
     src = src ? src : ctools_scal_save("_cfuzzyjoin_t_store", t3 - t2);
     src = src ? src : ctools_scal_save("_cfuzzyjoin_threads", (double)threads);
-    if (src)
-        return src;
-    ctools_verbose(CFJ_MODULE, verbose,
-                   "group: %zu strings, %zu distinct within %zu parts, %.0f distance computations, "
-                   "%.0f groups; load %.4fs, group %.4fs, store %.4fs",
-                   used, nnodes, nparts, (double)pairs, ngroups, t1 - t0, t2 - t1, t3 - t2);
-    return 0;
+    if (!src && verbose)
+        src = ctools_scal_save("_cfuzzyjoin_openmp_enabled", (double)CTOOLS_OPENMP_ENABLED);
+    return src;
 }

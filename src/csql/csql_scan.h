@@ -53,6 +53,8 @@ typedef struct
     const int *deferred;  /* [nsrc] strL read when served; NULL for none */
     int stable;           /* string pointers outlive the query (mapped file) */
     csql_decode_fn decode;
+    const int *vars;      /* [nsrc] plugin variable of a deferred column; NULL:
+                             column j reads variable j + 1 */
 } csql_scan_def;
 
 /* Bitmap helpers */

@@ -91,6 +91,20 @@ static inline int cio_iconv_close(iconv_t c)
     free(c);
     return 0;
 }
+/* Code pages whose bytes below 128 are ASCII characters, one each */
+static inline int cio_ascii_page(UINT page)
+{
+    return page == CP_UTF8 || page == 20127 || (page >= 28591 && page <= 28605) ||
+           (page >= 1250 && page <= 1258) || page == 437 || page == 850 || page == 852 ||
+           page == 874 || page == 932 || page == 936 || page == 949 || page == 950;
+}
+static inline int cio_all_ascii(const char *s, size_t n)
+{
+    unsigned char any = 0;
+    for (size_t i = 0; i < n; i++)
+        any |= (unsigned char)s[i];
+    return !(any & 0x80);
+}
 static inline size_t cio_iconv(iconv_t c, char **in, size_t *inleft, char **out, size_t *outleft)
 {
     if (!in || !*in)
@@ -99,6 +113,17 @@ static inline size_t cio_iconv(iconv_t c, char **in, size_t *inleft, char **out,
     {
         errno = E2BIG;
         return (size_t)-1;
+    }
+    /* ASCII text to UTF-8 is a copy: most strings of most files */
+    if (c->destination == CP_UTF8 && *inleft <= *outleft && cio_ascii_page(c->source) &&
+        cio_all_ascii(*in, *inleft))
+    {
+        memcpy(*out, *in, *inleft);
+        *in += *inleft;
+        *out += *inleft;
+        *outleft -= *inleft;
+        *inleft = 0;
+        return 0;
     }
     /* Like iconv, convert every complete unit and leave an incomplete
        trailing UTF-16 byte in *inleft, reported as EINVAL. */

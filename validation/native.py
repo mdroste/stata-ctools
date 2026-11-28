@@ -29,8 +29,13 @@ COMPANIONS = {
         "hdfe/hdfe_fe_recover.c",
         "hdfe/hdfe_indiv.c",
         "hdfe/hdfe_missing.c",
+        "ctools_conley.c",
+        "cgeonear/cgeo_math.c",
     ],
-    "crangestat/crangestat_impl.c": ["crangestat/crangestat_kernels.c"],
+    "crangestat/crangestat_impl.c": [
+        "crangestat/crangestat_kernels.c",
+        "crangestat/crangestat_general.c",
+    ],
     "hdfe/hdfe_solver.c": [
         "hdfe/hdfe_coef_core.c",
         "hdfe/hdfe_coef.c",
@@ -60,6 +65,8 @@ COMPANIONS = {
         "cppmlhdfe/cppmlhdfe_relu.c",
         "cppmlhdfe/cppmlhdfe_moments.c",
         "hdfe/hdfe_missing.c",
+        "ctools_conley.c",
+        "cgeonear/cgeo_math.c",
     ],
     "io/cio.c": [
         "io/cio_context.c",

@@ -19,7 +19,7 @@ Omit `--check` to regenerate the files.
 The inputs are copies of ICU 67.1's `release-67-1` source files. Their SHA-256
 checksums are recorded in `src/vendor/icu_charset/SHA256SUMS`; the Unicode
 license is included with the copies. The script checks both input files before
-reading their tables. It reads Java source as text.
+reading their tables.
 
 ## Locale tables
 

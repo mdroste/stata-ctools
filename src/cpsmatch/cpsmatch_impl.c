@@ -631,14 +631,19 @@ static int psm_kernel_pass(const cpsmatch_options *opts, const double *ps,
     int failed = 0;
     double *dy = ctools_safe_malloc2(n_donors * nyk, sizeof(double));
     double *acc = ctools_safe_malloc2((size_t)n_threads * nyk * 2, sizeof(double));
-    double **local = ctools_safe_calloc2((size_t)n_threads, sizeof(double *));
+    /* Each target's donor window and kernel total. A donor's weight is the
+       sum of its targets' shares in target order (a second pass, by donor),
+       so it does not depend on which thread took which target. */
+    size_t *tstart = ctools_safe_malloc2(n_targets ? n_targets : 1, sizeof(size_t));
+    size_t *tend = ctools_safe_malloc2(n_targets ? n_targets : 1, sizeof(size_t));
+    double *ttotal = ctools_safe_calloc2(n_targets ? n_targets : 1, sizeof(double));
+    double *dacc = ctools_safe_calloc2(n_donors ? n_donors : 1, sizeof(double));
     /* a target's kernel weights, in its thread's workspace */
     match_workspace *ws = ctools_safe_calloc2((size_t)n_threads, sizeof(match_workspace));
-    if (!dy || !acc || !local || !ws) failed = 1;
+    if (!dy || !acc || !tstart || !tend || !ttotal || !dacc || !ws) failed = 1;
     for (int k = 0; k < n_threads && !failed; k++) {
-        local[k] = ctools_safe_calloc2(n_donors, sizeof(double));
         cpsmatch_match_workspace_init(&ws[k], MATCH_WORKSPACE_INITIAL_CAP);
-        if (!local[k] || !ws[k].match_weights) failed = 1;
+        if (!ws[k].match_weights) failed = 1;
     }
     if (!failed) {
         for (int k = 0; k < ny; k++)
@@ -656,6 +661,8 @@ static int psm_kernel_pass(const cpsmatch_options *opts, const double *ps,
                 size_t row = targets[t], start, end;
                 double p = ps[row];
                 cpsmatch_distance_window(donor_sorted, n_donors, p, window, &start, &end);
+                tstart[t] = start;
+                tend[t] = end;
                 if (cpsmatch_match_workspace_ensure_match(&ws[tid], end - start)) {
                     failed = 1;
                     continue;
@@ -671,13 +678,13 @@ static int psm_kernel_pass(const cpsmatch_options *opts, const double *ps,
                     support[row] = 0.0;
                     continue;
                 }
+                ttotal[t] = total;
                 double sum_w = 0.0;
                 int n = 0;
                 for (int k = 0; k < ny; k++) sum_wy[k] = miss[k] = 0.0;
                 for (size_t j = start; j < end; j++) {
                     if (!(w[j - start] > 0.0)) continue;
                     double wn = w[j - start] / total;
-                    local[tid][j] += wn;
                     for (int k = 0; k < ny; k++) {
                         const double v = dy[(size_t)k * n_donors + j];
                         if (psm_missing(v, missval)) miss[k] = 1.0;
@@ -694,17 +701,40 @@ static int psm_kernel_pass(const cpsmatch_options *opts, const double *ps,
         }
     }
     if (!failed) {
-        for (size_t j = 0; j < n_donors; j++) {
-            double sum = 0.0;
-            for (int k = 0; k < n_threads; k++) sum += local[k][j];
-            weight[donor_rows[donor_sorted[j].orig_idx]] += sum;
+        /* Donor chunks: each donor's share is added over its targets in
+           target order, exactly as one thread adds them, whatever the
+           number of threads; the weights are those of the first pass */
+        const size_t nchunks = n_threads > 1 ? (size_t)n_threads * 8 : 1;
+        const size_t chunks = nchunks < n_donors ? nchunks : (n_donors ? n_donors : 1);
+#pragma omp parallel for num_threads(n_threads) schedule(dynamic, 1)
+        for (size_t c = 0; c < chunks; c++) {
+            const size_t d0 = n_donors * c / chunks, d1 = n_donors * (c + 1) / chunks;
+            for (size_t t = 0; t < n_targets; t++) {
+                const double total = ttotal[t];
+                if (!(total > 0.0)) continue;
+                const size_t s = tstart[t] > d0 ? tstart[t] : d0;
+                const size_t e = tend[t] < d1 ? tend[t] : d1;
+                if (s >= e) continue;
+                const double p = ps[targets[t]];
+                for (size_t j = s; j < e; j++) {
+                    double dist = fabs(p - donor_sorted[j].pscore);
+                    double w = (opts->kernel != KERNEL_NORMAL && !(dist <= bw))
+                                   ? 0.0 : cpsmatch_apply_kernel(dist / bw, opts->kernel);
+                    if (!(w > 0.0)) continue;
+                    dacc[j] += w / total;
+                }
+            }
         }
+        for (size_t j = 0; j < n_donors; j++)
+            weight[donor_rows[donor_sorted[j].orig_idx]] += dacc[j];
     }
-    for (int k = 0; local && k < n_threads; k++) free(local[k]);
     for (int k = 0; ws && k < n_threads; k++) cpsmatch_match_workspace_free(&ws[k]);
     free(dy);
     free(acc);
-    free(local);
+    free(tstart);
+    free(tend);
+    free(ttotal);
+    free(dacc);
     free(ws);
     return failed ? 920 : 0;
 }

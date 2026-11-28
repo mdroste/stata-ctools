@@ -1019,6 +1019,11 @@ for covered, spec in [
     ("punct head", 'out = ends(tokens), punct(",") head'),
     ("punct last", 'out = ends(tokens), punct(",") last'),
     ("punct tail trim", 'out = ends(tokens), punct(",") tail trim'),
+    # xtile(): egenmore's egen function (installed from SSC) is the reference
+    ("nquantiles by", "out = xtile(y), nquantiles(4) by(g)"),
+    ("percentiles weights by", "out = xtile(y), percentiles(10 50 90) weights(w) by(h)"),
+    ("nquantiles altdef", "byte out = xtile(x), nquantiles(5) altdef"),
+    ("weights", "out = xtile(y) if g > 3, nquantiles(3) weights(fw)"),
 ]:
     separator = " " if "," in spec else ", "
     case(
@@ -1198,6 +1203,65 @@ for opt in ["", "wmatch(10 2) wnomatch(8 1) minscore(0.7)", "required(city) upre
         setup=link_using,
     )
 
+# cineq against ineqdeco and ineqdec0: every scalar the reference stores. The
+# weights are cast to float, as ineqdeco stores them (generate without double).
+ineq_setup = """gen double inc = exp(x)
+replace w = float(w)"""
+for weight in ["", "[fw=fw]", "[aw=w]"]:
+    for ref_opt, opt in [
+        ("", "noprint format(%9.3f)"),
+        ("welfare summarize", "welfare summarize"),
+        ("bygroup(group) welfare", "bygroup(group) welfare noprint"),
+    ]:
+        case(
+            "cineq",
+            f"ineqdeco {weight} {ref_opt}",
+            "welfare summarize bygroup noprint format threads verbose",
+            f"ineqdeco inc {weight}, {ref_opt}",
+            f"cineq inc {weight}, {opt} threads(2) verbose",
+            "inequality",
+            setup=ineq_setup,
+        )
+    case(
+        "cineq",
+        f"ineqdec0 {weight}",
+        "nonpositive stats threads",
+        f"ineqdec0 y {weight}",
+        f"cineq y {weight}, nonpositive stats(gini ge2 p90p10 p90p50 p10p50 p75p25) threads(2)",
+        "inequality",
+        setup=ineq_setup,
+    )
+
+# ctsfill against tsfill: 20 panels of 30 observations whose times skip one
+# value after every seventh observation (the fixture's own g and time repeat
+# in its second variant). generate() has no tsfill counterpart: the reference
+# derives the marker from a variable the added observations leave missing.
+tsfill_setup = """gen long pid = ceil(id/30)
+gen long tt = id + floor(id/7)
+xtset pid tt"""
+for opt in ["", "full"]:
+    case(
+        "ctsfill",
+        f"tsfill {opt}",
+        "full threads verbose",
+        f"tsfill, {opt}",
+        f"ctsfill, {opt} threads(2) verbose",
+        setup=tsfill_setup,
+    )
+    case(
+        "ctsfill",
+        f"tsfill {opt} generate",
+        "full generate",
+        f"tsfill, {opt}",
+        f"ctsfill, {opt} generate(added)",
+        setup=tsfill_setup + "\ngen byte orig = 1",
+        ref_after="gen byte added = orig >= .",
+    )
+# ctsfill, restore puts back data the plugin kept after a failed write; with
+# nothing held it changes nothing
+case("ctsfill", "restore with nothing held", "restore",
+     "capture assert 1", "capture ctsfill, restore", setup=tsfill_setup)
+
 """Audit public option declarations against executable differential cases.
 
 This is an inventory gate, not a claim that a passing call proves equivalence.
@@ -1257,7 +1321,8 @@ def inventory(root=ROOT):
         found[path.stem] = opts
     # Statistical-format dispatch options are composed in private adapters,
     # subprograms of cimport.ado and cexport.ado.
-    for cmd, helper in [("cimport", "_cio_import"), ("cexport", "_cio_export")]:
+    for cmd, helper in [("cimport", "_cio_import"), ("cexport", "_cio_export"),
+                        ("cexport", "_cexport_parquet")]:
         for line in program_lines(root, cmd, helper):
             if not re.search(r"\blocal (?:options|syntax_opts)\b", line):
                 continue
@@ -1345,18 +1410,33 @@ def report(rows):
         "python3 validation/run.py cencode",
         "```",
         "",
-        "| Command | Option | Check |",
+        "Most options are tested by comparing the results with those of the original",
+        "command; they are listed under **Compared**. **Other checks** lists the rest",
+        "and how each is tested: *behavior* (the test checks what the option does),",
+        "*error* (the test checks the error the option gives) or *unsupported* (the",
+        "test checks that ctools exits with an error for an option it does not",
+        "implement).",
+        "",
+        "| Command | Compared | Other checks |",
         "|---|---|---|",
     ]
     labels = {
-        "differential": "Compare command results",
-        "contract": "Check option behavior",
-        "rejection": "Check error handling",
-        "unsupported": "Check rejection of an unsupported option",
-        "gap": "**Missing test**",
+        "contract": "behavior",
+        "rejection": "error",
+        "unsupported": "unsupported",
+        "gap": "**missing test**",
     }
+    commands = {}
     for row in rows:
-        lines.append(f'| `{row["command"]}` | `{row["option"]}` | {labels[row["status"]]} |')
+        compared, other = commands.setdefault(row["command"], ([], []))
+        if row["status"] == "differential":
+            compared.append(f'`{row["option"]}`')
+        else:
+            other.append(f'`{row["option"]}` ({labels[row["status"]]})')
+    for command, (compared, other) in commands.items():
+        compared = ", ".join(compared) or "—"
+        other = ", ".join(other) or "—"
+        lines.append(f"| `{command}` | {compared} | {other} |")
     return "\n".join(lines) + "\n"
 
 

@@ -88,10 +88,17 @@ typedef struct sas7bdat_ctx_s {
     char           error_buf[2048];
 
     unsigned int  rdc_compression:1;
+
+    /* ctools: rows recorded for the caller to decode (see readstat.h):
+     * 0 undecided, 1 recording, -1 reading as usual */
+    int            ctools_state;
+    int64_t       *ctools_offsets;
+    int64_t        ctools_page_offset;
 } sas7bdat_ctx_t;
 
 static void sas7bdat_ctx_free(sas7bdat_ctx_t *ctx) {
     int i;
+    free(ctx->ctools_offsets);
     if (ctx->text_blobs) {
         for (i=0; i<ctx->text_blob_count; i++) {
             free(ctx->text_blobs[i]);
@@ -387,8 +394,12 @@ cleanup:
     return retval;
 }
 
-static readstat_error_t sas7bdat_handle_data_value(readstat_variable_t *variable, 
-        col_info_t *col_info, const char *col_data, sas7bdat_ctx_t *ctx) {
+/* ctools: the scratch, converter and value handler are the caller's, so that
+ * rows can be decoded in parallel (see readstat.h). */
+static readstat_error_t sas7bdat_handle_data_value(readstat_variable_t *variable,
+        col_info_t *col_info, const char *col_data, sas7bdat_ctx_t *ctx, long row,
+        char *scratch, size_t scratch_len, iconv_t converter,
+        readstat_value_handler handler, void *user_ctx) {
     readstat_error_t retval = READSTAT_OK;
     int cb_retval = 0;
     readstat_value_t value;
@@ -398,21 +409,21 @@ static readstat_error_t sas7bdat_handle_data_value(readstat_variable_t *variable
 
     if (col_info->type == READSTAT_TYPE_STRING) {
         const char *nul = memchr(col_data, 0, col_info->width);
-        if (nul) retval = readstat_convert_untrimmed(ctx->scratch_buffer, ctx->scratch_buffer_len,
-                col_data, (size_t)(nul-col_data), ctx->converter);
-        else retval = readstat_convert(ctx->scratch_buffer, ctx->scratch_buffer_len,
-                col_data, col_info->width, ctx->converter);
+        if (nul) retval = readstat_convert_untrimmed(scratch, scratch_len,
+                col_data, (size_t)(nul-col_data), converter);
+        else retval = readstat_convert(scratch, scratch_len,
+                col_data, col_info->width, converter);
         if (retval != READSTAT_OK) {
             if (ctx->handle.error) {
                 snprintf(ctx->error_buf, sizeof(ctx->error_buf),
                         "ReadStat: Error converting string (row=%u, col=%u) to specified encoding: %.*s",
-                        ctx->parsed_row_count+1, col_info->index+1, col_info->width, col_data);
+                        (unsigned)row+1, col_info->index+1, col_info->width, col_data);
                 ctx->handle.error(ctx->error_buf, ctx->user_ctx);
             }
             goto cleanup;
         }
 
-        value.v.string_value = ctx->scratch_buffer;
+        value.v.string_value = scratch;
     } else if (col_info->type == READSTAT_TYPE_DOUBLE) {
         uint64_t  val = 0;
         double dval = NAN;
@@ -438,13 +449,67 @@ static readstat_error_t sas7bdat_handle_data_value(readstat_variable_t *variable
             value.v.double_value = dval;
         }
     }
-    cb_retval = ctx->handle.value(ctx->parsed_row_count, variable, value, ctx->user_ctx);
+    cb_retval = handler(row, variable, value, user_ctx);
 
     if (cb_retval != READSTAT_HANDLER_OK)
         retval = READSTAT_ERROR_USER_ABORT;
 
 cleanup:
     return retval;
+}
+
+/* ctools */
+static readstat_error_t sas7bdat_decode_row(sas7bdat_ctx_t *ctx, const char *data, long row,
+        char *scratch, size_t scratch_len, iconv_t converter,
+        readstat_value_handler handler, void *user_ctx) {
+    readstat_error_t retval = READSTAT_OK;
+    int j;
+    for (j=0; j<ctx->column_count; j++) {
+        col_info_t *col_info = &ctx->col_info[j];
+        readstat_variable_t *variable = ctx->variables[j];
+        if (variable->skip)
+            continue;
+
+        if (col_info->offset > ctx->row_length || col_info->offset + col_info->width > ctx->row_length) {
+            retval = READSTAT_ERROR_PARSE;
+            break;
+        }
+        retval = sas7bdat_handle_data_value(variable, col_info, &data[col_info->offset], ctx, row,
+                scratch, scratch_len, converter, handler, user_ctx);
+        if (retval != READSTAT_OK) {
+            break;
+        }
+    }
+    return retval;
+}
+
+static readstat_error_t sas7bdat_ctools_decode(void *reader, const unsigned char *row, long index,
+        void *scratch, void *converter, readstat_value_handler handler, void *user_ctx) {
+    sas7bdat_ctx_t *ctx = reader;
+    return sas7bdat_decode_row(ctx, (const char *)row, index, scratch, 4*ctx->max_col_width+1,
+            (iconv_t)converter, handler, user_ctx);
+}
+
+/* ctools: decided at the first row. Rows are recorded only when their count
+ * is known and every column lies inside them (else reading fails anyway). */
+static int sas7bdat_ctools_recording(sas7bdat_ctx_t *ctx) {
+    if (ctx->ctools_state == 0) {
+        int j;
+        ctx->ctools_state = -1;
+        if (!ctx->handle.ctools_rows || !ctx->handle.value || !ctx->row_limit ||
+                !ctx->row_length || !ctx->variables || ctx->row_offset)
+            return 0;
+        for (j=0; j<ctx->column_count; j++) {
+            col_info_t *col_info = &ctx->col_info[j];
+            if (!ctx->variables[j] || col_info->offset > ctx->row_length ||
+                    col_info->offset + col_info->width > ctx->row_length)
+                return 0;
+        }
+        ctx->ctools_offsets = readstat_malloc((size_t)ctx->row_limit * sizeof(int64_t));
+        if (ctx->ctools_offsets)
+            ctx->ctools_state = 1;
+    }
+    return ctx->ctools_state == 1;
 }
 
 static readstat_error_t sas7bdat_parse_single_row(const char *data, sas7bdat_ctx_t *ctx) {
@@ -456,7 +521,15 @@ static readstat_error_t sas7bdat_parse_single_row(const char *data, sas7bdat_ctx
     }
 
     readstat_error_t retval = READSTAT_OK;
-    int j;
+    if (ctx->parsed_row_count < ctx->row_limit && sas7bdat_ctools_recording(ctx)) {
+        /* ctools: a row inside the page is decoded later; a decompressed one
+         * is delivered now */
+        if (data >= ctx->page && data + ctx->row_length <= ctx->page + ctx->page_size) {
+            ctx->ctools_offsets[ctx->parsed_row_count++] = ctx->ctools_page_offset + (data - ctx->page);
+            return READSTAT_OK;
+        }
+        ctx->ctools_offsets[ctx->parsed_row_count] = -1;
+    }
     if (ctx->handle.value) {
         ctx->scratch_buffer_len = 4*ctx->max_col_width+1;
         ctx->scratch_buffer = readstat_realloc(ctx->scratch_buffer, ctx->scratch_buffer_len);
@@ -465,20 +538,10 @@ static readstat_error_t sas7bdat_parse_single_row(const char *data, sas7bdat_ctx
             goto cleanup;
         }
 
-        for (j=0; j<ctx->column_count; j++) {
-            col_info_t *col_info = &ctx->col_info[j];
-            readstat_variable_t *variable = ctx->variables[j];
-            if (variable->skip)
-                continue;
-
-            if (col_info->offset > ctx->row_length || col_info->offset + col_info->width > ctx->row_length) {
-                retval = READSTAT_ERROR_PARSE;
-                goto cleanup;
-            }
-            retval = sas7bdat_handle_data_value(variable, col_info, &data[col_info->offset], ctx);
-            if (retval != READSTAT_OK) {
-                goto cleanup;
-            }
+        retval = sas7bdat_decode_row(ctx, data, ctx->parsed_row_count, ctx->scratch_buffer,
+                ctx->scratch_buffer_len, ctx->converter, ctx->handle.value, ctx->user_ctx);
+        if (retval != READSTAT_OK) {
+            goto cleanup;
         }
     }
     ctx->parsed_row_count++;
@@ -1007,6 +1070,16 @@ cleanup:
     return retval;
 }
 
+/* ctools: len bytes at a file offset, from the caller's view of the file when
+ * it has one; *pos is then not moved */
+static ssize_t sas7bdat_read_at(sas7bdat_ctx_t *ctx, int64_t offset, char *dst, size_t len) {
+    if (offset < 0 || (uint64_t)offset > ctx->handle.ctools_view_size ||
+            len > ctx->handle.ctools_view_size - (size_t)offset)
+        return 0;
+    memcpy(dst, ctx->handle.ctools_view + offset, len);
+    return (ssize_t)len;
+}
+
 static readstat_error_t sas7bdat_parse_meta_pages_pass1(sas7bdat_ctx_t *ctx, int64_t *outLastExaminedPage) {
     readstat_error_t retval = READSTAT_OK;
     readstat_io_t *io = ctx->io;
@@ -1076,7 +1149,8 @@ static readstat_error_t sas7bdat_parse_amd_pages_pass1(int64_t last_examined_pag
 
     /* ...then AMD pages at the end */
     for (i=ctx->page_count-1; i>last_examined_page_pass1; i--) {
-        if (io->seek(ctx->header_size + i*ctx->page_size, READSTAT_SEEK_SET, io->io_ctx) == -1) {
+        if (!ctx->handle.ctools_view &&
+                io->seek(ctx->header_size + i*ctx->page_size, READSTAT_SEEK_SET, io->io_ctx) == -1) {
             retval = READSTAT_ERROR_SEEK;
             if (ctx->handle.error) {
                 snprintf(ctx->error_buf, sizeof(ctx->error_buf), "ReadStat: Failed to seek to position %" PRId64 
@@ -1094,7 +1168,9 @@ static readstat_error_t sas7bdat_parse_amd_pages_pass1(int64_t last_examined_pag
         size_t head_len = off + 16 + 2;
         size_t tail_len = ctx->page_size - head_len;
 
-        if (io->read(ctx->page, head_len, io->io_ctx) < head_len) {
+        int64_t at = ctx->header_size + i*ctx->page_size;
+        if ((ctx->handle.ctools_view ? sas7bdat_read_at(ctx, at, ctx->page, head_len)
+                    : io->read(ctx->page, head_len, io->io_ctx)) < head_len) {
             retval = READSTAT_ERROR_READ;
             goto cleanup;
         }
@@ -1110,7 +1186,8 @@ static readstat_error_t sas7bdat_parse_amd_pages_pass1(int64_t last_examined_pag
         if ((page_type & SAS_PAGE_TYPE_COMP))
             continue;
 
-        if (io->read(ctx->page + head_len, tail_len, io->io_ctx) < tail_len) {
+        if ((ctx->handle.ctools_view ? sas7bdat_read_at(ctx, at + head_len, ctx->page + head_len, tail_len)
+                    : io->read(ctx->page + head_len, tail_len, io->io_ctx)) < tail_len) {
             retval = READSTAT_ERROR_READ;
             goto cleanup;
         }
@@ -1143,9 +1220,36 @@ static readstat_error_t sas7bdat_parse_all_pages_pass2(sas7bdat_ctx_t *ctx) {
         if ((retval = sas7bdat_update_progress(ctx)) != READSTAT_OK) {
             goto cleanup;
         }
-        if (io->read(ctx->page, ctx->page_size, io->io_ctx) < ctx->page_size) {
+        ctx->ctools_page_offset = ctx->header_size + i*ctx->page_size;
+        size_t head = ctx->page_size;
+        int skip_rest = 0;
+        if (ctx->ctools_state == 1) {
+            /* ctools: a data page's rows are recorded from its header alone,
+             * so only that much is read */
+            if (ctx->ctools_page_offset + (int64_t)ctx->page_size > ctx->file_size ||
+                    ctx->page_header_size > ctx->page_size) {
+                retval = READSTAT_ERROR_READ;
+                goto cleanup;
+            }
+            head = ctx->page_header_size;
+        }
+        const int view = ctx->handle.ctools_view != NULL;
+        if ((view ? sas7bdat_read_at(ctx, ctx->ctools_page_offset, ctx->page, head)
+                    : io->read(ctx->page, head, io->io_ctx)) < head) {
             retval = READSTAT_ERROR_READ;
             goto cleanup;
+        }
+        if (head < ctx->page_size) {
+            uint16_t page_type = sas_read2(&ctx->page[ctx->page_header_size-8], ctx->bswap);
+            if ((page_type & SAS_PAGE_TYPE_MASK) == SAS_PAGE_TYPE_DATA) {
+                skip_rest = !view;
+            } else if ((view ? sas7bdat_read_at(ctx, ctx->ctools_page_offset + head, ctx->page + head,
+                            ctx->page_size - head)
+                        : io->read(ctx->page + head, ctx->page_size - head, io->io_ctx)) <
+                    (ssize_t)(ctx->page_size - head)) {
+                retval = READSTAT_ERROR_READ;
+                goto cleanup;
+            }
         }
 
         if ((retval = sas7bdat_parse_page_pass2(ctx->page, ctx->page_size, ctx)) != READSTAT_OK) {
@@ -1160,6 +1264,10 @@ static readstat_error_t sas7bdat_parse_all_pages_pass2(sas7bdat_ctx_t *ctx) {
         }
         if (ctx->parsed_row_count == ctx->row_limit)
             break;
+        if (skip_rest && io->seek(ctx->ctools_page_offset + ctx->page_size, READSTAT_SEEK_SET, io->io_ctx) == -1) {
+            retval = READSTAT_ERROR_SEEK;
+            goto cleanup;
+        }
     }
 cleanup:
 
@@ -1279,6 +1387,25 @@ readstat_error_t readstat_parse_sas7bdat(readstat_parser_t *parser, const char *
             ctx->handle.error(ctx->error_buf, ctx->user_ctx);
         }
         goto cleanup;
+    }
+
+    /* ctools: hand over the recorded rows; their bytes were not all read, so
+     * the caller either takes them or the read fails */
+    if (ctx->ctools_state == 1 && ctx->parsed_row_count) {
+        readstat_ctools_rows_t rows = {
+            .reader = ctx,
+            .row_length = ctx->row_length,
+            .row_count = ctx->parsed_row_count,
+            .row_offsets = ctx->ctools_offsets,
+            .input_encoding = ctx->input_encoding,
+            .output_encoding = ctx->output_encoding,
+            .converts = ctx->converter != NULL,
+            .scratch_size = 4*ctx->max_col_width+1,
+            .decode = &sas7bdat_ctools_decode };
+        if (ctx->handle.ctools_rows(&rows, ctx->user_ctx) <= 0) {
+            retval = READSTAT_ERROR_USER_ABORT;
+            goto cleanup;
+        }
     }
 
     if ((retval = sas7bdat_update_progress(ctx)) != READSTAT_OK) {

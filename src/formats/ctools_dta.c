@@ -1197,8 +1197,9 @@ static int dta_value_labels(dta_writer *w, dta_bytes *b, char *msg, size_t cap)
         if (l->n) qsort(e, l->n, sizeof(*e), dta_cmp_entry);
         for (size_t k = 1; k < l->n; k++)
             if (e[k].value == e[k - 1].value) {
+                int32_t twice = e[k].value;
                 free(e);
-                return dta_fail(msg, cap, 198, "value label %s labels %d twice", l->name, (int)e[k].value);
+                return dta_fail(msg, cap, 198, "value label %s labels %d twice", l->name, (int)twice);
             }
         dta_tag(b, "<lbl>");
         dta_put_le(b, 8 + 8 * (uint64_t)l->n + text, 4);
@@ -1387,8 +1388,8 @@ int ctools_dta_write(const char *path, const ctools_dta_spec *spec, ctools_dta_r
         for (size_t u = 0; u < nplan; u++)
             if (w.plan_max[u * w.nmeasure + m] > longest) longest = w.plan_max[u * w.nmeasure + m];
         if (longest > DTA_MAX_STR) {
-            rc = dta_fail(msg, cap, 459, "variable %s: a value of %zu bytes does not fit str#; use strL",
-                          dc->c->name, longest);
+            rc = dta_fail(msg, cap, 459, "variable %s: a value of %llu bytes does not fit str#; use strL",
+                          dc->c->name, (unsigned long long)longest);
             goto done;
         }
         dc->width = (uint32_t)(longest ? longest : 1);

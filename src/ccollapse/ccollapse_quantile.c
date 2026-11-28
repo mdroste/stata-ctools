@@ -18,12 +18,16 @@
  * or too small to change it).
  *
  * A group of a million rows or more would keep one thread busy while the
- * others wait, so it is selected from with all of them: a sorted sample of
- * the group brackets each requested rank between two values, one parallel
- * pass counts the values below each bracket and collects the few inside it,
- * and the order statistics are selected from those. The result is the exact
- * order statistic; a bracket that misses its rank (a sample that happens to
- * misrepresent the group) sends the group to the ordinary path.
+ * others wait, so it is worked on with all of them. Unweighted: order
+ * statistics of a sample of the group bracket each requested percentile
+ * between two values, one parallel pass counts the values in and between
+ * the brackets (their total is the number of values, which fixes the
+ * ranks), a second collects the few inside, and the order statistics are
+ * selected from those. The result is the exact order statistic; a bracket
+ * that misses its rank (a sample that happens to misrepresent the group)
+ * sends the group to the ordinary path. Weighted: the pairs are sorted by a
+ * parallel stable merge sort, which orders them exactly as the one-thread
+ * sort does.
  */
 
 #include <math.h>
@@ -134,27 +138,12 @@ static inline int cc_pair_before(const cc_pair *a, const cc_pair *b)
     return a->x < b->x || (a->x == b->x && a->w < b->w);
 }
 
-/* Stable merge sort of pairs by value, then weight; tmp holds n pairs */
-static void cc_sort_pairs(cc_pair *a, cc_pair *tmp, size_t n)
+/* Stable merge sort of pairs by value, then weight, from sorted runs of
+ * width `width` in a; tmp holds n pairs */
+static void cc_merge_runs(cc_pair *a, cc_pair *tmp, size_t n, size_t width)
 {
-    enum { CC_RUN = 16 };
-    for (size_t lo = 0; lo < n; lo += CC_RUN)
-    {
-        size_t hi = lo + CC_RUN < n ? lo + CC_RUN : n;
-        for (size_t i = lo + 1; i < hi; i++)
-        {
-            cc_pair key = a[i];
-            size_t j = i;
-            while (j > lo && cc_pair_before(&key, &a[j - 1]))
-            {
-                a[j] = a[j - 1];
-                j--;
-            }
-            a[j] = key;
-        }
-    }
     cc_pair *src = a, *dst = tmp;
-    for (size_t width = CC_RUN; width < n; width *= 2)
+    for (; width < n; width *= 2)
     {
         for (size_t lo = 0; lo < n; lo += 2 * width)
         {
@@ -174,6 +163,41 @@ static void cc_sort_pairs(cc_pair *a, cc_pair *tmp, size_t n)
     }
     if (src != a)
         memcpy(a, src, n * sizeof(*a));
+}
+
+/* Stable merge sort of pairs by value, then weight; tmp holds n pairs.
+ * Blocks small enough for a core's cache are sorted to the end first, so
+ * only the merges of whole blocks pass through memory. (Every stable sort by
+ * this order gives the same sequence.) */
+static void cc_sort_pairs(cc_pair *a, cc_pair *tmp, size_t n)
+{
+    enum { CC_RUN = 16, CC_CACHE_BLOCK = 16384 };
+    for (size_t lo = 0; lo < n; lo += CC_RUN)
+    {
+        size_t hi = lo + CC_RUN < n ? lo + CC_RUN : n;
+        for (size_t i = lo + 1; i < hi; i++)
+        {
+            cc_pair key = a[i];
+            size_t j = i;
+            while (j > lo && cc_pair_before(&key, &a[j - 1]))
+            {
+                a[j] = a[j - 1];
+                j--;
+            }
+            a[j] = key;
+        }
+    }
+    if (n <= CC_CACHE_BLOCK)
+    {
+        cc_merge_runs(a, tmp, n, CC_RUN);
+        return;
+    }
+    for (size_t lo = 0; lo < n; lo += CC_CACHE_BLOCK)
+    {
+        size_t len = lo + CC_CACHE_BLOCK < n ? CC_CACHE_BLOCK : n - lo;
+        cc_merge_runs(a + lo, tmp + lo, len, CC_RUN);
+    }
+    cc_merge_runs(a, tmp, n, CC_CACHE_BLOCK);
 }
 
 /*
@@ -245,9 +269,9 @@ static void cc_weighted_percentiles_rescaled(cc_pair *a, size_t n, double W,
     }
 }
 
-static void cc_weighted_percentiles(cc_pair *a, cc_pair *tmp, size_t n, cc_quantile_source *qs)
+/* Weighted percentiles of the n pairs in a, sorted by cc_sort_pairs' order */
+static void cc_weighted_percentiles_sorted(cc_pair *a, size_t n, cc_quantile_source *qs)
 {
-    cc_sort_pairs(a, tmp, n);
     double W = 0.0;
     int negative = 0;
     for (size_t i = 0; i < n; i++)
@@ -272,6 +296,167 @@ static void cc_weighted_percentiles(cc_pair *a, cc_pair *tmp, size_t n, cc_quant
                 cumulative += a[++i].w;
         qs->value[k] = cumulative == P && i + 1 < n ? (a[i].x + a[i + 1].x) / 2.0 : a[i].x;
     }
+}
+
+static void cc_weighted_percentiles(cc_pair *a, cc_pair *tmp, size_t n, cc_quantile_source *qs)
+{
+    cc_sort_pairs(a, tmp, n);
+    cc_weighted_percentiles_sorted(a, n, qs);
+}
+
+/* ===========================================================================
+   Large weighted groups: a parallel stable sort
+   ===========================================================================
+
+   A stable sort's result is fixed by its order, so the sorted pairs, and
+   with them the running totals and the percentiles, are those of
+   cc_sort_pairs on one thread. Each thread sorts a share; runs are then
+   merged pairwise, every merge cut into pieces at merge-path splits. */
+
+/* The number of pairs of L among the first k of the stable merge of L and R
+ * (L first among equals) */
+static size_t cc_merge_split(const cc_pair *L, size_t nl, const cc_pair *R, size_t nr, size_t k)
+{
+    size_t lo = k > nr ? k - nr : 0, hi = k < nl ? k : nl;
+    while (lo < hi)
+    {
+        size_t i = lo + (hi - lo) / 2, j = k - i;
+        /* L[i] goes before R[j - 1]: the first k hold more of L */
+        if (j > 0 && !cc_pair_before(&R[j - 1], &L[i]))
+            lo = i + 1;
+        else
+            hi = i;
+    }
+    return lo;
+}
+
+static void cc_merge_pairs(const cc_pair *L, size_t nl, const cc_pair *R, size_t nr, cc_pair *dst)
+{
+    size_t l = 0, r = 0, out = 0;
+    while (l < nl && r < nr)
+        dst[out++] = cc_pair_before(&R[r], &L[l]) ? R[r++] : L[l++];
+    while (l < nl)
+        dst[out++] = L[l++];
+    while (r < nr)
+        dst[out++] = R[r++];
+}
+
+/* Sort a[0, n) as cc_sort_pairs does, with team threads; tmp holds n pairs.
+ * Returns 0 when memory ran out (a is then unchanged in content). */
+static int cc_sort_pairs_parallel(cc_pair *a, cc_pair *tmp, size_t n, int team)
+{
+    size_t *bounds = malloc(((size_t)team + 1) * sizeof(*bounds));
+    if (!bounds)
+        return 0;
+    for (int t = 0; t <= team; t++)
+        bounds[t] = n * (size_t)t / (size_t)team;
+
+    #pragma omp parallel for schedule(static, 1) num_threads(team)
+    for (int t = 0; t < team; t++)
+        cc_sort_pairs(a + bounds[t], tmp + bounds[t], bounds[t + 1] - bounds[t]);
+
+    cc_pair *src = a, *dst = tmp;
+    size_t nruns = (size_t)team;
+    while (nruns > 1)
+    {
+        const size_t npairs = nruns / 2;
+        const size_t pieces = (size_t)team / npairs > 1 ? (size_t)team / npairs : 1;
+        const long items = (long)(npairs * pieces);
+        #pragma omp parallel for schedule(static, 1) num_threads(team)
+        for (long item = 0; item < items; item++)
+        {
+            size_t p = (size_t)item / pieces, q = (size_t)item % pieces;
+            size_t l0 = bounds[2 * p], m0 = bounds[2 * p + 1], r1 = bounds[2 * p + 2];
+            const cc_pair *L = src + l0, *R = src + m0;
+            size_t nl = m0 - l0, nr = r1 - m0, len = nl + nr;
+            size_t k0 = len * q / pieces, k1 = len * (q + 1) / pieces;
+            size_t i0 = cc_merge_split(L, nl, R, nr, k0), i1 = cc_merge_split(L, nl, R, nr, k1);
+            cc_merge_pairs(L + i0, i1 - i0, R + (k0 - i0), (k1 - i1) - (k0 - i0), dst + l0 + k0);
+        }
+        /* an odd last run moves over as it is */
+        if (nruns & 1)
+            memcpy(dst + bounds[nruns - 1], src + bounds[nruns - 1],
+                   (n - bounds[nruns - 1]) * sizeof(*dst));
+        for (size_t r = 0; r < (nruns + 1) / 2; r++)
+            bounds[r] = bounds[2 * r];
+        nruns = (nruns + 1) / 2;
+        bounds[nruns] = n;
+        cc_pair *swap = src;
+        src = dst;
+        dst = swap;
+    }
+    if (src != a)
+    {
+        #pragma omp parallel for schedule(static) num_threads(team)
+        for (int t = 0; t < team; t++)
+        {
+            size_t from = n * (size_t)t / (size_t)team, to = n * (size_t)(t + 1) / (size_t)team;
+            memcpy(a + from, src + from, (to - from) * sizeof(*a));
+        }
+    }
+    free(bounds);
+    return 1;
+}
+
+static void cc_assign(const cc_job *job, const cc_quantile_source *qs, size_t g, size_t n,
+                      double missval);
+
+/*
+    Weighted percentiles of the large group at positions [lo, hi), with team
+    threads: the nonmissing pairs are gathered in parallel (in row order) and
+    sorted in parallel. buffer holds 2 (hi - lo) pairs.
+*/
+static int cc_weighted_large(const cc_job *job, cc_quantile_source *qs, size_t g, cc_pair *buffer,
+                             int team, double missval)
+{
+    const cc_groups *groups = job->groups;
+    const perm_idx_t *perm = groups->perm;
+    const double *w = job->weight;
+    const double *x = job->data->vars[job->nby + qs->source].data.dbl;
+    const size_t lo = groups->starts[g], hi = groups->starts[g + 1], len = hi - lo;
+    size_t *count = calloc((size_t)team + 1, sizeof(*count));
+    if (!count)
+        return 0;
+
+    #pragma omp parallel for schedule(static, 1) num_threads(team)
+    for (int t = 0; t < team; t++)
+    {
+        size_t from = lo + len * (size_t)t / (size_t)team, to = lo + len * (size_t)(t + 1) / (size_t)team;
+        size_t c = 0;
+        for (size_t p = from; p < to; p++)
+            c += x[perm ? perm[p] : p] < missval;
+        count[t + 1] = c;
+    }
+    for (int t = 0; t < team; t++)
+        count[t + 1] += count[t];
+    const size_t n = count[team];
+
+    #pragma omp parallel for schedule(static, 1) num_threads(team)
+    for (int t = 0; t < team; t++)
+    {
+        size_t from = lo + len * (size_t)t / (size_t)team, to = lo + len * (size_t)(t + 1) / (size_t)team;
+        cc_pair *out = buffer + count[t];
+        for (size_t p = from; p < to; p++)
+        {
+            size_t row = perm ? perm[p] : p;
+            double v = x[row];
+            if (v < missval)
+            {
+                out->x = v;
+                out->w = w[row];
+                out++;
+            }
+        }
+    }
+    free(count);
+    if (n)
+    {
+        if (!cc_sort_pairs_parallel(buffer, buffer + len, n, team))
+            return 0;
+        cc_weighted_percentiles_sorted(buffer, n, qs);
+    }
+    cc_assign(job, qs, g, n, missval);
+    return 1;
 }
 
 /* The targets of qs in group g, from qs->value; n nonmissing values */
@@ -357,16 +542,24 @@ static void cc_group_quantiles(const cc_job *job, cc_quantile_source *qs, size_t
 #define CC_LARGE_GROUP ((size_t)1 << 20)
 #define CC_SAMPLE_SIZE ((size_t)1 << 16)
 
-static int cc_compare_doubles(const void *a, const void *b)
-{
-    double x = *(const double *)a, y = *(const double *)b;
-    return (x > y) - (x < y);
-}
+/* Up to this many intervals the region is found by counting comparisons */
+#define CC_COUNTED_INTERVALS 8
 
 /* The region of v among nint ascending, disjoint intervals [a[k], b[k]]:
- * 2k + 1 inside interval k, 2k in the gap below it, 2 nint above them all */
+ * 2k + 1 inside interval k, 2k in the gap below it, 2 nint above them all.
+ * Because b[k - 1] < a[k] <= b[k], the region is the number of a[k] <= v
+ * plus the number of b[k] < v: counted without branches for a few
+ * intervals (a binary search mispredicts on about every value), found by
+ * binary search for many. */
 static inline size_t cc_region(double v, const double *a, const double *b, size_t nint)
 {
+    if (nint <= CC_COUNTED_INTERVALS)
+    {
+        size_t r = 0;
+        for (size_t k = 0; k < nint; k++)
+            r += (size_t)(a[k] <= v) + (size_t)(b[k] < v);
+        return r;
+    }
     size_t lo = 0, hi = nint;
     while (lo < hi)
     {
@@ -379,14 +572,89 @@ static inline size_t cc_region(double v, const double *a, const double *b, size_
     return lo < nint && v >= a[lo] ? 2 * lo + 1 : 2 * lo;
 }
 
+/* The passes of the sampled selection over team shares of positions
+ * [lo, lo + len) */
+typedef struct
+{
+    const double *x;
+    const perm_idx_t *perm;
+    size_t lo, len;
+    int team;
+    double missval;
+    const double *a, *b;
+    size_t nint;
+    size_t *counts; /* [team][nregions] */
+    size_t nregions;
+    double *inside;
+} cc_shares;
+
+static void cc_share_range(const cc_shares *s, int t, size_t *from, size_t *to)
+{
+    *from = s->lo + s->len * (size_t)t / (size_t)s->team;
+    *to = s->lo + s->len * (size_t)(t + 1) / (size_t)s->team;
+}
+
+/* Share t counts its values by region */
+static void cc_share_count(const cc_shares *s, int t)
+{
+    size_t from, to;
+    cc_share_range(s, t, &from, &to);
+    size_t *mine = s->counts + (size_t)t * s->nregions;
+    const double *x = s->x, *a = s->a, *b = s->b;
+    const double missval = s->missval;
+    const size_t nint = s->nint;
+    if (s->perm)
+    {
+        for (size_t p = from; p < to; p++)
+        {
+            double v = x[s->perm[p]];
+            if (v < missval)
+                mine[cc_region(v, a, b, nint)]++;
+        }
+    }
+    else
+    {
+        for (size_t p = from; p < to; p++)
+        {
+            double v = x[p];
+            if (v < missval)
+                mine[cc_region(v, a, b, nint)]++;
+        }
+    }
+}
+
+/* Share t writes its values inside the intervals from its offsets */
+static void cc_share_collect(const cc_shares *s, int t)
+{
+    size_t from, to;
+    cc_share_range(s, t, &from, &to);
+    size_t *mine = s->counts + (size_t)t * s->nregions;
+    const double *x = s->x, *a = s->a, *b = s->b;
+    const double missval = s->missval;
+    const size_t nint = s->nint;
+    double *inside = s->inside;
+    for (size_t p = from; p < to; p++)
+    {
+        double v = x[s->perm ? s->perm[p] : p];
+        if (v < missval)
+        {
+            size_t region = cc_region(v, a, b, nint);
+            if (region & 1)
+                inside[mine[region]++] = v;
+        }
+    }
+}
+
 /*
     Unweighted percentiles of the large group at positions [lo, hi), with
-    team threads. Returns 1 with qs->value set and *n_out the number of
-    nonmissing values, 0 when the group must take the ordinary path, -1 when
-    memory ran out.
+    team shares: run by a parallel region of team threads, or, with tasks,
+    as tasks of the enclosing team. Returns 1 with qs->value set and *n_out
+    the number of nonmissing values, 0 when the group must take the ordinary
+    path, -1 when memory ran out.
 */
 static int cc_percentiles_sampled(const double *x, const perm_idx_t *perm, size_t lo, size_t hi,
-                                  double missval, cc_quantile_source *qs, int team, size_t *n_out)
+                                  double missval, cc_quantile_source *qs, int team, int tasks,
+                                  size_t *n_out)
 {
     enum { CC_MAX_RANKS = 2 * 99 };
     size_t ranks[CC_MAX_RANKS], nranks = 0;
@@ -394,29 +662,13 @@ static int cc_percentiles_sampled(const double *x, const perm_idx_t *perm, size_
     double a[CC_MAX_RANKS], b[CC_MAX_RANKS];
     size_t of_interval[CC_MAX_RANKS];
     size_t below_interval[CC_MAX_RANKS], inside_start[CC_MAX_RANKS + 1];
+    size_t sample_rank[2 * CC_MAX_RANKS];
     const size_t len = hi - lo;
     const size_t nregions = 2 * CC_MAX_RANKS + 1;
     double *sample = NULL, *inside = NULL;
     size_t *counts = NULL;
     int result = 0;
-
-    size_t n = 0;
-    #pragma omp parallel for schedule(static) num_threads(team) reduction(+: n)
-    for (size_t p = lo; p < hi; p++)
-        n += x[perm ? perm[p] : p] < missval;
-    *n_out = n;
-    if (n < CC_LARGE_GROUP / 2)
-        return 0;
-
-    for (int k = 0; k < qs->npct; k++)
-    {
-        double P = (double)n * (double)qs->pct[k] / 100.0;
-        size_t i = (size_t)floor(P);
-        if (P == (double)i && i > 0 && (nranks == 0 || ranks[nranks - 1] != i - 1))
-            ranks[nranks++] = i - 1;
-        if (i < n && (nranks == 0 || ranks[nranks - 1] != i))
-            ranks[nranks++] = i;
-    }
+    *n_out = 0;
 
     sample = malloc(CC_SAMPLE_SIZE * sizeof(*sample));
     counts = calloc((size_t)team * nregions, sizeof(*counts));
@@ -436,15 +688,42 @@ static int cc_percentiles_sampled(const double *x, const perm_idx_t *perm, size_
     }
     if (ns < CC_SAMPLE_SIZE / 2)
         goto done;
-    qsort(sample, ns, sizeof(*sample), cc_compare_doubles);
 
-    /* A bracket of sample values around each rank, four standard errors of
-     * its place in the sample wide; overlapping brackets become one interval */
+    /* A bracket of sample values around each percentile, four standard
+     * errors of its place in the sample wide (it holds both ranks a
+     * percentile can need); overlapping brackets become one interval. Only
+     * the sample's order statistics at the bracket ends are needed, so they
+     * are selected rather than the sample sorted. */
     const size_t margin = 2 * (size_t)sqrt((double)ns) + 16;
-    size_t nint = 0;
-    for (size_t r = 0; r < nranks; r++)
+    size_t nsr = 0;
+    for (int k = 0; k < qs->npct; k++)
     {
-        size_t at = (size_t)((double)ranks[r] / (double)n * (double)ns);
+        size_t at = (size_t)((double)qs->pct[k] / 100.0 * (double)ns);
+        if (at > margin)
+            sample_rank[nsr++] = at - margin;
+        if (at + margin < ns)
+            sample_rank[nsr++] = at + margin;
+    }
+    /* the ranks of neighbouring percentiles interleave: sort, drop repeats */
+    for (size_t i = 1; i < nsr; i++)
+    {
+        size_t key = sample_rank[i], j = i;
+        while (j > 0 && sample_rank[j - 1] > key)
+        {
+            sample_rank[j] = sample_rank[j - 1];
+            j--;
+        }
+        sample_rank[j] = key;
+    }
+    size_t distinct = 0;
+    for (size_t i = 0; i < nsr; i++)
+        if (distinct == 0 || sample_rank[distinct - 1] != sample_rank[i])
+            sample_rank[distinct++] = sample_rank[i];
+    cc_multiselect(sample, 0, ns, sample_rank, distinct);
+    size_t nint = 0;
+    for (int k = 0; k < qs->npct; k++)
+    {
+        size_t at = (size_t)((double)qs->pct[k] / 100.0 * (double)ns);
         double below = at > margin ? sample[at - margin] : -HUGE_VAL;
         double above = at + margin < ns ? sample[at + margin] : HUGE_VAL;
         if (nint && below <= b[nint - 1])
@@ -458,22 +737,21 @@ static int cc_percentiles_sampled(const double *x, const perm_idx_t *perm, size_
             b[nint] = above;
             nint++;
         }
-        of_interval[r] = nint - 1;
     }
 
     /* Pass 1: every share of the rows counts its values by region */
-    #pragma omp parallel for schedule(static, 1) num_threads(team)
-    for (int t = 0; t < team; t++)
+    cc_shares pass = {x, perm, lo, len, team, missval, a, b, nint, counts, nregions, NULL};
+    if (tasks)
     {
-        size_t *mine = counts + (size_t)t * nregions;
-        size_t from = lo + len * (size_t)t / (size_t)team;
-        size_t to = lo + len * (size_t)(t + 1) / (size_t)team;
-        for (size_t p = from; p < to; p++)
-        {
-            double v = x[perm ? perm[p] : p];
-            if (v < missval)
-                mine[cc_region(v, a, b, nint)]++;
-        }
+        #pragma omp taskloop grainsize(1)
+        for (int t = 0; t < team; t++)
+            cc_share_count(&pass, t);
+    }
+    else
+    {
+        #pragma omp parallel for schedule(static, 1) num_threads(team)
+        for (int t = 0; t < team; t++)
+            cc_share_count(&pass, t);
     }
     /* The values below each interval, the values inside it, and where each
      * share writes its part of them */
@@ -497,12 +775,29 @@ static int cc_percentiles_sampled(const double *x, const perm_idx_t *perm, size_
         running += total;
     }
     inside_start[nint] = kept;
-    for (size_t r = 0; r < nranks; r++)
+
+    /* Every value fell in a region: their total is the number of values */
+    const size_t n = running;
+    *n_out = n;
+    if (n < CC_LARGE_GROUP / 2)
+        goto done;
+    for (int k = 0; k < qs->npct; k++)
     {
-        size_t k = of_interval[r];
-        if (ranks[r] < below_interval[k] ||
-            ranks[r] - below_interval[k] >= inside_start[k + 1] - inside_start[k])
+        double P = (double)n * (double)qs->pct[k] / 100.0;
+        size_t i = (size_t)floor(P);
+        if (P == (double)i && i > 0 && (nranks == 0 || ranks[nranks - 1] != i - 1))
+            ranks[nranks++] = i - 1;
+        if (i < n && (nranks == 0 || ranks[nranks - 1] != i))
+            ranks[nranks++] = i;
+    }
+    /* the interval that holds each rank (both ascending) */
+    for (size_t r = 0, k = 0; r < nranks; r++)
+    {
+        while (k < nint && ranks[r] >= below_interval[k] + (inside_start[k + 1] - inside_start[k]))
+            k++;
+        if (k == nint || ranks[r] < below_interval[k])
             goto done; /* the bracket missed its rank */
+        of_interval[r] = k;
     }
     inside = malloc((kept ? kept : 1) * sizeof(*inside));
     if (!inside)
@@ -511,22 +806,18 @@ static int cc_percentiles_sampled(const double *x, const perm_idx_t *perm, size_
         goto done;
     }
     /* Pass 2: collect the values inside the intervals */
-    #pragma omp parallel for schedule(static, 1) num_threads(team)
-    for (int t = 0; t < team; t++)
+    pass.inside = inside;
+    if (tasks)
     {
-        size_t *mine = counts + (size_t)t * nregions;
-        size_t from = lo + len * (size_t)t / (size_t)team;
-        size_t to = lo + len * (size_t)(t + 1) / (size_t)team;
-        for (size_t p = from; p < to; p++)
-        {
-            double v = x[perm ? perm[p] : p];
-            if (v < missval)
-            {
-                size_t region = cc_region(v, a, b, nint);
-                if (region & 1)
-                    inside[mine[region]++] = v;
-            }
-        }
+        #pragma omp taskloop grainsize(1)
+        for (int t = 0; t < team; t++)
+            cc_share_collect(&pass, t);
+    }
+    else
+    {
+        #pragma omp parallel for schedule(static, 1) num_threads(team)
+        for (int t = 0; t < team; t++)
+            cc_share_collect(&pass, t);
     }
     for (size_t r = 0; r < nranks;)
     {
@@ -562,8 +853,118 @@ done:
 }
 
 /* ===========================================================================
-   Entry point
+   Entry points
    =========================================================================== */
+
+/* The sources that have percentile targets, with their percentiles; *nqs of
+ * them, in an array of nsources (NULL when memory ran out) */
+static cc_quantile_source *cc_quantile_sources(const cc_job *job, size_t *nqs)
+{
+    cc_quantile_source *proto = calloc(job->nsources ? job->nsources : 1, sizeof(*proto));
+    if (!proto)
+        return NULL;
+    size_t count = 0;
+    for (size_t s = 0; s < job->nsources; s++)
+    {
+        cc_quantile_source *qs = &proto[count];
+        qs->source = s;
+        qs->npct = 0;
+        for (size_t t = 0; t < job->ntargets; t++)
+        {
+            const cc_target *target = &job->targets[t];
+            if ((size_t)target->source != s)
+                continue;
+            if (target->stat == CC_STAT_PCTILE)
+                cc_pct_add(qs, target->pct);
+            else if (target->stat == CC_STAT_IQR)
+            {
+                cc_pct_add(qs, 25);
+                cc_pct_add(qs, 75);
+            }
+        }
+        if (qs->npct)
+            count++;
+    }
+    *nqs = count;
+    return proto;
+}
+
+stata_retcode cc_compute_overlapped(const cc_job *job, int *done)
+{
+    const cc_groups *groups = job->groups;
+    const double missval = SV_missval;
+    *done = 0;
+    /* one large unweighted group, and threads that the sources leave idle */
+    if (groups->ngroups != 1 || !groups->contiguous || !groups->starts || job->weight ||
+        job->threads <= 1 || groups->nobs < CC_LARGE_GROUP ||
+        (size_t)job->threads <= job->nsources)
+        return STATA_OK;
+    size_t nqs = 0;
+    cc_quantile_source *proto = cc_quantile_sources(job, &nqs);
+    if (!proto)
+        return STATA_ERR_MEMORY;
+    if (nqs == 0)
+    {
+        free(proto);
+        return STATA_OK;
+    }
+    *done = 1;
+
+    int failure = STATA_OK;
+    const size_t nobs = groups->nobs;
+    #pragma omp parallel num_threads(job->threads)
+    #pragma omp single
+    {
+        /* the percentile tasks first: their passes are the work the idle
+         * threads take while the sources' sums run */
+        for (size_t q = 0; q < nqs; q++)
+        {
+            #pragma omp task firstprivate(q)
+            {
+                cc_quantile_source *qs = &proto[q];
+                const double *x = job->data->vars[job->nby + qs->source].data.dbl;
+                size_t n = 0;
+                int rc = ctools_cancel_requested()
+                             ? -2
+                             : cc_percentiles_sampled(x, NULL, 0, nobs, missval, qs, job->threads,
+                                                      1, &n);
+                if (rc > 0)
+                    cc_assign(job, qs, 0, n, missval);
+                else if (rc == 0)
+                {
+                    void *buffer = malloc(nobs * sizeof(double));
+                    if (buffer)
+                    {
+                        cc_group_quantiles(job, qs, 0, buffer, nobs, missval);
+                        free(buffer);
+                    }
+                    else
+                        rc = -1;
+                }
+                if (rc < 0)
+                {
+                    #pragma omp atomic write
+                    failure = rc == -2 ? (int)STATA_ERR_CANCELLED : (int)STATA_ERR_MEMORY;
+                }
+            }
+        }
+        for (size_t s = 0; s < job->nsources; s++)
+        {
+            #pragma omp task firstprivate(s)
+            {
+                stata_retcode rc = ctools_cancel_requested() ? STATA_ERR_CANCELLED
+                                                             : cc_compute_source(job, s);
+                if (rc != STATA_OK)
+                {
+                    #pragma omp atomic write
+                    failure = (int)rc;
+                }
+            }
+        }
+    }
+    free(proto);
+    return (stata_retcode)failure;
+}
 
 stata_retcode cc_compute_quantiles(const cc_job *job)
 {
@@ -582,43 +983,22 @@ stata_retcode cc_compute_quantiles(const cc_job *job)
     if (!starts || (!perm && !groups->contiguous))
         return STATA_ERR_INVALID_INPUT;
 
-    /* The sources that have percentile targets, with their percentiles */
-    cc_quantile_source *proto = calloc(job->nsources, sizeof(*proto));
+    size_t nqs = 0;
+    cc_quantile_source *proto = cc_quantile_sources(job, &nqs);
     if (!proto)
         return STATA_ERR_MEMORY;
-    size_t nqs = 0;
-    for (size_t s = 0; s < job->nsources; s++)
-    {
-        cc_quantile_source *qs = &proto[nqs];
-        qs->source = s;
-        qs->npct = 0;
-        for (size_t t = 0; t < job->ntargets; t++)
-        {
-            const cc_target *target = &job->targets[t];
-            if ((size_t)target->source != s)
-                continue;
-            if (target->stat == CC_STAT_PCTILE)
-                cc_pct_add(qs, target->pct);
-            else if (target->stat == CC_STAT_IQR)
-            {
-                cc_pct_add(qs, 25);
-                cc_pct_add(qs, 75);
-            }
-        }
-        if (qs->npct)
-            nqs++;
-    }
 
     const size_t per_value = w ? 2 * sizeof(cc_pair) : sizeof(double);
     int failure = STATA_OK;
 
-    /* Large groups first, each with every thread (unweighted values only) */
-    const int sampled = !w && job->threads > 1;
+    /* Large groups first, each with every thread: unweighted values by
+     * sampled selection, weighted ones by a parallel sort */
+    const int large = job->threads > 1;
     size_t largest = 0;
     for (size_t g = 0; g < ngroups && failure == STATA_OK; g++)
     {
         size_t rows = starts[g + 1] - starts[g];
-        if (!sampled || rows < CC_LARGE_GROUP)
+        if (!large || rows < CC_LARGE_GROUP)
         {
             if (rows > largest)
                 largest = rows;
@@ -633,10 +1013,18 @@ stata_retcode cc_compute_quantiles(const cc_job *job)
         for (size_t q = 0; q < nqs && failure == STATA_OK; q++)
         {
             cc_quantile_source *qs = &proto[q];
+            if (w)
+            {
+                if (!buffer)
+                    buffer = malloc(rows * per_value);
+                if (!buffer || !cc_weighted_large(job, qs, g, buffer, job->threads, missval))
+                    failure = (int)STATA_ERR_MEMORY;
+                continue;
+            }
             const double *x = job->data->vars[job->nby + qs->source].data.dbl;
             size_t n = 0;
             int done = cc_percentiles_sampled(x, perm, starts[g], starts[g + 1], missval, qs,
-                                              job->threads, &n);
+                                              job->threads, 0, &n);
             if (done > 0)
                 cc_assign(job, qs, g, n, missval);
             else if (done < 0)
@@ -694,7 +1082,7 @@ stata_retcode cc_compute_quantiles(const cc_job *job)
             seen = failure;
             if (seen != STATA_OK)
                 continue;
-            if (sampled && starts[g + 1] - starts[g] >= CC_LARGE_GROUP)
+            if (large && starts[g + 1] - starts[g] >= CC_LARGE_GROUP)
                 continue; /* done above */
             if ((g & 1023) == 0 && ctools_cancel_requested())
             {

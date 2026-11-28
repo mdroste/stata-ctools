@@ -1,6 +1,7 @@
 /*
  * csql_sql.c - SQL text and Stata names.
  */
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -11,6 +12,9 @@
 
 int csql_buf_add(csql_buf *b, const char *text, size_t n)
 {
+    /* a length no buffer can hold (a reversed range) fails cleanly rather
+       than overflow the size arithmetic below */
+    if (n > (SIZE_MAX >> 2) - b->len) return 920;
     if (b->len + n + 1 > b->cap) {
         size_t cap = b->cap ? b->cap : 256;
         while (cap < b->len + n + 1) cap *= 2;
@@ -154,6 +158,288 @@ int csql_sql_last_statement(const char *sql, size_t *start, size_t *end)
     *start = best_start;
     *end = best_end;
     return 0;
+}
+
+/* One token of sql at i, by the rules above: returns where it ends, with
+ * *kind 0 (space, comment), 1 ('' string), 2 ("" name), 3 ($$ string),
+ * 4 (;), 5 (anything else, one character). */
+static size_t lex_token(const char *sql, size_t n, size_t i, int *kind)
+{
+    char c = sql[i];
+    if (c == ';') return *kind = 4, i + 1;
+    if (c == '-' && i + 1 < n && sql[i + 1] == '-') {
+        while (i < n && sql[i] != '\n') i++;
+        return *kind = 0, i;
+    }
+    if (c == '/' && i + 1 < n && sql[i + 1] == '*') {
+        int depth = 1;
+        i += 2;
+        while (i < n && depth) {
+            if (sql[i] == '/' && i + 1 < n && sql[i + 1] == '*') depth++, i += 2;
+            else if (sql[i] == '*' && i + 1 < n && sql[i + 1] == '/') depth--, i += 2;
+            else i++;
+        }
+        return *kind = 0, i;
+    }
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v') return *kind = 0, i + 1;
+    if (c == '\'' || c == '"') {
+        int backslash = c == '\'' && i > 0 && (sql[i - 1] == 'E' || sql[i - 1] == 'e') &&
+                        (i < 2 || !((sql[i - 2] >= 'A' && sql[i - 2] <= 'Z') ||
+                                    (sql[i - 2] >= 'a' && sql[i - 2] <= 'z') ||
+                                    (sql[i - 2] >= '0' && sql[i - 2] <= '9') || sql[i - 2] == '_'));
+        i++;
+        while (i < n) {
+            if (backslash && sql[i] == '\\' && i + 1 < n) {
+                i += 2;
+                continue;
+            }
+            if (sql[i] == c) {
+                if (i + 1 < n && sql[i + 1] == c) {
+                    i += 2;
+                    continue;
+                }
+                break;
+            }
+            i++;
+        }
+        *kind = c == '\'' ? 1 : 2;
+        return i + 1 > n ? n : i + 1;
+    }
+    if (c == '$') {
+        size_t j = i + 1;
+        while (j < n && (sql[j] == '_' || (sql[j] >= 'A' && sql[j] <= 'Z') || (sql[j] >= 'a' && sql[j] <= 'z') ||
+                         (unsigned char)sql[j] >= 0x80 || (j > i + 1 && sql[j] >= '0' && sql[j] <= '9')))
+            j++;
+        if (j < n && sql[j] == '$') {
+            size_t taglen = j - i + 1;
+            const char *tag = sql + i;
+            size_t k = j + 1;
+            while (k < n && !(k + taglen <= n && memcmp(sql + k, tag, taglen) == 0)) k++;
+            return *kind = 3, k + taglen <= n ? k + taglen : n;
+        }
+    }
+    return *kind = 5, i + 1;
+}
+
+size_t csql_sql_statements(const char *sql, size_t *starts, size_t *ends, size_t max)
+{
+    size_t n = strlen(sql), i = 0, count = 0, seg = 0, content_end = 0;
+    int content = 0, kind;
+    while (i <= n) {
+        if (i == n || sql[i] == ';') {
+            if (content) {
+                if (count < max) starts[count] = seg, ends[count] = content_end;
+                count++;
+            }
+            content = 0;
+            i++;
+            continue;
+        }
+        size_t e = lex_token(sql, n, i, &kind);
+        if (kind) {
+            if (!content) seg = i, content = 1;
+            content_end = e;
+        }
+        i = e;
+    }
+    return count;
+}
+
+void csql_sql_literals(const char *sql, size_t start, size_t end, void (*fn)(void *, const char *, size_t),
+                       void *arg)
+{
+    size_t i = start;
+    int kind;
+    while (i < end) {
+        size_t e = lex_token(sql, end, i, &kind);
+        if (kind == 1 && e >= i + 2 && sql[e - 1] == '\'') {
+            /* the text, with '' undoubled */
+            size_t len = e - i - 2, o = 0;
+            char *t = malloc(len + 1);
+            if (t) {
+                for (size_t k = i + 1; k < e - 1; k++) {
+                    t[o++] = sql[k];
+                    if (sql[k] == '\'' && k + 1 < e - 1 && sql[k + 1] == '\'') k++;
+                }
+                t[o] = '\0';
+                fn(arg, t, o);
+                free(t);
+            }
+        }
+        i = e;
+    }
+}
+
+/* Tokens of a COPY statement: words, strings, punctuation. */
+typedef struct
+{
+    const char *sql;
+    size_t i, end;
+} copy_lex;
+
+/* The next token's range and kind (0 at the end); a word is letters,
+ * digits, _ and ., or a "" name. */
+static int copy_next(copy_lex *x, size_t *a, size_t *b)
+{
+    int kind;
+    while (x->i < x->end) {
+        size_t e = lex_token(x->sql, x->end, x->i, &kind);
+        if (kind == 0) {
+            x->i = e;
+            continue;
+        }
+        *a = x->i;
+        if (kind == 5) {
+            char c = x->sql[x->i];
+            int word = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' ||
+                       (unsigned char)c >= 0x80;
+            if (word) {
+                while (e < x->end) {
+                    char d = x->sql[e];
+                    if ((d >= 'A' && d <= 'Z') || (d >= 'a' && d <= 'z') || (d >= '0' && d <= '9') || d == '_' ||
+                        d == '.' || (unsigned char)d >= 0x80)
+                        e++;
+                    else if (d == '"') {
+                        int k2;
+                        e = lex_token(x->sql, x->end, e, &k2);
+                    } else
+                        break;
+                }
+                kind = 6;
+            }
+        }
+        *b = e;
+        x->i = e;
+        return kind;
+    }
+    return 0;
+}
+
+static int word_is(const char *sql, size_t a, size_t b, const char *w)
+{
+    size_t n = strlen(w);
+    if (b - a != n) return 0;
+    for (size_t k = 0; k < n; k++) {
+        char c = sql[a + k];
+        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        if (c != w[k]) return 0;
+    }
+    return 1;
+}
+
+int csql_sql_copy(const char *sql, size_t start, size_t end, csql_copy_stmt *c)
+{
+    copy_lex x = {sql, start, end};
+    size_t a, b;
+    int k;
+    memset(c, 0, sizeof(*c));
+    if (copy_next(&x, &a, &b) != 6 || !word_is(sql, a, b, "COPY")) return 0;
+    k = copy_next(&x, &a, &b);
+    if (k == 5 && sql[a] == '(') {
+        /* the query, to the matching parenthesis */
+        int depth = 1, kind;
+        size_t i = b;
+        c->src_start = b;
+        while (i < end && depth) {
+            size_t e = lex_token(sql, end, i, &kind);
+            if (kind == 5 && sql[i] == '(') depth++;
+            else if (kind == 5 && sql[i] == ')' && --depth == 0) {
+                c->src_end = i;
+                i = e;
+                break;
+            }
+            i = e;
+        }
+        if (depth) return 0;
+        x.i = i;
+        c->is_query = 1;
+    } else if (k == 6 || k == 2) {
+        c->src_start = a;
+        c->src_end = b;
+    } else {
+        return 0;
+    }
+    if (copy_next(&x, &a, &b) != 6 || !word_is(sql, a, b, "TO")) return 0;
+    if (copy_next(&x, &a, &b) != 1 || b < a + 2) return 0;
+    {
+        size_t o = 0;
+        for (size_t i = a + 1; i < b - 1 && o + 1 < sizeof(c->path); i++) {
+            c->path[o++] = sql[i];
+            if (sql[i] == '\'' && i + 1 < b - 1 && sql[i + 1] == '\'') i++;
+        }
+        c->path[o] = '\0';
+    }
+    /* options: ( NAME [value | (list)], ... ), or WITH ( ... ) */
+    k = copy_next(&x, &a, &b);
+    if (k == 6 && word_is(sql, a, b, "WITH")) k = copy_next(&x, &a, &b);
+    if (k == 0) return 1;
+    if (!(k == 5 && sql[a] == '(')) {
+        c->bad_option = 1;
+        return 1;
+    }
+    for (;;) {
+        k = copy_next(&x, &a, &b);
+        if (k == 5 && sql[a] == ')') break;
+        if (k == 5 && sql[a] == ',') continue;
+        if (k != 6) {
+            c->bad_option = 1;
+            return 1;
+        }
+        size_t na = a, nb = b;
+        if (word_is(sql, na, nb, "FORMAT")) {
+            k = copy_next(&x, &a, &b);
+            if (k == 6 || k == 1) {
+                size_t va = k == 1 ? a + 1 : a, vb = k == 1 ? b - 1 : b;
+                if (word_is(sql, va, vb, "DTA")) c->format_dta = 1;
+                else c->format_other = 1;
+            } else {
+                c->bad_option = 1;
+                return 1;
+            }
+        } else if (word_is(sql, na, nb, "PARTITION_BY")) {
+            k = copy_next(&x, &a, &b);
+            size_t pa = a, pb = b;
+            if (k == 5 && sql[a] == '(') {
+                int depth = 1, kind;
+                size_t i = b;
+                pa = b;
+                while (i < end && depth) {
+                    size_t e = lex_token(sql, end, i, &kind);
+                    if (kind == 5 && sql[i] == '(') depth++;
+                    else if (kind == 5 && sql[i] == ')' && --depth == 0) {
+                        pb = i;
+                        i = e;
+                        break;
+                    }
+                    i = e;
+                }
+                x.i = i;
+            } else if (k != 6 && k != 2) {
+                c->bad_option = 1;
+                return 1;
+            }
+            snprintf(c->partition, sizeof(c->partition), "%.*s", (int)(pb - pa), sql + pa);
+        } else if (word_is(sql, na, nb, "OVERWRITE_OR_IGNORE")) {
+            c->overwrite = 1;
+            /* an optional true/false */
+            size_t save = x.i;
+            k = copy_next(&x, &a, &b);
+            if (k == 6 && (word_is(sql, a, b, "TRUE") || word_is(sql, a, b, "FALSE") || word_is(sql, a, b, "1") ||
+                           word_is(sql, a, b, "0")))
+                c->overwrite = word_is(sql, a, b, "TRUE") || word_is(sql, a, b, "1");
+            else
+                x.i = save;
+        } else {
+            snprintf(c->bad, sizeof(c->bad), "%.*s", (int)(nb - na), sql + na);
+            c->bad_option = 1;
+            /* skip its value */
+            size_t save = x.i;
+            k = copy_next(&x, &a, &b);
+            if (!(k == 5 && (sql[a] == ',' || sql[a] == ')'))) save = x.i;
+            x.i = save;
+        }
+    }
+    return 1;
 }
 
 /* ------------------------------------------------------------ names */

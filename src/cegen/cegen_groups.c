@@ -24,6 +24,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 #include "ctools_alloc.h"
 #include "ctools_config.h"
 #include "ctools_order.h"
@@ -151,17 +155,98 @@ static stata_retcode groups_number(const stata_data *data, size_t first_key, siz
     return STATA_OK;
 }
 
+/*
+    The same stable counting sort with threads: each takes a contiguous range
+    of rows, counts its rows of every group, and writes them after the rows
+    of the same group held by the threads before it, in row order. The
+    result is the serial sort's. Needs a count per thread and group, so it is
+    used only when those counts are small next to the rows. Returns 0 when
+    it did not run (the caller sorts serially).
+*/
+static int groups_runs_parallel(const ST_int *ids, size_t n, size_t ngroups, size_t *starts,
+                                perm_idx_t *order, size_t *max_count_out)
+{
+#ifndef _OPENMP
+    (void)ids;
+    (void)n;
+    (void)ngroups;
+    (void)starts;
+    (void)order;
+    (void)max_count_out;
+    return 0;
+#else
+    int threads = cegen_threads_for(n);
+    if (threads < 2 || n < 200000 || ngroups * (size_t)threads > n / 4)
+        return 0;
+    size_t *count = (size_t *)ctools_safe_calloc2((size_t)threads * ngroups, sizeof(size_t));
+    if (!count)
+        return 0;
+#pragma omp parallel num_threads(threads)
+    {
+        /* the rows are shared by the team OpenMP gives, at most threads */
+        const size_t team = (size_t)omp_get_num_threads();
+        const size_t t = (size_t)omp_get_thread_num();
+        const size_t base = n / team, extra = n % team;
+        const size_t lo = t * base + (t < extra ? t : extra);
+        const size_t hi = lo + base + (t < extra);
+        size_t *mine = count + t * ngroups;
+        for (size_t i = lo; i < hi; i++)
+            mine[ids[i] - 1]++;
+#pragma omp barrier
+#pragma omp single
+        {
+            /* group g of thread t starts after group g of the threads before */
+            size_t total = 0, max_count = 0;
+            for (size_t g = 0; g < ngroups; g++)
+            {
+                starts[g] = total;
+                size_t group_rows = 0;
+                for (size_t s = 0; s < team; s++)
+                {
+                    size_t c = count[s * ngroups + g];
+                    count[s * ngroups + g] = total + group_rows;
+                    group_rows += c;
+                }
+                if (group_rows > max_count)
+                    max_count = group_rows;
+                total += group_rows;
+            }
+            starts[ngroups] = total;
+            *max_count_out = max_count;
+        }
+        for (size_t i = lo; i < hi; i++)
+            order[mine[ids[i] - 1]++] = (perm_idx_t)i;
+    }
+    free(count);
+    return 1;
+#endif
+}
+
 /* Runs from group numbers: a stable counting sort of the rows */
 static stata_retcode groups_runs_from_ids(const ST_int *ids, size_t n, size_t ngroups,
                                           cegen_groups *groups)
 {
     size_t *starts = (size_t *)ctools_safe_calloc2(ngroups + 1, sizeof(size_t));
-    size_t *cursor = (size_t *)ctools_safe_malloc2(ngroups ? ngroups : 1, sizeof(size_t));
     perm_idx_t *order = (perm_idx_t *)ctools_safe_malloc2(n ? n : 1, sizeof(perm_idx_t));
-    if (!starts || !cursor || !order)
+    if (!starts || !order)
     {
         free(starts);
-        free(cursor);
+        free(order);
+        return STATA_ERR_MEMORY;
+    }
+    size_t parallel_max = 0;
+    if (groups_runs_parallel(ids, n, ngroups, starts, order, &parallel_max))
+    {
+        groups->starts = starts;
+        groups->owned_order = order;
+        groups->order = order;
+        groups->max_count = parallel_max;
+        return STATA_OK;
+    }
+    size_t *cursor = (size_t *)ctools_safe_malloc2(ngroups ? ngroups : 1, sizeof(size_t));
+    if (!cursor)
+    {
+        free(starts);
         free(order);
         return STATA_ERR_MEMORY;
     }

@@ -1,13 +1,18 @@
 /*
  * csql_impl.c - run an SQL script in DuckDB from Stata.
  *
- * One plugin call does all of it: load the DuckDB library, open a database
- * (in memory unless database() names a file), register the data in memory
- * (__csql_stata, views `stata` and `data`) and the .dta reader, run every
- * statement of the script, send the rows of the last one to their
- * destination, close the database. The Stata thread runs DuckDB's tasks
- * itself between polls for Break and serves strL reads (csql_internal.h).
+ * The session: the first call loads the DuckDB library, opens an in-memory
+ * database and registers the table functions that read the data in memory
+ * (__csql_stata, views `stata`, `stata_n` and `data`) and .dta files. The
+ * database stays open between calls, with its tables, views, settings and
+ * attached databases, until csql, close. Each call sets its threads and
+ * memory limit, attaches database() for the call, runs every statement of
+ * the script, and sends the rows of the last one to their destination. The
+ * Stata thread runs DuckDB's tasks itself between polls for Break and
+ * serves strL reads (csql_internal.h).
  */
+#include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +22,7 @@
 #include <windows.h>
 #else
 #include <sched.h>
+#include <sys/stat.h>
 #endif
 
 #include "stplugin.h"
@@ -126,6 +132,24 @@ static void csql_wait(csql_ctx *ctx)
     pthread_mutex_unlock(&ctx->lock);
 }
 
+int csql_break_requested(const csql_ctx *ctx)
+{
+    if (ctools_cancel_requested()) return 1;
+    return ctx->test_break_at > 0 && ctools_timer_seconds() >= ctx->test_break_at;
+}
+
+/* The test deadline of this call: global CTOOLS_csql_test_break, in
+ * milliseconds from now (validation/stata/csql.do, case csql_break) */
+static void csql_test_break_begin(csql_ctx *ctx)
+{
+    char buf[64] = "";
+    ctx->test_break_at = 0;
+    if (SF_macro_use("CTOOLS_csql_test_break", buf, (int)sizeof(buf)) != 0 || !buf[0]) return;
+    char *end = NULL;
+    double ms = strtod(buf, &end);
+    if (end != buf && ms > 0) ctx->test_break_at = ctools_timer_seconds() + ms / 1000.0;
+}
+
 static void csql_cancel(csql_ctx *ctx)
 {
     if (atomic_exchange(&ctx->cancelled, 1)) return;
@@ -153,8 +177,29 @@ static int csql_execute(csql_ctx *ctx, duckdb_prepared_statement stmt, int strea
         return 198;
     }
     int idle = 0;
+    double start = ctools_timer_seconds(), next_report = start + 5.0, shown = -1;
     for (;;) {
         duckdb_pending_state ps = DK(pending_execute_task)(pending);
+        /* a long statement: its progress every 5 seconds */
+        if (ctx->progress && !ctx->no_cancel && DK(query_progress)) {
+            double now = ctools_timer_seconds();
+            if (now >= next_report) {
+                /* DuckDB's estimate when it has one; else the time so far,
+                 * every 15 seconds */
+                duckdb_query_progress_type q = DK(query_progress)(ctx->con);
+                char text[96];
+                text[0] = '\0';
+                if (q.percentage >= 0 && q.percentage != shown) {
+                    snprintf(text, sizeof(text), "{txt}(csql: %.0f%% done after %.0f seconds)\n", q.percentage,
+                             now - start);
+                    shown = q.percentage;
+                } else if (q.percentage < 0 && now - start >= 14.5) {
+                    snprintf(text, sizeof(text), "{txt}(csql: running for %.0f seconds)\n", now - start);
+                }
+                if (text[0]) SF_display(text);
+                next_report = now + (q.percentage >= 0 ? 5.0 : 15.0);
+            }
+        }
         if (ps == DUCKDB_PENDING_RESULT_READY) break;
         if (ps == DUCKDB_PENDING_ERROR) {
             const char *e = DK(pending_error)(pending);
@@ -163,7 +208,7 @@ static int csql_execute(csql_ctx *ctx, duckdb_prepared_statement stmt, int strea
             return atomic_load(&ctx->cancelled) ? 1 : 198;
         }
         csql_service_once(ctx);
-        if (ctools_cancel_requested()) csql_cancel(ctx);
+        if (!ctx->no_cancel && csql_break_requested(ctx)) csql_cancel(ctx);
         if (ps == DUCKDB_PENDING_NO_TASKS_AVAILABLE) {
             if (++idle < 256) csql_yield();
             else csql_wait(ctx);
@@ -196,6 +241,56 @@ static int csql_exec_sql(csql_ctx *ctx, const char *sql)
     int rc = csql_execute(ctx, stmt, 0, &res);
     DK(destroy_prepare)(&stmt);
     if (!rc) DK(destroy_result)(&res);
+    return rc;
+}
+
+/* Cleanup SQL: run even after Break, errors ignored. */
+static void csql_exec_quiet(csql_ctx *ctx, const char *sql)
+{
+    char keep[sizeof(ctx->error)];
+    int no_cancel = ctx->no_cancel, cancelled = atomic_load(&ctx->cancelled);
+    memcpy(keep, ctx->error, sizeof(keep));
+    ctx->no_cancel = 1;
+    atomic_store(&ctx->cancelled, 0);
+    (void)csql_exec_sql(ctx, sql);
+    ctx->no_cancel = no_cancel;
+    atomic_store(&ctx->cancelled, cancelled);
+    memcpy(ctx->error, keep, sizeof(keep));
+}
+
+/* The first value of the first row of sql (which must return VARCHAR) in
+ * out: 0, -1 when there is no row or the value is NULL, else an error. */
+static int scalar_text(csql_ctx *ctx, const char *sql, char *out, size_t cap)
+{
+    duckdb_prepared_statement stmt = NULL;
+    duckdb_result res;
+    out[0] = '\0';
+    if (DK(prepare)(ctx->con, sql, &stmt) != DuckDBSuccess) {
+        const char *e = stmt ? DK(prepare_error)(stmt) : NULL;
+        snprintf(ctx->error, sizeof(ctx->error), "%s", e && *e ? e : "could not prepare a statement");
+        DK(destroy_prepare)(&stmt);
+        return 198;
+    }
+    int rc = csql_execute(ctx, stmt, 0, &res);
+    DK(destroy_prepare)(&stmt);
+    if (rc) return rc;
+    rc = -1;
+    duckdb_data_chunk chunk = DK(column_count)(&res) > 0 ? DK(fetch_chunk)(res) : NULL;
+    if (chunk) {
+        if (DK(data_chunk_get_size)(chunk) > 0) {
+            duckdb_vector vec = DK(data_chunk_get_vector)(chunk, 0);
+            const uint64_t *valid = DK(vector_get_validity)(vec);
+            if (!valid || (valid[0] & 1)) {
+                const duckdb_string_t *s = DK(vector_get_data)(vec);
+                uint32_t n = s->value.inlined.length;
+                const char *p = n <= 12 ? s->value.inlined.inlined : s->value.pointer.ptr;
+                snprintf(out, cap, "%.*s", (int)n, p);
+                rc = 0;
+            }
+        }
+        DK(destroy_data_chunk)(&chunk);
+    }
+    DK(destroy_result)(&res);
     return rc;
 }
 
@@ -247,18 +342,25 @@ static void reset_used(csql_ctx *ctx)
     ctx->nused = 0;
 }
 
-/* ------------------------------------------------------------ run */
+/* ------------------------------------------------------------ options */
 
 typedef struct
 {
     int verbose, labels, datetime, readonly;
     int rows, linesize, strl;
-    char copy[16]; /* parquet, csv, json: saving() through COPY */
+    int store;     /* 0, 1 generate, 2 replace */
+    char copy[16]; /* parquet, csv, json: saving() through COPY; dta: with partition() */
+    int explain;   /* EXPLAIN ANALYZE the last statement */
+    int progress;  /* show the progress of long statements */
+    int firstrow;  /* keep the first row (scalar(), local()) */
+    int matrix;    /* the rows to a matrix file (__csql_out) */
+    int64_t maxrows;
 } run_opts;
 
 static void parse_run_opts(const char *args, run_opts *o)
 {
     int v;
+    char store[16] = "";
     memset(o, 0, sizeof(*o));
     o->labels = 1;
     o->datetime = 1;
@@ -273,48 +375,406 @@ static void parse_run_opts(const char *args, run_opts *o)
     if (ctools_parse_int_option(args, "linesize", &v) == CTOOLS_PARSE_OK && v > 0) o->linesize = v;
     if (ctools_parse_int_option(args, "strl", &v) == CTOOLS_PARSE_OK && v >= 1 && v <= 2045) o->strl = v;
     ctools_parse_string_option(args, "copy", o->copy, sizeof(o->copy));
+    ctools_parse_string_option(args, "store", store, sizeof(store));
+    o->store = !strcmp(store, "generate") ? 1 : !strcmp(store, "replace") ? 2 : 0;
+    o->explain = ctools_parse_bool_option(args, "explain");
+    o->progress = !ctools_parse_bool_option(args, "noprogress");
+    o->firstrow = ctools_parse_bool_option(args, "firstrow");
+    o->matrix = ctools_parse_bool_option(args, "matrix");
+    o->maxrows = 65534;
+    if (ctools_parse_int_option(args, "maxrows", &v) == CTOOLS_PARSE_OK && v > 0) o->maxrows = v;
 }
 
 typedef struct
 {
-    char *lib, *sqlfile, *meta, *out, *usingf, *database, *memory, *tempdir;
+    char *lib, *sqlfile, *meta, *out, *usingf, *database, *memory, *tempdir, *tempdef;
+    char *vlnames, *curframe, *frame, *vars, *args;
 } run_locals;
 
 static void free_locals(run_locals *l)
 {
     free(l->lib), free(l->sqlfile), free(l->meta), free(l->out);
-    free(l->usingf), free(l->database), free(l->memory), free(l->tempdir);
+    free(l->usingf), free(l->database), free(l->memory), free(l->tempdir), free(l->tempdef);
+    free(l->vlnames), free(l->curframe), free(l->frame), free(l->vars), free(l->args);
+    memset(l, 0, sizeof(*l));
 }
 
-static int open_database(csql_ctx *ctx, const run_locals *l, const run_opts *o)
+static int read_locals(run_locals *l)
+{
+    l->lib = csql_local("__csql_lib");
+    l->sqlfile = csql_local("__csql_sqlfile");
+    l->meta = csql_local("__csql_meta");
+    l->out = csql_local("__csql_out");
+    l->usingf = csql_local("__csql_using");
+    l->database = csql_local("__csql_database");
+    l->memory = csql_local("__csql_memory");
+    l->tempdir = csql_local("__csql_tempdir");
+    l->tempdef = csql_local("__csql_tempdef");
+    l->vlnames = csql_local("__csql_vlnames");
+    l->curframe = csql_local("__csql_curframe");
+    l->frame = csql_local("__csql_frame");
+    l->vars = csql_local("__csql_vars");
+    l->args = csql_local("__csql_args");
+    return l->lib && l->sqlfile && l->meta && l->out && l->usingf && l->database && l->memory && l->tempdir &&
+           l->tempdef && l->vlnames && l->curframe && l->frame && l->vars && l->args;
+}
+
+/* ------------------------------------------------------------ session */
+
+/*
+ * One in-memory DuckDB database for the Stata session. Its table functions
+ * keep the address of g_ctx, which every call fills anew; between calls no
+ * query runs, so nothing reads it.
+ */
+typedef struct
+{
+    int open;
+    duckdb_database db;
+    duckdb_connection con;
+    int threads;           /* DuckDB's threads setting */
+    char lib[4096];        /* the library that opened it */
+    char tempdir[4096];    /* its temp_directory */
+    int tempdir_own;       /* csql's own folder (no tempdir()): close removes it */
+    int frames_db;         /* the catalog frames is attached */
+    csql_source *frames;   /* frames copied in for the next run */
+} csql_session;
+
+static csql_session sess;
+static csql_ctx g_ctx;
+
+static void ctx_begin(csql_ctx *ctx, int datetime, int verbose)
+{
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->main_thread = csql_thread_id();
+    ctx->threads = ctools_get_max_threads();
+    if (ctx->threads < 1) ctx->threads = 1;
+    ctx->datetime = datetime;
+    ctx->verbose = verbose;
+    atomic_init(&ctx->cancelled, 0);
+    pthread_mutex_init(&ctx->lock, NULL);
+    pthread_cond_init(&ctx->wake, NULL);
+    pthread_cond_init(&ctx->served, NULL);
+    ctx->service_ready = 1;
+    ctx->db = sess.db;
+    ctx->con = sess.con;
+}
+
+static void ctx_end(csql_ctx *ctx)
+{
+    csql_scan_pool_free(ctx);
+    while (ctx->sources) {
+        csql_source *n = ctx->sources->next;
+        csql_source_free(ctx->sources);
+        ctx->sources = n;
+    }
+    while (ctx->files) {
+        csql_source *n = ctx->files->next;
+        csql_source_free(ctx->files);
+        ctx->files = n;
+    }
+    free(ctx->stata_obs);
+    free(ctx->stata_cols);
+    ctx->stata_obs = NULL;
+    ctx->stata_cols = NULL;
+    ctx->stata = NULL;
+    ctx->frames = NULL;
+    ctx->service_ready = 0;
+    pthread_cond_destroy(&ctx->wake);
+    pthread_cond_destroy(&ctx->served);
+    pthread_mutex_destroy(&ctx->lock);
+}
+
+static void frames_free(void)
+{
+    while (sess.frames) {
+        csql_source *n = sess.frames->next;
+        csql_source_free(sess.frames);
+        sess.frames = n;
+    }
+}
+
+/* Drop the tables of the frames copied in. */
+static void frames_drop(csql_ctx *ctx)
+{
+    csql_buf b = {0};
+    for (csql_source *s = sess.frames; s; s = s->next) {
+        b.len = 0;
+        csql_buf_str(&b, "DROP TABLE IF EXISTS frames.main.");
+        csql_buf_ident(&b, s->origin);
+        if (b.p) csql_exec_quiet(ctx, b.p);
+    }
+    csql_buf_free(&b);
+    frames_free();
+}
+
+static void session_close(void)
+{
+    csql_store_free();
+    frames_free();
+    if (sess.con) DK(disconnect)(&sess.con);
+    if (sess.db) DK(close)(&sess.db);
+    csql_dta_close_all();
+    sess.open = 0;
+    sess.frames_db = 0;
+    sess.threads = 0;
+    sess.lib[0] = '\0';
+    sess.con = NULL;
+    sess.db = NULL;
+}
+
+/* The library: a session opened by another one closes first (its handles
+ * belong to that library's functions). */
+static int api_load(const char *lib, char *msg, size_t cap)
+{
+    if (sess.open && strcmp(sess.lib, lib) != 0) session_close();
+    return csql_api_load(lib, msg, cap);
+}
+
+static int session_open(csql_ctx *ctx, const char *lib, const char *tempdir)
 {
     duckdb_config config = NULL;
     char text[64], *err = NULL;
     if (DK(create_config)(&config) != DuckDBSuccess) return csql_fail("could not configure DuckDB", 920);
     snprintf(text, sizeof(text), "%d", ctx->threads);
     DK(set_config)(config, "threads", text);
-    if (l->memory[0] && DK(set_config)(config, "memory_limit", l->memory) != DuckDBSuccess) {
-        DK(destroy_config)(&config);
-        return csql_fail("invalid memory() limit", 198);
-    }
-    if (l->tempdir[0]) DK(set_config)(config, "temp_directory", l->tempdir);
-    if (o->readonly && l->database[0]) DK(set_config)(config, "access_mode", "READ_ONLY");
-    duckdb_state st = DK(open_ext)(l->database[0] ? l->database : NULL, &ctx->db, config, &err);
+    if (tempdir[0]) DK(set_config)(config, "temp_directory", tempdir);
+    duckdb_state st = DK(open_ext)(NULL, &sess.db, config, &err);
     DK(destroy_config)(&config);
     if (st != DuckDBSuccess) {
         char msg[2400];
-        snprintf(msg, sizeof(msg), "could not open the database%s%s: %s", l->database[0] ? " " : "",
-                 l->database, err ? err : "unknown error");
+        snprintf(msg, sizeof(msg), "could not open a DuckDB database: %s", err ? err : "unknown error");
         if (err) DK(free)(err);
-        ctx->db = NULL;
+        sess.db = NULL;
         return csql_fail(msg, 603);
     }
-    if (DK(connect)(ctx->db, &ctx->con) != DuckDBSuccess) {
-        ctx->con = NULL;
+    if (DK(connect)(sess.db, &sess.con) != DuckDBSuccess) {
+        DK(close)(&sess.db);
+        sess.db = NULL;
+        sess.con = NULL;
         return csql_fail("could not connect to the database", 603);
+    }
+    ctx->db = sess.db;
+    ctx->con = sess.con;
+    if (csql_stata_register(ctx) != 0 || csql_dta_register(ctx) != 0 || csql_info_register(ctx) != 0 ||
+        csql_stata_fn_register(ctx) != 0) {
+        session_close();
+        ctx->db = NULL;
+        ctx->con = NULL;
+        return csql_fail("could not register csql's table functions", 198);
+    }
+    /* progress for long statements, polled by csql_execute, never printed
+     * by DuckDB (connection settings: the database config does not take them) */
+    csql_exec_quiet(ctx, "SET enable_progress_bar = true");
+    csql_exec_quiet(ctx, "SET enable_progress_bar_print = false");
+    sess.open = 1;
+    sess.threads = ctx->threads;
+    snprintf(sess.lib, sizeof(sess.lib), "%s", lib);
+    snprintf(sess.tempdir, sizeof(sess.tempdir), "%s", tempdir);
+    return 0;
+}
+
+static int session_open_with(csql_ctx *ctx, const run_locals *l)
+{
+    int rc = session_open(ctx, l->lib, l->tempdir[0] ? l->tempdir : l->tempdef);
+    if (!rc) sess.tempdir_own = !l->tempdir[0];
+    return rc;
+}
+
+/* Load the library, open the session or take the open one, and apply this
+ * call's threads and temporary folder. */
+static int session_begin(csql_ctx *ctx, const run_locals *l)
+{
+    char msg[4400] = "";
+    int rc = api_load(l->lib, msg, sizeof(msg));
+    if (rc) return csql_fail(msg, rc);
+    if (!sess.open) return session_open_with(ctx, l);
+    ctx->db = sess.db;
+    ctx->con = sess.con;
+    if (ctx->threads != sess.threads) {
+        char sql[64];
+        snprintf(sql, sizeof(sql), "SET threads = %d", ctx->threads);
+        if (csql_exec_sql(ctx, sql) != 0) {
+            snprintf(msg, sizeof(msg), "could not set the threads: %s", ctx->error);
+            return csql_fail(msg, 198);
+        }
+        sess.threads = ctx->threads;
+    }
+    if (l->tempdir[0] && strcmp(l->tempdir, sess.tempdir) != 0) {
+        csql_buf b = {0};
+        csql_buf_str(&b, "SET temp_directory = ");
+        csql_buf_literal(&b, l->tempdir);
+        rc = b.p ? csql_exec_sql(ctx, b.p) : 920;
+        csql_buf_free(&b);
+        if (rc) {
+            snprintf(msg, sizeof(msg), "could not use tempdir(): %s", ctx->error);
+            return csql_fail(msg, 198);
+        }
+        snprintf(sess.tempdir, sizeof(sess.tempdir), "%s", l->tempdir);
+        sess.tempdir_own = 0;
     }
     return 0;
 }
+
+/* memory(): the limit for this call; *saved holds the session's to restore. */
+static int memory_set(csql_ctx *ctx, const char *memory, char *saved, size_t cap)
+{
+    saved[0] = '\0';
+    if (!memory[0]) return 0;
+    if (scalar_text(ctx, "SELECT CAST(current_setting('memory_limit') AS VARCHAR)", saved, cap) != 0)
+        saved[0] = '\0';
+    csql_buf b = {0};
+    csql_buf_str(&b, "SET memory_limit = ");
+    csql_buf_literal(&b, memory);
+    int rc = b.p ? csql_exec_sql(ctx, b.p) : 920;
+    csql_buf_free(&b);
+    if (rc) {
+        char msg[2400];
+        snprintf(msg, sizeof(msg), "invalid memory() limit: %s", ctx->error);
+        saved[0] = '\0';
+        return csql_fail(msg, 198);
+    }
+    return 0;
+}
+
+static void memory_restore(csql_ctx *ctx, const char *saved)
+{
+    if (!saved[0]) return;
+    csql_buf b = {0};
+    csql_buf_str(&b, "SET memory_limit = ");
+    csql_buf_literal(&b, saved);
+    if (b.p) csql_exec_quiet(ctx, b.p);
+    csql_buf_free(&b);
+}
+
+/* database(): the file attached for this call, as the default database. */
+typedef struct
+{
+    char alias[CSQL_NAME_BYTES * 2];
+    char prev[512];
+    int attached; /* attached by this call: detached at its end */
+    int used;
+} db_use;
+
+/* DuckDB's name for a database file: its name up to the first dot. */
+static void db_alias(const char *path, char *out, size_t cap)
+{
+    const char *b = path;
+    for (const char *p = path; *p; p++)
+        if (*p == '/' || *p == '\\') b = p + 1;
+    size_t n = 0;
+    while (b[n] && b[n] != '.') n++;
+    if (!n) snprintf(out, cap, "db");
+    else snprintf(out, cap, "%.*s", (int)n, b);
+    if (!strcmp(out, "main") || !strcmp(out, "temp") || !strcmp(out, "system") || !strcmp(out, "memory") ||
+        !strcmp(out, "frames"))
+        snprintf(out + strlen(out), cap - strlen(out), "_db");
+}
+
+static int database_use(csql_ctx *ctx, const char *path, int readonly, db_use *u)
+{
+    csql_buf b = {0};
+    char found[4096], msg[4400];
+    int rc;
+    memset(u, 0, sizeof(*u));
+    db_alias(path, u->alias, sizeof(u->alias));
+    if (scalar_text(ctx, "SELECT CAST(current_database() AS VARCHAR)", u->prev, sizeof(u->prev)) != 0)
+        snprintf(u->prev, sizeof(u->prev), "memory");
+    csql_buf_str(&b, "SELECT CAST(path AS VARCHAR) FROM duckdb_databases() WHERE database_name = ");
+    csql_buf_literal(&b, u->alias);
+    rc = b.p ? scalar_text(ctx, b.p, found, sizeof(found)) : 920;
+    if (rc == 0 && strcmp(found, path) != 0) {
+        csql_buf_free(&b);
+        snprintf(msg, sizeof(msg),
+                 "a database named %s is attached already, from %s; DETACH it first, or rename the file",
+                 u->alias, found);
+        return csql_fail(msg, 198);
+    }
+    if (rc == -1) {
+        b.len = 0;
+        csql_buf_str(&b, "ATTACH ");
+        csql_buf_literal(&b, path);
+        csql_buf_str(&b, " AS ");
+        csql_buf_ident(&b, u->alias);
+        if (readonly) csql_buf_str(&b, " (READ_ONLY)");
+        rc = b.p ? csql_exec_sql(ctx, b.p) : 920;
+        if (rc) {
+            csql_buf_free(&b);
+            snprintf(msg, sizeof(msg), "could not open the database %s: %s", path, ctx->error);
+            return csql_fail(msg, rc == 1 ? 1 : 603);
+        }
+        u->attached = 1;
+    } else if (rc != 0) {
+        csql_buf_free(&b);
+        return csql_fail(ctx->error, rc);
+    }
+    b.len = 0;
+    csql_buf_str(&b, "USE ");
+    csql_buf_ident(&b, u->alias);
+    rc = b.p ? csql_exec_sql(ctx, b.p) : 920;
+    csql_buf_free(&b);
+    u->used = 1;
+    if (rc) {
+        snprintf(msg, sizeof(msg), "could not use the database %s: %s", path, ctx->error);
+        return csql_fail(msg, rc);
+    }
+    return 0;
+}
+
+static void database_done(csql_ctx *ctx, db_use *u)
+{
+    csql_buf b = {0};
+    if (!u->used) return;
+    csql_buf_str(&b, "USE ");
+    csql_buf_ident(&b, u->prev[0] ? u->prev : "memory");
+    if (b.p) csql_exec_quiet(ctx, b.p);
+    if (u->attached) {
+        b.len = 0;
+        csql_buf_str(&b, "DETACH ");
+        csql_buf_ident(&b, u->alias);
+        if (b.p) csql_exec_quiet(ctx, b.p);
+    }
+    csql_buf_free(&b);
+    u->used = 0;
+}
+
+static int frames_attach(csql_ctx *ctx)
+{
+    if (sess.frames_db) return 0;
+    int rc = csql_exec_sql(ctx, "ATTACH IF NOT EXISTS ':memory:' AS frames");
+    if (rc) {
+        char msg[2400];
+        snprintf(msg, sizeof(msg), "could not make the catalog frames: %s", ctx->error);
+        return csql_fail(msg, rc);
+    }
+    sess.frames_db = 1;
+    return 0;
+}
+
+/* After an error: no transaction left open, and a session DuckDB gave up on
+ * (or that no longer answers after Break) closed, so the next call starts
+ * a new one. */
+static void session_after_error(csql_ctx *ctx, int rc)
+{
+    if (!sess.open) return;
+    int invalid = strstr(ctx->error, "invalidated") != NULL;
+    if (!invalid) csql_exec_quiet(ctx, "ROLLBACK");
+    if (!invalid && rc == 1) {
+        int nc = ctx->no_cancel, was = atomic_load(&ctx->cancelled);
+        ctx->no_cancel = 1;
+        atomic_store(&ctx->cancelled, 0);
+        invalid = csql_exec_sql(ctx, "SELECT 1") != 0;
+        ctx->no_cancel = nc;
+        atomic_store(&ctx->cancelled, was);
+    }
+    if (invalid) {
+        session_close();
+        ctx->db = NULL;
+        ctx->con = NULL;
+        SF_display("{txt}(csql: the DuckDB session was closed; the next csql call starts a new one)\n");
+    }
+}
+
+/* ------------------------------------------------------------ run */
 
 /* SELECT #1, CAST(#2 AS VARCHAR) AS "name", ... FROM (<last>) */
 static int wrap_casts(duckdb_prepared_statement stmt, const char *last, size_t len, csql_buf *out)
@@ -322,6 +782,9 @@ static int wrap_casts(duckdb_prepared_statement stmt, const char *last, size_t l
     if (!DK(prepared_statement_column_count) || !DK(prepared_statement_column_type) ||
         !DK(prepared_statement_column_name))
         return 0;
+    /* with parameters (args()) the result's types are not known until the
+     * values are bound: no casts then */
+    if (DK(nparams) && DK(nparams)(stmt) > 0) return 0;
     idx_t n = DK(prepared_statement_column_count)(stmt);
     int need = 0;
     for (idx_t j = 0; j < n && !need; j++)
@@ -347,128 +810,820 @@ static int wrap_casts(duckdb_prepared_statement stmt, const char *last, size_t l
     return rc ? -1 : 1;
 }
 
+/* The data in memory described by the ado (meta file), as ctx->stata.
+ * use_if: the plugin call's if selects the rows of the table stata; vars:
+ * the variables it has (space-separated names; empty for all). */
+static int read_stata_meta(csql_ctx *ctx, const char *meta, int use_if, const char *vars)
+{
+    char msg[4400] = "";
+    int rc = csql_meta_read(meta, &ctx->stata, msg, sizeof(msg));
+    if (rc) return csql_fail(msg, rc);
+    if ((ST_int)ctx->stata->nvars != SF_nvars()) {
+        csql_source_free(ctx->stata);
+        ctx->stata = NULL;
+        return csql_fail("the description of the data in memory does not match the variables", 198);
+    }
+    ctx->stata_N = (int64_t)SF_nobs();
+    ctx->stata_nobs = ctx->stata_N;
+    ctx->stata->next = ctx->sources;
+    ctx->sources = ctx->stata;
+    if (use_if) {
+        int64_t n = 0;
+        ctx->stata_obs = malloc((size_t)(ctx->stata_N ? ctx->stata_N : 1) * sizeof(int32_t));
+        if (!ctx->stata_obs) return csql_fail("out of memory", 920);
+        for (ST_int j = 1; j <= (ST_int)ctx->stata_N; j++)
+            if (SF_ifobs(j)) ctx->stata_obs[n++] = (int32_t)j;
+        ctx->stata_nobs = n;
+    }
+    if (vars && *vars) {
+        size_t cap = 16, k = 0;
+        ctx->stata_cols = malloc(cap * sizeof(int));
+        for (const char *q = vars; ctx->stata_cols && *q;) {
+            while (*q == ' ') q++;
+            if (!*q) break;
+            const char *e = q;
+            while (*e && *e != ' ') e++;
+            size_t v = 0, len = (size_t)(e - q);
+            for (; v < ctx->stata->nvars; v++)
+                if (strlen(ctx->stata->vars[v].name) == len && !memcmp(ctx->stata->vars[v].name, q, len)) break;
+            if (v == ctx->stata->nvars) {
+                snprintf(msg, sizeof(msg), "variable %.*s not found", (int)len, q);
+                return csql_fail(msg, 111);
+            }
+            if (k == cap) {
+                int *x = realloc(ctx->stata_cols, (cap *= 2) * sizeof(int));
+                if (!x) break;
+                ctx->stata_cols = x;
+            }
+            ctx->stata_cols[k++] = (int)v;
+            q = e;
+        }
+        if (!ctx->stata_cols) return csql_fail("out of memory", 920);
+        ctx->stata_ncols = k;
+    }
+    return 0;
+}
+
+/* Views of the data in memory and of the using file; those this call has
+ * no data for are dropped (a session keeps them otherwise). */
+static int make_views(csql_ctx *ctx, const run_locals *l)
+{
+    csql_buf b = {0};
+    int rc = 0, have = ctx->stata && ctx->stata->nvars;
+    static const char *const info[] = {"stata_vars", "stata_labels", "stata_chars"};
+    if (have) {
+        rc = csql_exec_sql(ctx, "CREATE OR REPLACE TEMP VIEW stata AS SELECT * FROM __csql_stata()");
+        if (!rc)
+            rc = csql_exec_sql(ctx, "CREATE OR REPLACE TEMP VIEW stata_n AS SELECT * FROM __csql_stata(obs := true)");
+        for (int i = 0; i < 3 && !rc; i++) {
+            char sql[160];
+            snprintf(sql, sizeof(sql), "CREATE OR REPLACE TEMP VIEW %s AS SELECT * FROM __csql_%s()", info[i], info[i]);
+            rc = csql_exec_sql(ctx, sql);
+        }
+    } else {
+        csql_exec_quiet(ctx, "DROP VIEW IF EXISTS temp.main.stata");
+        csql_exec_quiet(ctx, "DROP VIEW IF EXISTS temp.main.stata_n");
+        for (int i = 0; i < 3; i++) {
+            char sql[160];
+            snprintf(sql, sizeof(sql), "DROP VIEW IF EXISTS temp.main.%s", info[i]);
+            csql_exec_quiet(ctx, sql);
+        }
+    }
+    if (!rc && (l->usingf[0] || have)) {
+        csql_buf_str(&b, "CREATE OR REPLACE TEMP VIEW data AS SELECT * FROM ");
+        if (l->usingf[0]) using_reader(&b, l->usingf);
+        else csql_buf_str(&b, "stata");
+        rc = b.p ? csql_exec_sql(ctx, b.p) : 920;
+    } else if (!rc) {
+        csql_exec_quiet(ctx, "DROP VIEW IF EXISTS temp.main.data");
+    }
+    if (rc) {
+        char text[2400];
+        snprintf(text, sizeof(text), "%s%s", l->usingf[0] ? "could not read the using file: " : "", ctx->error);
+        csql_fail(text, rc == 1 ? 1 : l->usingf[0] ? 601 : 198);
+        if (rc != 1) rc = l->usingf[0] ? 601 : 198;
+    }
+    /* frames.<current frame>: the data in memory */
+    if (!rc && have && l->curframe[0]) {
+        rc = frames_attach(ctx);
+        if (!rc) {
+            b.len = 0;
+            csql_buf_str(&b, "CREATE OR REPLACE VIEW frames.main.");
+            csql_buf_ident(&b, l->curframe);
+            csql_buf_str(&b, " AS SELECT * FROM __csql_stata()");
+            rc = b.p ? csql_exec_sql(ctx, b.p) : 920;
+            if (rc) {
+                char text[2400];
+                snprintf(text, sizeof(text), "could not make frames.%s: %s", l->curframe, ctx->error);
+                csql_fail(text, rc);
+            }
+        }
+    }
+    csql_buf_free(&b);
+    return rc;
+}
+
+/* ------------------------------------------------------------ args() */
+
+/* $1, $2, ... (or ?) of every statement: the args() values, from a file
+ * the ado writes ("A <type> <text>" records, fields as in the meta file;
+ * type n number, s string, z NULL). */
+typedef struct
+{
+    char type;
+    double num;
+    char *text;
+    size_t len;
+} run_arg;
+
+typedef struct
+{
+    run_arg *v;
+    size_t n;
+} run_args;
+
+static void free_args(run_args *a)
+{
+    for (size_t i = 0; i < a->n; i++) free(a->v[i].text);
+    free(a->v);
+    memset(a, 0, sizeof(*a));
+}
+
+static int arg_field(const char **p, const char *end, const char **text, size_t *len)
+{
+    size_t v = 0;
+    const char *q = *p;
+    if (q >= end || *q < '0' || *q > '9') return -1;
+    while (q < end && *q >= '0' && *q <= '9') v = v * 10 + (size_t)(*q++ - '0');
+    if (q >= end || *q != ':' || (size_t)(end - q - 1) < v) return -1;
+    *text = q + 1;
+    *len = v;
+    *p = q + 1 + v;
+    return 0;
+}
+
+static int read_args(const char *path, run_args *a)
+{
+    char msg[512];
+    memset(a, 0, sizeof(*a));
+    if (!path[0]) return 0;
+    char *buf = read_text(path, msg, sizeof(msg));
+    if (!buf) return csql_fail(msg, 601);
+    const char *p = buf, *end = buf + strlen(buf);
+    int rc = 0;
+    while (p < end && !rc) {
+        if (*p == '\n' || *p == '\r') {
+            p++;
+            continue;
+        }
+        const char *t1, *t2;
+        size_t l1, l2;
+        if (p + 2 > end || p[0] != 'A' || p[1] != ' ') {
+            rc = 610;
+            break;
+        }
+        p += 2;
+        if (arg_field(&p, end, &t1, &l1) || arg_field(&p, end, &t2, &l2) || l1 != 1) {
+            rc = 610;
+            break;
+        }
+        run_arg *x = realloc(a->v, (a->n + 1) * sizeof(*x));
+        if (!x) {
+            rc = 920;
+            break;
+        }
+        a->v = x;
+        run_arg *r = &a->v[a->n++];
+        memset(r, 0, sizeof(*r));
+        r->type = t1[0];
+        r->text = malloc(l2 + 1);
+        if (!r->text) {
+            rc = 920;
+            break;
+        }
+        memcpy(r->text, t2, l2);
+        r->text[l2] = '\0';
+        r->len = l2;
+        if (r->type == 'n') r->num = strtod(r->text, NULL);
+    }
+    free(buf);
+    if (rc) {
+        free_args(a);
+        return csql_fail(rc == 920 ? "out of memory" : "args(): the values are damaged", rc);
+    }
+    return 0;
+}
+
+/* Bind the args() values to the parameters of stmt; 0 or 198. */
+static int bind_args(csql_ctx *ctx, duckdb_prepared_statement stmt, const run_args *a, const char *prefix)
+{
+    if (!DK(nparams)) return 0;
+    idx_t np = DK(nparams)(stmt);
+    if (!np) return 0;
+    if (np > a->n) {
+        snprintf(ctx->error, sizeof(ctx->error), "%sthe statement has %llu parameter%s ($1 or ?); args() gives %llu value%s",
+                 prefix, (unsigned long long)np, np == 1 ? "" : "s", (unsigned long long)a->n, a->n == 1 ? "" : "s");
+        return 198;
+    }
+    if (!DK(bind_null) || !DK(bind_int64) || !DK(bind_double) || !DK(bind_varchar_length)) {
+        snprintf(ctx->error, sizeof(ctx->error), "args() needs DuckDB 1.1 or later");
+        return 198;
+    }
+    for (idx_t k = 1; k <= np; k++) {
+        const run_arg *r = &a->v[k - 1];
+        duckdb_state st;
+        if (r->type == 'z') st = DK(bind_null)(stmt, k);
+        else if (r->type == 'n' && r->num == floor(r->num) && fabs(r->num) < 9007199254740992.0)
+            st = DK(bind_int64)(stmt, k, (int64_t)r->num);
+        else if (r->type == 'n') st = DK(bind_double)(stmt, k, r->num);
+        else st = DK(bind_varchar_length)(stmt, k, r->text, (idx_t)r->len);
+        if (st != DuckDBSuccess) {
+            snprintf(ctx->error, sizeof(ctx->error), "%scould not bind the value of $%llu (%s)", prefix,
+                     (unsigned long long)k, r->text);
+            return 198;
+        }
+    }
+    return 0;
+}
+
+/* Prepare sql and bind args(); 0, or 198 with the error in ctx->error. */
+static int prepare_bound(csql_ctx *ctx, const char *sql, const run_args *a, const char *prefix,
+                         duckdb_prepared_statement *stmt)
+{
+    *stmt = NULL;
+    if (DK(prepare)(ctx->con, sql, stmt) != DuckDBSuccess) {
+        const char *e = *stmt ? DK(prepare_error)(*stmt) : NULL;
+        snprintf(ctx->error, sizeof(ctx->error), "%s%s", prefix, e && *e ? e : "invalid statement");
+        DK(destroy_prepare)(stmt);
+        return 198;
+    }
+    int rc = bind_args(ctx, *stmt, a, prefix);
+    if (rc) DK(destroy_prepare)(stmt);
+    return rc;
+}
+
+/* ------------------------------------------------------------ Parquet metadata */
+
+static int pq_candidate(const char *t, size_t n)
+{
+    char low[4096];
+    if (!n || n >= sizeof(low) || strstr(t, "://")) return 0;
+    for (size_t i = 0; i <= n; i++) low[i] = (char)(t[i] >= 'A' && t[i] <= 'Z' ? t[i] - 'A' + 'a' : t[i]);
+    return strstr(low, ".parquet") || has_suffix(low, ".parq") || has_suffix(low, ".pq");
+}
+
+typedef struct
+{
+    char **paths;
+    size_t n;
+} path_list;
+
+static void pq_collect(void *arg, const char *t, size_t n)
+{
+    path_list *l = arg;
+    if (!pq_candidate(t, n) || l->n >= 64) return;
+    for (size_t i = 0; i < l->n; i++)
+        if (!strcmp(l->paths[i], t)) return;
+    char **x = realloc(l->paths, (l->n + 1) * sizeof(char *));
+    if (!x) return;
+    l->paths = x;
+    l->paths[l->n] = malloc(n + 1);
+    if (!l->paths[l->n]) return;
+    memcpy(l->paths[l->n], t, n + 1);
+    l->n++;
+}
+
+/* The text of column col of every row of sql's result: fn(arg, row, col
+ * texts). 0, or an error (left in ctx->error). */
+static int query_texts(csql_ctx *ctx, const char *sql, int ncol,
+                       void (*fn)(void *, char **texts, size_t *lens, int ncol), void *arg, const run_args *a)
+{
+    duckdb_prepared_statement stmt = NULL;
+    duckdb_result res;
+    run_args none = {0};
+    int rc = prepare_bound(ctx, sql, a ? a : &none, "", &stmt);
+    if (rc) return rc;
+    rc = csql_execute(ctx, stmt, 0, &res);
+    DK(destroy_prepare)(&stmt);
+    if (rc) return rc;
+    if ((int)DK(column_count)(&res) < ncol) {
+        DK(destroy_result)(&res);
+        return 198;
+    }
+    duckdb_data_chunk chunk;
+    while ((chunk = DK(fetch_chunk)(res)) != NULL) {
+        idx_t m = DK(data_chunk_get_size)(chunk);
+        for (idx_t i = 0; i < m; i++) {
+            char *texts[8] = {0};
+            size_t lens[8] = {0};
+            for (int c = 0; c < ncol && c < 8; c++) {
+                duckdb_vector v = DK(data_chunk_get_vector)(chunk, (idx_t)c);
+                const uint64_t *valid = DK(vector_get_validity)(v);
+                if (valid && !((valid[i >> 6] >> (i & 63)) & 1)) continue;
+                const duckdb_string_t *s = (const duckdb_string_t *)DK(vector_get_data)(v) + i;
+                uint32_t n = s->value.inlined.length;
+                texts[c] = (char *)(n <= 12 ? s->value.inlined.inlined : s->value.pointer.ptr);
+                lens[c] = n;
+            }
+            fn(arg, texts, lens, ncol);
+        }
+        DK(destroy_data_chunk)(&chunk);
+    }
+    DK(destroy_result)(&res);
+    return 0;
+}
+
+typedef struct
+{
+    char *text[4];
+    size_t len[4];
+    char first[4096];
+} pq_keys;
+
+static void pq_take_first(void *arg, char **t, size_t *l, int n)
+{
+    pq_keys *k = arg;
+    (void)n;
+    if (!k->first[0] && t[0]) snprintf(k->first, sizeof(k->first), "%.*s", (int)l[0], t[0]);
+}
+
+static void pq_take_key(void *arg, char **t, size_t *l, int n)
+{
+    static const char *const keys[4] = {"parqit.schema", "parqit.vallabs", "parqit.chars", "parqit.dtalabel"};
+    pq_keys *k = arg;
+    (void)n;
+    if (!t[0] || !t[1]) return;
+    for (int i = 0; i < 4; i++)
+        if (l[0] == strlen(keys[i]) && !memcmp(t[0], keys[i], l[0]) && !k->text[i]) {
+            k->text[i] = malloc(l[1] + 1);
+            if (k->text[i]) {
+                memcpy(k->text[i], t[1], l[1]);
+                k->text[i][l[1]] = '\0';
+                k->len[i] = l[1];
+            }
+        }
+}
+
+/* The Stata metadata (parqit.* keys) of the Parquet files the script names
+ * in string literals, and of a Parquet using file, as sources results take
+ * labels from (after those the statements bind). The first file of a
+ * pattern speaks for it. Remote files are not read. */
+static void load_parquet_meta(csql_ctx *ctx, const char *sql, const char *usingf)
+{
+    path_list l = {0};
+    if (usingf && usingf[0]) pq_collect(&l, usingf, strlen(usingf));
+    csql_sql_literals(sql, 0, strlen(sql), pq_collect, &l);
+    char keep[sizeof(ctx->error)];
+    memcpy(keep, ctx->error, sizeof(keep));
+    int nc = ctx->no_cancel;
+    ctx->no_cancel = 1;
+    for (size_t i = 0; i < l.n; i++) {
+        csql_buf b = {0};
+        pq_keys k;
+        memset(&k, 0, sizeof(k));
+        csql_buf_str(&b, "SELECT CAST(file AS VARCHAR) FROM glob(");
+        csql_buf_literal(&b, l.paths[i]);
+        csql_buf_str(&b, ") LIMIT 1");
+        if (b.p && query_texts(ctx, b.p, 1, pq_take_first, &k, NULL) == 0 && k.first[0]) {
+            b.len = 0;
+            csql_buf_str(&b, "SELECT CAST(decode(key) AS VARCHAR), CAST(decode(value) AS VARCHAR) FROM parquet_kv_metadata(");
+            csql_buf_literal(&b, k.first);
+            csql_buf_str(&b, ") WHERE starts_with(decode(key), 'parqit.')");
+            if (b.p && query_texts(ctx, b.p, 2, pq_take_key, &k, NULL) == 0 && (k.text[0] || k.text[1] || k.text[2] || k.text[3])) {
+                csql_source *s = NULL;
+                if (csql_pq_source(l.paths[i], k.text[0], k.len[0], k.text[1], k.len[1], k.text[2], k.len[2],
+                                   k.text[3], k.len[3], &s) == 0 && s) {
+                    int n = 0;
+                    for (csql_source *x = ctx->files; x; x = x->next) n++;
+                    s->used = 1;
+                    s->order = 500000 + n;
+                    /* in order: the using file first */
+                    csql_source **pp = &ctx->files;
+                    while (*pp) pp = &(*pp)->next;
+                    *pp = s;
+                }
+            }
+        }
+        for (int j = 0; j < 4; j++) free(k.text[j]);
+        csql_buf_free(&b);
+    }
+    ctx->no_cancel = nc;
+    memcpy(ctx->error, keep, sizeof(keep));
+    for (size_t i = 0; i < l.n; i++) free(l.paths[i]);
+    free(l.paths);
+}
+
+/* ------------------------------------------------------------ COPY to .dta */
+
+static int make_dir(const char *path)
+{
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
+    wchar_t *w = n > 0 ? malloc((size_t)n * sizeof(wchar_t)) : NULL;
+    int ok = 0;
+    if (w && MultiByteToWideChar(CP_UTF8, 0, path, -1, w, n) > 0)
+        ok = CreateDirectoryW(w, NULL) || GetLastError() == ERROR_ALREADY_EXISTS;
+    free(w);
+    return ok ? 0 : 603;
+#else
+    return mkdir(path, 0777) == 0 || errno == EEXIST ? 0 : 603;
+#endif
+}
+
+/* Every folder of path (a folder). */
+static int make_dirs(const char *path)
+{
+    char buf[4096];
+    size_t n = strlen(path);
+    if (n >= sizeof(buf)) return 603;
+    memcpy(buf, path, n + 1);
+    for (size_t i = 1; i <= n; i++) {
+        if (i < n && buf[i] != '/' && buf[i] != '\\') continue;
+        if (i > 0 && (buf[i - 1] == ':' || buf[i - 1] == '/' || buf[i - 1] == '\\')) continue;
+        char c = buf[i];
+        buf[i] = '\0';
+        int rc = make_dir(buf);
+        buf[i] = c;
+        if (rc) return rc;
+    }
+    return 0;
+}
+
+static int file_exists(const char *path)
+{
+    FILE *f = ctools_fopen(path, "rb");
+    if (!f) return 0;
+    fclose(f);
+    return 1;
+}
+
+static int is_dta_copy(const csql_copy_stmt *c)
+{
+    return c->format_dta || (!c->format_other && has_suffix(c->path, ".dta"));
+}
+
+/* The rows of query q (NUL-terminated) to the .dta file path. */
+static int write_dta_query(csql_ctx *ctx, const char *q, const char *path, const run_opts *o, const run_args *a,
+                           const char *prefix, int64_t *rows)
+{
+    duckdb_prepared_statement stmt = NULL;
+    int rc = prepare_bound(ctx, q, a, prefix, &stmt);
+    if (rc) return rc;
+    if (DK(prepared_statement_type)(stmt) != DUCKDB_STATEMENT_TYPE_SELECT) {
+        DK(destroy_prepare)(&stmt);
+        snprintf(ctx->error, sizeof(ctx->error), "%sCOPY ... TO a .dta file needs a query or a table", prefix);
+        return 198;
+    }
+    csql_buf alt = {0};
+    if (wrap_casts(stmt, q, strlen(q), &alt) > 0) {
+        DK(destroy_prepare)(&stmt);
+        rc = prepare_bound(ctx, alt.p, a, prefix, &stmt);
+    }
+    csql_buf_free(&alt);
+    if (rc) return rc;
+    duckdb_result res;
+    rc = csql_execute(ctx, stmt, 0, &res);
+    DK(destroy_prepare)(&stmt);
+    if (rc) return rc;
+    csql_out_opts out = {0};
+    out.mode = CSQL_OUT_DTA;
+    out.path = path;
+    out.labels = o->labels;
+    out.strl_min = o->strl;
+    int64_t nr = 0, nc = 0;
+    ctx->error[0] = '\0';
+    rc = csql_result_output(ctx, &res, 0, &out, &nr, &nc);
+    DK(destroy_result)(&res);
+    if (rc && !ctx->error[0]) snprintf(ctx->error, sizeof(ctx->error), "could not write %s", path);
+    *rows += nr;
+    return rc;
+}
+
+static void hive_value(csql_buf *b, const char *v)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    for (const unsigned char *p = (const unsigned char *)v; *p; p++) {
+        if ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '.' ||
+            *p == '_' || *p == '-' || *p == ' ') {
+            char c = (char)*p;
+            csql_buf_add(b, &c, 1);
+        } else {
+            char e[3] = {'%', hex[*p >> 4], hex[*p & 15]};
+            csql_buf_add(b, e, 3);
+        }
+    }
+}
+
+typedef struct
+{
+    char **vals; /* rows x cols; NULL for NULL */
+    size_t nrows, ncols, cap;
+} combo_list;
+
+static void combo_take(void *arg, char **t, size_t *l, int n)
+{
+    combo_list *c = arg;
+    if (c->nrows == c->cap) {
+        size_t cap = c->cap ? c->cap * 2 : 64;
+        char **x = realloc(c->vals, cap * c->ncols * sizeof(char *));
+        if (!x) return;
+        c->vals = x, c->cap = cap;
+    }
+    for (int k = 0; k < n; k++) {
+        char *v = NULL;
+        if (t[k]) {
+            v = malloc(l[k] + 1);
+            if (v) memcpy(v, t[k], l[k]), v[l[k]] = '\0';
+        }
+        c->vals[c->nrows * c->ncols + (size_t)k] = v;
+    }
+    c->nrows++;
+}
+
+/* COPY <table | (query)> TO 'file.dta' [(FORMAT dta, PARTITION_BY (cols),
+ * OVERWRITE_OR_IGNORE)]: through csql's .dta writer. With PARTITION_BY, a
+ * folder of Hive partitions, path/col=value/.../data_0.dta. */
+static int copy_dta(csql_ctx *ctx, const char *sql, const csql_copy_stmt *cp, const run_opts *o, const run_args *a,
+                    const char *prefix, int64_t *rows)
+{
+    csql_buf inner = {0}, b = {0};
+    int rc = 0;
+    *rows = 0;
+    if (cp->bad_option) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "%sCOPY ... TO a .dta file takes the options FORMAT dta, PARTITION_BY and OVERWRITE_OR_IGNORE%s%s",
+                 prefix, cp->bad[0] ? ", not " : "", cp->bad);
+        return 198;
+    }
+    if (!cp->is_query) csql_buf_str(&inner, "SELECT * FROM ");
+    csql_buf_add(&inner, sql + cp->src_start, cp->src_end - cp->src_start);
+    if (!inner.p) return 920;
+    ctx->query_text = inner.p;
+    ctx->query_len = inner.len;
+    if (!cp->partition[0]) {
+        rc = write_dta_query(ctx, inner.p, cp->path, o, a, prefix, rows);
+        ctx->query_text = NULL;
+        csql_buf_free(&inner);
+        return rc;
+    }
+
+    /* the partition columns, as written */
+    char cols[16][256];
+    size_t ncols = 0;
+    {
+        const char *p = cp->partition;
+        while (*p && ncols < 16) {
+            while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ',') p++;
+            if (!*p) break;
+            const char *e = p;
+            int inq = 0;
+            while (*e && (inq || *e != ',')) {
+                if (*e == '"') inq = !inq;
+                e++;
+            }
+            const char *t = e;
+            while (t > p && (t[-1] == ' ' || t[-1] == '\t' || t[-1] == '\n' || t[-1] == '\r')) t--;
+            snprintf(cols[ncols++], sizeof(cols[0]), "%.*s", (int)(t - p), p);
+            p = e;
+        }
+    }
+    if (!ncols) {
+        csql_buf_free(&inner);
+        snprintf(ctx->error, sizeof(ctx->error), "%sPARTITION_BY names no column", prefix);
+        return 198;
+    }
+    csql_buf_str(&b, "CREATE OR REPLACE TEMP TABLE __csql_copy AS ");
+    csql_buf_add(&b, inner.p, inner.len);
+    duckdb_prepared_statement stmt = NULL;
+    rc = b.p ? prepare_bound(ctx, b.p, a, prefix, &stmt) : 920;
+    if (!rc) {
+        duckdb_result res;
+        rc = csql_execute(ctx, stmt, 0, &res);
+        DK(destroy_prepare)(&stmt);
+        if (!rc) DK(destroy_result)(&res);
+    }
+    combo_list combos = {NULL, 0, ncols, 0};
+    if (!rc) {
+        b.len = 0;
+        csql_buf_str(&b, "SELECT DISTINCT ");
+        for (size_t k = 0; k < ncols; k++) {
+            csql_buf_str(&b, k ? ", CAST(" : "CAST(");
+            csql_buf_str(&b, cols[k]);
+            csql_buf_str(&b, " AS VARCHAR)");
+        }
+        csql_buf_str(&b, " FROM __csql_copy ORDER BY ALL");
+        rc = b.p ? query_texts(ctx, b.p, (int)ncols, combo_take, &combos, NULL) : 920;
+    }
+    for (size_t r = 0; !rc && r < combos.nrows; r++) {
+        csql_buf dir = {0}, q = {0};
+        csql_buf_str(&dir, cp->path);
+        for (size_t k = 0; k < ncols; k++) {
+            const char *v = combos.vals[r * ncols + k];
+            char name[256];
+            size_t o2 = 0;
+            for (const char *s = cols[k]; *s && o2 + 1 < sizeof(name); s++)
+                if (*s != '"') name[o2++] = *s;
+            name[o2] = '\0';
+            csql_buf_str(&dir, "/");
+            csql_buf_str(&dir, name);
+            csql_buf_str(&dir, "=");
+            if (v) hive_value(&dir, v);
+            else csql_buf_str(&dir, "NULL");
+        }
+        rc = dir.p && make_dirs(dir.p) == 0 ? 0 : 603;
+        if (rc) snprintf(ctx->error, sizeof(ctx->error), "%scould not make the folder %s", prefix, dir.p ? dir.p : "");
+        csql_buf_str(&dir, "/data_0.dta");
+        if (!rc && !cp->overwrite && file_exists(dir.p)) {
+            snprintf(ctx->error, sizeof(ctx->error), "%sfile %s already exists; add OVERWRITE_OR_IGNORE (saving(..., replace))",
+                     prefix, dir.p);
+            rc = 602;
+        }
+        if (!rc) {
+            csql_buf_str(&q, "SELECT * EXCLUDE (");
+            for (size_t k = 0; k < ncols; k++) {
+                csql_buf_str(&q, k ? ", " : "");
+                csql_buf_str(&q, cols[k]);
+            }
+            csql_buf_str(&q, ") FROM __csql_copy WHERE ");
+            for (size_t k = 0; k < ncols; k++) {
+                const char *v = combos.vals[r * ncols + k];
+                csql_buf_str(&q, k ? " AND " : "");
+                if (!v) {
+                    csql_buf_str(&q, cols[k]);
+                    csql_buf_str(&q, " IS NULL");
+                } else {
+                    csql_buf_str(&q, "CAST(");
+                    csql_buf_str(&q, cols[k]);
+                    csql_buf_str(&q, " AS VARCHAR) = ");
+                    csql_buf_literal(&q, v);
+                }
+            }
+            run_args none = {0};
+            ctx->query_text = inner.p;
+            ctx->query_len = inner.len;
+            rc = q.p ? write_dta_query(ctx, q.p, dir.p, o, &none, prefix, rows) : 920;
+        }
+        csql_buf_free(&dir);
+        csql_buf_free(&q);
+    }
+    for (size_t i = 0; i < combos.nrows * ncols; i++) free(combos.vals[i]);
+    free(combos.vals);
+    csql_exec_quiet(ctx, "DROP TABLE IF EXISTS temp.main.__csql_copy");
+    ctx->query_text = NULL;
+    csql_buf_free(&inner);
+    csql_buf_free(&b);
+    return rc;
+}
+
+/* ------------------------------------------------------------ explain */
+
+/* Text for SF_display: braces as SMCL characters. */
+static void display_plain(const char *text, size_t len)
+{
+    const char *p = text, *end = text + len;
+    while (p < end) {
+        const char *nl = memchr(p, '\n', (size_t)(end - p));
+        size_t n = nl ? (size_t)(nl - p) : (size_t)(end - p);
+        csql_buf b = {0};
+        csql_buf_str(&b, "{txt}");
+        for (size_t i = 0; i < n; i++) {
+            if (p[i] == '{') csql_buf_str(&b, "{c -(}");
+            else if (p[i] == '}') csql_buf_str(&b, "{c )-}");
+            else if (p[i] != '\r') csql_buf_add(&b, p + i, 1);
+        }
+        csql_buf_str(&b, "\n");
+        if (b.p) SF_display(b.p);
+        csql_buf_free(&b);
+        p = nl ? nl + 1 : end;
+    }
+}
+
+static void explain_row(void *arg, char **t, size_t *l, int n)
+{
+    (void)arg;
+    if (n >= 2 && t[1]) display_plain(t[1], l[1]);
+}
+
 static int csql_run(const char *args)
 {
-    csql_ctx ctx;
+    csql_ctx *ctx = &g_ctx;
     run_opts o;
     run_locals l = {0};
-    char msg[4400] = "";
+    run_args av = {0};
+    db_use dbu = {0};
+    char savedmem[256] = "";
     int rc = 0;
-    double t0 = ctools_timer_seconds();
+    double t0 = ctools_timer_seconds(), t_setup = 0, t_ran = 0;
     duckdb_extracted_statements ext = NULL;
-    char *sql = NULL;
+    char *sql = NULL, *copyopts = NULL;
+    size_t *st_s = NULL, *st_e = NULL, nranges = 0;
     int64_t nrows = 0, ncols = 0, changed = -1;
+    char msg[4400] = "";
 
-    memset(&ctx, 0, sizeof(ctx));
     parse_run_opts(args, &o);
-    l.lib = csql_local("__csql_lib");
-    l.sqlfile = csql_local("__csql_sqlfile");
-    l.meta = csql_local("__csql_meta");
-    l.out = csql_local("__csql_out");
-    l.usingf = csql_local("__csql_using");
-    l.database = csql_local("__csql_database");
-    l.memory = csql_local("__csql_memory");
-    l.tempdir = csql_local("__csql_tempdir");
-    if (!l.lib || !l.sqlfile || !l.meta || !l.out || !l.usingf || !l.database || !l.memory || !l.tempdir) {
+    if (!read_locals(&l) || !(copyopts = csql_local("__csql_copyopts"))) {
         free_locals(&l);
+        free(copyopts);
         return csql_fail("out of memory", 920);
     }
-    rc = csql_api_load(l.lib, msg, sizeof(msg));
-    if (rc) {
-        free_locals(&l);
-        return csql_fail(msg, rc);
-    }
+    /* a result an earlier run left for a store that never came */
+    csql_store_free();
+    csql_dta_close_all();
     sql = read_text(l.sqlfile, msg, sizeof(msg));
     if (!sql) {
         free_locals(&l);
+        free(copyopts);
         return csql_fail(msg, 601);
     }
 
-    ctx.main_thread = csql_thread_id();
-    ctx.threads = ctools_get_max_threads();
-    if (ctx.threads < 1) ctx.threads = 1;
-    ctx.datetime = o.datetime;
-    ctx.verbose = o.verbose;
-    atomic_init(&ctx.cancelled, 0);
-    pthread_mutex_init(&ctx.lock, NULL);
-    pthread_cond_init(&ctx.wake, NULL);
-    pthread_cond_init(&ctx.served, NULL);
-    ctx.service_ready = 1;
-
-    if (l.meta[0]) {
-        rc = csql_meta_read(l.meta, &ctx.stata, msg, sizeof(msg));
-        if (rc) {
-            csql_fail(msg, rc);
-            goto done;
-        }
-        if ((ST_int)ctx.stata->nvars != SF_nvars()) {
-            rc = csql_fail("the description of the data in memory does not match the variables", 198);
-            goto done;
-        }
-        ctx.stata_nobs = (int64_t)SF_nobs();
-        ctx.stata->next = ctx.sources;
-        ctx.sources = ctx.stata;
-    }
-
-    rc = open_database(&ctx, &l, &o);
+    ctx_begin(ctx, o.datetime, o.verbose);
+    ctx->progress = o.progress;
+    csql_test_break_begin(ctx);
+    rc = read_args(l.args, &av);
     if (rc) goto done;
-    if ((ctx.stata && (rc = csql_stata_register(&ctx)) != 0) || (rc = csql_dta_register(&ctx)) != 0) {
-        csql_fail("could not register csql's table functions", rc);
+    rc = session_begin(ctx, &l);
+    if (rc) goto done;
+    if (l.meta[0] && (rc = read_stata_meta(ctx, l.meta, ctools_parse_bool_option(args, "if"), l.vars)) != 0)
         goto done;
-    }
-
-    /* views: stata (the data in memory) and data (the using file, else stata) */
     {
-        csql_buf b = {0};
-        if (ctx.stata && ctx.stata->nvars) {
-            csql_buf_str(&b, "CREATE OR REPLACE TEMP VIEW stata AS SELECT * FROM __csql_stata()");
-            rc = csql_exec_sql(&ctx, b.p);
-            b.len = 0;
-        }
-        if (!rc && (l.usingf[0] || (ctx.stata && ctx.stata->nvars))) {
-            csql_buf_str(&b, "CREATE OR REPLACE TEMP VIEW data AS SELECT * FROM ");
-            if (l.usingf[0]) using_reader(&b, l.usingf);
-            else csql_buf_str(&b, "stata");
-            rc = csql_exec_sql(&ctx, b.p);
-        }
-        csql_buf_free(&b);
-        if (rc) {
-            char text[2400];
-            snprintf(text, sizeof(text), "%s%s", l.usingf[0] ? "could not read the using file: " : "", ctx.error);
-            csql_fail(text, rc == 1 ? 1 : l.usingf[0] ? 601 : 198);
-            if (rc != 1) rc = l.usingf[0] ? 601 : 198;
-            goto done;
-        }
-        reset_used(&ctx);
+        int k = 0;
+        for (csql_source *s = sess.frames; s; s = s->next) s->used = 1, s->order = 1000000 + k++;
+        ctx->frames = sess.frames;
     }
-    double t_setup = ctools_timer_seconds();
+    rc = memory_set(ctx, l.memory, savedmem, sizeof(savedmem));
+    if (rc) goto done;
+    if (l.database[0] && (rc = database_use(ctx, l.database, o.readonly, &dbu)) != 0) goto done;
+    rc = make_views(ctx, &l);
+    if (rc) goto done;
+    reset_used(ctx);
+    t_setup = ctools_timer_seconds();
 
-    idx_t nstmt = DK(extract_statements)(ctx.con, sql, &ext);
+    idx_t nstmt = DK(extract_statements)(ctx->con, sql, &ext);
     if (nstmt == 0) {
         const char *e = ext ? DK(extract_statements_error)(ext) : NULL;
-        rc = csql_fail(e && *e ? e : "the query has no SQL statement", 198);
+        snprintf(ctx->error, sizeof(ctx->error), "%s", e && *e ? e : "the query has no SQL statement");
+        rc = csql_fail(ctx->error, 198);
         goto done;
     }
+    /* each statement's text, when csql's splitter agrees with DuckDB's */
+    st_s = calloc((size_t)nstmt, sizeof(size_t));
+    st_e = calloc((size_t)nstmt, sizeof(size_t));
+    if (st_s && st_e) nranges = csql_sql_statements(sql, st_s, st_e, (size_t)nstmt);
+    if (nranges != (size_t)nstmt) nranges = 0;
+
     for (idx_t i = 0; i < nstmt && !rc; i++) {
         int last = i + 1 == nstmt;
         duckdb_prepared_statement stmt = NULL;
-        int binds_before = ctx.stata_binds;
+        int binds_before = ctx->stata_binds;
         char prefix[64] = "";
         if (nstmt > 1) snprintf(prefix, sizeof(prefix), "statement %llu: ", (unsigned long long)i + 1);
-        if (DK(prepare_extracted_statement)(ctx.con, ext, i, &stmt) != DuckDBSuccess) {
+
+        /* COPY ... TO 'file.dta': csql writes it */
+        if (nranges) {
+            csql_copy_stmt cp;
+            if (csql_sql_copy(sql, st_s[i], st_e[i], &cp) && is_dta_copy(&cp)) {
+                int64_t nr = 0;
+                if (last && o.labels) load_parquet_meta(ctx, sql, l.usingf);
+                rc = copy_dta(ctx, sql, &cp, &o, &av, prefix, &nr);
+                if (rc) {
+                    csql_fail(ctx->error, rc);
+                    break;
+                }
+                if (last) {
+                    changed = nr;
+                    if (l.out[0] || o.store || o.explain) {
+                        rc = csql_fail("the last statement returns no rows", 198);
+                    } else {
+                        char text[128];
+                        snprintf(text, sizeof(text), "{txt}(%lld row%s copied)\n", (long long)nr, nr == 1 ? "" : "s");
+                        SF_display(text);
+                    }
+                }
+                continue;
+            }
+        }
+        /* labels from Parquet files the script names, for the result */
+        if (last && o.labels) load_parquet_meta(ctx, sql, l.usingf);
+
+        if (DK(prepare_extracted_statement)(ctx->con, ext, i, &stmt) != DuckDBSuccess) {
             const char *e = stmt ? DK(prepare_error)(stmt) : NULL;
-            snprintf(ctx.error, sizeof(ctx.error), "%s%s", prefix, e && *e ? e : "invalid statement");
+            snprintf(ctx->error, sizeof(ctx->error), "%s%s", prefix, e && *e ? e : "invalid statement");
             DK(destroy_prepare)(&stmt);
-            rc = csql_fail(ctx.error, 198);
+            rc = csql_fail(ctx->error, 198);
+            break;
+        }
+        if ((rc = bind_args(ctx, stmt, &av, prefix)) != 0) {
+            DK(destroy_prepare)(&stmt);
+            csql_fail(ctx->error, rc);
             break;
         }
         if (!last) {
             duckdb_result res;
-            rc = csql_execute(&ctx, stmt, 0, &res);
+            rc = csql_execute(ctx, stmt, 0, &res);
             DK(destroy_prepare)(&stmt);
             if (rc) {
                 char text[2200];
-                snprintf(text, sizeof(text), "%s%s", prefix, ctx.error);
+                snprintf(text, sizeof(text), "%s%s", prefix, ctx->error);
                 csql_fail(text, rc);
             } else {
                 DK(destroy_result)(&res);
@@ -479,20 +1634,73 @@ static int csql_run(const char *args)
         /* the last statement: its rows go to the destination */
         duckdb_statement_type stype = DK(prepared_statement_type)(stmt);
         size_t s0 = 0, s1 = 0;
-        int have_text = csql_sql_last_statement(sql, &s0, &s1) == 0;
+        int have_text = nranges ? (s0 = st_s[i], s1 = st_e[i], 1) : csql_sql_last_statement(sql, &s0, &s1) == 0;
+        ctx->query_text = have_text ? sql + s0 : NULL;
+        ctx->query_len = have_text ? s1 - s0 : 0;
         csql_buf alt = {0};
-        if (o.copy[0]) {
-            if (stype != DUCKDB_STATEMENT_TYPE_SELECT || !have_text) {
-                DK(destroy_prepare)(&stmt);
-                rc = csql_fail("saving() needs a query: the last statement must return rows", 198);
+
+        /* explain: EXPLAIN ANALYZE, and its profile listed */
+        if (o.explain) {
+            DK(destroy_prepare)(&stmt);
+            if (!have_text) {
+                rc = csql_fail("explain: the last statement's text was not found", 198);
                 break;
             }
+            csql_buf_str(&alt, "EXPLAIN ANALYZE ");
+            csql_buf_add(&alt, sql + s0, s1 - s0);
+            rc = alt.p ? query_texts(ctx, alt.p, 2, explain_row, NULL, &av) : 920;
+            csql_buf_free(&alt);
+            if (rc) csql_fail(ctx->error[0] ? ctx->error : "explain failed", rc);
+            continue;
+        }
+        if (o.copy[0] && (stype != DUCKDB_STATEMENT_TYPE_SELECT || !have_text)) {
+            DK(destroy_prepare)(&stmt);
+            rc = csql_fail("saving() needs a query: the last statement must return rows", 198);
+            break;
+        }
+        /* saving(file.dta, partition()): COPY ... TO through csql's writer */
+        if (!strcmp(o.copy, "dta")) {
+            csql_buf cs = {0};
+            csql_copy_stmt cp;
+            int64_t nr = 0;
+            DK(destroy_prepare)(&stmt);
+            csql_buf_str(&cs, "COPY (");
+            csql_buf_add(&cs, sql + s0, s1 - s0);
+            csql_buf_str(&cs, "\n) TO ");
+            csql_buf_literal(&cs, l.out);
+            csql_buf_str(&cs, " (FORMAT dta");
+            if (copyopts[0]) {
+                csql_buf_str(&cs, ", ");
+                csql_buf_str(&cs, copyopts);
+            }
+            csql_buf_str(&cs, ")");
+            if (!cs.p || !csql_sql_copy(cs.p, 0, cs.len, &cp)) rc = 198;
+            else rc = copy_dta(ctx, cs.p, &cp, &o, &av, prefix, &nr);
+            if (rc) csql_fail(ctx->error[0] ? ctx->error : "could not save the result", rc);
+            csql_buf_free(&cs);
+            nrows = nr;
+            continue;
+        }
+        if (o.copy[0]) {
             csql_buf_str(&alt, "COPY (");
             csql_buf_add(&alt, sql + s0, s1 - s0);
             csql_buf_str(&alt, "\n) TO ");
             csql_buf_literal(&alt, l.out);
             csql_buf_str(&alt, " (FORMAT ");
             csql_buf_str(&alt, o.copy);
+            if (!strcmp(o.copy, "parquet")) {
+                /* the Stata description, in parqit's keys */
+                csql_buf kv = {0};
+                if (csql_parquet_kv(ctx, stmt, o.labels, &kv) == 0 && kv.p) {
+                    csql_buf_str(&alt, ", ");
+                    csql_buf_add(&alt, kv.p, kv.len);
+                }
+                csql_buf_free(&kv);
+            }
+            if (copyopts[0]) {
+                csql_buf_str(&alt, ", ");
+                csql_buf_str(&alt, copyopts);
+            }
             csql_buf_str(&alt, ")");
         } else if (stype == DUCKDB_STATEMENT_TYPE_SELECT && have_text) {
             if (wrap_casts(stmt, sql + s0, s1 - s0, &alt) < 0) {
@@ -503,13 +1711,11 @@ static int csql_run(const char *args)
         }
         if (alt.len) {
             DK(destroy_prepare)(&stmt);
-            binds_before = ctx.stata_binds;
-            if (DK(prepare)(ctx.con, alt.p, &stmt) != DuckDBSuccess) {
-                const char *e = stmt ? DK(prepare_error)(stmt) : NULL;
-                snprintf(ctx.error, sizeof(ctx.error), "%s%s", prefix, e && *e ? e : "invalid statement");
-                DK(destroy_prepare)(&stmt);
+            binds_before = ctx->stata_binds;
+            rc = prepare_bound(ctx, alt.p, &av, prefix, &stmt);
+            if (rc) {
                 csql_buf_free(&alt);
-                rc = csql_fail(ctx.error, 198);
+                csql_fail(ctx->error, rc);
                 break;
             }
         }
@@ -518,19 +1724,25 @@ static int csql_run(const char *args)
          * read chunk by chunk, so DuckDB's copy is the only one. A listing
          * streams: it keeps only the rows it shows. A streaming result has
          * the Stata thread wait inside DuckDB, so strL reads from the data
-         * in memory, which need that thread, rule it out. */
+         * in memory, which need that thread, rule it out. A store keeps the
+         * materialized result for the store call. */
         int strl_mem = 0;
-        if (ctx.stata && ctx.stata_binds != binds_before)
-            for (size_t j = 0; j < ctx.stata->nvars && !strl_mem; j++)
-                strl_mem = ctx.stata->vars[j].type == CTOOLS_DTA_CODE_STRL;
+        if (ctx->stata && ctx->stata_binds != binds_before)
+            for (size_t j = 0; j < ctx->stata->nvars && !strl_mem; j++)
+                strl_mem = ctx->stata->vars[j].type == CTOOLS_DTA_CODE_STRL;
         int random_ok = DK(result_get_chunk) && DK(result_chunk_count);
-        int streaming = !o.copy[0] && !strl_mem && (!l.out[0] || !random_ok);
+        if (o.store && !random_ok) {
+            DK(destroy_prepare)(&stmt);
+            rc = csql_fail("storing into the data needs DuckDB 1.1 or later (duckdb_result_get_chunk)", 198);
+            break;
+        }
+        int streaming = !o.copy[0] && !o.store && !strl_mem && (o.matrix || !l.out[0] || !random_ok);
         duckdb_result res;
-        rc = csql_execute(&ctx, stmt, streaming, &res);
+        rc = csql_execute(ctx, stmt, streaming, &res);
         DK(destroy_prepare)(&stmt);
         if (rc) {
             char text[2200];
-            snprintf(text, sizeof(text), "%s%s", prefix, ctx.error);
+            snprintf(text, sizeof(text), "%s%s", prefix, ctx->error);
             csql_fail(text, rc);
             break;
         }
@@ -538,7 +1750,10 @@ static int csql_run(const char *args)
         if (o.copy[0] || rt != DUCKDB_RESULT_TYPE_QUERY_RESULT) {
             if (o.copy[0] || rt == DUCKDB_RESULT_TYPE_CHANGED_ROWS) changed = (int64_t)DK(rows_changed)(&res);
             if (!o.copy[0] && l.out[0]) {
-                rc = csql_fail("the last statement returns no rows to load", 198);
+                rc = csql_fail(o.store ? "the last statement returns no rows to store"
+                               : o.matrix ? "the last statement returns no rows for matrix()"
+                                          : "the last statement returns no rows to load",
+                               198);
             } else if (o.copy[0]) {
                 nrows = changed; /* the ado reports the file */
             } else if (changed >= 0) {
@@ -550,40 +1765,56 @@ static int csql_run(const char *args)
             continue;
         }
         csql_out_opts out = {0};
-        out.mode = l.out[0] ? CSQL_OUT_DTA : CSQL_OUT_DISPLAY;
+        out.mode = o.store ? CSQL_OUT_STORE : o.matrix ? CSQL_OUT_MATRIX : l.out[0] ? CSQL_OUT_DTA : CSQL_OUT_DISPLAY;
         out.path = l.out;
         out.temporary = ctools_parse_bool_option(args, "temporary");
         out.labels = o.labels;
         out.rows = o.rows;
         out.linesize = o.linesize;
         out.strl_min = o.strl;
-        ctx.error[0] = '\0';
-        rc = csql_result_output(&ctx, &res, streaming, &out, &nrows, &ncols);
-        DK(destroy_result)(&res);
+        out.replace = o.store == 2;
+        out.vlnames = l.vlnames;
+        out.firstrow = o.firstrow;
+        out.maxrows = o.maxrows;
+        ctx->error[0] = '\0';
+        rc = csql_result_output(ctx, &res, streaming, &out, &nrows, &ncols);
+        if (!(o.store && !rc && csql_store_pending())) DK(destroy_result)(&res);
         if (rc) {
-            if (rc == 1 && !ctx.error[0]) snprintf(ctx.error, sizeof(ctx.error), "--Break--");
-            if (rc != 1 || ctx.error[0]) csql_fail(ctx.error[0] ? ctx.error : "could not store the result", rc);
+            if (rc == 1 && !ctx->error[0]) snprintf(ctx->error, sizeof(ctx->error), "--Break--");
+            if (rc != 1 || ctx->error[0]) csql_fail(ctx->error[0] ? ctx->error : "could not store the result", rc);
         }
     }
-    if (o.verbose && !rc)
-        ctools_msg("csql", "DuckDB %s, %d threads: setup %.3f s, total %.3f s", csql_db.version, ctx.threads,
-                   t_setup - t0, ctools_timer_seconds() - t0);
+    if (o.verbose)
+        t_ran = ctools_timer_seconds();
 
 done:
+    ctx->query_text = NULL;
     if (ext) DK(destroy_extracted)(&ext);
-    if (ctx.con) DK(disconnect)(&ctx.con);
-    if (ctx.db) DK(close)(&ctx.db);
-    csql_scan_pool_free(&ctx);
-    csql_dta_close_all();
-    while (ctx.sources) {
-        csql_source *n = ctx.sources->next;
-        csql_source_free(ctx.sources);
-        ctx.sources = n;
+    if (sess.open) {
+        if (rc) session_after_error(ctx, rc);
     }
-    pthread_cond_destroy(&ctx.wake);
-    pthread_cond_destroy(&ctx.served);
-    pthread_mutex_destroy(&ctx.lock);
+    if (sess.open) {
+        database_done(ctx, &dbu);
+        memory_restore(ctx, savedmem);
+        if (l.curframe[0] && sess.frames_db) {
+            csql_buf b = {0};
+            csql_buf_str(&b, "DROP VIEW IF EXISTS frames.main.");
+            csql_buf_ident(&b, l.curframe);
+            if (b.p) csql_exec_quiet(ctx, b.p);
+            csql_buf_free(&b);
+        }
+        frames_drop(ctx);
+    } else {
+        frames_free();
+    }
+    /* a kept result may hold strings of a mapped .dta: unmap with it */
+    if (!csql_store_pending()) csql_dta_close_all();
+    ctx_end(ctx);
     free(sql);
+    free(copyopts);
+    free(st_s);
+    free(st_e);
+    free_args(&av);
     free_locals(&l);
     if (!rc) {
         char text[64];
@@ -592,7 +1823,96 @@ done:
         SF_scal_save("__csql_changed", changed >= 0 ? (double)changed : SV_missval);
         snprintf(text, sizeof(text), "%s", csql_db.version);
         SF_macro_save("_csql_version", text);
+        /* verbose: the phase times in seconds, the .dta size and the
+         * threads, which the wrapper shows and drops; the total last, as
+         * the wrapper looks for it */
+        if (o.verbose) {
+            double end = ctools_timer_seconds();
+            double output = ctx->t_fetch + ctx->t_types + ctx->t_write + ctx->t_display;
+            SF_scal_save("_csql_time_setup", t_setup - t0);
+            SF_scal_save("_csql_time_query", t_ran - t_setup - output);
+            SF_scal_save("_csql_time_fetch", ctx->t_fetch);
+            SF_scal_save("_csql_time_types", ctx->t_types);
+            SF_scal_save("_csql_time_write", ctx->t_write);
+            SF_scal_save("_csql_time_display", ctx->t_display);
+            SF_scal_save("_csql_time_cleanup", end - t_ran);
+            SF_scal_save("_csql_dta_mb", ctx->dta_bytes / 1e6);
+            SF_scal_save("_csql_duckdb_threads", (double)ctx->threads);
+            SF_scal_save("_csql_threads_max", (double)ctools_get_max_threads());
+            SF_scal_save("_csql_openmp_enabled", (double)CTOOLS_OPENMP_ENABLED);
+            SF_scal_save("_csql_time_total", end - t0);
+        }
+    } else {
+        csql_store_free();
     }
+    return rc;
+}
+
+/* ------------------------------------------------------------ frames */
+
+/* csql frame: copy the current frame (the data passed to the plugin) into
+ * table frames.<name> of the session, for the run that follows. */
+static int csql_frame(const char *args)
+{
+    csql_ctx *ctx = &g_ctx;
+    run_opts o;
+    run_locals l = {0};
+    char savedmem[256] = "";
+    int rc;
+    parse_run_opts(args, &o);
+    if (!read_locals(&l)) {
+        free_locals(&l);
+        return csql_fail("out of memory", 920);
+    }
+    if (!l.frame[0] || !l.meta[0]) {
+        free_locals(&l);
+        return csql_fail("frame: no frame name or description", 198);
+    }
+    csql_store_free();
+    csql_dta_close_all();
+    ctx_begin(ctx, o.datetime, 0);
+    rc = session_begin(ctx, &l);
+    if (!rc && ctools_parse_bool_option(args, "first")) frames_drop(ctx);
+    if (!rc) rc = read_stata_meta(ctx, l.meta, 0, "");
+    if (!rc) rc = memory_set(ctx, l.memory, savedmem, sizeof(savedmem));
+    if (!rc) rc = frames_attach(ctx);
+    if (!rc) {
+        csql_buf b = {0};
+        csql_buf_str(&b, "CREATE OR REPLACE TABLE frames.main.");
+        csql_buf_ident(&b, l.frame);
+        csql_buf_str(&b, " AS SELECT * FROM __csql_stata()");
+        rc = b.p ? csql_exec_sql(ctx, b.p) : 920;
+        csql_buf_free(&b);
+        if (rc) {
+            char text[2400];
+            snprintf(text, sizeof(text), "could not copy frame %s: %s", l.frame, ctx->error);
+            csql_fail(text, rc);
+            session_after_error(ctx, rc);
+        }
+    }
+    if (!rc) {
+        /* its description stays with the session, for labels */
+        csql_source **pp = &sess.frames;
+        while (*pp) {
+            if (!strcmp((*pp)->origin, l.frame)) {
+                csql_source *n = (*pp)->next;
+                csql_source_free(*pp);
+                *pp = n;
+            } else {
+                pp = &(*pp)->next;
+            }
+        }
+        csql_source *s = ctx->stata;
+        ctx->sources = s->next;
+        snprintf(s->origin, sizeof(s->origin), "%s", l.frame);
+        s->next = sess.frames;
+        sess.frames = s;
+        ctx->stata = NULL;
+    }
+    if (sess.open) memory_restore(ctx, savedmem);
+    csql_dta_close_all();
+    ctx_end(ctx);
+    free_locals(&l);
     return rc;
 }
 
@@ -603,13 +1923,62 @@ ST_retcode csql_main(const char *args)
     char op[32] = "";
     char msg[4400] = "";
     sscanf(args ? args : "", "%31s", op);
+    /* a test deadline lasts one run */
+    g_ctx.test_break_at = 0;
     if (!strcmp(op, "run")) return csql_run(args + 3);
+    if (!strcmp(op, "frame")) return csql_frame(args + 5);
+    if (!strcmp(op, "discard")) {
+        /* after an error in the ado: the frames copied in, a result kept
+         * for a store */
+        csql_store_free();
+        csql_dta_close_all();
+        if (sess.open) {
+            ctx_begin(&g_ctx, 1, 0);
+            frames_drop(&g_ctx);
+            ctx_end(&g_ctx);
+        }
+        return 0;
+    }
+    if (!strcmp(op, "store")) {
+        char *strl = csql_local("__csql_strlfile");
+        int nstrl = 0, rc;
+        if (!strl) return csql_fail("out of memory", 920);
+        if (!csql_store_pending() || !sess.open) {
+            free(strl);
+            return csql_fail("there is no result to store", 198);
+        }
+        ctx_begin(&g_ctx, 1, 0);
+        g_ctx.error[0] = '\0';
+        rc = csql_store_values(&g_ctx, strl, &nstrl);
+        if (rc) csql_fail(g_ctx.error[0] ? g_ctx.error : "could not store the result", rc);
+        csql_store_free();
+        csql_dta_close_all();
+        ctx_end(&g_ctx);
+        free(strl);
+        if (!rc) {
+            char text[32];
+            snprintf(text, sizeof(text), "%d", nstrl);
+            SF_macro_save("_csql_nstrl", text);
+        }
+        return rc;
+    }
+    if (!strcmp(op, "close")) {
+        char dir[4200];
+        int was = sess.open;
+        snprintf(dir, sizeof(dir), "%s", was && sess.tempdir_own ? sess.tempdir : "");
+        if (was) session_close();
+        sess.tempdir[0] = '\0';
+        SF_macro_save("_csql_tempdir", dir);
+        SF_macro_save("_csql_closed", was ? "1" : "0");
+        return 0;
+    }
     if (!strcmp(op, "version")) {
         char *lib = csql_local("__csql_lib");
-        int rc = lib ? csql_api_load(lib, msg, sizeof(msg)) : 920;
+        int rc = lib ? api_load(lib, msg, sizeof(msg)) : 920;
         free(lib);
         if (rc) return csql_fail(msg[0] ? msg : "out of memory", rc);
         SF_macro_save("_csql_version", csql_db.version);
+        SF_macro_save("_csql_session", sess.open ? "1" : "0");
         return 0;
     }
     if (!strcmp(op, "install")) {

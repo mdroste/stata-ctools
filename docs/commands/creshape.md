@@ -1,6 +1,6 @@
 # creshape
 
-Convert data from wide to long form and back, with the syntax, messages and
+Convert data from wide to long form and back. `creshape` has the syntax and
 results of Stata's `reshape`.
 
 `creshape` is pinned to `reshape.ado` 4.7.1 (October 4, 2023). See
@@ -21,12 +21,11 @@ results of Stata's `reshape`.
 ```
 
 `creshape long` turns one observation per `i` into one per `i` and `j`;
-`creshape wide` does the reverse. The result is what `reshape` gives: the same
-observations in the same order, the same variables with the same storage
-types, display formats, labels, notes and characteristics, and the same
-settings recorded with the data. `reshape` and `creshape` can therefore be
-mixed on one dataset: `creshape long ...` followed by `reshape wide` works, and
-so does the reverse.
+`creshape wide` does the reverse. The result is the same as with `reshape`,
+except as noted under [Differences from reshape](#differences-from-reshape).
+This includes the reshape settings stored with the data, so `reshape` and
+`creshape` can be mixed on one dataset: `creshape long ...` followed by
+`reshape wide` works, and so does the reverse.
 
 ## Syntax
 
@@ -60,7 +59,7 @@ form: `inc@r` stands for `inc80r`, `inc81r`, … and for `incr` in long form.
 | `string` | `j` holds strings |
 | `atwl(chars)` | Text that replaces `@` in the names of the long form. `reshape` takes it only in `reshape xij`; `creshape` also takes it in the basic syntax |
 | `favor(speed\|memory)` | Accepted so that `reshape` commands run unchanged. It is recorded in `_dta[ReS_favor]` for a later `reshape`; `creshape` has one method |
-| `verbose` | Display where the time went |
+| `verbose` | Display a timing breakdown after the reshape table |
 | `threads(#)` | Maximum threads; zero uses the ctools thread setting |
 
 ## Examples
@@ -121,8 +120,8 @@ carried out by `reshape` itself.
 
 ## What is checked
 
-A request that would lose information is refused with `reshape`'s message and
-return code, before the data are changed:
+A request that would lose information exits with `reshape`'s message and
+return code, and the data are not changed:
 
 | Condition | Return code |
 |-----------|-------------|
@@ -140,42 +139,16 @@ return code, before the data are changed:
 
 `creshape error` then lists the problem observations.
 
-## How it works
-
-1. **Plan.** The plugin copies every observation into its own memory, a whole
-   observation at a time, and works out the request from the variable names:
-   which variables carry which value of `j`, each stub's variables, and the
-   variables that stay. It finds the order of the `i` variables (data already
-   in order are not sorted), and for long data the values of `j`, the groups
-   of `i` and the constant variables. Every check above happens here.
-2. **Description.** Stata drops the observations and saves the empty dataset
-   to a temporary file. The plugin reads that description (storage types,
-   formats, labels, notes, characteristics, value labels), rewrites it for
-   the new form and writes it back; Stata loads it with `use` and sets the
-   number of observations. Nothing is done in Stata one variable at a time,
-   so a result with thousands of variables costs no more than one with ten.
-3. **Store.** The plugin writes the values on every thread, each thread a
-   block of observations at a time across all variables.
-
-The description names the sort order, and the plugin writes the observations
-in that order, so Stata does not sort or check the result again.
-
-**Memory.** While it runs, `creshape` holds the original data in the plugin
-(8 bytes per numeric value, the declared width plus one per string) next to
-the reshaped data in Stata.
-
-**If something fails.** From the plan to the end of the store the plugin holds
-the only copy of the observations, and `creshape` does not respond to Break in
-that time. If Stata cannot build the new form (for lack of memory, for
-example), the original data are put back exactly: values, order, sort order,
-labels, characteristics, `c(changed)` and `c(filename)`.
+**If something fails.** `creshape` does not respond to Break once its checks
+have run. If Stata cannot build the new form (for lack of memory, for
+example), the original data are restored, including their sort order,
+`c(changed)` and `c(filename)`.
 
 ## Differences from reshape
 
-- **`strL` and very wide strings.** A plugin cannot write `strL` values. A
-  dataset with a `strL` variable, a `str2045` variable, or a string variable
-  whose values would take more than 2 GB is reshaped by `reshape` itself; the
-  result is the same. `verbose` says when this happens.
+- **`strL` and very wide strings.** A dataset with a `strL` variable, a
+  `str2045` variable, or a string variable whose values would take more than
+  2 GB is reshaped by `reshape`.
 - **Large values of `j`.** `creshape long` stores `j` in the smallest type
   that holds its values. `reshape` with `favor(speed)` stores values beyond
   2,147,483,620 as missing.
@@ -183,18 +156,18 @@ labels, characteristics, `c(changed)` and `c(filename)`.
   `reshape wide` with `favor(speed)` reports "no data" for every value listed
   after one that has no observations, and leaves out their variables.
   `creshape` leaves out only the values that have no observations.
-- **Refused requests.** `reshape` leaves the data sorted by `i`; `creshape`
-  leaves them as they were.
+- **Failed checks.** When a check fails, `reshape` leaves the data sorted by
+  `i`; `creshape` leaves them as they were.
 - **Data that are already wide.** `creshape wide` on data that are already
   wide displays "(data are already wide)" and returns 0, as `reshape` with
-  `favor(memory)` does; `reshape` with `favor(speed)`, the default, stops with
-  r(111).
-- **`if`, `in` and weights.** `creshape` refuses them with r(101) before any
-  setting is recorded. `reshape` records them in `_dta[ReS_Xij]` as if they
-  were stubs and then stops with r(110) or r(101).
+  `favor(memory)` does; `reshape` with `favor(speed)`, the default, exits with
+  error 111.
+- **`if`, `in` and weights** are not allowed (error 101), and no settings are
+  recorded. `reshape` records them in `_dta[ReS_Xij]` as if they were stubs
+  and then exits with error 110 or 101.
 - **Unattached value labels** are kept; `reshape` drops them.
 - **No observations.** `creshape` returns the empty dataset in the new form;
-  `reshape` with `favor(speed)` stops with a Mata error.
+  `reshape` with `favor(speed)` exits with a Mata error.
 - **Old syntax.** The syntax of Stata 10 and earlier (`reshape groups`,
   `vars`, `cons`) is passed to `reshape`, as are datasets whose settings were
   declared in it.
@@ -219,9 +192,8 @@ labels, characteristics, `c(changed)` and `c(filename)`.
 Seconds for wide data of 100,000 and 1,000,000 observations with ten values
 of `j` (1M and 10M observations in long form): one `long` id, three stubs
 (`double`, `long`, `str8`) and three other variables, in random order.
-StataNow 19.5 MP on a Ryzen 9 9950X under Windows 11, measured November 26,
-2026 while other jobs were running; `creshape` is the best of three runs,
-`reshape` one run.
+StataNow 19.5 MP on a Ryzen 9 9950X under Windows 11, measured while other
+jobs were running; `creshape` is the best of three runs, `reshape` one run.
 
 | Long observations | Command | `reshape`, `favor(speed)` | `reshape`, `favor(memory)` | `creshape` | Speedup |
 |---:|---|---:|---:|---:|---:|
@@ -233,11 +205,10 @@ StataNow 19.5 MP on a Ryzen 9 9950X under Windows 11, measured November 26,
 `favor(speed)` is `reshape`'s default in StataNow 19.5. With `threads(1)` the
 10M cases took 0.80 and 0.92 seconds, with `threads(4)` 0.26 and 0.29.
 
-## Validation
+To build the result, Stata saves the dataset without its observations to a
+temporary file. `creshape` does nothing in Stata one variable at a time, so a
+result with thousands of variables costs no more than one with ten.
 
-`python3 validation/run.py creshape` compares `creshape` with `reshape` on
-labelled, random and large datasets in both directions (values in order, and
-everything in the description), checks each refused request's return code and
-that the data are untouched, fails the command at each stage after the data
-have started to change, and covers `strL` data, empty data, 800 variables,
-names outside ASCII and the truth of the sort marker.
+**Memory.** While it runs, `creshape` holds the original data in the plugin
+(8 bytes per numeric value, the declared width plus one per string) next to
+the reshaped data in Stata.

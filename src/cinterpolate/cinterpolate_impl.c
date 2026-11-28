@@ -63,6 +63,37 @@ static double cubic_value(double target, const double *x, const double *out, con
                                                                         : SV_missval;
 }
 
+/* Phase times of the call, in seconds, for verbose; the wrapper shows them
+ * and drops the scalars. t: start, loaded, sorted, interpolated, stored (a
+ * stamp not reached, as with no rows, takes the one before it); rows and
+ * groups are those interpolated. */
+static ST_retcode cinterpolate_save_times(double *t, double end, size_t rows, size_t groups)
+{
+    for (int i = 1; i < 5; i++)
+        if (!t[i])
+            t[i] = t[i - 1];
+    ST_retcode rc = SF_scal_save("_cinterpolate_time_load", t[1] - t[0]);
+    if (!rc)
+        rc = SF_scal_save("_cinterpolate_time_sort", t[2] - t[1]);
+    if (!rc)
+        rc = SF_scal_save("_cinterpolate_time_interpolate", t[3] - t[2]);
+    if (!rc)
+        rc = SF_scal_save("_cinterpolate_time_store", t[4] - t[3]);
+    if (!rc)
+        rc = SF_scal_save("_cinterpolate_time_cleanup", end - t[4]);
+    if (!rc)
+        rc = SF_scal_save("_cinterpolate_time_total", end - t[0]);
+    if (!rc)
+        rc = SF_scal_save("_cinterpolate_rows", (double)rows);
+    if (!rc)
+        rc = SF_scal_save("_cinterpolate_groups", (double)groups);
+    if (!rc)
+        rc = SF_scal_save("_cinterpolate_threads_max", (double)ctools_get_max_threads());
+    if (!rc)
+        rc = SF_scal_save("_cinterpolate_openmp_enabled", (double)CTOOLS_OPENMP_ENABLED);
+    return rc;
+}
+
 ST_retcode cinterpolate_main(const char *args)
 {
     int nby, epolate, verbose;
@@ -72,7 +103,11 @@ ST_retcode cinterpolate_main(const char *args)
     int cubic = ctools_parse_bool_option(args, "cubic");
     if (cubic && epolate)
         return 198;
-    double t0 = ctools_timer_seconds();
+    /* verbose: start, loaded, sorted, interpolated, stored */
+    double times[5] = {0};
+    size_t nrows = 0, ngroups = 0;
+    if (verbose)
+        times[0] = ctools_timer_seconds();
     ctools_filtered_data fd;
     ctools_filtered_data_init(&fd);
     int rc = 0;
@@ -105,12 +140,14 @@ ST_retcode cinterpolate_main(const char *args)
         rc = 109;
         goto done;
     }
-    double tload = ctools_timer_seconds();
+    if (verbose)
+        times[1] = ctools_timer_seconds();
     if ((rc = ctools_stata_rc(ctools_order_stable(&fd.data, keys, nby + 1))))
     {
         goto done;
     }
-    double tsort = ctools_timer_seconds();
+    if (verbose)
+        times[2] = ctools_timer_seconds();
     groups = malloc((n + 1) * sizeof(*groups));
     out = malloc(n * sizeof(*out));
     if (!groups || !out)
@@ -136,6 +173,11 @@ ST_retcode cinterpolate_main(const char *args)
             if (groups[i])
                 groups[ng++] = i;
     groups[ng] = n;
+    if (verbose)
+    {
+        nrows = n;
+        ngroups = ng;
+    }
 #pragma omp parallel num_threads(ctools_get_max_threads()) if (n > 10000 && ng > 1)
     {
         unsigned short precision = interpolation_precision_begin();
@@ -226,7 +268,8 @@ ST_retcode cinterpolate_main(const char *args)
         }
         interpolation_precision_end(precision);
     }
-    double tcompute = ctools_timer_seconds();
+    if (verbose)
+        times[3] = ctools_timer_seconds();
     /* Include excluded observations: their initialized destination stays missing. */
     for (size_t i = 0; i < n; i++)
         if (out[i] < SV_missval)
@@ -235,9 +278,8 @@ ST_retcode cinterpolate_main(const char *args)
     {
         goto done;
     }
-    ctools_verbose("cinterpolate", verbose,
-                   "load %.4fs; sort %.4fs; interpolate %.4fs; store %.4fs", tload - t0,
-                   tsort - tload, tcompute - tsort, ctools_timer_seconds() - tcompute);
+    if (verbose)
+        times[4] = ctools_timer_seconds();
 done:
     if (!rc)
     {
@@ -250,5 +292,7 @@ done:
     free(groups);
     free(out);
     ctools_filtered_data_free(&fd);
+    if (!rc && verbose)
+        rc = cinterpolate_save_times(times, ctools_timer_seconds(), nrows, ngroups);
     return rc;
 }
