@@ -428,27 +428,27 @@
     }
   },
   "reference_files": {
-    "C:/Users/Mike/ado/plus/d/distinct.ado": {
+    "~/ado/plus/d/distinct.ado": {
       "sha256": "a3533d8951b745b34b7389049177157767e93a863c795682d9574f422a991dbe",
       "version_comments": [
         "*! 1.2.1 NJC 1 March 2012",
         "*! 1.2.0 NJC 15 September 2008"
       ]
     },
-    "C:/Users/Mike/ado/plus/c/cipolate.ado": {
+    "~/ado/plus/c/cipolate.ado": {
       "sha256": "f51f4d34aaf81962998dd30d80bea48d086ad758b8beab5a8542168aa6805909",
       "version_comments": [
         "*! NJC 1.0.0 4 July 2002"
       ]
     },
-    "C:/Users/Mike/ado/plus/r/rangejoin.ado": {
+    "~/ado/plus/r/rangejoin.ado": {
       "sha256": "4ad1654fee1677eeba5b6ff7f96b035969e83f39a6626af37a58923117d1710a",
       "version_comments": [
         "*! version 1.1.3, 13apr2021, Robert Picard, robertpicard@gmail.com",
         "*! requires -rangestat- version 1.1.0, available from SSC"
       ]
     },
-    "C:/Users/Mike/ado/plus/r/rangestat.ado": {
+    "~/ado/plus/r/rangestat.ado": {
       "sha256": "44d62a97d889195e2228cba6b83c2e64fbb072792c7d27b817f141ee6ffa8ff0",
       "version_comments": [
         "*! 1.1.1\t\t\t09may2017",
@@ -459,56 +459,56 @@
         "*! Roberto Ferrer   refp16@gmail.com"
       ]
     },
-    "C:/Users/Mike/ado/plus/g/gstats.ado": {
+    "~/ado/plus/g/gstats.ado": {
       "sha256": "8b7eac7beba592e411d32e59c26334b12baa14b6c214feba603d480340ca8fbd",
       "version_comments": [
         "*! version 0.5.0 11Jun2019 Mauricio Caceres Bravo, mauricio.caceres.bravo@gmail.com",
         "*! Implementation of several statistical functions and transformations"
       ]
     },
-    "C:/Users/Mike/ado/plus/w/winsor2.ado": {
+    "~/ado/plus/w/winsor2.ado": {
       "sha256": "1b3cdaa8fc752a845863c5a27e22107fa9273cc4d861dd31f59e652728770f82"
     },
-    "C:/Users/Mike/ado/plus/p/psmatch2.ado": {
+    "~/ado/plus/p/psmatch2.ado": {
       "sha256": "e197609ab82234e3da7fd828d44184ae8e72550f77947741699dd182c8d84685",
       "version_comments": [
         "*! version 4.1.0 11jun2026 E. Leuven, B. Sianesi"
       ]
     },
-    "C:/Users/Mike/ado/plus/b/binscatter.ado": {
+    "~/ado/plus/b/binscatter.ado": {
       "sha256": "bbe1cb71673a4d39c2f177e3560a4ab6d7d6761b682e6b24d470272a42db7631",
       "version_comments": [
         "*! version 7.02  24nov2013  Michael Stepner, stepner@mit.edu"
       ]
     },
-    "C:/Users/Mike/ado/plus/b/binscatter2.ado": {
+    "~/ado/plus/b/binscatter2.ado": {
       "sha256": "c377c682dbeee38dc4b2cad5064543b7a82004b6dfa5b0f7964baa66e280e746",
       "version_comments": [
         "*! binscatter2, v0.91 (19jan2023), Michael Droste, mdroste@fas.harvard.edu"
       ]
     },
-    "C:/Users/Mike/ado/plus/b/binsreg.ado": {
+    "~/ado/plus/b/binsreg.ado": {
       "sha256": "801c2349c157ed8509336998ad77f71cf2c8b1bb0dce3739f5bcafe128049960",
       "version_comments": [
         "*! version 2.2 20-AUG-2026"
       ]
     },
-    "C:/Users/Mike/ado/plus/r/reghdfe.ado": {
+    "~/ado/plus/r/reghdfe.ado": {
       "sha256": "f9462bb7364055b138b223a495d4b0fd4b3c5e3bedc1fc886b75bf1546f9d66a",
       "version_comments": [
         "*! version 6.13.1 10Jan2026"
       ]
     },
-    "C:/Users/Mike/ado/plus/f/fereg.ado": {
+    "~/ado/plus/f/fereg.ado": {
       "sha256": "c86d8625737761b3030d9f73f8fcb57dd06b57b7ff7264babe6a0c6ca6a80cf7",
       "version_comments": [
         "*! fereg 0.6.8 OLS 22nov2026"
       ]
     },
-    "C:/Users/Mike/ado/plus/f/fereg_windows.plugin": {
+    "~/ado/plus/f/fereg_windows.plugin": {
       "sha256": "7ab69e08483878c10ea90da839b475e678f36397c85ff7b94829216a4ed47a21"
     },
-    "C:/Users/Mike/ado/plus/i/ivreghdfe.ado": {
+    "~/ado/plus/i/ivreghdfe.ado": {
       "sha256": "b52ead3626c5aab41a6d6c58f928bdfca0aa91537ff762149ef3d8b700ee04ea",
       "version_comments": [
         "*! ivreghdfe 1.1.4  29nov2025 (bugfix for github issue #61)",
@@ -521,7 +521,7 @@
         "*! see end of file for version comments"
       ]
     },
-    "C:/Users/Mike/ado/plus/p/ppmlhdfe.ado": {
+    "~/ado/plus/p/ppmlhdfe.ado": {
       "sha256": "634177e7002345eb6b17f2e42a1f4c1685ea59e3f9839dbb316452876cab8b5c",
       "version_comments": [
         "*! version 2.3.3 02nov2025",
@@ -529,26 +529,26 @@
         "*! URL: https://github.com/sergiocorreia/ppmlhdfe"
       ]
     },
-    "C:/Users/Mike/ado/plus/f/feppml.ado": {
+    "~/ado/plus/f/feppml.ado": {
       "sha256": "88b81443c4d56aafaccbec756403c4c7456e65726e05027be833c7ee0ea340a6",
       "version_comments": [
         "*! version 0.6.8 22nov2026"
       ]
     },
-    "C:/Users/Mike/ado/plus/h/hdfe.ado": {
+    "~/ado/plus/h/hdfe.ado": {
       "sha256": "3eb14309652a9be9186105ecc97a32f1c1437f3e9eb3bcee8736b7e4d4b73bec",
       "version_comments": [
         "*! reghdfe 3.2.9 21feb2016",
         "*! Sergio Correia (sergio.correia@duke.edu)"
       ]
     },
-    "C:/Users/Mike/ado/plus/f/ftools.ado": {
+    "~/ado/plus/f/ftools.ado": {
       "sha256": "459666a26fdcc67b798b0a38eab3dcefa6714c4e679745f99eca945f41b3cd88",
       "version_comments": [
         "*! version 2.50.0 09jan2026"
       ]
     },
-    "C:/Users/Mike/ado/plus/i/ivreg2.ado": {
+    "~/ado/plus/i/ivreg2.ado": {
       "sha256": "218a4066a075f4a33d2b476c96dad87b554d9b02319181b0f8f3faf1ca6629df",
       "version_comments": [
         "*! ivreg2 4.1.12  14aug2024",
@@ -556,7 +556,7 @@
         "*! see end of file for version comments"
       ]
     },
-    "C:/Users/Mike/ado/plus/r/ranktest.ado": {
+    "~/ado/plus/r/ranktest.ado": {
       "sha256": "197ad146f8937e562c2e04b55a2f78d43f293ea90c5886a6d08069c8c77e6657",
       "version_comments": [
         "*! ranktest 2.0.04  21sept2020",
