@@ -3,7 +3,7 @@
 This guide explains how ctools reads Stata data, runs C code and returns results.
 It also describes the shared functions used to add or maintain commands.
 See [build requirements](PLATFORMS.md) for compiler and library setup and the
-[testing guide](../../validation/README.md) for tests and benchmarks.
+[testing guide](../../tests/README.md) for tests and benchmarks.
 
 ## Table of Contents
 
@@ -289,7 +289,7 @@ unchecked writes can overwrite values in other columns.
 
 For small transfers, a work estimate based on column widths determines whether
 to start worker threads. All-numeric loads use blocks of 512 rows when there are at least 128 columns and
-50,000 selected observations. `validation/native_contracts.py`
+50,000 selected observations. `tests/c/native_contracts.py`
 checks these thresholds. Measure performance again before changing them.
 
 ### Storing Data to Stata
@@ -347,7 +347,7 @@ source rows share one stored value, as in Stata's own files. Read strL
 values through the SPI on the calling thread only: reading one strL variable
 from several threads corrupts Stata's heap. The internal plugin command `dta`
 (`src/formats/ctools_dta_plugin.c`) drives the tests in
-`validation/stata/dta.do`.
+`tests/stata/dta.do`.
 
 ### Moving Whole Observations
 
@@ -391,7 +391,7 @@ plugin varlist and `_estimates unhold` afterwards, also after a failure
 unholds. `cjoinby` carries the copy as `cmerge` does, then clears it on every
 pairing of a master observation after the first, because `joinby` creates
 those pairings with `expand` and new observations are outside the sample.
-`validation/support/esample_helpers.do` compares each against the
+`tests/stata/lib/esample_helpers.do` compares each against the
 native command.
 
 `cmerge` keeps the copied master rows so it can undo a failed merge. If strings
@@ -432,7 +432,7 @@ Tests set `$CTOOLS_<command>_fault` to simulate errors after a command starts
 changing data: `outputs` or `post` for `creghdfe` and `crangestat`; `outputs`,
 `store` or `post` for `cwinsor`; `schema`, `store` or `post` for `crangejoin`;
 `record`, `schema`, `store`, `post` or `strl` for `cjoinby`;
-and `load` for `cimport`. `validation/support/rollback_helpers.do` tests each
+and `load` for `cimport`. `tests/stata/lib/rollback_helpers.do` tests each
 case in the default, `snapshot` and `fast` modes.
 
 ### Cleanup
@@ -456,7 +456,7 @@ stata_data_free(&data);
 The C tests replace the SPI with test functions and compile with and without
 OpenMP:
 
-| Named check in `validation/native_contracts.py` | What it checks |
+| Named check in `tests/c/native_contracts.py` | What it checks |
 | --- | --- |
 | `test_transport_native` | Selected observations, values, string-width limits and which buffers to free |
 | `test_transport_scheduling` | Work split by variable or row, reordered data, destination indices and SPI errors |
@@ -465,7 +465,7 @@ OpenMP:
 | `test_rowstage_native` | Which data can use row storage, copied values, extracted columns, repeated or absent sources, errors before writing, cancellation and incorrect width hints |
 
 Run a test directly with Python, or run all C tests with
-`python3 validation/run.py --native`. `CTOOLS_TEST_SOURCE` selects an
+`python3 tests/run.py --native`. `CTOOLS_TEST_SOURCE` selects an
 alternative source directory. `CTOOLS_SANITIZERS=address,undefined` builds the
 tests with AddressSanitizer and UndefinedBehaviorSanitizer. Linux CI runs these tests and checks adaptive loads and
 sorted writes with both sanitizers and leak detection. Tests in Stata check the
@@ -1370,8 +1370,8 @@ Literal binding skips ordinary integers, function scans run only when needed,
 and an already-loaded plugin verifies its protocol directly before dispatch;
 missing or incompatible plugins still use the shared loader and diagnostics.
 
-Run `python validation/run.py creplace creplace_numeric creplace_float` for exact
-differential checks. The three cases are in `validation/stata/creplace.do`:
+Run `python tests/run.py creplace creplace_numeric creplace_float` for exact
+differential checks. The three cases are in `tests/stata/creplace.do`:
 `creplace` compares values, storage types, output, errors, sort metadata, RNG
 state and saved results; `creplace_numeric` adds decimal rounding, all missing
 codes, function nesting/arity, extreme finite values and direct C tile-boundary
@@ -1379,9 +1379,9 @@ checks; `creplace_float` checks float sources/targets, exact rounded change
 counts, all missing codes, extreme encodings, underflow and no-op metadata.
 Extreme float comparisons stay in memory because cf reports a mismatch for
 some noncanonical encodings even when comparing native output with its own saved file.
-`validation/native_creplace_paths.py` tests the recognizer, boundary conditions,
+`tests/c/native_creplace_paths.py` tests the recognizer, boundary conditions,
 parallel row coverage and injected store failures. Run
-`do validation/performance/creplace.do` from the repository root for repeated
+`do benchmarks/creplace.do` from the repository root for repeated
 AB/BA timings at 1,000 through 10 million rows; it writes
 `temp/creplace/timings.csv` and checks values and types outside timed regions.
 The fourth argument sets ctools workers; compare both the default and Stata's
@@ -1389,7 +1389,7 @@ licensed core count. Optional fifth/sixth arguments select an ado build director
 and case list, allowing old/new implementations to use identical fixtures.
 This is an exploration, not a claim that every replace
 statement is faster. Rebuild the plugin from the current sources before use.
-`validation/performance/creplace_numeric.do` measures the four-thread float/double
+`benchmarks/creplace_numeric.do` measures the four-thread float/double
 crossover on compact and padded layouts, from 1k to 10M rows. The default is six
 alternating measured trials plus a warm-up, with identical physical target
 columns, resets and comparisons outside timing, and exact value/type assertions.
@@ -1399,12 +1399,12 @@ columns, resets and comparisons outside timing, and exact value/type assertions.
 Measure changes with the same data and options in both builds. The
 three-command benchmark compares `cinterpolate`, `csplit` and `crangejoin` with
 Stata or SSC commands at 1M, 5M and 20M rows. Use
-`python3 validation/bench.py readme` with a saved build,
-then `python3 validation/bench.py summarize-readme` to check the
+`python3 benchmarks/bench.py readme` with a saved build,
+then `python3 benchmarks/bench.py summarize-readme` to check the
 logs and summarize all trials. The scripts alternate execution order, use a clock
 that cannot jump backward, and check every output cell outside the timed code.
 
-`python3 validation/bench.py audit` compares public commands on 40
+`python3 benchmarks/bench.py audit` compares public commands on 40
 mixed-type columns. Run baseline and candidate builds in B-C-C-B order, each in
 a separate Stata process. The script copies the plugin and ado files for each
 run and checks that every planned timing and output comparison is present.
@@ -1524,7 +1524,7 @@ ST_retcode mycmd_main(const char *args)
 
 ## Tests and installation packages
 
-Follow the [test instructions](../../validation/README.md) to check ctools.
+Follow the [test instructions](../../tests/README.md) to check ctools.
 For timing comparisons, follow the [benchmark instructions](../performance/README.md).
 
 ### Create an installation package
@@ -1567,7 +1567,7 @@ rejects a stale copy and `scripts/package_contract.py` rejects a package of
 more than 100 files. A helper that only one ado file calls is written in that file.
 `_ctools_hdfe_boot.ado` stays a package file, so its Mata is compiled only when
 a bootstrap runs. Tests that call a helper directly find it in `src/ado`, which
-`validation/support/validate_setup.do` puts on the adopath.
+`tests/stata/lib/validate_setup.do` puts on the adopath.
 
 An ado wrapper prepares a Stata command's arguments, calls the plugin and
 returns its results. `_ctools_load` selects the platform's plugin and checks
@@ -1583,7 +1583,7 @@ the plugin reports another protocol, or none, the loader stops with r(9) before
 the caller changes data or files, and asks the user to reinstall ctools and
 restart Stata. Change the protocol in `config/release.json` whenever an ado-to-plugin
 argument or result format changes. The `loader` case in
-`validation/stata/contracts.do` covers mismatched, missing and damaged plugins.
+`tests/stata/contracts.do` covers mismatched, missing and damaged plugins.
 The loader is not rclass and leaves the caller's `r()` in place; it returns the
 plugin file and identity in the caller's locals `__ctools_plugin`,
 `__ctools_plugin_version`, `__ctools_plugin_revision` and
@@ -1646,7 +1646,7 @@ Its IRLS weights fall without bound for zero outcomes whose mean tends to
 zero. An effect linked to the others only through such rows then has a pivot
 below rounding that a coefficient solve cannot place, so the weight-span rule
 sends those iterations to the row iteration. Related rules in `cppmlhdfe`,
-tested on low-mobility panels in `validation/stata/cppmlhdfe.do`:
+tested on low-mobility panels in `tests/stata/cppmlhdfe.do`:
 
 - The refit of eta after the loop (`ppml_refit_fixed_effects()`) projects its
   residual a second time when the weights span more than 1e4. One projection
@@ -1703,7 +1703,7 @@ and the layout of the sweeps depend on the levels alone: the first projection
 finds them, and every later one only sums the new weights into the cells
 (`hdfe_crossplan_values()`), in the order a call without a plan adds them. The
 residuals are those of `partial_out_columns()` to the last bit, which
-`validation/native/hdfe_coef.c` checks call by call for every method, with
+`tests/c/hdfe_coef.c` checks call by call for every method, with
 changing weights and batches, failed allocations and Break. Do not change a
 plan's level arrays in place while the plan is kept: it describes the arrays it
 was built from. The factors' weighted level counts, which only the row iteration
@@ -1730,8 +1730,8 @@ Both solvers are deterministic across thread counts: sums run over fixed
 blocks that are combined in a fixed order. The coefficient-space module keeps
 no static data and allocates with `malloc`/`calloc`/`free` only, so bootstrap
 replicates may call it concurrently and the native harnesses can fail each of
-its allocations (`validation/native/hdfe_coef.c`).
-`validation/performance/benchmark_hdfe_coef.c` times every method on
+its allocations (`tests/c/hdfe_coef.c`).
+`benchmarks/benchmark_hdfe_coef.c` times every method on
 synthetic designs without Stata and backs the thresholds in the source.
 
 The cross products of the estimators follow the same rule. Each kernel makes
@@ -1758,7 +1758,7 @@ compiled twice on baseline x86-64, with Dekker's split product and for the FMA
 instruction, and pick at run time (`CTOOLS_FMA_VARIANTS` in `ctools_ols.h`).
 Both forms give the exact error of every product, so the choice changes no
 result; this relies on `-ffp-contract=off`, as the rest of the numerical code
-does. `validation/native/cross_products.c` holds all of this to sequential
+does. `tests/c/cross_products.c` holds all of this to sequential
 references bit for bit.
 
 A failed projection must return an error to Stata. The shared robust and
@@ -1776,8 +1776,8 @@ the pthread count or CPU count. OpenMP loops must cover every row even when the
 runtime supplies fewer threads than requested. Sorting runs with one worker
 when OpenMP is disabled.
 
-`validation/stata/regressions.do` and
-`validation/native_contracts.py` check these behaviors. The C test
+`tests/stata/regressions.do` and
+`tests/c/native_contracts.py` check these behaviors. The C test
 accepts `CTOOLS_TEST_OPENMP_PREFIX` to test a limited number of OpenMP workers
 and `CTOOLS_SANITIZERS` (see [Testing data transfers](#testing-data-transfers)).
 The Stata tests are included in the full correctness run.
@@ -1787,7 +1787,7 @@ The Stata tests are included in the full correctness run.
 `creghdfe`, `cppmlhdfe` and `civreghdfe` offer a pairs bootstrap of the
 coefficients (`vce(bootstrap)`) and of the saved fixed effects
 (`fevce(bootstrap)`), and a wild bootstrap of the coefficients
-(`wildbootstrap()`). `validation/stata/bootstrap_reference.do` checks the conventions of Stata's
+(`wildbootstrap()`). `tests/stata/bootstrap_reference.do` checks the conventions of Stata's
 `bootstrap` and of boottest that they follow.
 
 ### Where the code lives
@@ -2047,7 +2047,7 @@ once:
 
 ### Validation
 
-Each case of `validation/stata/bootstrap_reference.do` compares the commands
+Each case of `tests/stata/bootstrap_reference.do` compares the commands
 with an independent reference on the same draws:
 
 | Case | Reference |
@@ -2062,21 +2062,21 @@ with an independent reference on the same draws:
 | `civreghdfe_savefe` | reghdfe and ivreghdfe saved effects |
 | `bootstrap_options` | `saving()` against the prefix's file and `bstat`; strata and fweighted `draws(stata)` against the prefix (and the RNG state); `_bsdraws()`; `ci` bounds against reghdfe, ppmlhdfe and civreghdfe on the same draws; slopes against reghdfe and ppmlhdfe, and the wild bootstrap against the slopes as regressors; civreghdfe `partial()` against the model without it |
 
-`validation/support/bootstrap_reference.do` holds the oracles:
+`tests/stata/lib/bootstrap_reference.do` holds the oracles:
 
 - `bsref_draws`: the prefix's draws, through `_bsref_obs` and `_bsref_clust`;
 - `_bsref_wild_t` and `_bsref_wild_t2`: replicate-by-replicate WCR;
 - `_bsref_wre_t`: the Mata WRE;
 - `_bsref_packed`: reads the packed variables.
 
-To run a case, use `python3 validation/run.py creghdfe_bootstrap`. Without the
+To run a case, use `python3 tests/run.py creghdfe_bootstrap`. Without the
 runner, from the repository root in Stata, run
-`do "validation/stata/bootstrap_reference.do" creghdfe_bootstrap`.
+`do "tests/stata/bootstrap_reference.do" creghdfe_bootstrap`.
 `validate_setup.do` puts `build/` and `$CTOOLS_TEST_PLUGIN_DIR` on the adopath.
 The references need reghdfe, ppmlhdfe, ivreghdfe, ivreg2 and boottest.
 
-Native tests in `validation/native/boot.suite.c` run through
-`validation/native_contracts.py`:
+Native tests in `tests/c/boot.suite.c` run through
+`tests/c/native_contracts.py`:
 
 - `test_bootstrap_engine_native`:
   - `bsample` fixtures generated by Stata for four designs;
@@ -2134,7 +2134,7 @@ of four distinct anchors, and evaluates a Lagrange polynomial only in the
 middle interval. Gaps without two anchors on each side remain missing;
 `cubic epolate` is rejected. Ratio products avoid cubing large x differences.
 The cubic scan needs only four anchor indices per worker, with no extra
-per-observation allocation. `validation/stata/cinterpolate.do` checks known
+per-observation allocation. `tests/stata/cinterpolate.do` checks known
 polynomials, edge cases, grouped results, and SSC `cipolate` comparisons on
 unique x values (install SSC `cipolate` to run these comparisons). `csplit`
 first determines output sizes, then writes temporary variables. `crangejoin` keeps the using columns, finds matches, checks output
@@ -2142,30 +2142,30 @@ counts and writes the expanded dataset. `csplit` and `crangejoin` register
 cleanup functions with `ctools_runtime` because they make multiple plugin calls;
 their ado wrappers clear retained data after errors.
 
-All three command tests run through `validation/run.py`. Tests of `crangejoin`
+All three command tests run through `tests/run.py`. Tests of `crangejoin`
 against SSC `rangejoin` require version 1.1.3 and `rangestat`. Using `crangejoin`
 itself requires neither package. Run
-`python3 validation/run.py --native test_newcommands_native` to test the C
+`python3 tests/run.py --native test_newcommands_native` to test the C
 functions with UndefinedBehaviorSanitizer and simulate each allocation failure.
 Set `CTOOLS_SANITIZERS=address,undefined` to add AddressSanitizer; Linux CI uses
-both. `validation/performance/commands.do` measures complete
+both. `benchmarks/commands.do` measures complete
 commands and compares their results.
 
 The shared stable-sort function uses radix sorting for large numeric inputs,
 parallel merge sorting for string or mixed inputs, and skips sorting data already
 in order. It preserves extended missing values and the order of ties. Check it
-with `python3 validation/run.py --native test_order_parallel`. On macOS, set
+with `python3 tests/run.py --native test_order_parallel`. On macOS, set
 `CTOOLS_LIBOMP_PREFIX` to the OpenMP installation directory; Linux uses
 `-fopenmp`.
 
-`python3 validation/run.py --native test_split_tokens_native` checks in-place
+`python3 tests/run.py --native test_split_tokens_native` checks in-place
 string storage, using test substitutes for SPI and allocation functions. It also
-accepts `CTOOLS_SANITIZERS`. `validation/stata/contracts.do`
+accepts `CTOOLS_SANITIZERS`. `tests/stata/contracts.do`
 compares results with the original Stata or community commands; run it through
-`python3 validation/run.py --stata contracts` to capture errors.
+`python3 tests/run.py --stata contracts` to capture errors.
 
-For repeated timings, use `python3 validation/bench.py commands` and
-`python3 validation/bench.py summarize-commands`.
+For repeated timings, use `python3 benchmarks/bench.py commands` and
+`python3 benchmarks/bench.py summarize-commands`.
 They run saved baseline and candidate plugins in separate processes and use a
 clock that cannot jump backward.
 
@@ -2245,15 +2245,15 @@ thread count. The tree is built by median splits on the dimension of the
 largest extent (Hoare partitioning, so runs of co-located points split
 evenly), in OpenMP tasks above 65,536 points per node.
 
-**Tests.** `validation/native/cgeonear_paths.c` compares the search with
+**Tests.** `tests/c/cgeonear_paths.c` compares the search with
 brute force (the same exact distances, every neighbor) for both models and
 forms, `nearcount()`, `within()` (also 0), `limit()`, `ignoreself`,
 co-located points, grids with many equal distances, the poles and the date
 line, trees built in parallel and one or four threads, and pins the kernels
-to `geodist`'s results. `validation/stata/cgeonear.do` compares the two
+to `geodist`'s results. `tests/stata/cgeonear.do` compares the two
 forms with `geonear` and `geodist` in its cases `cgeonear` and
 `cgeonear_dist` (results, metadata, sort order, return codes, `e(sample)`,
-messages); `validation/options.py` has a differential case for every option.
+messages); `tests/options.py` has a differential case for every option.
 
 ## SQL through DuckDB (csql)
 
@@ -2372,7 +2372,7 @@ closes the session first (its handles belong to the old library's functions).
   `enable_progress_bar`; the database config does not take it) every five
   seconds. `explain` runs `EXPLAIN ANALYZE` and lists the plan text.
 
-The suite is `validation/stata/csql.do` (cases `csql`, `csql_extra`,
+The suite is `tests/stata/csql.do` (cases `csql`, `csql_extra`,
 `csql_session` and `csql_features`); it is skipped where no DuckDB library is
 found (set `CSQL_DUCKDB` to the library file to run it).
 
@@ -2404,7 +2404,7 @@ other inputs. Keep these behaviors when changing the shared helpers:
 missing values and treats a NULL string as empty, and `ctools_rng` keeps the
 seeded sequence and the order of draws.
 
-See [C tests](../../validation/README.md) for shared helpers and tests that
+See [C tests](../../tests/README.md) for shared helpers and tests that
 include source files directly to simulate allocation failures. See
 [generated import tables](../../tools/generation/README.md) for updating generated
 files, and [code style](STYLE.md) for formatting conventions.
@@ -2429,7 +2429,7 @@ updated package files together. The script also copies `LICENSE` and
 `docs/licenses/THIRD_PARTY_NOTICES` into `build/` and writes both texts into
 `build/ctools_licenses.sthlp`, which `net install` installs (the plain files are
 ancillary). Every `src/vendor/*/LICENSE` or `COPYING` must appear in the notices;
-`python3 validation/run.py --checks` enforces it. Rebuild the plugin to update
+`python3 tests/run.py --checks` enforces it. Rebuild the plugin to update
 its embedded version.
 
 Keep tracked documentation about current behavior. Investigation reports go in
@@ -2438,8 +2438,8 @@ and generated data go in `temp/`. Tracked documentation and source comments
 should link to files available in a clean clone.
 
 `docs/benchmarks/` holds the results regenerated by
-`validation/performance/profiles.do` and
-`python3 validation/bench.py hdfe --write-doc`. To add results
+`benchmarks/profiles.do` and
+`python3 benchmarks/bench.py hdfe --write-doc`. To add results
 there, provide a script that regenerates them at fixed paths, link them from a
 tracked document and add the paths to the documentation-tree check. When a
 measurement supports a threshold in the code, explain the relevant numbers and
@@ -2457,7 +2457,7 @@ open-addressed hash table, with exact row comparisons for matching hashes and
 normalized signed zero. The table stops growing at 4,096 slots (64 KiB), then
 falls back to the shared radix/merge sorter. This bounds memory used by the
 hashing attempt when most values are unique. The workload in
-`validation/performance/cdistinct.do` compares ordered, numeric, string, mixed,
+`benchmarks/cdistinct.do` compares ordered, numeric, string, mixed,
 and restricted samples against a separate frozen build.
 
 `chdfe` parses factor/time-series syntax in ado and uses C group IDs for
@@ -2474,8 +2474,8 @@ effects, the symmetric Kaczmarz/conjugate-gradient iteration otherwise);
 
 Each call frees its C allocations before returning. Result variables are
 added only after all projections succeed. With `clear`, the original dataset is
-retained until the replacement dataset is ready. `validation/stata/cdistinct.do` and
-`validation/stata/chdfe.do` compare results with the reference commands and check outputs and error codes.
+retained until the replacement dataset is ready. `tests/stata/cdistinct.do` and
+`tests/stata/chdfe.do` compare results with the reference commands and check outputs and error codes.
 
 ## Reshaping
 
@@ -2578,8 +2578,8 @@ Ryzen 9 9950X under Windows 11 (November 26, 2026).
 
 `$CTOOLS_creshape_fault` fails the wrapper after the observations are dropped
 (`template`), after the description is written (`schema`) or after the new
-form is loaded and sized (`store`); `validation/stata/creshape.do` checks with
+form is loaded and sized (`store`); `tests/stata/creshape.do` checks with
 `_ctools_rb_case` that the data come back exactly, and compares `creshape`
 with `reshape` in both directions on labelled, random and large datasets.
-`validation/stata/contracts.do` checks that `schema` and `store` are refused
+`tests/stata/contracts.do` checks that `schema` and `store` are refused
 without a plan and that `clear` can be repeated.

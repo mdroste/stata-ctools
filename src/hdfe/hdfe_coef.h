@@ -77,7 +77,7 @@ typedef enum
 #define HDFE_COEF_MIN_MAXITER 1000
 
 /* Plain iterations tried before the Laplacian preconditioner is built. Well
- * connected data converge in 3 to 50 (validation/performance/
+ * connected data converge in 3 to 50 (benchmarks/
  * benchmark_hdfe_coef.c: random, panel and regional worker-firm graphs at
  * 10M rows need 3 to 41); data that need more gain a factor of 10 or more
  * from the preconditioner, which costs about as much as these iterations. */

@@ -39,7 +39,7 @@ detail about individual commands:
 - [Build requirements](development/PLATFORMS.md): compilers, OpenMP and required libraries for each platform.
 - [Code style](development/STYLE.md): formatting conventions.
 - [Command implementations](development/COMMAND_INVENTORY.md): generated list of commands, C functions and cleanup functions.
-- [Run the tests](../validation/README.md).
+- [Run the tests](../tests/README.md).
 - [Generated import tables](../tools/generation/README.md): check or regenerate character encoding and locale tables.
 
 ## Benchmarks

@@ -35,7 +35,7 @@ To remove the old files, see the [migration instructions](USAGE.md#interpolation
 
 Alternatively, run `net install ctools, from("/absolute/path/to/extracted/archive") replace`.
 From a source checkout, verify the extracted package with
-`python3 validation/run.py --checks package /path/to/extracted/archive --integrity`.
+`python3 tests/run.py --checks package /path/to/extracted/archive --integrity`.
 
 GitHub Actions runs, including those for development branches and pull
 requests, keep the install ZIP in the `ctools-<version>` artifact; the

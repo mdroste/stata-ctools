@@ -166,5 +166,5 @@ work with `by()`, `reps()` and the datasets of results. The quantile groups
 match `sumdist` 2.1.0 to the last digits (weights are copied into a float by
 `sumdist`, so give it float weights to compare); the S-Gini and the source
 terms were checked against their definitions computed in Stata
-(`validation/stata/cineq.do`, case `cineq_extensions`) and in C
-(`validation/native/cineq_kernels.c`).
+(`tests/stata/cineq.do`, case `cineq_extensions`) and in C
+(`tests/c/cineq_kernels.c`).

@@ -1,0 +1,3980 @@
+{
+  "cbinscatter": {
+    "genxq": {
+      "kind": "differential",
+      "reason": "The generated bin variable equals binscatter's genxq(), value by value and in storage type.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "BIN-03 genxq() equals binscatter's"
+        }
+      ]
+    },
+    "savedata": {
+      "kind": "contract",
+      "reason": "Saved coordinates and bin counts must equal the fully checked bin matrix across three fixtures.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "savedata all bin values and counts"
+        }
+      ]
+    },
+    "method": {
+      "kind": "differential",
+      "reason": "Native binsreg bin coordinates and counts are checked at seven significant digits across controls, weights, absorption, and filters.",
+      "evidence": [
+        {
+          "path": "tests/stata/cbinscatter.do",
+          "anchor": "program define compare_binsreg_bins"
+        }
+      ]
+    },
+    "msymbols": {
+      "kind": "contract",
+      "reason": "Numerical bin comparisons are supplemented by rendered SVG properties and independent regression coefficients.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "Check actual rendered marker shapes/colors/text"
+        }
+      ]
+    },
+    "mlabels": {
+      "kind": "contract",
+      "reason": "Numerical bin comparisons are supplemented by rendered SVG properties and independent regression coefficients.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "Check actual rendered marker shapes/colors/text"
+        }
+      ]
+    },
+    "legend": {
+      "kind": "contract",
+      "reason": "Numerical bin comparisons are supplemented by rendered SVG properties and independent regression coefficients.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "Check actual rendered marker shapes/colors/text"
+        }
+      ]
+    },
+    "title": {
+      "kind": "contract",
+      "reason": "Numerical bin comparisons are supplemented by rendered SVG properties and independent regression coefficients.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "Check actual rendered marker shapes/colors/text"
+        }
+      ]
+    },
+    "xtitle": {
+      "kind": "contract",
+      "reason": "Numerical bin comparisons are supplemented by rendered SVG properties and independent regression coefficients.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "Check actual rendered marker shapes/colors/text"
+        }
+      ]
+    },
+    "ytitle": {
+      "kind": "contract",
+      "reason": "Numerical bin comparisons are supplemented by rendered SVG properties and independent regression coefficients.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "Check actual rendered marker shapes/colors/text"
+        }
+      ]
+    },
+    "colors": {
+      "kind": "contract",
+      "reason": "Numerical bin comparisons are supplemented by rendered SVG properties and independent regression coefficients.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "Check actual rendered marker shapes/colors/text"
+        }
+      ]
+    },
+    "reportreg": {
+      "kind": "contract",
+      "reason": "Numerical bin comparisons are supplemented by rendered SVG properties and independent regression coefficients.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "Check actual rendered marker shapes/colors/text"
+        }
+      ]
+    },
+    "linetype": {
+      "kind": "contract",
+      "reason": "Numerical bin comparisons are supplemented by rendered SVG properties and independent regression coefficients.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "Check actual rendered marker shapes/colors/text"
+        }
+      ]
+    },
+    "medians": {
+      "kind": "differential",
+      "reason": "Bin medians are compared with _pctile medians over binscatter's bins, with ties and weights, and the graph with binscatter's.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "BIN-02 medians are _pctile medians of binscatter's bins"
+        }
+      ]
+    },
+    "noaddmean": {
+      "kind": "differential",
+      "reason": "Graphs with controls, absorb and qfit are compared with binscatter's e(graphcmd).",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "BIN-02 controls/absorb/qfit equal binscatter's"
+        }
+      ]
+    },
+    "rd": {
+      "kind": "differential",
+      "reason": "rd() fits, e(rdintervals) and its errors are compared with binscatter.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "BIN-02 rd() fits, e(rdintervals) and errors match binscatter"
+        }
+      ]
+    },
+    "xq": {
+      "kind": "differential",
+      "reason": "Bins from xq() are compared with binscatter's savedata CSV.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "BIN-02 savedata CSV bins equal binscatter's"
+        }
+      ]
+    },
+    "mcolors": {
+      "kind": "differential",
+      "reason": "The graph is compared with binscatter's, byte for byte as SVG.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "BIN-02 graph equals binscatter's (SVG)"
+        }
+      ]
+    },
+    "lcolors": {
+      "kind": "differential",
+      "reason": "The graph is compared with binscatter's, byte for byte as SVG.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "BIN-02 graph equals binscatter's (SVG)"
+        }
+      ]
+    },
+    "savegraph": {
+      "kind": "differential",
+      "reason": "savegraph() writes the files binscatter writes and refuses an existing file without replace.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "BIN-02 savegraph() as binscatter's"
+        }
+      ]
+    },
+    "randvar": {
+      "kind": "differential",
+      "reason": "The random subsample, the RNG state and the option errors are compared with binscatter.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "BIN-02 random subsample state and option errors"
+        }
+      ]
+    },
+    "randcut": {
+      "kind": "differential",
+      "reason": "The random subsample, the RNG state and the option errors are compared with binscatter.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "BIN-02 random subsample state and option errors"
+        }
+      ]
+    },
+    "randn": {
+      "kind": "differential",
+      "reason": "The random subsample, the RNG state and the option errors are compared with binscatter.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "BIN-02 random subsample state and option errors"
+        }
+      ]
+    },
+    "nbins": {
+      "kind": "differential",
+      "reason": "binscatter 7.02's legacy options run through binscatter and cbinscatter on the same data: return code, created variables (create_xq's q_<x>), e(N), e(sample), e(y1_coefs) and e(byvalues) agree; with both an option and its legacy form binscatter stops with r(0) after its message and cbinscatter exits with r(198).",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "foreach o in \"nbins(10)\" \"create_xq\" \"x_q(rep78)\""
+        },
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "BIN-08 `o' refused (binscatter r(0), cbinscatter r(198))"
+        }
+      ]
+    },
+    "create_xq": {
+      "kind": "differential",
+      "reason": "binscatter 7.02's legacy options run through binscatter and cbinscatter on the same data: return code, created variables (create_xq's q_<x>), e(N), e(sample), e(y1_coefs) and e(byvalues) agree; with both an option and its legacy form binscatter stops with r(0) after its message and cbinscatter exits with r(198).",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "foreach o in \"nbins(10)\" \"create_xq\" \"x_q(rep78)\""
+        },
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "BIN-08 `o' refused (binscatter r(0), cbinscatter r(198))"
+        }
+      ]
+    },
+    "x_q": {
+      "kind": "differential",
+      "reason": "binscatter 7.02's legacy options run through binscatter and cbinscatter on the same data: return code, created variables (create_xq's q_<x>), e(N), e(sample), e(y1_coefs) and e(byvalues) agree; with both an option and its legacy form binscatter stops with r(0) after its message and cbinscatter exits with r(198).",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "foreach o in \"nbins(10)\" \"create_xq\" \"x_q(rep78)\""
+        },
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "BIN-08 `o' refused (binscatter r(0), cbinscatter r(198))"
+        }
+      ]
+    },
+    "symbols": {
+      "kind": "differential",
+      "reason": "binscatter 7.02's legacy options run through binscatter and cbinscatter on the same data: return code, created variables (create_xq's q_<x>), e(N), e(sample), e(y1_coefs) and e(byvalues) agree; with both an option and its legacy form binscatter stops with r(0) after its message and cbinscatter exits with r(198).",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "foreach o in \"nbins(10)\" \"create_xq\" \"x_q(rep78)\""
+        },
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "BIN-08 several y nbins() symbols()"
+        }
+      ]
+    },
+    "unique": {
+      "kind": "differential",
+      "reason": "binscatter 7.02 ignores unique() with a note; cbinscatter gives binscatter's results with it (return code, e(N), e(sample), e(y1_coefs)).",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "foreach o in \"nbins(10)\" \"create_xq\" \"x_q(rep78)\""
+        }
+      ]
+    }
+  },
+  "cbsample": {
+    "weight": {
+      "kind": "contract",
+      "reason": "Weights must be nonnegative integer frequencies with native draw totals; repeated-seed tests check the inclusion distribution.",
+      "evidence": [
+        {
+          "path": "tests/stata/lib/coverage_helpers.do",
+          "anchor": "program define coverage_weighted_bootstrap"
+        }
+      ]
+    }
+  },
+  "cexport": {
+    "replace": {
+      "kind": "differential",
+      "reason": "Native read-back comparisons reuse output files with changed contents and verify values and metadata.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "cio_export_test"
+        }
+      ]
+    },
+    "keepcellfmt": {
+      "kind": "differential",
+      "reason": "Native workbook mutations compare every affected sheet; Python also verifies styles and formulas.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "sheet(Original, modify) keepcellfmt"
+        }
+      ]
+    },
+    "sheetmodify": {
+      "kind": "differential",
+      "reason": "Native workbook mutations compare every affected sheet; Python also verifies styles and formulas.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "sheet(Original, modify) keepcellfmt"
+        }
+      ]
+    },
+    "sheetreplace": {
+      "kind": "differential",
+      "reason": "Native workbook mutations compare every affected sheet; Python also verifies styles and formulas.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "sheet(Original, modify) keepcellfmt"
+        }
+      ]
+    },
+    "novallabels": {
+      "kind": "differential",
+      "reason": "Native SPSS output is read back and exact values, metadata, and label definitions are compared.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "SPSS no value labels"
+        }
+      ]
+    },
+    "rename": {
+      "kind": "differential",
+      "reason": "XPORT name collisions and format-label companion choices are compared to native output.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "XPORT5 renamed collisions"
+        }
+      ]
+    },
+    "vallabfile": {
+      "kind": "differential",
+      "reason": "XPORT name collisions and format-label companion choices are compared to native output.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "XPORT5 renamed collisions"
+        }
+      ]
+    },
+    "version": {
+      "kind": "differential",
+      "reason": "Native DBF version 3 output is checked; invalid version return codes are also compared.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "DBF version(3)"
+        }
+      ]
+    },
+    "origdbfdate": {
+      "kind": "differential",
+      "reason": "Three original dates are checked using native read-back and exact header bytes.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "dBase original date bytes"
+        }
+      ]
+    },
+    "id": {
+      "kind": "differential",
+      "reason": "Multiple geometry types compare native export with explicit, shifted identifiers while retaining native-required _ID.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "explicit identifier"
+        }
+      ]
+    },
+    "shx": {
+      "kind": "differential",
+      "reason": "Multiple geometry types are compared with native export, including renamed identifiers.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "explicit identifier"
+        }
+      ]
+    },
+    "quote": {
+      "kind": "differential",
+      "reason": "Byte-level CSV checks supplement native read-back so ignored formatting options fail. CRLF translates native line endings; noquoteif asserts the documented raw-field extension.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Format switches must affect file bytes, not just equivalent read-back. */"
+        }
+      ]
+    },
+    "novarnames": {
+      "kind": "differential",
+      "reason": "Byte-level CSV checks supplement native read-back so ignored formatting options fail. CRLF translates native line endings; noquoteif asserts the documented raw-field extension.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Format switches must affect file bytes, not just equivalent read-back. */"
+        }
+      ]
+    },
+    "nolabel": {
+      "kind": "differential",
+      "reason": "Byte-level CSV checks supplement native read-back so ignored formatting options fail. CRLF translates native line endings; noquoteif asserts the documented raw-field extension.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Format switches must affect file bytes, not just equivalent read-back. */"
+        }
+      ]
+    },
+    "delimiter": {
+      "kind": "differential",
+      "reason": "Byte-level CSV checks supplement native read-back so ignored formatting options fail. CRLF translates native line endings; noquoteif asserts the documented raw-field extension.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Format switches must affect file bytes, not just equivalent read-back. */"
+        }
+      ]
+    },
+    "datafmt": {
+      "kind": "differential",
+      "reason": "Byte-level CSV checks supplement native read-back so ignored formatting options fail. CRLF translates native line endings; noquoteif asserts the documented raw-field extension.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Format switches must affect file bytes, not just equivalent read-back. */"
+        }
+      ]
+    },
+    "crlf": {
+      "kind": "differential",
+      "reason": "Byte-level CSV checks supplement native read-back so ignored formatting options fail. CRLF translates native line endings; noquoteif asserts the documented raw-field extension.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Format switches must affect file bytes, not just equivalent read-back. */"
+        }
+      ]
+    },
+    "noquoteif": {
+      "kind": "contract",
+      "reason": "Byte-level CSV checks supplement native read-back so ignored formatting options fail. CRLF translates native line endings; noquoteif asserts the documented raw-field extension.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Format switches must affect file bytes, not just equivalent read-back. */"
+        }
+      ]
+    },
+    "compression": {
+      "kind": "contract",
+      "reason": "Each codec's file is read back by cimport parquet with every value equal, gzip files are smaller than uncompressed ones, and unsupported codecs are rejected with r(198).",
+      "evidence": [
+        {
+          "path": "tests/stata/cexport.do",
+          "anchor": "_pq_same \"compression(`c')\""
+        },
+        {
+          "path": "tests/stata/cexport.do",
+          "anchor": "_pq_rc \"bad compression\""
+        }
+      ]
+    },
+    "rowgroupsize": {
+      "kind": "contract",
+      "reason": "Files with row groups of 700 and of 1 row, and of 150,000 rows over 400,000, read back with every value equal (also through import parquet); rowgroupsize(0) is rejected.",
+      "evidence": [
+        {
+          "path": "tests/stata/cexport.do",
+          "anchor": "_pq_same \"one row per group\""
+        },
+        {
+          "path": "tests/stata/cexport.do",
+          "anchor": "_pq_rc \"bad rowgroupsize\""
+        }
+      ]
+    },
+    "nometadata": {
+      "kind": "contract",
+      "reason": "DuckDB's parquet_kv_metadata() finds no parqit keys in a file written with nometadata; without it csql restores labels, formats and the data label.",
+      "evidence": [
+        {
+          "path": "tests/stata/cexport.do",
+          "anchor": "_pq_check \"nometadata\""
+        }
+      ]
+    }
+  },
+  "cimport": {
+    "allstring": {
+      "kind": "differential",
+      "reason": "Native XLS/XLSX imports compare values and metadata under several numeric/date/string display formats. allstringfmt is the internal adapter spelling.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "allstring(%21x)"
+        }
+      ]
+    },
+    "allstringfmt": {
+      "kind": "differential",
+      "reason": "Native XLS/XLSX imports compare values and metadata under several numeric/date/string display formats. allstringfmt is the internal adapter spelling.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "allstring(%21x)"
+        }
+      ]
+    },
+    "sheet": {
+      "kind": "differential",
+      "reason": "Named sheets, explicit ranges, selectors, headers, dates, and Unicode are compared with native imports.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "XLSX explicit columns"
+        }
+      ]
+    },
+    "cellrange": {
+      "kind": "differential",
+      "reason": "Named sheets, explicit ranges, selectors, headers, dates, and Unicode are compared with native imports.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "XLSX explicit columns"
+        }
+      ]
+    },
+    "firstrow": {
+      "kind": "differential",
+      "reason": "Named sheets, explicit ranges, selectors, headers, dates, and Unicode are compared with native imports.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "XLSX explicit columns"
+        }
+      ]
+    },
+    "describe": {
+      "kind": "differential",
+      "reason": "Workbook and XPORT descriptions compare returned dimensions/names and caller state.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "XPORT5 describe results"
+        }
+      ]
+    },
+    "locale": {
+      "kind": "differential",
+      "reason": "Native imports compare encoding and regional header handling in XLS and XLSX.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "locale(tr_TR)"
+        }
+      ]
+    },
+    "detail": {
+      "kind": "rejection",
+      "reason": "The describe/detail incompatibility must return the same error as native Stata.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "describe rejects"
+        }
+      ]
+    },
+    "bcat": {
+      "kind": "differential",
+      "reason": "Native SAS catalog labels, metadata, and values are compared.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "SAS catalogue definitions"
+        }
+      ]
+    },
+    "vlabfile": {
+      "kind": "differential",
+      "reason": "Native companion-file behavior compares return codes, results, and partial dataset state.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "cio_companion_state_test"
+        }
+      ]
+    },
+    "zsav": {
+      "kind": "differential",
+      "reason": "Native compressed SPSS input is checked with long strings and metadata.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "ZSAV compression and long strings"
+        }
+      ]
+    },
+    "novallabels": {
+      "kind": "differential",
+      "reason": "Native XPORT multi-member input and value-label suppression are compared.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "XPORT5 member selection"
+        }
+      ]
+    },
+    "member": {
+      "kind": "differential",
+      "reason": "Native XPORT multi-member input and value-label suppression are compared.",
+      "evidence": [
+        {
+          "path": "tests/stata/io.do",
+          "anchor": "XPORT5 member selection"
+        }
+      ]
+    },
+    "snapshot": {
+      "kind": "contract",
+      "reason": "Failures injected after the first change are undone from a preserve snapshot: data, variable order, labels, notes, characteristics, sort marker and c(changed) equal a copy saved before; successful results equal the default mode.",
+      "evidence": [
+        {
+          "path": "tests/stata/cimport.do",
+          "anchor": "[rollback] delimited"
+        },
+        {
+          "path": "tests/stata/cimport.do",
+          "anchor": "[rollback] option `mode' gives the default results"
+        }
+      ]
+    },
+    "fast": {
+      "kind": "contract",
+      "reason": "Injected failures are reported and, with no undo, leave the data changed; successful results equal the default mode; combining fast with snapshot is refused before any change.",
+      "evidence": [
+        {
+          "path": "tests/stata/cimport.do",
+          "anchor": "[rollback] delimited"
+        },
+        {
+          "path": "tests/stata/cimport.do",
+          "anchor": "[rollback] option `mode' gives the default results"
+        },
+        {
+          "path": "tests/stata/cimport.do",
+          "anchor": "[rollback] snapshot and fast together refused"
+        }
+      ]
+    },
+    "tempdta": {
+      "kind": "differential",
+      "reason": "Delimited imports with tempdta, through the whole-dataset .dta (cimport fulldta) and, with the ado's validation hook, its strL-only fallback (cimport strldta), are compared with import delimited (cf _all and storage types), next to the default strL transfer in memory and through its file fallback.",
+      "evidence": [
+        {
+          "path": "tests/stata/dta.do",
+          "anchor": "test_pass \"DTA-07 cimport strL columns, `how'\""
+        },
+        {
+          "path": "tests/stata/cimport.do",
+          "anchor": "test_pass \"strL transfer: `o', `path'\""
+        }
+      ]
+    }
+  },
+  "civreghdfe": {
+    "vce": {
+      "kind": "contract",
+      "reason": "robust, unadjusted and cluster are compared with ivreghdfe in the option cases. vce(conley) has no reference that ivreghdfe implements; acreg (2SLS, with and without pfe1()/pfe2()) matched within 1e-14 when it was written. The suite checks e(V) against a pairwise Mata reference of the 2SLS Conley sandwich (P_Z X, structural residuals, both conventions, lags, lagdistcutoff(), hac), the identities with vce(robust) and vce(cluster) and with creghdfe's OLS, the e() results, sample, refusals and vce(con)/vce(conv).",
+      "evidence": [
+        {
+          "path": "tests/stata/civreghdfe.do",
+          "anchor": "test_pass \"IV vce(conley `1', `opts') vs pairwise reference"
+        },
+        {
+          "path": "tests/stata/civreghdfe.do",
+          "anchor": "test_pass \"IV tiny cutoff `wgt' = vce(robust) / N/df_r"
+        },
+        {
+          "path": "tests/stata/civreghdfe.do",
+          "anchor": "test_pass \"IV clusters at points = vce(cluster)"
+        },
+        {
+          "path": "tests/stata/civreghdfe.do",
+          "anchor": "test_pass \"vce(conley) with `o' exits with 198\""
+        }
+      ]
+    },
+    "center": {
+      "kind": "differential",
+      "reason": "Centered moments: e(b), e(V), e(S) and the statistics are compared with ivreg2 and ivreghdfe.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-04 center"
+        }
+      ]
+    },
+    "noreturn": {
+      "kind": "contract",
+      "reason": "The timing extension must preserve the previous estimation results.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "IV noreturn preserves previous results"
+        }
+      ]
+    },
+    "savefirst": {
+      "kind": "differential",
+      "reason": "Restores and compares the requested first-stage/reduced-form estimate after clearing all stored estimates; missing saved output fails.",
+      "evidence": [
+        {
+          "path": "tests/stata/lib/coverage_helpers.do",
+          "anchor": "program define coverage_saved_iv"
+        }
+      ]
+    },
+    "savefprefix": {
+      "kind": "differential",
+      "reason": "Restores and compares the requested first-stage/reduced-form estimate after clearing all stored estimates; missing saved output fails.",
+      "evidence": [
+        {
+          "path": "tests/stata/lib/coverage_helpers.do",
+          "anchor": "program define coverage_saved_iv"
+        }
+      ]
+    },
+    "saverf": {
+      "kind": "differential",
+      "reason": "Restores and compares the requested first-stage/reduced-form estimate after clearing all stored estimates; missing saved output fails.",
+      "evidence": [
+        {
+          "path": "tests/stata/lib/coverage_helpers.do",
+          "anchor": "program define coverage_saved_iv"
+        }
+      ]
+    },
+    "saverfprefix": {
+      "kind": "differential",
+      "reason": "Restores and compares the requested first-stage/reduced-form estimate after clearing all stored estimates; missing saved output fails.",
+      "evidence": [
+        {
+          "path": "tests/stata/lib/coverage_helpers.do",
+          "anchor": "program define coverage_saved_iv"
+        }
+      ]
+    },
+    "first": {
+      "kind": "differential",
+      "reason": "Required diagnostics must exist and agree at seven significant digits; native e(first) rows and differently named scalars are explicitly mapped.",
+      "evidence": [
+        {
+          "path": "tests/options.py",
+          "anchor": "# Diagnostics must exist; two missing scalars are not evidence of equivalence."
+        },
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "IV first-stage display"
+        }
+      ]
+    },
+    "ffirst": {
+      "kind": "differential",
+      "reason": "Required diagnostics must exist and agree at seven significant digits; native e(first) rows and differently named scalars are explicitly mapped.",
+      "evidence": [
+        {
+          "path": "tests/options.py",
+          "anchor": "# Diagnostics must exist; two missing scalars are not evidence of equivalence."
+        }
+      ]
+    },
+    "orthog": {
+      "kind": "differential",
+      "reason": "Required diagnostics must exist and agree at seven significant digits; native e(first) rows and differently named scalars are explicitly mapped.",
+      "evidence": [
+        {
+          "path": "tests/options.py",
+          "anchor": "# Diagnostics must exist; two missing scalars are not evidence of equivalence."
+        }
+      ]
+    },
+    "endogtest": {
+      "kind": "differential",
+      "reason": "Required diagnostics must exist and agree at seven significant digits; native e(first) rows and differently named scalars are explicitly mapped.",
+      "evidence": [
+        {
+          "path": "tests/options.py",
+          "anchor": "# Diagnostics must exist; two missing scalars are not evidence of equivalence."
+        }
+      ]
+    },
+    "redundant": {
+      "kind": "differential",
+      "reason": "Required diagnostics must exist and agree at seven significant digits; native e(first) rows and differently named scalars are explicitly mapped.",
+      "evidence": [
+        {
+          "path": "tests/options.py",
+          "anchor": "# Diagnostics must exist; two missing scalars are not evidence of equivalence."
+        }
+      ]
+    },
+    "level": {
+      "kind": "differential",
+      "reason": "Rendered output is checked against native output, including factor-variable tables with collinearity and empty cells.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Presentation controls must change the actual displayed output. */"
+        }
+      ]
+    },
+    "eform": {
+      "kind": "differential",
+      "reason": "Rendered output is checked against native output, including factor-variable tables with collinearity and empty cells.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Presentation controls must change the actual displayed output. */"
+        }
+      ]
+    },
+    "title": {
+      "kind": "differential",
+      "reason": "Rendered output is checked against native output, including factor-variable tables with collinearity and empty cells.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Presentation controls must change the actual displayed output. */"
+        }
+      ]
+    },
+    "subtitle": {
+      "kind": "differential",
+      "reason": "Rendered output is checked against native output, including factor-variable tables with collinearity and empty cells.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Presentation controls must change the actual displayed output. */"
+        }
+      ]
+    },
+    "depname": {
+      "kind": "differential",
+      "reason": "Rendered output is checked against native output, including factor-variable tables with collinearity and empty cells.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Presentation controls must change the actual displayed output. */"
+        }
+      ]
+    },
+    "noheader": {
+      "kind": "differential",
+      "reason": "Rendered output is checked against native output, including factor-variable tables with collinearity and empty cells.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Presentation controls must change the actual displayed output. */"
+        }
+      ]
+    },
+    "nofooter": {
+      "kind": "differential",
+      "reason": "Rendered output is checked against native output, including factor-variable tables with collinearity and empty cells.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Presentation controls must change the actual displayed output. */"
+        }
+      ]
+    },
+    "nooutput": {
+      "kind": "differential",
+      "reason": "Rendered output is checked against native output, including factor-variable tables with collinearity and empty cells.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Presentation controls must change the actual displayed output. */"
+        }
+      ]
+    },
+    "noid": {
+      "kind": "differential",
+      "reason": "Rendered output is checked against native output, including factor-variable tables with collinearity and empty cells.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Presentation controls must change the actual displayed output. */"
+        }
+      ]
+    },
+    "rf": {
+      "kind": "differential",
+      "reason": "Rendered output is checked against native output, including factor-variable tables with collinearity and empty cells.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Presentation controls must change the actual displayed output. */"
+        }
+      ]
+    },
+    "plus": {
+      "kind": "differential",
+      "reason": "Rendered output is checked against native output, including factor-variable tables with collinearity and empty cells.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Presentation controls must change the actual displayed output. */"
+        }
+      ]
+    },
+    "noomitted": {
+      "kind": "differential",
+      "reason": "Rendered output is checked against native output, including factor-variable tables with collinearity and empty cells.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Presentation controls must change the actual displayed output. */"
+        }
+      ]
+    },
+    "omitted": {
+      "kind": "differential",
+      "reason": "Rendered output is checked against native output, including factor-variable tables with collinearity and empty cells.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Presentation controls must change the actual displayed output. */"
+        }
+      ]
+    },
+    "vsquish": {
+      "kind": "differential",
+      "reason": "Rendered output is checked against native output, including factor-variable tables with collinearity and empty cells.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Presentation controls must change the actual displayed output. */"
+        }
+      ]
+    },
+    "noemptycells": {
+      "kind": "differential",
+      "reason": "Rendered output is checked against native output, including factor-variable tables with collinearity and empty cells.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Presentation controls must change the actual displayed output. */"
+        }
+      ]
+    },
+    "baselevels": {
+      "kind": "differential",
+      "reason": "Rendered output is checked against native output, including factor-variable tables with collinearity and empty cells.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Presentation controls must change the actual displayed output. */"
+        }
+      ]
+    },
+    "allbaselevels": {
+      "kind": "differential",
+      "reason": "Rendered output is checked against native output, including factor-variable tables with collinearity and empty cells.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "/* Presentation controls must change the actual displayed output. */"
+        }
+      ]
+    },
+    "sfirst": {
+      "kind": "differential",
+      "reason": "The joint first-stage and reduced-form system and its display are compared with ivreg2's sfirst.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-05 sfirst display"
+        }
+      ]
+    },
+    "civrerun": {
+      "kind": "contract",
+      "reason": "Internal: the second estimation pass after ivreg2's collinearity rules passes the dropped, reclassified and duplicate terms; e(collin), e(ecollin), e(dups) and the estimates are compared with ivreghdfe.",
+      "evidence": [
+        {
+          "path": "tests/stata/civreghdfe.do",
+          "anchor": "collinear variables in ivreg2's order"
+        }
+      ]
+    },
+    "civcollin": {
+      "kind": "contract",
+      "reason": "Internal: the second estimation pass after ivreg2's collinearity rules passes the dropped, reclassified and duplicate terms; e(collin), e(ecollin), e(dups) and the estimates are compared with ivreghdfe.",
+      "evidence": [
+        {
+          "path": "tests/stata/civreghdfe.do",
+          "anchor": "collinear variables in ivreg2's order"
+        }
+      ]
+    },
+    "civecollin": {
+      "kind": "contract",
+      "reason": "Internal: the second estimation pass after ivreg2's collinearity rules passes the dropped, reclassified and duplicate terms; e(collin), e(ecollin), e(dups) and the estimates are compared with ivreghdfe.",
+      "evidence": [
+        {
+          "path": "tests/stata/civreghdfe.do",
+          "anchor": "collinear variables in ivreg2's order"
+        }
+      ]
+    },
+    "civdups": {
+      "kind": "contract",
+      "reason": "Internal: the second estimation pass after ivreg2's collinearity rules passes the dropped, reclassified and duplicate terms; e(collin), e(ecollin), e(dups) and the estimates are compared with ivreghdfe.",
+      "evidence": [
+        {
+          "path": "tests/stata/civreghdfe.do",
+          "anchor": "collinear variables in ivreg2's order"
+        }
+      ]
+    },
+    "civnofv": {
+      "kind": "contract",
+      "reason": "Internal: sends plain i.f terms through fvrevar instead of the plugin's factor levels; e(b), e(V), coefficient names, e(N) and e(sample) match the native path.",
+      "evidence": [
+        {
+          "path": "tests/stata/civreghdfe.do",
+          "anchor": "civnofv matches the native factor path"
+        }
+      ]
+    },
+    "dropfirst": {
+      "kind": "contract",
+      "reason": "Replay with the drop* options hides the stored equations' tables, as ivreg2's replay does.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-01 replay drop* options"
+        }
+      ]
+    },
+    "droprf": {
+      "kind": "contract",
+      "reason": "Replay with the drop* options hides the stored equations' tables, as ivreg2's replay does.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-01 replay drop* options"
+        }
+      ]
+    },
+    "dropsfirst": {
+      "kind": "contract",
+      "reason": "Replay with the drop* options hides the stored equations' tables, as ivreg2's replay does.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-01 replay drop* options"
+        }
+      ]
+    },
+    "savesfirst": {
+      "kind": "differential",
+      "reason": "The stored sfirst system is compared with ivreg2's: e(b), e(V), e(S), e(df_r), e(k_eq).",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-05 savesfirst"
+        }
+      ]
+    },
+    "savesfprefix": {
+      "kind": "contract",
+      "reason": "savesfprefix() stores the system under the prefix and implies savesfirst.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-05 savesfprefix() implies savesfirst"
+        }
+      ]
+    },
+    "smatrix": {
+      "kind": "differential",
+      "reason": "Estimation with a user S matrix is compared with ivreg2's smatrix().",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "smatrix(Sbig)"
+        }
+      ]
+    },
+    "wmatrix": {
+      "kind": "differential",
+      "reason": "Estimation with a user weighting matrix is compared with ivreg2's wmatrix().",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-08 wmatrix() aw"
+        }
+      ]
+    },
+    "fevce": {
+      "kind": "differential",
+      "reason": "fevce(bootstrap) with draws(stata) is compared with an oracle that refits civreghdfe, absorb(..., savefe), on each replicate's expanded data from bsample's draws: per-level SEs, valid-replicate counts and d's SE with one and two effects and a cluster bootstrap; shared replicates with vce(bootstrap), output names (v_se, sestub), e() results and refusals are tested. The ci suboption's percentile bounds are compared with the bounds of the oracle's effects over the same replicates.",
+      "evidence": [
+        {
+          "path": "tests/stata/bootstrap_reference.do",
+          "anchor": "the effects' and d's SEs and replicate counts equal the expanded data's"
+        },
+        {
+          "path": "tests/stata/bootstrap_reference.do",
+          "anchor": "vce() and fevce() share the replicates"
+        },
+        {
+          "path": "tests/stata/bootstrap_reference.do",
+          "anchor": "civreghdfe ci: percentile bounds of its own savefe on the same draws"
+        }
+      ]
+    },
+    "nowildtable": {
+      "kind": "contract",
+      "reason": "Display only: with wildbootstrap() it suppresses the wild bootstrap table; e(b), e(V), the diagnostics and the wild results are posted as without it, and replay still shows the table.",
+      "evidence": [
+        {
+          "path": "tests/stata/bootstrap_reference.do",
+          "anchor": "e(b), e(V), e(j) unchanged; coefs(), noci, nowildtable, replay"
+        }
+      ]
+    },
+    "psd0": {
+      "kind": "differential",
+      "reason": "S made positive semidefinite: e(b), e(V), e(S), J and e(vce) compared with ivreg2 for the tent, Tukey-Hanning and truncated kernels; psd0 with psda refused as ivreg2.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-12 `p' kernel"
+        },
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-12 psd0 with psda refused"
+        }
+      ]
+    },
+    "psda": {
+      "kind": "differential",
+      "reason": "As psd0, with absolute eigenvalues; also with gmm2s.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-12 `p' kernel"
+        }
+      ]
+    },
+    "sw": {
+      "kind": "unsupported",
+      "reason": "ivreg2's BETA Stock-Watson covariance is rejected with r198 without changing the data.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "\"civreghdfe y x (endog=z z2), sw\""
+        }
+      ]
+    },
+    "tvar": {
+      "kind": "differential",
+      "reason": "The tsset time variable gives ivreg2's results; another variable is r(5), as ivreg2.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-14 tvar() ivar() panel"
+        },
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-14 `o' refused"
+        }
+      ]
+    },
+    "ivar": {
+      "kind": "differential",
+      "reason": "The tsset panel variable gives ivreg2's results; another variable is r(5), as ivreg2.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-14 tvar() ivar() panel"
+        },
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-14 `o' refused"
+        }
+      ]
+    },
+    "bvclean": {
+      "kind": "differential",
+      "reason": "e(b), e(V) names and the 0/1 varlists compared with ivreg2 and ivreghdfe; implied by partial().",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-15 bvclean absorb"
+        },
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-15 partial() implies bvclean"
+        }
+      ]
+    },
+    "fvall": {
+      "kind": "differential",
+      "reason": "Factor-variable models compared with ivreg2 run with fvall.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "\"fvall\" \"fvsep\" \"useqr\""
+        }
+      ]
+    },
+    "fvsep": {
+      "kind": "differential",
+      "reason": "Factor-variable models, interactions included, compared with ivreg2 run with fvsep.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-15 fvsep interactions"
+        }
+      ]
+    },
+    "useqr": {
+      "kind": "differential",
+      "reason": "Results compared with ivreg2 run with useqr.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "\"fvall\" \"fvsep\" \"useqr\""
+        }
+      ]
+    },
+    "technique": {
+      "kind": "differential",
+      "reason": "reghdfe's option as ivreghdfe passes it: estimates equal ivreghdfe's; an invalid value is refused.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "\"technique(lsmr)\" \"acceleration(sd) transform(cim)\""
+        },
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-18 invalid `o' refused"
+        }
+      ]
+    },
+    "transform": {
+      "kind": "differential",
+      "reason": "As technique().",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "\"technique(lsmr)\" \"acceleration(sd) transform(cim)\""
+        },
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-18 invalid `o' refused"
+        }
+      ]
+    },
+    "acceleration": {
+      "kind": "differential",
+      "reason": "As technique().",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "\"technique(lsmr)\" \"acceleration(sd) transform(cim)\""
+        },
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-18 invalid `o' refused"
+        }
+      ]
+    },
+    "preconditioner": {
+      "kind": "differential",
+      "reason": "As technique().",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "\"preconditioner(diag) technique(lsqr)\""
+        }
+      ]
+    },
+    "prune": {
+      "kind": "differential",
+      "reason": "Estimates equal ivreghdfe's with prune.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "\"prune poolsize(5)\" \"nosample\" \"nowarn\" \"verbose(-1)\" \"timeit\""
+        }
+      ]
+    },
+    "poolsize": {
+      "kind": "differential",
+      "reason": "Estimates equal ivreghdfe's with poolsize().",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "\"prune poolsize(5)\" \"nosample\" \"nowarn\" \"verbose(-1)\" \"timeit\""
+        }
+      ]
+    },
+    "nosample": {
+      "kind": "differential",
+      "reason": "Estimates equal ivreghdfe's, which keeps e(sample) with nosample.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "\"prune poolsize(5)\" \"nosample\" \"nowarn\" \"verbose(-1)\" \"timeit\""
+        }
+      ]
+    },
+    "timeit": {
+      "kind": "differential",
+      "reason": "Estimates equal ivreghdfe's with timeit.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "\"prune poolsize(5)\" \"nosample\" \"nowarn\" \"verbose(-1)\" \"timeit\""
+        }
+      ]
+    },
+    "nowarn": {
+      "kind": "differential",
+      "reason": "Estimates equal ivreghdfe's with nowarn.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "\"prune poolsize(5)\" \"nosample\" \"nowarn\" \"verbose(-1)\" \"timeit\""
+        }
+      ]
+    },
+    "groupvar": {
+      "kind": "differential",
+      "reason": "The mobility group equals ivreghdfe's; with one effect none is created, as ivreghdfe.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-18 groupvar()"
+        }
+      ]
+    },
+    "civaux": {
+      "kind": "contract",
+      "reason": "Internal: the auxiliary first-stage and reduced-form fits skip e(S) and e(W); the stored equations' e(S) is the system block, compared with ivreg2 and ivreghdfe.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_iv.do",
+          "anchor": "IV-30d stored equation"
+        }
+      ]
+    }
+  },
+  "cppmlhdfe": {
+    "tagsep": {
+      "kind": "differential",
+      "reason": "Separated-row tags and certificate signs/missingness are checked against native PPML and independent separation constraints.",
+      "evidence": [
+        {
+          "path": "tests/stata/cppmlhdfe.do",
+          "anchor": "assert native_tag==ref_tag"
+        }
+      ]
+    },
+    "zvarname": {
+      "kind": "differential",
+      "reason": "Separated-row tags and certificate signs/missingness are checked against native PPML and independent separation constraints.",
+      "evidence": [
+        {
+          "path": "tests/stata/cppmlhdfe.do",
+          "anchor": "assert native_tag==ref_tag"
+        }
+      ]
+    },
+    "fevce": {
+      "kind": "differential",
+      "reason": "fevce(bootstrap) with draws(stata) is compared with an oracle that refits cppmlhdfe, absorb(f=...), on each replicate's expanded data from bsample's draws: per-level SEs, valid-replicate counts and d's SE for one effect with a cluster bootstrap and two effects with savefe and d(); shared replicates with vce(bootstrap), output names and refusals are tested. The ci suboption's percentile bounds are compared with the bounds of the oracle's effects over the same replicates.",
+      "evidence": [
+        {
+          "path": "tests/stata/bootstrap_reference.do",
+          "anchor": "program define _pf_oracle"
+        },
+        {
+          "path": "tests/stata/bootstrap_reference.do",
+          "anchor": "two effects: per-level and d SEs equal the oracle; normalization warning set"
+        },
+        {
+          "path": "tests/stata/bootstrap_reference.do",
+          "anchor": "cppmlhdfe ci: percentile bounds of ppmlhdfe's effects on the same draws"
+        }
+      ]
+    },
+    "nowildtable": {
+      "kind": "contract",
+      "reason": "Display only: with wildbootstrap() it suppresses the score bootstrap table; e(b), e(V) and the e(wb_*) results are posted as without it, and replay accepts it.",
+      "evidence": [
+        {
+          "path": "tests/stata/bootstrap_reference.do",
+          "anchor": "e(b), e(V) unchanged; coefs(); no intervals by default; e(wb_rngstate); replay"
+        }
+      ]
+    },
+    "r2": {
+      "kind": "differential",
+      "reason": "tagsep() with zvarname() and r2: the same notes, separated rows and R-squared 1 as ppmlhdfe's verification.",
+      "evidence": [
+        {
+          "path": "tests/stata/cppmlhdfe.do",
+          "anchor": "test_pass \"PPML-08 r2 with tagsep()\""
+        }
+      ]
+    },
+    "relu_report_r2": {
+      "kind": "contract",
+      "reason": "relu_report_r2(1) runs r2's verification; relu_report_r2(0) is accepted as by ppmlhdfe.",
+      "evidence": [
+        {
+          "path": "tests/stata/cppmlhdfe.do",
+          "anchor": "test_pass \"PPML-08 relu_report_r2(1)\""
+        }
+      ]
+    },
+    "target_inner_tol": {
+      "kind": "differential",
+      "reason": "Same estimates as ppmlhdfe with the property, top level and in absorb(), and the same fit as itolerance().",
+      "evidence": [
+        {
+          "path": "tests/stata/cppmlhdfe.do",
+          "anchor": "test_pass \"PPML-09 target_inner_tol() is itolerance()\""
+        }
+      ]
+    },
+    "relu_debug": {
+      "kind": "differential",
+      "reason": "Accepted as ppmlhdfe's GLM property, top level and in absorb(), with ppmlhdfe's estimates.",
+      "evidence": [
+        {
+          "path": "tests/stata/cppmlhdfe.do",
+          "anchor": "\"target_inner_tol(1e-10)\" \"relu_debug(0)\" \"relu_report_r2(0)\""
+        }
+      ]
+    },
+    "prune": {
+      "kind": "contract",
+      "reason": "Accepted with unchanged estimates (ppmlhdfe's prune needs moremata, not installed).",
+      "evidence": [
+        {
+          "path": "tests/stata/cppmlhdfe.do",
+          "anchor": "test_pass \"PPML-06 prune\""
+        }
+      ]
+    },
+    "condition": {
+      "kind": "differential",
+      "reason": "Same estimates and e(finite_condition) as ppmlhdfe, top level and in absorb(); refused with one absorbed effect.",
+      "evidence": [
+        {
+          "path": "tests/stata/cppmlhdfe.do",
+          "anchor": "\"absorb(id1 id2) condition\" \"absorb(id1 id2, condition)\" \"absorb(id1 id2) rre(rrev)\""
+        }
+      ]
+    },
+    "rre": {
+      "kind": "differential",
+      "reason": "Accepted with ppmlhdfe's estimates; a missing variable is refused.",
+      "evidence": [
+        {
+          "path": "tests/stata/cppmlhdfe.do",
+          "anchor": "\"absorb(id1 id2) condition\" \"absorb(id1 id2, condition)\" \"absorb(id1 id2) rre(rrev)\""
+        }
+      ]
+    },
+    "algorithm": {
+      "kind": "differential",
+      "reason": "Accepted and unused, as by ppmlhdfe (reghdfe5_parse), with the same estimates.",
+      "evidence": [
+        {
+          "path": "tests/stata/cppmlhdfe.do",
+          "anchor": "\"absorb(id1 id2) algorithm(cg)\" \"absorb(id1 id2) slopemethod(foo)\""
+        }
+      ]
+    },
+    "slopemethod": {
+      "kind": "differential",
+      "reason": "Accepted and unused, as by ppmlhdfe (reghdfe5_parse), with the same estimates.",
+      "evidence": [
+        {
+          "path": "tests/stata/cppmlhdfe.do",
+          "anchor": "\"absorb(id1 id2) algorithm(cg)\" \"absorb(id1 id2) slopemethod(foo)\""
+        }
+      ]
+    },
+    "vce": {
+      "kind": "contract",
+      "reason": "robust, unadjusted and cluster are covered by the ppmlhdfe option cases. vce(conley) has no reference implementation for PPML: a cutoff below every distance gives the robust VCE without N/(N-1), clusters placed at separate points give the one-way cluster VCE without G/(G-1) (both conventions, with weights), e(V) matches an independent Mata computation of the PPML sandwich with the Hsiang and acreg kernels, serial lags and weights, and the e() results, header, refusals and vce(con)/vce(conv) are checked.",
+      "evidence": [
+        {
+          "path": "tests/stata/cppmlhdfe.do",
+          "anchor": "test_pass \"conley: tiny cutoff is the robust VCE without N/(N-1) (rel `worst')\""
+        },
+        {
+          "path": "tests/stata/cppmlhdfe.do",
+          "anchor": "test_pass \"conley: clusters at separate points give the cluster VCE without G/(G-1) (rel `worst')\""
+        },
+        {
+          "path": "tests/stata/cppmlhdfe.do",
+          "anchor": "test_pass \"conley: e(V) matches an independent PPML sandwich in `n' specs (rel `worst')\""
+        },
+        {
+          "path": "tests/stata/cppmlhdfe.do",
+          "anchor": "test_pass \"conley: sample, refusals and vce(con)/vce(conv)\""
+        }
+      ]
+    }
+  },
+  "cppmlhdfe_p": {
+    "cooksd": {
+      "kind": "unsupported",
+      "reason": "These explicitly unimplemented predictions must fail without creating a destination.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "PPML predict `option' rejects without output"
+        }
+      ]
+    },
+    "hat": {
+      "kind": "unsupported",
+      "reason": "These explicitly unimplemented predictions must fail without creating a destination.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "PPML predict `option' rejects without output"
+        }
+      ]
+    },
+    "likelihood": {
+      "kind": "unsupported",
+      "reason": "These explicitly unimplemented predictions must fail without creating a destination.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "PPML predict `option' rejects without output"
+        }
+      ]
+    }
+  },
+  "cqreg": {
+    "absorb": {
+      "kind": "unsupported",
+      "reason": "Explicit rejection with no data mutation is tested.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "cqreg y x, absorb(g)"
+        }
+      ]
+    },
+    "wlsiter": {
+      "kind": "differential",
+      "reason": "Accepted with qreg's e() results; invalid values give qreg's error code.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_qreg.do",
+          "anchor": "\"wlsiter(3)\" \"iterate(50)\" \"trace\" \"wlsiter(2) iterate(1000) trace\""
+        }
+      ]
+    },
+    "iterate": {
+      "kind": "differential",
+      "reason": "Accepted with qreg's e() results; invalid values give qreg's error code.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_qreg.do",
+          "anchor": "\"wlsiter(0)\" \"iterate(0)\" \"iterate(-2)\""
+        }
+      ]
+    },
+    "trace": {
+      "kind": "differential",
+      "reason": "Accepted with qreg's e() results.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_qreg.do",
+          "anchor": "\"wlsiter(3)\" \"iterate(50)\" \"trace\" \"wlsiter(2) iterate(1000) trace\""
+        }
+      ]
+    }
+  },
+  "ctools": {
+    "version": {
+      "kind": "contract",
+      "reason": "The utility has no replacement command: version/plugin identity and data preservation are asserted.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "ctools version and environment identity"
+        }
+      ]
+    },
+    "environment_check": {
+      "kind": "contract",
+      "reason": "The utility has no replacement command: version/plugin identity and data preservation are asserted.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "ctools version and environment identity"
+        }
+      ]
+    },
+    "verbose": {
+      "kind": "contract",
+      "reason": "The utility has no replacement command: version/plugin identity and data preservation are asserted.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "ctools version and environment identity"
+        }
+      ]
+    },
+    "update": {
+      "kind": "contract",
+      "reason": "A test-only copy reads a local release reply and replaces network dispatch; newer, up-to-date, newer-installed, missing-release and error branches are exercised without installation, and package records after a local install are checked.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "ctools update dispatch mocked status"
+        },
+        {
+          "path": "tests/stata/contracts.do",
+          "anchor": "ctools update removes records of earlier GitHub installs"
+        }
+      ]
+    },
+    "force": {
+      "kind": "contract",
+      "reason": "A test-only copy reads a local release reply: force installs the latest release when ctools is up to date, and without update it is an error.",
+      "evidence": [
+        {
+          "path": "tests/stata/oracle_tests.do",
+          "anchor": "ctools update force reinstalls the latest release"
+        }
+      ]
+    },
+    "threads": {
+      "kind": "contract",
+      "reason": "The utility has no replacement command: session setting, per-command override, clamping, invalid values and clearing are asserted.",
+      "evidence": [
+        {
+          "path": "tests/stata/contracts.do",
+          "anchor": "session setting stored"
+        }
+      ]
+    },
+    "permanently": {
+      "kind": "contract",
+      "reason": "The utility has no replacement command: the saved setting is written, becomes the default, and is removed; the developer's own setting is restored.",
+      "evidence": [
+        {
+          "path": "tests/stata/contracts.do",
+          "anchor": "saved setting written"
+        }
+      ]
+    }
+  },
+  "cencode": {
+    "noextend": {
+      "kind": "differential",
+      "reason": "Specialized fixtures activate error/type-mismatch behavior as well as ordinary differential cases.",
+      "evidence": [
+        {
+          "path": "tests/stata/cencode.do",
+          "anchor": "noextend rejects unknown strings"
+        }
+      ]
+    }
+  },
+  "cmerge": {
+    "nolabels": {
+      "kind": "differential",
+      "reason": "merge's spelling of nolabel; the result is compared with merge's in output order.",
+      "evidence": [
+        {
+          "path": "tests/stata/cmerge.do",
+          "anchor": "_g3_merge_order \"MRG-04 nolabels\""
+        }
+      ]
+    },
+    "force": {
+      "kind": "differential",
+      "reason": "Specialized fixtures activate error/type-mismatch behavior as well as ordinary differential cases.",
+      "evidence": [
+        {
+          "path": "tests/stata/cmerge.do",
+          "anchor": "benchmark_merge 1:1 id using `using_1', force nogenerate"
+        }
+      ]
+    },
+    "assert": {
+      "kind": "differential",
+      "reason": "Successful assertions compare the full merge; failed assertions compare native return codes.",
+      "evidence": [
+        {
+          "path": "tests/stata/cmerge.do",
+          "anchor": "assert(match) fails correctly"
+        }
+      ]
+    },
+    "snapshot": {
+      "kind": "contract",
+      "reason": "Every injected failure (before any change, after the schema changes, inside the plugin store, after the plugin, after keep()) and every join error is undone from a preserve snapshot: data, variable order, storage types, formats, labels, notes, characteristics, sort marker and c(changed) equal a copy saved before, with no record or frame left; successful merges match the default mode.",
+      "evidence": [
+        {
+          "path": "tests/stata/cmerge.do",
+          "anchor": "foreach mode in default snapshot fast"
+        },
+        {
+          "path": "tests/stata/cmerge.do",
+          "anchor": "rollback m:1 staged: fault at"
+        },
+        {
+          "path": "tests/stata/cmerge.do",
+          "anchor": "successful merge releases its record"
+        }
+      ]
+    },
+    "fast": {
+      "kind": "contract",
+      "reason": "Every injected failure and join error is reported with its return code (no undo is attempted); successful merges match the default mode and leave no record or frame; combining fast with snapshot is refused with r(198).",
+      "evidence": [
+        {
+          "path": "tests/stata/cmerge.do",
+          "anchor": "foreach mode in default snapshot fast"
+        },
+        {
+          "path": "tests/stata/cmerge.do",
+          "anchor": "successful merge releases its record"
+        },
+        {
+          "path": "tests/stata/cmerge.do",
+          "anchor": "snapshot and fast together are rejected"
+        }
+      ]
+    },
+    "tempdta": {
+      "kind": "differential",
+      "reason": "Merges with strL variables through the plugin and a temporary .dta are compared with merge's result for 1:1, m:1, 1:m, m:m and _n merges with update, replace, keep(), keepusing(), generate(), nogenerate, nolabel and nonotes: values, storage types, formats, labels, value labels, notes, characteristics, data label, sort marker and c(changed); a failure before the merged data are used leaves the master unchanged.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_strl.do",
+          "anchor": "test_pass \"MERGE-09 cmerge spec `i' with tempdta\""
+        },
+        {
+          "path": "tests/stata/s2_strl.do",
+          "anchor": "MERGE-09 cmerge tempdta fault `fault'"
+        },
+        {
+          "path": "tests/stata/s2_strl.do",
+          "anchor": "MERGE-09 cmerge m:1 30,000 rows tempdta"
+        }
+      ]
+    },
+    "debug": {
+      "kind": "differential",
+      "reason": "merge's undocumented debug option: accepted, shows the command performing the merge, and the result equals merge's.",
+      "evidence": [
+        {
+          "path": "tests/stata/cmerge.do",
+          "anchor": "MERGE-03 debug"
+        }
+      ]
+    }
+  },
+  "creghdfe": {
+    "snapshot": {
+      "kind": "contract",
+      "reason": "Failures injected after the first change are undone from a preserve snapshot: data, variable order, labels, notes, characteristics, sort marker and c(changed) equal a copy saved before; successful results equal the default mode.",
+      "evidence": [
+        {
+          "path": "tests/stata/creghdfe.do",
+          "anchor": "[rollback] outputs created"
+        },
+        {
+          "path": "tests/stata/creghdfe.do",
+          "anchor": "[rollback] option `mode' gives the default results"
+        }
+      ]
+    },
+    "fast": {
+      "kind": "contract",
+      "reason": "Injected failures are reported and, with no undo, leave the data changed; successful results equal the default mode; combining fast with snapshot is refused before any change.",
+      "evidence": [
+        {
+          "path": "tests/stata/creghdfe.do",
+          "anchor": "[rollback] outputs created"
+        },
+        {
+          "path": "tests/stata/creghdfe.do",
+          "anchor": "[rollback] option `mode' gives the default results"
+        },
+        {
+          "path": "tests/stata/creghdfe.do",
+          "anchor": "[rollback] snapshot and fast together refused"
+        }
+      ]
+    },
+    "group_id": {
+      "kind": "differential",
+      "reason": "group() and individual() are compared with reghdfe 6.13.1 (one row per group, the individual effect aggregated by mean or sum; e(b), e(V), e(dof_table) and the fit statistics, with clusters, robust, if and factor regressors), group() alone too; aweights and pweights with the regression on explicit individual shares, singletons with a loop applying the rule, and the errors and refusals.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_hdfe.do",
+          "anchor": "\"y|absorb(year inventor)\""
+        }
+      ]
+    },
+    "individual_id": {
+      "kind": "differential",
+      "reason": "group() and individual() are compared with reghdfe 6.13.1 (one row per group, the individual effect aggregated by mean or sum; e(b), e(V), e(dof_table) and the fit statistics, with clusters, robust, if and factor regressors); aweights and pweights with the regression on explicit individual shares, singletons with a loop applying the rule, and the errors and refusals.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_hdfe.do",
+          "anchor": "\"y|absorb(year inventor)\""
+        }
+      ]
+    },
+    "aggregation": {
+      "kind": "differential",
+      "reason": "aggregation(mean) and aggregation(sum) are compared with reghdfe 6.13.1, with the individual effect alone and with another absorbed effect; aggregation(median) is r(9), as in reghdfe.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_hdfe.do",
+          "anchor": "\"ys|absorb(year inventor) aggregation(sum)\""
+        }
+      ]
+    },
+    "fevce": {
+      "kind": "differential",
+      "reason": "fevce(bootstrap) with draws(stata) is compared with an oracle that refits reghdfe, absorb(..., savefe), on each replicate's expanded data from bsample's draws: per-level SEs, valid-replicate counts and d's SE for one effect with a cluster bootstrap and two effects with aweights; shared replicates with vce(bootstrap), sestub(), and the refusals are tested. The ci suboption's percentile bounds are compared with the bounds of the oracle's effects over the same replicates.",
+      "evidence": [
+        {
+          "path": "tests/stata/bootstrap_reference.do",
+          "anchor": "program define _fe_oracle"
+        },
+        {
+          "path": "tests/stata/bootstrap_reference.do",
+          "anchor": "two effects: per-level and d SEs equal the oracle"
+        },
+        {
+          "path": "tests/stata/bootstrap_reference.do",
+          "anchor": "creghdfe ci: percentile bounds of reghdfe's effects on the same draws"
+        }
+      ]
+    },
+    "nowildtable": {
+      "kind": "contract",
+      "reason": "Display only: with wildbootstrap() it suppresses the wild bootstrap table; e(b), e(V) and the wild results are posted as without it, and replay still shows the table.",
+      "evidence": [
+        {
+          "path": "tests/stata/bootstrap_reference.do",
+          "anchor": "e(b), e(V) unchanged; coefs(), noci, nowildtable, replay"
+        }
+      ]
+    },
+    "nosample": {
+      "kind": "contract",
+      "reason": "As reghdfe: nosample posts no e(sample); timeit shows the timer tables and returns r(timer); nowarn hides the keepsingletons warning.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_hdfe.do",
+          "anchor": "HDFE-12/13/14/21 nosample, timeit, version(), nowarn, nohe"
+        }
+      ]
+    },
+    "timeit": {
+      "kind": "contract",
+      "reason": "As reghdfe: nosample posts no e(sample); timeit shows the timer tables and returns r(timer); nowarn hides the keepsingletons warning.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_hdfe.do",
+          "anchor": "HDFE-12/13/14/21 nosample, timeit, version(), nowarn, nohe"
+        }
+      ]
+    },
+    "nowarn": {
+      "kind": "contract",
+      "reason": "As reghdfe: nosample posts no e(sample); timeit shows the timer tables and returns r(timer); nowarn hides the keepsingletons warning.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_hdfe.do",
+          "anchor": "HDFE-12/13/14/21 nosample, timeit, version(), nowarn, nohe"
+        }
+      ]
+    },
+    "version": {
+      "kind": "rejection",
+      "reason": "version(3|5) is r(198) (historical reghdfe, not implemented); other numbers are r(9), as reghdfe.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_hdfe.do",
+          "anchor": "HDFE-12/13/14/21 nosample, timeit, version(), nowarn, nohe"
+        }
+      ]
+    },
+    "technique": {
+      "kind": "differential",
+      "reason": "MAP results agree with reghdfe; unsupported LSMR/LSQR requests are explicitly rejected with r(198). Invalid names retain r(9)/r(3498). LSMR remains available with individual().",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_hdfe.do",
+          "anchor": "HDFE-15 solver options"
+        }
+      ]
+    },
+    "transform": {
+      "kind": "differential",
+      "reason": "e(b) equals reghdfe's with the same option at tolerance(1e-12); invalid values give reghdfe's r(9)/r(3498).",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_hdfe.do",
+          "anchor": "HDFE-15 solver options"
+        }
+      ]
+    },
+    "acceleration": {
+      "kind": "differential",
+      "reason": "e(b) equals reghdfe's with the same option at tolerance(1e-12); invalid values give reghdfe's r(9)/r(3498).",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_hdfe.do",
+          "anchor": "HDFE-15 solver options"
+        }
+      ]
+    },
+    "preconditioner": {
+      "kind": "differential",
+      "reason": "e(b) equals reghdfe's with the same option at tolerance(1e-12); invalid values give reghdfe's r(9)/r(3498).",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_hdfe.do",
+          "anchor": "HDFE-15 solver options"
+        }
+      ]
+    },
+    "prune": {
+      "kind": "differential",
+      "reason": "e(b) equals reghdfe's with the same option at tolerance(1e-12); invalid values give reghdfe's r(9)/r(3498).",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_hdfe.do",
+          "anchor": "HDFE-15 solver options"
+        }
+      ]
+    },
+    "poolsize": {
+      "kind": "differential",
+      "reason": "e(b) equals reghdfe's with the same option at tolerance(1e-12); invalid values give reghdfe's r(9)/r(3498).",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_hdfe.do",
+          "anchor": "HDFE-15 solver options"
+        }
+      ]
+    },
+    "compact": {
+      "kind": "differential",
+      "reason": "e(b) equals reghdfe's with the same option at tolerance(1e-12); invalid values give reghdfe's r(9)/r(3498).",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_hdfe.do",
+          "anchor": "HDFE-15 solver options"
+        }
+      ]
+    },
+    "parallel": {
+      "kind": "differential",
+      "reason": "e(b) equals reghdfe's with the same option at tolerance(1e-12); invalid values give reghdfe's r(9)/r(3498).",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_hdfe.do",
+          "anchor": "HDFE-15 solver options"
+        }
+      ]
+    },
+    "fastregress": {
+      "kind": "differential",
+      "reason": "e(b) equals reghdfe's with the same option at tolerance(1e-12); invalid values give reghdfe's r(9)/r(3498).",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_hdfe.do",
+          "anchor": "HDFE-15 solver options"
+        }
+      ]
+    },
+    "nopartialout": {
+      "kind": "unsupported",
+      "reason": "reghdfe hands over its Mata HDFE object; creghdfe has none; r(198) with a message.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_hdfe.do",
+          "anchor": "HDFE-18 programming options refused"
+        }
+      ]
+    },
+    "noregress": {
+      "kind": "unsupported",
+      "reason": "reghdfe hands over its Mata HDFE object; creghdfe has none; r(198) with a message.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_hdfe.do",
+          "anchor": "HDFE-18 programming options refused"
+        }
+      ]
+    },
+    "keepmata": {
+      "kind": "unsupported",
+      "reason": "reghdfe hands over its Mata HDFE object; creghdfe has none; r(198) with a message.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_hdfe.do",
+          "anchor": "HDFE-18 programming options refused"
+        }
+      ]
+    },
+    "varlist_is_touse": {
+      "kind": "unsupported",
+      "reason": "reghdfe hands over its Mata HDFE object; creghdfe has none; r(198) with a message.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_hdfe.do",
+          "anchor": "HDFE-18 programming options refused"
+        }
+      ]
+    }
+  },
+  "crangestat": {
+    "excludeby": {
+      "kind": "contract",
+      "reason": "rangestat has no excludeby(). Every statistic, with each weight type, by(), if, scalar and variable bounds and numeric, string, two-variable and strL classes, is compared with a brute-force Mata reference over the same windows; leave-firm-out sums and means with totals; the weighted formulas with collapse and summarize, detail on the kept rows of sampled windows; excludeby() of a unique variable with excludeself; (corr) with correlate on the kept rows.",
+      "evidence": [
+        {
+          "path": "tests/stata/crangestat.do",
+          "anchor": "excludeby() and weights against the reference"
+        },
+        {
+          "path": "tests/stata/crangestat.do",
+          "anchor": "excludeby(id) is excludeself"
+        },
+        {
+          "path": "tests/stata/crangestat.do",
+          "anchor": "windows match collapse of their kept rows"
+        },
+        {
+          "path": "tests/stata/crangestat.do",
+          "anchor": "(corr) with excludeby()"
+        }
+      ]
+    },
+    "snapshot": {
+      "kind": "contract",
+      "reason": "Failures injected after the first change are undone from a preserve snapshot: data, variable order, labels, notes, characteristics, sort marker and c(changed) equal a copy saved before; successful results equal the default mode.",
+      "evidence": [
+        {
+          "path": "tests/stata/crangestat.do",
+          "anchor": "[rollback] outputs created"
+        },
+        {
+          "path": "tests/stata/crangestat.do",
+          "anchor": "[rollback] option `mode' gives the default results"
+        }
+      ]
+    },
+    "fast": {
+      "kind": "contract",
+      "reason": "Injected failures are reported and, with no undo, leave the data changed; successful results equal the default mode; combining fast with snapshot is refused before any change.",
+      "evidence": [
+        {
+          "path": "tests/stata/crangestat.do",
+          "anchor": "[rollback] outputs created"
+        },
+        {
+          "path": "tests/stata/crangestat.do",
+          "anchor": "[rollback] option `mode' gives the default results"
+        },
+        {
+          "path": "tests/stata/crangestat.do",
+          "anchor": "[rollback] snapshot and fast together refused"
+        }
+      ]
+    },
+    "casewise": {
+      "kind": "differential",
+      "reason": "Casewise deletion for every single statistic (with by(), excludeself, if, newvar= and variable bounds), for (corr) and for a user-written Mata function is compared with rangestat's results, window by window, with labels, variable order and r(newvars).",
+      "evidence": [
+        {
+          "path": "tests/stata/crangestat.do",
+          "anchor": "_crs_cmp RSTAT-04 casewise every single statistic"
+        },
+        {
+          "path": "tests/stata/regressions.do",
+          "anchor": "by(idcode) casewise|"
+        }
+      ]
+    },
+    "describe": {
+      "kind": "differential",
+      "reason": "describe and local() run through rangestat and crangestat on the same data: the new variables, their labels and order, r(newvars), r(rangestat_version) and the local's contents agree.",
+      "evidence": [
+        {
+          "path": "tests/stata/crangestat.do",
+          "anchor": "_crs_cmp RSTAT-04 describe and local()"
+        }
+      ]
+    },
+    "local": {
+      "kind": "differential",
+      "reason": "describe and local() run through rangestat and crangestat on the same data: the new variables, their labels and order, r(newvars), r(rangestat_version) and the local's contents agree.",
+      "evidence": [
+        {
+          "path": "tests/stata/crangestat.do",
+          "anchor": "_crs_cmp RSTAT-04 describe and local()"
+        }
+      ]
+    },
+    "nocheck": {
+      "kind": "differential",
+      "reason": "nocheck only turns off rangestat's shortcut for repeated interval bounds; the results with it equal rangestat's.",
+      "evidence": [
+        {
+          "path": "tests/stata/crangestat.do",
+          "anchor": "_crs_cmp RSTAT-04 nocheck"
+        }
+      ]
+    }
+  },
+  "cwinsor": {
+    "snapshot": {
+      "kind": "contract",
+      "reason": "Failures injected after the first change are undone from a preserve snapshot: data, variable order, labels, notes, characteristics, sort marker and c(changed) equal a copy saved before; successful results equal the default mode.",
+      "evidence": [
+        {
+          "path": "tests/stata/cwinsor.do",
+          "anchor": "[rollback] in place after plugin"
+        },
+        {
+          "path": "tests/stata/cwinsor.do",
+          "anchor": "[rollback] option `mode' gives the default results"
+        }
+      ]
+    },
+    "fast": {
+      "kind": "contract",
+      "reason": "Injected failures are reported and, with no undo, leave the data changed; successful results equal the default mode; combining fast with snapshot is refused before any change.",
+      "evidence": [
+        {
+          "path": "tests/stata/cwinsor.do",
+          "anchor": "[rollback] in place after plugin"
+        },
+        {
+          "path": "tests/stata/cwinsor.do",
+          "anchor": "[rollback] option `mode' gives the default results"
+        },
+        {
+          "path": "tests/stata/cwinsor.do",
+          "anchor": "[rollback] snapshot and fast together refused"
+        }
+      ]
+    },
+    "generate": {
+      "kind": "differential",
+      "reason": "generate(), replace, nomissing and r() are compared with gstats winsor.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "WINS-05..08 generate(), replace, nomissing, r() as gstats winsor"
+        }
+      ]
+    },
+    "nomissing": {
+      "kind": "differential",
+      "reason": "generate(), replace, nomissing and r() are compared with gstats winsor.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "WINS-05..08 generate(), replace, nomissing, r() as gstats winsor"
+        }
+      ]
+    },
+    "label": {
+      "kind": "differential",
+      "reason": "Variable labels are compared with winsor2's label option.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_bin.do",
+          "anchor": "WINS-01 label as winsor2's"
+        }
+      ]
+    },
+    "compress": {
+      "kind": "differential",
+      "reason": "gstats winsor's gtools options are accepted as gstats accepts them and leave the generated values equal to gstats winsor's; invalid hashmethod() and oncollision() values exit with gstats' return codes.",
+      "evidence": [
+        {
+          "path": "tests/stata/cwinsor.do",
+          "anchor": "foreach o in \"compress\" \"forcestrl\" \"hash(1)\""
+        }
+      ]
+    },
+    "forcestrl": {
+      "kind": "differential",
+      "reason": "gstats winsor's gtools options are accepted as gstats accepts them and leave the generated values equal to gstats winsor's; invalid hashmethod() and oncollision() values exit with gstats' return codes.",
+      "evidence": [
+        {
+          "path": "tests/stata/cwinsor.do",
+          "anchor": "foreach o in \"compress\" \"forcestrl\" \"hash(1)\""
+        }
+      ]
+    },
+    "benchmark": {
+      "kind": "differential",
+      "reason": "gstats winsor's gtools options are accepted as gstats accepts them and leave the generated values equal to gstats winsor's; invalid hashmethod() and oncollision() values exit with gstats' return codes.",
+      "evidence": [
+        {
+          "path": "tests/stata/cwinsor.do",
+          "anchor": "foreach o in \"compress\" \"forcestrl\" \"hash(1)\""
+        }
+      ]
+    },
+    "benchmarklevel": {
+      "kind": "differential",
+      "reason": "gstats winsor's gtools options are accepted as gstats accepts them and leave the generated values equal to gstats winsor's; invalid hashmethod() and oncollision() values exit with gstats' return codes.",
+      "evidence": [
+        {
+          "path": "tests/stata/cwinsor.do",
+          "anchor": "foreach o in \"compress\" \"forcestrl\" \"hash(1)\""
+        }
+      ]
+    },
+    "hashmethod": {
+      "kind": "differential",
+      "reason": "gstats winsor's gtools options are accepted as gstats accepts them and leave the generated values equal to gstats winsor's; invalid hashmethod() and oncollision() values exit with gstats' return codes.",
+      "evidence": [
+        {
+          "path": "tests/stata/cwinsor.do",
+          "anchor": "foreach o in \"compress\" \"forcestrl\" \"hash(1)\""
+        },
+        {
+          "path": "tests/stata/cwinsor.do",
+          "anchor": "foreach o in \"oncollision(foo)\" \"hashmethod(foo)\""
+        }
+      ]
+    },
+    "oncollision": {
+      "kind": "differential",
+      "reason": "gstats winsor's gtools options are accepted as gstats accepts them and leave the generated values equal to gstats winsor's; invalid hashmethod() and oncollision() values exit with gstats' return codes.",
+      "evidence": [
+        {
+          "path": "tests/stata/cwinsor.do",
+          "anchor": "foreach o in \"compress\" \"forcestrl\" \"hash(1)\""
+        },
+        {
+          "path": "tests/stata/cwinsor.do",
+          "anchor": "foreach o in \"oncollision(foo)\" \"hashmethod(foo)\""
+        }
+      ]
+    }
+  },
+  "crangejoin": {
+    "snapshot": {
+      "kind": "contract",
+      "reason": "Failures injected after the first change are undone from a preserve snapshot: data, variable order, labels, notes, characteristics, sort marker and c(changed) equal a copy saved before; successful results equal the default mode.",
+      "evidence": [
+        {
+          "path": "tests/stata/crangejoin.do",
+          "anchor": "[rollback] string by(), all variables"
+        },
+        {
+          "path": "tests/stata/crangejoin.do",
+          "anchor": "[rollback] option `mode' gives the default results"
+        }
+      ]
+    },
+    "fast": {
+      "kind": "contract",
+      "reason": "Injected failures are reported and, with no undo, leave the data changed; successful results equal the default mode; combining fast with snapshot is refused before any change.",
+      "evidence": [
+        {
+          "path": "tests/stata/crangejoin.do",
+          "anchor": "[rollback] string by(), all variables"
+        },
+        {
+          "path": "tests/stata/crangejoin.do",
+          "anchor": "[rollback] option `mode' gives the default results"
+        },
+        {
+          "path": "tests/stata/crangejoin.do",
+          "anchor": "[rollback] snapshot and fast together refused"
+        }
+      ]
+    }
+  },
+  "cinterpolate": {
+    "cubic": {
+      "kind": "contract",
+      "reason": "Known cubic polynomials, tied anchors, sparse groups, selections, thread consistency, and extrapolation rejection are checked.",
+      "evidence": [
+        {
+          "path": "tests/stata/cinterpolate.do",
+          "anchor": "cubic polynomial on irregular grouped x"
+        },
+        {
+          "path": "tests/stata/cinterpolate.do",
+          "anchor": "cubic rejects extrapolation without creating output"
+        }
+      ]
+    }
+  },
+  "cineq": {
+    "by": {
+      "kind": "differential",
+      "reason": "The command suite compares each by() group's row of r(stats) with ineqdeco run on that group alone.",
+      "evidence": [
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "by(): each group's row against ineqdeco on the group"
+        }
+      ]
+    },
+    "lorenz": {
+      "kind": "differential",
+      "reason": "The command suite compares the Lorenz ordinates with lorenz 1.0.3 (Jann), with and without weights.",
+      "evidence": [
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "_ci_near \"lorenz L("
+        }
+      ]
+    },
+    "glorenz": {
+      "kind": "differential",
+      "reason": "The command suite checks each generalized Lorenz ordinate against the mean times the Lorenz ordinate compared with lorenz 1.0.3.",
+      "evidence": [
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "_ci_near \"glorenz GL("
+        }
+      ]
+    },
+    "shares": {
+      "kind": "differential",
+      "reason": "The command suite compares shares(4) with pshare 1.2.8's quartile shares, with and without weights.",
+      "evidence": [
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "shares(4) `s' equals pshare's quartile share"
+        }
+      ]
+    },
+    "reps": {
+      "kind": "contract",
+      "reason": "The command suite checks that bootstrap results are the same on one thread and on the full team, and that fweights resample as the expanded data.",
+      "evidence": [
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "bootstrap on any team"
+        },
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "fweight bootstrap = expanded data"
+        }
+      ]
+    },
+    "seed": {
+      "kind": "contract",
+      "reason": "The command suite checks that seed() fixes the replications on any team and that set seed governs them without seed().",
+      "evidence": [
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "bootstrap on any team"
+        },
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "set seed governs the bootstrap"
+        }
+      ]
+    },
+    "cluster": {
+      "kind": "contract",
+      "reason": "The command suite runs cluster() and cluster() with strata() on one thread and on the full team and requires the same results.",
+      "evidence": [
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "\"cluster(cl)\" \"strata(st)\" \"cluster(cl) strata(st)\""
+        }
+      ]
+    },
+    "strata": {
+      "kind": "contract",
+      "reason": "The command suite runs strata() and strata() with cluster() on one thread and on the full team and requires the same results.",
+      "evidence": [
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "\"cluster(cl)\" \"strata(st)\" \"cluster(cl) strata(st)\""
+        }
+      ]
+    },
+    "percentile": {
+      "kind": "contract",
+      "reason": "The command suite runs percentile intervals on one thread and on the full team and requires the same bounds.",
+      "evidence": [
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "\"cluster(cl) strata(st)\" \"percentile\""
+        }
+      ]
+    },
+    "level": {
+      "kind": "contract",
+      "reason": "The command suite checks the normal interval at level(90) against the estimate and standard error.",
+      "evidence": [
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "level(90) sets the normal interval"
+        }
+      ]
+    },
+    "saving": {
+      "kind": "contract",
+      "reason": "The command suite requires the saved file to equal the dataset clear leaves.",
+      "evidence": [
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "saving() = clear"
+        }
+      ]
+    },
+    "clear": {
+      "kind": "contract",
+      "reason": "The command suite requires the dataset of results to hold r(stats), the group sizes and the by() variables' labels.",
+      "evidence": [
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "clear holds r(stats) and the by() metadata"
+        },
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "clear with the bootstrap"
+        }
+      ]
+    },
+    "frame": {
+      "kind": "contract",
+      "reason": "The command suite requires the frame of results to hold r(stats), the group sizes, value labels and variable labels.",
+      "evidence": [
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "frame() holds r(stats), labels and formats"
+        }
+      ]
+    },
+    "sgini": {
+      "kind": "contract",
+      "reason": "S-Gini values match their definition computed with Stata commands (weighted and unweighted, with ties) to 1e-11, sgini2 equals the Gini, by() groups equal separate runs, bootstrap S-Gini(2) replicates equal the Gini's; nonpositive parameters are rejected.",
+      "evidence": [
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "_cx_near \"S-Gini(`nu') `v' `wt'\""
+        },
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "_cx_rc \"sgini() parameter must be positive\""
+        }
+      ]
+    },
+    "sumdist": {
+      "kind": "differential",
+      "reason": "Every sh#, cush#, gl#, q# and qrel# equals SSC sumdist 2.1.0's (and its missing values where xtile leaves groups empty) for 2 to 17 groups and every weight type; by() groups and the bootstrap keep the groups.",
+      "evidence": [
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "sumdist `data' `wexp' ngps(`ng')"
+        }
+      ]
+    },
+    "sources": {
+      "kind": "contract",
+      "reason": "Contributions add up to the Gini and S-Gini, shares and Shorrocks shares to one, elasticities to zero; means, shares, Shorrocks shares and concentration indices match their definitions computed with Stata commands; by() groups equal separate runs; tied totals do not depend on row order; invalid combinations are rejected.",
+      "evidence": [
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "contributions add up to the Gini"
+        },
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "concentration of `s', nu = `nu'"
+        },
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "sources that do not add up"
+        }
+      ]
+    },
+    "graph": {
+      "kind": "contract",
+      "reason": "lorenz, glorenz and pen graphs are drawn with and without by() and bygroup(), twoway options pass through, an unknown type and more than 20 curves are rejected, and the data in memory keep their signature.",
+      "evidence": [
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "graph() leaves the data alone"
+        },
+        {
+          "path": "tests/stata/cineq.do",
+          "anchor": "_cx_rc \"graph() type\""
+        }
+      ]
+    }
+  },
+  "cdistinct": {
+    "missing": {
+      "kind": "differential",
+      "reason": "The command suite compares counts, return codes and stored results with distinct 1.4.3 for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cdistinct.do",
+          "anchor": "distinct oracle: numeric, string, joint, missing, if and in"
+        }
+      ]
+    },
+    "abbrev": {
+      "kind": "differential",
+      "reason": "The command suite compares everything printed, the return code and the stored results with distinct 1.4.3 for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cdistinct.do",
+          "anchor": "table layout, abbrev(), width(), minimum(), maximum() and the note match distinct"
+        }
+      ]
+    },
+    "joint": {
+      "kind": "differential",
+      "reason": "The command suite compares everything printed, the return code and the stored results with distinct 1.4.3 for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cdistinct.do",
+          "anchor": "distinct oracle: numeric, string, joint, missing, if and in"
+        },
+        {
+          "path": "tests/stata/cdistinct.do",
+          "anchor": "joint table, no observations and syntax errors match distinct"
+        }
+      ]
+    },
+    "minimum": {
+      "kind": "differential",
+      "reason": "The command suite compares everything printed, the return code and the stored results with distinct 1.4.3 for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cdistinct.do",
+          "anchor": "distinct oracle: numeric, string, joint, missing, if and in"
+        },
+        {
+          "path": "tests/stata/cdistinct.do",
+          "anchor": "table layout, abbrev(), width(), minimum(), maximum() and the note match distinct"
+        },
+        {
+          "path": "tests/stata/cdistinct.do",
+          "anchor": "minimum and maximum hide rows; results are zero only when no row is shown; thread parity"
+        }
+      ]
+    },
+    "maximum": {
+      "kind": "differential",
+      "reason": "The command suite compares everything printed, the return code and the stored results with distinct 1.4.3 for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cdistinct.do",
+          "anchor": "distinct oracle: numeric, string, joint, missing, if and in"
+        },
+        {
+          "path": "tests/stata/cdistinct.do",
+          "anchor": "table layout, abbrev(), width(), minimum(), maximum() and the note match distinct"
+        },
+        {
+          "path": "tests/stata/cdistinct.do",
+          "anchor": "minimum and maximum hide rows; results are zero only when no row is shown; thread parity"
+        }
+      ]
+    },
+    "width": {
+      "kind": "differential",
+      "reason": "The command suite compares everything printed, the return code and the stored results with distinct 1.4.3 for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cdistinct.do",
+          "anchor": "table layout, abbrev(), width(), minimum(), maximum() and the note match distinct"
+        }
+      ]
+    },
+    "sort": {
+      "kind": "differential",
+      "reason": "The command suite compares everything printed, the return code and the stored results with distinct 1.4.3 for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cdistinct.do",
+          "anchor": "sort() orders rows, and its errors, as distinct does"
+        }
+      ]
+    },
+    "sort2": {
+      "kind": "differential",
+      "reason": "The command suite compares everything printed, the return code and the stored results with distinct 1.4.3 for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cdistinct.do",
+          "anchor": "sort() orders rows, and its errors, as distinct does"
+        }
+      ]
+    },
+    "verbose": {
+      "kind": "contract",
+      "reason": "The option is an addition of ctools; the command suite checks its contract.",
+      "evidence": [
+        {
+          "path": "tests/stata/cdistinct.do",
+          "anchor": "verbose timing placement; no Mata globals are created"
+        }
+      ]
+    },
+    "threads": {
+      "kind": "contract",
+      "reason": "The option is an addition of ctools; the command suite checks its contract.",
+      "evidence": [
+        {
+          "path": "tests/stata/cdistinct.do",
+          "anchor": "minimum and maximum hide rows; results are zero only when no row is shown; thread parity"
+        },
+        {
+          "path": "tests/stata/cdistinct.do",
+          "anchor": "hash growth, high-cardinality fallback, and sorted missing keys"
+        }
+      ]
+    }
+  },
+  "chdfe": {
+    "absorb": {
+      "kind": "differential",
+      "reason": "The command suite checks reference counts or residuals and saved results, with output and failure contracts for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/chdfe.do",
+          "anchor": "weighted projections, interactions, slopes, singleton samples, and degrees of freedom"
+        }
+      ]
+    },
+    "generate": {
+      "kind": "differential",
+      "reason": "The command suite checks reference counts or residuals and saved results, with output and failure contracts for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/chdfe.do",
+          "anchor": "weighted projections, interactions, slopes, singleton samples, and degrees of freedom"
+        }
+      ]
+    },
+    "sample": {
+      "kind": "differential",
+      "reason": "The command suite checks reference counts or residuals and saved results, with output and failure contracts for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/chdfe.do",
+          "anchor": "weighted projections, interactions, slopes, singleton samples, and degrees of freedom"
+        }
+      ]
+    },
+    "tolerance": {
+      "kind": "differential",
+      "reason": "The command suite checks reference counts or residuals and saved results, with output and failure contracts for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/chdfe.do",
+          "anchor": "weighted projections, interactions, slopes, singleton samples, and degrees of freedom"
+        }
+      ]
+    },
+    "clustervars": {
+      "kind": "differential",
+      "reason": "The command suite checks reference counts or residuals and saved results, with output and failure contracts for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/chdfe.do",
+          "anchor": "cluster nesting and degrees-of-freedom options"
+        }
+      ]
+    },
+    "dofadjustments": {
+      "kind": "differential",
+      "reason": "The command suite checks reference counts or residuals and saved results, with output and failure contracts for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/chdfe.do",
+          "anchor": "cluster nesting and degrees-of-freedom options"
+        }
+      ]
+    },
+    "keepsingletons": {
+      "kind": "differential",
+      "reason": "The command suite checks reference counts or residuals and saved results, with output and failure contracts for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/chdfe.do",
+          "anchor": "cluster nesting and degrees-of-freedom options"
+        }
+      ]
+    },
+    "clear": {
+      "kind": "differential",
+      "reason": "The command suite checks reference counts or residuals and saved results, with output and failure contracts for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/chdfe.do",
+          "anchor": "clear output, saved IDs, empty sample and rollback"
+        }
+      ]
+    },
+    "keepvars": {
+      "kind": "differential",
+      "reason": "The command suite checks reference counts or residuals and saved results, with output and failure contracts for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/chdfe.do",
+          "anchor": "clear output, saved IDs, empty sample and rollback"
+        }
+      ]
+    },
+    "keepids": {
+      "kind": "differential",
+      "reason": "The command suite checks reference counts or residuals and saved results, with output and failure contracts for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/chdfe.do",
+          "anchor": "clear output, saved IDs, empty sample and rollback"
+        }
+      ]
+    },
+    "threads": {
+      "kind": "differential",
+      "reason": "The command suite checks reference counts or residuals and saved results, with output and failure contracts for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/chdfe.do",
+          "anchor": "solver choices, strings, pool size and threads"
+        }
+      ]
+    },
+    "poolsize": {
+      "kind": "differential",
+      "reason": "The command suite checks reference counts or residuals and saved results, with output and failure contracts for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/chdfe.do",
+          "anchor": "solver choices, strings, pool size and threads"
+        }
+      ]
+    },
+    "transform": {
+      "kind": "differential",
+      "reason": "The command suite checks reference counts or residuals and saved results, with output and failure contracts for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/chdfe.do",
+          "anchor": "solver choices, strings, pool size and threads"
+        }
+      ]
+    },
+    "acceleration": {
+      "kind": "differential",
+      "reason": "The command suite checks reference counts or residuals and saved results, with output and failure contracts for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/chdfe.do",
+          "anchor": "solver choices, strings, pool size and threads"
+        }
+      ]
+    },
+    "verbose": {
+      "kind": "contract",
+      "reason": "The command suite checks reference counts or residuals and saved results, with output and failure contracts for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/chdfe.do",
+          "anchor": "diagnostics, unlimited iterations, and version"
+        }
+      ]
+    },
+    "verbosity": {
+      "kind": "contract",
+      "reason": "The command suite checks reference counts or residuals and saved results, with output and failure contracts for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/chdfe.do",
+          "anchor": "diagnostics, unlimited iterations, and version"
+        }
+      ]
+    },
+    "timeit": {
+      "kind": "contract",
+      "reason": "The command suite checks reference counts or residuals and saved results, with output and failure contracts for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/chdfe.do",
+          "anchor": "diagnostics, unlimited iterations, and version"
+        }
+      ]
+    },
+    "version": {
+      "kind": "contract",
+      "reason": "The command suite checks reference counts or residuals and saved results, with output and failure contracts for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/chdfe.do",
+          "anchor": "diagnostics, unlimited iterations, and version"
+        }
+      ]
+    },
+    "maxiterations": {
+      "kind": "contract",
+      "reason": "The command suite checks reference counts or residuals and saved results, with output and failure contracts for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/chdfe.do",
+          "anchor": "diagnostics, unlimited iterations, and version"
+        }
+      ]
+    },
+    "groupvar": {
+      "kind": "differential",
+      "reason": "The command suite checks reference counts or residuals and saved results, with output and failure contracts for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/chdfe.do",
+          "anchor": "mobility group numbering and absent eligible pair"
+        }
+      ]
+    }
+  },
+  "cpsmatch": {
+    "ate": {
+      "kind": "differential",
+      "reason": "ATT, ATU and ATE, their standard errors and every psmatch2 variable are compared with psmatch2 4.0.12.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_psm.do",
+          "anchor": "_s2psm_cmp PSM-02 ate, many neighbors"
+        }
+      ]
+    },
+    "mahalanobis": {
+      "kind": "differential",
+      "reason": "Mahalanobis matching in every method is compared with psmatch2, including the order of _n# and the caliper on squared distance.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_psm.do",
+          "anchor": "_s2psm_cmp PSM-03 mahalanobis common:"
+        }
+      ]
+    },
+    "w": {
+      "kind": "differential",
+      "reason": "A user weighting matrix in w() is compared with psmatch2.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_psm.do",
+          "anchor": "_s2psm_cmp PSM-03 w():"
+        }
+      ]
+    },
+    "llr": {
+      "kind": "differential",
+      "reason": "Local linear regression matching with every kernel is compared with psmatch2.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_psm.do",
+          "anchor": "_s2psm_cmp PSM-04 llr without outcome"
+        }
+      ]
+    },
+    "ai": {
+      "kind": "differential",
+      "reason": "Abadie-Imbens standard errors and _self_ variables are compared with psmatch2.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_psm.do",
+          "anchor": "_s2psm_cmp PSM-06 ai with radius"
+        }
+      ]
+    },
+    "samplevar": {
+      "kind": "differential",
+      "reason": "The sample variance with ai() is compared with psmatch2.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_psm.do",
+          "anchor": "ai(3) samplevar ate neighbor(2)"
+        }
+      ]
+    },
+    "altvariance": {
+      "kind": "differential",
+      "reason": "The Abadie et al. (2004) variance with ai() is compared with psmatch2, with one outcome.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_psm.do",
+          "anchor": "ai(2) altvariance samplevar ate"
+        }
+      ]
+    },
+    "debug": {
+      "kind": "differential",
+      "reason": "The parts of the Abadie-Imbens (2016) correction that debug returns are compared with psmatch2.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_psm.do",
+          "anchor": "ai(3) neighbor(3) ate logit debug"
+        }
+      ]
+    },
+    "trim": {
+      "kind": "differential",
+      "reason": "Density-based trimming of the support is compared with psmatch2.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_psm.do",
+          "anchor": "_s2psm_cmp PSM-07 trim out of range"
+        }
+      ]
+    },
+    "odds": {
+      "kind": "differential",
+      "reason": "Matching on the log odds is compared with psmatch2.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_psm.do",
+          "anchor": "odds logit trim(5) ate"
+        }
+      ]
+    },
+    "index": {
+      "kind": "differential",
+      "reason": "Matching on the linear index is compared with psmatch2.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_psm.do",
+          "anchor": "\"index common\""
+        }
+      ]
+    },
+    "quietly": {
+      "kind": "differential",
+      "reason": "Results with the score model output hidden are compared with psmatch2.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_psm.do",
+          "anchor": "quietly logit kernel"
+        }
+      ]
+    },
+    "warnings": {
+      "kind": "differential",
+      "reason": "Results with warnings on are compared with psmatch2; the warning text itself is not compared.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_psm.do",
+          "anchor": "_s2psm_cmp S3 warnings, tied score:"
+        }
+      ]
+    },
+    "spline": {
+      "kind": "contract",
+      "reason": "spline calls the user-written spline package as psmatch2 does; without the package both exit with the same error, which is all this machine verifies.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_psm.do",
+          "anchor": "PSM-05 spline without the spline package"
+        }
+      ]
+    },
+    "nknots": {
+      "kind": "contract",
+      "reason": "nknots() is passed to the spline package as in psmatch2; the comparison runs only when spline is installed.",
+      "evidence": [
+        {
+          "path": "tests/stata/s2_psm.do",
+          "anchor": "PSM-05 spline nknots()"
+        }
+      ]
+    }
+  },
+  "csample": {
+    "pduplicates": {
+      "kind": "contract",
+      "reason": "sample's undocumented tie-avoidance setting: csample draws without ties, so it is accepted and has no effect; output and return codes, including an invalid value, are compared with sample.",
+      "evidence": [
+        {
+          "path": "tests/stata/csample.do",
+          "anchor": "pduplicates(.5) by(g)"
+        }
+      ]
+    }
+  },
+  "csort": {
+    "stable": {
+      "kind": "differential",
+      "reason": "sort's stable option; csort is always stable. The order and sort marker are compared with sort, stable.",
+      "evidence": [
+        {
+          "path": "tests/stata/csort.do",
+          "anchor": "SORT-02 csort x, stable"
+        }
+      ]
+    }
+  },
+  "cjoinby": {
+    "snapshot": {
+      "kind": "contract",
+      "reason": "Failures injected after the first change (schema, plugin store, after the plugin, after the strL copies) are undone from a preserve snapshot: data, variable order, storage types, formats, labels, notes, characteristics, sort marker and c(changed) equal a copy saved before; successful results equal the default mode.",
+      "evidence": [
+        {
+          "path": "tests/stata/cjoinby.do",
+          "anchor": "[rollback] `fault'"
+        },
+        {
+          "path": "tests/stata/cjoinby.do",
+          "anchor": "option `mode' gives the default results"
+        }
+      ]
+    },
+    "fast": {
+      "kind": "contract",
+      "reason": "Injected failures are reported and, with no undo, leave the data changed; successful results equal the default mode; combining fast with snapshot is refused before any change.",
+      "evidence": [
+        {
+          "path": "tests/stata/cjoinby.do",
+          "anchor": "[rollback] `fault'"
+        },
+        {
+          "path": "tests/stata/cjoinby.do",
+          "anchor": "option `mode' gives the default results"
+        },
+        {
+          "path": "tests/stata/cjoinby.do",
+          "anchor": "snapshot and fast together refused"
+        }
+      ]
+    }
+  },
+  "creshape": {
+    "i": {
+      "kind": "differential",
+      "reason": "The command suite compares the reshaped data, their description and the return code with reshape for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/creshape.do",
+          "anchor": "long and wide round trips equal reshape"
+        },
+        {
+          "path": "tests/stata/creshape.do",
+          "anchor": "two i variables"
+        }
+      ]
+    },
+    "j": {
+      "kind": "differential",
+      "reason": "The command suite compares the reshaped data, their description and the return code with reshape for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/creshape.do",
+          "anchor": "listed j values, one without variables"
+        },
+        {
+          "path": "tests/stata/creshape.do",
+          "anchor": "wide, j listed out of order"
+        }
+      ]
+    },
+    "atwl": {
+      "kind": "contract",
+      "reason": "reshape takes atwl() only in reshape xij; the suite compares that form with reshape and checks the option in the basic syntax.",
+      "evidence": [
+        {
+          "path": "tests/stata/creshape.do",
+          "anchor": "declared settings, xi list in its order, atwl: long"
+        },
+        {
+          "path": "tests/stata/creshape.do",
+          "anchor": "atwl() in the basic syntax"
+        }
+      ]
+    },
+    "string": {
+      "kind": "differential",
+      "reason": "The command suite compares the reshaped data, their description and the return code with reshape for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/creshape.do",
+          "anchor": "string j from the variable names"
+        },
+        {
+          "path": "tests/stata/creshape.do",
+          "anchor": "string j in the observations"
+        }
+      ]
+    },
+    "favor": {
+      "kind": "contract",
+      "reason": "favor() selects reshape's method; creshape records the value for reshape and rejects other values, which the suite checks.",
+      "evidence": [
+        {
+          "path": "tests/stata/creshape.do",
+          "anchor": "favor() is recorded and checked"
+        }
+      ]
+    },
+    "verbose": {
+      "kind": "contract",
+      "reason": "The option is an addition of ctools; the command suite checks its contract.",
+      "evidence": [
+        {
+          "path": "tests/stata/creshape.do",
+          "anchor": "verbose timing table; no scalars are left"
+        }
+      ]
+    },
+    "threads": {
+      "kind": "contract",
+      "reason": "The option is an addition of ctools; the suite checks that the result does not depend on it.",
+      "evidence": [
+        {
+          "path": "tests/stata/creshape.do",
+          "anchor": "threads(1) equals the default"
+        }
+      ]
+    }
+  },
+  "cfuzzyjoin": {
+    "generate": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with strgroup and matchit for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "group equals strgroup: `o'"
+        },
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"generate(sim)\""
+        }
+      ]
+    },
+    "threshold": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with strgroup and matchit for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "group equals strgroup: "
+        },
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"threshold(0.7)\""
+        },
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "group boundary threshold"
+        }
+      ]
+    },
+    "first": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with strgroup for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"threshold(0.3) first\""
+        }
+      ]
+    },
+    "normalize": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with strgroup for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"threshold(0.35) normalize(longer)\""
+        },
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"threshold(2) normalize(none)\""
+        }
+      ]
+    },
+    "noclean": {
+      "kind": "contract",
+      "reason": "Without noclean the strings are trimmed (strgroup's documented behavior, which strgroup 1.0.4 does not carry out); with noclean the groups equal strgroup's.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"threshold(0.5) noclean\""
+        },
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "group trims blanks unless noclean"
+        }
+      ]
+    },
+    "force": {
+      "kind": "contract",
+      "reason": "Accepted for compatibility with strgroup; the groups equal those without it.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "group force is accepted"
+        }
+      ]
+    },
+    "byvars": {
+      "kind": "contract",
+      "reason": "Internal: carries the by-variables of the by prefix to the group subcommand; by-group results equal strgroup's under by.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "group equals strgroup: by"
+        }
+      ]
+    },
+    "idusing": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with matchit and reclink for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "match equals matchit: "
+        },
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "link equals reclink: "
+        }
+      ]
+    },
+    "txtusing": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with matchit for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "match equals matchit: "
+        }
+      ]
+    },
+    "similmethod": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with matchit for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "match columns equal matchit: "
+        },
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "match odd strings: "
+        }
+      ]
+    },
+    "weights": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with matchit for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "match columns weights equal matchit: "
+        },
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"weights(log)\""
+        }
+      ]
+    },
+    "wgtfile": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with matchit for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "match columns wgtfile"
+        },
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "wgtfile(`wfile') stopwordsauto"
+        }
+      ]
+    },
+    "score": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with matchit for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "match columns equal matchit: "
+        },
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"score(minsimple)\""
+        }
+      ]
+    },
+    "flag": {
+      "kind": "contract",
+      "reason": "matchit's progress-report interval; accepted, and the results equal matchit's.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"time flag(10) keepmata\""
+        }
+      ]
+    },
+    "diagnose": {
+      "kind": "contract",
+      "reason": "Prints the gram report; the pairs equal matchit's.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"generate(sim)\" \"diagnose\""
+        }
+      ]
+    },
+    "stopwordsauto": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with matchit for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"stopwordsauto swthreshold(0.05)\""
+        }
+      ]
+    },
+    "swthreshold": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with matchit for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"stopwordsauto swthreshold(0.05)\""
+        }
+      ]
+    },
+    "override": {
+      "kind": "contract",
+      "reason": "Without override, changed data are not replaced (r(4), as matchit); with it the result replaces them.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "match refuses to replace changed data"
+        }
+      ]
+    },
+    "keepmata": {
+      "kind": "contract",
+      "reason": "matchit keeps its Mata objects; there are none to keep, and the results equal matchit's.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"time flag(10) keepmata\""
+        }
+      ]
+    },
+    "time": {
+      "kind": "contract",
+      "reason": "Displays the date and time at the start and end; the results equal matchit's.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"time flag(10) keepmata\""
+        }
+      ]
+    },
+    "verbose": {
+      "kind": "contract",
+      "reason": "Displays timings; the results equal those without it.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "match threads(1) equals threads(4)"
+        },
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "group verbose"
+        }
+      ]
+    },
+    "threads": {
+      "kind": "contract",
+      "reason": "The results with one thread equal those with four; values outside 0-256 are refused.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "group threads(1) equals threads(4)"
+        },
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "link threads(1) equals threads(4)"
+        },
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "threads() out of range refused"
+        }
+      ]
+    },
+    "idmaster": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with reclink for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "link equals reclink: "
+        }
+      ]
+    },
+    "gen": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with reclink for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "link equals reclink: "
+        }
+      ]
+    },
+    "wmatch": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with reclink for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"name city zip|wmatch(10 2 4) wnomatch(8 1 2)\""
+        },
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "link error equals reclink"
+        }
+      ]
+    },
+    "wnomatch": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with reclink for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"name city zip|wmatch(10 2 4) wnomatch(8 1 2)\""
+        }
+      ]
+    },
+    "exclude": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with reclink for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "link equals reclink: exclude"
+        }
+      ]
+    },
+    "uvarlist": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with reclink for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "link equals reclink: uvarlist"
+        }
+      ]
+    },
+    "minscore": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with reclink for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"name city zip|minscore(0.8) minbigram(0.7)\""
+        }
+      ]
+    },
+    "minbigram": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with reclink for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"name city zip|minscore(0.8) minbigram(0.7)\""
+        }
+      ]
+    },
+    "orblock": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with reclink for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"name city zip year|orblock(city zip)\""
+        },
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"name city zip year|orblock(none)\""
+        }
+      ]
+    },
+    "required": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with reclink for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"name city zip|required(city)\""
+        }
+      ]
+    },
+    "_merge": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with reclink for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"name city|_merge(how)\""
+        }
+      ]
+    },
+    "uprefix": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with reclink for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"name zip|uprefix(V_)\""
+        }
+      ]
+    },
+    "exactstr": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with reclink for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "\"name city|exactstr(city)\""
+        }
+      ]
+    },
+    "debug": {
+      "kind": "differential",
+      "reason": "The command suite compares the results and return codes with reclink for this option.",
+      "evidence": [
+        {
+          "path": "tests/stata/cfuzzyjoin.do",
+          "anchor": "link debug file equals reclink's"
+        }
+      ]
+    }
+  },
+  "csql": {
+    "query": {
+      "kind": "contract",
+      "reason": "The SQL runs in DuckDB and its rows are listed; the data in memory keep their values and description, and r(N) counts the rows.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [query] lists rows and leaves the data in memory alone"
+        }
+      ]
+    },
+    "file": {
+      "kind": "contract",
+      "reason": "A script file with comments, several statements and a semicolon inside a string runs like query(); the last statement's rows are the result.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [file] runs an SQL script from a file"
+        }
+      ]
+    },
+    "clear": {
+      "kind": "contract",
+      "reason": "Every storage type, missing values, formats and labels of the data in memory come back unchanged through SELECT * ... clear; extended missing values come back as . The data label, notes and characteristics of the first source read come through.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [clear] every storage type, missing values and labels from memory"
+        },
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql extended missing values read as NULL and come back as ."
+        },
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [clear] the data label, notes and characteristics of the first source read come through"
+        }
+      ]
+    },
+    "saving": {
+      "kind": "contract",
+      "reason": "saving() writes .dta (equal to the data read), Parquet, CSV and JSON files that read back with the same values; an existing file needs replace; with clear the saved .dta is loaded. Parquet files carry the Stata description in parqit's keys; partition(), compression() and rowgroupsize() pass to the writer.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [saving] [replace] writes a .dta file"
+        },
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql saving() parquet round trip"
+        },
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql saving() csv and json round trip"
+        },
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql saving() with clear loads the saved file"
+        },
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [saving] a Parquet file gets the Stata description in parqit's keys"
+        },
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [saving] partition() writes a folder of .dta files, one per value"
+        },
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [saving] compression() and rowgroupsize() set the Parquet writer's options"
+        },
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [saving] partition() writes a folder of Parquet files, each with the description"
+        }
+      ]
+    },
+    "rows": {
+      "kind": "contract",
+      "reason": "rows() limits the listing; all rows are still counted in r(N).",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "FROM stata\") rows(5)"
+        }
+      ]
+    },
+    "nolabel": {
+      "kind": "contract",
+      "reason": "Variable and value labels follow a column's name into the result, and nolabel drops them.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [nolabel] labels follow names unless nolabel"
+        }
+      ]
+    },
+    "nodatetime": {
+      "kind": "contract",
+      "reason": "%td and %tc variables read as DATE and TIMESTAMP, and %tm, %tq, %th and %tw as the DATE their period starts on (date arithmetic and formats round-trip); with nodatetime they read as numbers.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [nodatetime] %td and %tc read as DATE and TIMESTAMP unless nodatetime"
+        },
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [nodatetime] %tm reads as a number and keeps its format"
+        }
+      ]
+    },
+    "strl": {
+      "kind": "contract",
+      "reason": "Strings become str# of their longest value, and strL past strl() bytes.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [strl] strings past strl() bytes are strL"
+        }
+      ]
+    },
+    "database": {
+      "kind": "contract",
+      "reason": "A database file is attached for its call only; tables created in it remain for the next call.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [database] keeps tables between calls"
+        },
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [database] the file is attached for its call only"
+        }
+      ]
+    },
+    "readonly": {
+      "kind": "contract",
+      "reason": "A read-only database refuses DROP TABLE and still answers queries.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [readonly] opens the database for reading only"
+        }
+      ]
+    },
+    "memory": {
+      "kind": "contract",
+      "reason": "A 2-million-group aggregation under memory(64MB) spills to tempdir() and gives the same counts as threads(1) without a limit. memory() applies to its own call.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [memory] [tempdir] [threads] large aggregations under a memory limit"
+        },
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [memory] memory() applies to its own call"
+        }
+      ]
+    },
+    "tempdir": {
+      "kind": "contract",
+      "reason": "The spilling aggregation writes to the tempdir() given. close leaves the folder tempdir() names.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [memory] [tempdir] [threads] large aggregations under a memory limit"
+        },
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [tempdir] close leaves the folder tempdir() names"
+        }
+      ]
+    },
+    "threads": {
+      "kind": "contract",
+      "reason": "threads(1) gives the same result as the default thread count.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [memory] [tempdir] [threads] large aggregations under a memory limit"
+        }
+      ]
+    },
+    "library": {
+      "kind": "contract",
+      "reason": "library() loads the named DuckDB library for a query and for version.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [version] [library] [verbose] report the library and timings"
+        }
+      ]
+    },
+    "verbose": {
+      "kind": "contract",
+      "reason": "verbose prints the timing line.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [version] [library] [verbose] report the library and timings"
+        }
+      ]
+    },
+    "version": {
+      "kind": "contract",
+      "reason": "version reports the DuckDB version of the library in use.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [version] [library] [verbose] report the library and timings"
+        }
+      ]
+    },
+    "install": {
+      "kind": "contract",
+      "reason": "install refuses an archive whose SHA-256 checksum differs from the pinned one and leaves no file; a library given to from() is copied and loads.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [install] [from] [replace] checks the archive and copies a library"
+        }
+      ]
+    },
+    "from": {
+      "kind": "contract",
+      "reason": "from() takes a folder holding the release archive, or a library file.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [install] [from] [replace] checks the archive and copies a library"
+        }
+      ]
+    },
+    "replace": {
+      "kind": "contract",
+      "reason": "install replace overwrites an installed library; with a query, the rows replace values of existing variables by _n, widening their types and clearing a sort they change, and leave observations without a row alone.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [install] [from] [replace] checks the archive and copies a library"
+        },
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [replace] existing variables are widened, never narrowed, and a sort is cleared"
+        },
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [replace] observations without a row keep their values; NULL clears"
+        }
+      ]
+    },
+    "close": {
+      "kind": "contract",
+      "reason": "The session keeps temporary tables and variables between calls; close ends it, and they are gone.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [close] a session keeps tables and settings until close"
+        }
+      ]
+    },
+    "generate": {
+      "kind": "contract",
+      "reason": "The rows go into new variables, each into the observation its _n names, in any row order, as egen and by-group expressions compute them; observations without a row are missing; refusals leave the data unchanged.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [generate] window functions over stata_n store into new variables"
+        },
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [generate] rows in any order go to the observation _n names"
+        },
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [generate] [replace] refusals leave the data in memory unchanged"
+        },
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [generate] with if stores the observations selected only"
+        }
+      ]
+    },
+    "scalar": {
+      "kind": "contract",
+      "reason": "scalar() takes the first row's numbers, in column order; a text column is refused.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [scalar] [local] take the first row's values"
+        }
+      ]
+    },
+    "local": {
+      "kind": "contract",
+      "reason": "local() takes the first row's values as text, in column order, numbers with every digit they need.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [scalar] [local] take the first row's values"
+        }
+      ]
+    },
+    "matrix": {
+      "kind": "contract",
+      "reason": "matrix() puts every row in a Stata matrix whose columns are named after the result's; a text column is refused.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [matrix] puts the rows in a matrix named after its columns; text is refused"
+        }
+      ]
+    },
+    "args": {
+      "kind": "contract",
+      "reason": "args() binds its values to $1, $2, ... (or ?) of the statements: unquoted numbers as numbers, quoted values as text, . as NULL; too few values are refused.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [args] binds numbers, text and NULL to the statements' parameters"
+        }
+      ]
+    },
+    "explain": {
+      "kind": "contract",
+      "reason": "explain runs the last statement under EXPLAIN ANALYZE and lists the plan with its timings; it goes with no result option.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [explain] shows the plan with timings, and goes with no result option"
+        }
+      ]
+    },
+    "noprogress": {
+      "kind": "contract",
+      "reason": "noprogress runs the query without the progress lines long statements show.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [noprogress] runs the query without progress lines"
+        }
+      ]
+    },
+    "frame": {
+      "kind": "contract",
+      "reason": "frame() loads the rows into another frame (replace for an existing one), with the labels of the frames the query read; frames.<name> reads other frames.",
+      "evidence": [
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [frame] frames.name reads another frame, with its labels; frame() takes the rows"
+        },
+        {
+          "path": "tests/stata/csql.do",
+          "anchor": "csql [frame] frames.<current frame> is the data in memory; frame() needs replace for an existing frame"
+        }
+      ]
+    }
+  },
+  "cegen": {
+    "cutpoints": {
+      "kind": "differential",
+      "reason": "xtile(), cutpoints() equals Stata's xtile command with cutpoints() (values and storage type) for double, float, byte and int sources, with if, in and by(), repeated cut points, cut points below every value, more than 100 categories, and the all-missing error r(2000); its combinations with the other xtile() options are refused.",
+      "evidence": [
+        {
+          "path": "tests/stata/cegen.do",
+          "anchor": "test_pass \"cegen_xtile cutpoints `src' `sample'\""
+        },
+        {
+          "path": "tests/stata/cegen.do",
+          "anchor": "cegen_xtile cutpoints all missing"
+        }
+      ]
+    }
+  }
+}

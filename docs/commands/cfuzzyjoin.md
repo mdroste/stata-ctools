@@ -188,7 +188,7 @@ Results do not depend on the number of threads.
 
 ## Performance
 
-`validation/performance/cfuzzyjoin.do` times each original command and its
+`benchmarks/cfuzzyjoin.do` times each original command and its
 subcommand on the same generated firm names with typos (two or three words
 from a vocabulary of 25 syllables; 40% with a deleted, doubled or swapped
 byte): `strgroup` with `threshold(0.2)`, `matchit` (two datasets) with

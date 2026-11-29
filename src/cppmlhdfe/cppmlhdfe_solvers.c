@@ -304,7 +304,7 @@ HDFE_SolveResult ppml_reference_partial(HDFE_State *S, double *data, int N, int 
      * lighter than the others, and what it concludes on quasi-separated
      * panels follows that iteration's (and ppmlhdfe's) inexactness there. An
      * exact solve for the coefficients flagged one more observation on the
-     * low-mobility panels of validation/stata/cppmlhdfe.do.
+     * low-mobility panels of tests/stata/cppmlhdfe.do.
      *
      * With columns to spare the columns run in parallel, each on its own
      * thread. With few columns (the single column of each ReLU step, the two
@@ -763,7 +763,7 @@ HDFE_SolveResult ppml_partial_kept(const PPML_Options *options, HDFE_State *S,
          * rows then has a pivot below rounding that a solve for the
          * coefficients cannot place (the refit of eta after the last
          * iteration threw those rows back by several units on low-mobility
-         * two-way panels at tolerance(1e-12), validation/stata/cppmlhdfe.do).
+         * two-way panels at tolerance(1e-12), tests/stata/cppmlhdfe.do).
          * hdfe_coef_applies() therefore declines weights that span more than
          * HDFE_COEF_WEIGHT_SPAN, and those iterations run on the rows, which
          * never divide by that pivot. */

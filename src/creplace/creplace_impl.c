@@ -738,7 +738,7 @@ ST_retcode creplace_main(const char *args)
     int error = 0;
     int workers = ctools_get_openmp_threads();
     /* Same 100k rows/worker floor used by shared transfers. Tune using
-     * validation/performance/creplace.do, which includes the wrapper cost. */
+     * benchmarks/creplace.do, which includes the wrapper cost. */
     int useful = (last - first + 1) / 100000;
     if (workers > useful)
         workers = useful;

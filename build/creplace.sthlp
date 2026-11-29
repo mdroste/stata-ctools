@@ -68,11 +68,11 @@ speedups depend on statement, data shape, hardware and Stata edition.
 
 {title:Validation}
 {p 4 4 2}
-See {cmd:validation/stata/creplace.do} (cases {cmd:creplace},
+See {cmd:tests/stata/creplace.do} (cases {cmd:creplace},
 {cmd:creplace_numeric} and {cmd:creplace_float}) for exact native comparisons and
-{cmd:validation/performance/creplace.do} for repeated, alternating benchmarks
+{cmd:benchmarks/creplace.do} for repeated, alternating benchmarks
 that check results outside the timed region.
-{cmd:validation/performance/creplace_numeric.do} compares float and double
+{cmd:benchmarks/creplace_numeric.do} compares float and double
 targets at four threads, with compact and padded datasets and smaller sizes
 to measure the dispatch crossover.
 

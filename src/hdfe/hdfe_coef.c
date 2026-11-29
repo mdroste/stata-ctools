@@ -32,7 +32,7 @@
 
 /* The dense path is taken when assembling and factoring S costs no more
  * than about a dozen sweeps of the iteration: one unit of dense work costs
- * 0.6 of one cell-column of a sweep (validation/performance/
+ * 0.6 of one cell-column of a sweep (benchmarks/
  * benchmark_hdfe_coef.c, 10M rows: 2.5e8 units in 8 ms against 4 sweeps of
  * 4.3M cells and 3 columns in 4 ms). */
 #define HDFE_COEF_DENSE_SWEEPS 20.0

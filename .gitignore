@@ -18,11 +18,11 @@ __pycache__/
 /reports/
 /build/*.build.json
 /build/*.tmp
-!validation/fixtures/**/*.csv
-!validation/fixtures/**/*.dta
+!tests/data/**/*.csv
+!tests/data/**/*.dta
 
-# Downloaded examples are a cache, pinned by fixtures/manifest.json.
-/validation/fixtures/data/
+# Downloaded examples are a cache, pinned by tests/data/manifest.json.
+/tests/data/cache/
 
 !docs/benchmarks/hdfe_datasets_*.csv
 

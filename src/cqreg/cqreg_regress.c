@@ -589,7 +589,7 @@ static ST_retcode cqreg_auxiliary_fits(const ST_double *y, const ST_double *X,
  *
  * Auxiliary fits use a 1e-8 gap in units of the response spread,
  * compared with the main fit's default 1e-12. The VCE comparisons in
- * validation/stata/cqreg.do check seven significant figures of accuracy.
+ * tests/stata/cqreg.do check seven significant figures of accuracy.
  *
  * For a weighted fit y and X are the rows scaled by the weights (the fits
  * minimize the weighted check loss) and sum_w is the sum of the weights, so

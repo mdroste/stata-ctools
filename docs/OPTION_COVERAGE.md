@@ -1,15 +1,15 @@
 # Check command options
 
-Complete the [test setup](../validation/README.md#before-you-start), then run:
+Complete the [test setup](../tests/README.md#before-you-start), then run:
 
 ```sh
-python3 validation/run.py --stata option_coverage
+python3 tests/run.py --stata option_coverage
 ```
 
 To check one command and its options, replace `cencode` below:
 
 ```sh
-python3 validation/run.py cencode
+python3 tests/run.py cencode
 ```
 
 Most options are tested by comparing the results with those of the original

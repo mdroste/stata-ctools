@@ -1826,7 +1826,7 @@ bool xlsx_parse_cellrange(const char *range_str, XLSXCellRange *range)
  * XLSX Column Store Worker
  *
  * No longer called by the plugin (Excel import goes through src/io/cio.c);
- * kept because test_p2_native in validation/native_contracts.py exercises its SPI failure paths.
+ * kept because test_p2_native in tests/c/native_contracts.py exercises its SPI failure paths.
  * ============================================================================ */
 
 typedef struct {

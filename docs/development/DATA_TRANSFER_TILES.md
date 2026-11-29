@@ -127,7 +127,7 @@ should therefore hold on macOS and Linux, but the size need not:
 - macOS builds use libomp, and the chunked scheduler's pthread pool behaves
   differently from Windows' threads.
 
-`validation/bench_transport.py`,
+`benchmarks/bench_transport.py`,
 written for macOS, compiles the loader and store of two source trees into
 benchmark plugins and times `ctools_data_load()` and `ctools_data_store()` in
 Stata. To compare the two rules on a Mac, from the repository root:
@@ -140,7 +140,7 @@ printf '#define IO_AUTO_TILES 0\n' | cat - src/ctools_transport_internal.h \
 
 # build both and write the Stata do-file (Homebrew llvm and libomp, or set
 # CC and LIBOMP_PREFIX)
-python3 -m validation.bench transport \
+python3 -m benchmarks.bench transport \
     --variant baseline=/tmp/rowtiles-old --variant candidate=src \
     --output /tmp/rowtiles/run1 --rows 10000000 --columns 12 \
     --shapes numeric mixed --widths 8 32 --modes identity filtered \
@@ -150,7 +150,7 @@ python3 -m validation.bench transport \
 /Applications/Stata/StataMP.app/Contents/MacOS/stata-mp -b do /tmp/rowtiles/run1/run.do
 
 # medians and paired speedups (baseline / candidate)
-python3 -m validation.bench summarize-transport /tmp/rowtiles /tmp/rowtiles/rowtiles
+python3 -m benchmarks.bench summarize-transport /tmp/rowtiles /tmp/rowtiles/rowtiles
 ```
 
 `/tmp/rowtiles/rowtiles_summary.csv` then holds `load_speedup` and
@@ -163,11 +163,11 @@ alternates them with string variables, which keep the old load rule.
 
 ## Tests
 
-`validation/native/transport.suite.c` (`test_transport_adaptive_native`) loads
+`tests/c/transport.suite.c` (`test_transport_adaptive_native`) loads
 three numeric variables with exactly 200,000 selected rows, filtered and not,
 and checks that the tiled allocation is reached (fault injection makes it fail
 and the column route take over without changing a value), and two variables
 one row short of the gate, which must not reach it. Its other cases cover the
 older gates, allocation retries and errors. On Windows the native transport
-suites do not build through `validation/run.py` (it compiles them as Unix
+suites do not build through `tests/run.py` (it compiles them as Unix
 code); they were built by hand with `-DSYSTEM=STWIN32` for these checks.

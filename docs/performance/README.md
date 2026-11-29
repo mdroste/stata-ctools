@@ -1,6 +1,6 @@
 # Run timing comparisons
 
-Complete the [test setup](../../validation/README.md#before-you-start) first.
+Complete the [test setup](../../tests/README.md#before-you-start) first.
 
 ## Run from Stata
 
@@ -8,8 +8,8 @@ To run the README comparisons and print the timings and speedups, run this in
 Stata from the ctools folder. Start with the quick 10,000-observation run:
 
 ```stata
-do validation/performance/readme_benchmarks.do quick
-do validation/performance/readme_benchmarks.do
+do benchmarks/readme_benchmarks.do quick
+do benchmarks/readme_benchmarks.do
 ```
 
 The second command runs the README sizes: 1M, 10M and 25M observations.
@@ -51,7 +51,7 @@ speedup over all its cases and sizes.
 | `cineq` | `ineqdeco`, `ineqdec0` (`cineq, nonpositive`) |
 
 The commands of every comparison are in the `profile_readme` block of
-`validation/performance/profiles.do`, which also writes `pairs.csv` (each
+`benchmarks/profiles.do`, which also writes `pairs.csv` (each
 comparison's Stata and ctools command) to the output folder. Stata has no
 Parquet writer and only ctools writes SAS7BDAT, so the input files of the
 import comparisons are written by ctools (Parquet by `pq` when it is
@@ -72,7 +72,7 @@ run at 25M observations (`qreg`, the `ppmlhdfe` cases, `gpoisson`,
 extra `psmatch2` cases: 10M), or because an Excel sheet holds at most
 1,048,576 rows (`export_excel`, `import_excel`: 1M). The limits are in
 `profiles.do`, `readme_benchmarks.do` and `profile_LIMITS` in
-`validation/bench_profiles.py`. A full run takes well over an hour.
+`benchmarks/bench_profiles.py`. A full run takes well over an hour.
 
 Each comparison times only the command. Making the test data, reloading it
 before each command and checking each result are not timed but still take
@@ -94,8 +94,8 @@ Run the following commands in a terminal from the ctools folder.
 Run the comparisons with 10,000 observations, then summarize the results:
 
 ```sh
-python3 validation/bench.py do profile_readme --output temp/timings temp/timings "10000"
-python3 validation/bench.py summarize-profile temp/timings --sizes 10000
+python3 benchmarks/bench.py do profile_readme --output temp/timings temp/timings "10000"
+python3 benchmarks/bench.py summarize-profile temp/timings --sizes 10000
 ```
 
 Open `temp/timings/results.md` to read the results. If a comparison fails,
@@ -106,8 +106,8 @@ check `temp/timings/profile.log`.
 Allow several GB of memory and tens of GB of free disk space. Run:
 
 ```sh
-python3 validation/bench.py do profile_readme --output temp/timings-full temp/timings-full
-python3 validation/bench.py summarize-profile temp/timings-full
+python3 benchmarks/bench.py do profile_readme --output temp/timings-full temp/timings-full
+python3 benchmarks/bench.py summarize-profile temp/timings-full
 ```
 
 Open `temp/timings-full/results.md` to read the results.
@@ -119,7 +119,7 @@ results and chart, keeping every other entry as it is, build the plugin, set
 `CTOOLS_STATA_EXECUTABLE`, and name the commands:
 
 ```sh
-python3 validation/bench.py refresh-profile creghdfe csort distinct
+python3 benchmarks/bench.py refresh-profile creghdfe csort distinct
 ```
 
 A name is a ctools command (all its charted comparisons), a Stata command (all
@@ -144,8 +144,8 @@ To run only this pair, with four Stata/MP processors and the default ctools
 thread setting:
 
 ```sh
-python3 validation/bench.py do profile_readme --output temp/timings-distinct temp/timings-distinct "1000000 10000000 25000000" 4 distinct
-python3 validation/bench.py summarize-profile temp/timings-distinct --pairs distinct --publish
+python3 benchmarks/bench.py do profile_readme --output temp/timings-distinct temp/timings-distinct "1000000 10000000 25000000" 4 distinct
+python3 benchmarks/bench.py summarize-profile temp/timings-distinct --pairs distinct --publish
 ```
 
 `--pairs` limits the summary and publication to the selected comparisons.
@@ -158,12 +158,12 @@ The chart also shows the comparisons timed on their own workloads (`reclink`,
 `matchit`, `strgroup`), from `docs/benchmarks/readme_profile/other_workloads.csv`; update that file
 when a command page's performance table changes. The layout of the chart, the
 groups and the order of the commands, is `profile_CHART` in
-`validation/bench_profiles.py`; comparisons in `profile_CHART_HIDDEN` there
+`benchmarks/bench_profiles.py`; comparisons in `profile_CHART_HIDDEN` there
 (`join`, `hashsort`, `fcollapse`, `fegen`, `fastreshape`) are timed and
 published but not drawn. To redraw the chart alone:
 
 ```sh
-python3 validation/bench.py chart-profile
+python3 benchmarks/bench.py chart-profile
 ```
 
 ## Compare replace and tsfill
@@ -190,8 +190,8 @@ outside the timed region are the observation count, `r(N)` (every income
 used) and a Gini index that agrees between the two commands to 1e-8.
 
 ```sh
-python3 validation/bench.py do profile_readme --output temp/timings-ineq temp/timings-ineq "1000000 10000000 25000000" 4 "ineqdeco ineqdec0"
-python3 validation/bench.py summarize-profile temp/timings-ineq --pairs ineqdeco ineqdec0 --publish
+python3 benchmarks/bench.py do profile_readme --output temp/timings-ineq temp/timings-ineq "1000000 10000000 25000000" 4 "ineqdeco ineqdec0"
+python3 benchmarks/bench.py summarize-profile temp/timings-ineq --pairs ineqdeco ineqdec0 --publish
 ```
 
 ## Compare pairwise joins
@@ -207,8 +207,8 @@ an event of its firm are checked outside the timed region.
 To run only this pair:
 
 ```sh
-python3 validation/bench.py do profile_readme --output temp/timings-joinby temp/timings-joinby "1000000 10000000 25000000" 4 joinby
-python3 validation/bench.py summarize-profile temp/timings-joinby --pairs joinby --publish
+python3 benchmarks/bench.py do profile_readme --output temp/timings-joinby temp/timings-joinby "1000000 10000000 25000000" 4 joinby
+python3 benchmarks/bench.py summarize-profile temp/timings-joinby --pairs joinby --publish
 ```
 
 ## Compare nearest neighbors and distances
@@ -225,15 +225,15 @@ the timed region are the observation count, the 22 (or 21) variables and a
 nonmissing neighbor and distance (or distance) in every observation.
 
 ```sh
-python3 validation/bench.py do profile_readme --output temp/timings-geo temp/timings-geo "1000000 10000000 25000000" 4 "geonear geodist"
-python3 validation/bench.py summarize-profile temp/timings-geo --pairs geonear geodist --publish
+python3 benchmarks/bench.py do profile_readme --output temp/timings-geo temp/timings-geo "1000000 10000000 25000000" 4 "geonear geodist"
+python3 benchmarks/bench.py summarize-profile temp/timings-geo --pairs geonear geodist --publish
 ```
 
 ## Compare fuzzy joins
 
 `reclink`, `matchit` and `strgroup` compare every pair of records or strings in
 Stata or Mata (`strgroup` also keeps a matrix of all pairs), so they cannot run
-at the sizes of the README profile. `validation/performance/cfuzzyjoin.do`
+at the sizes of the README profile. `benchmarks/cfuzzyjoin.do`
 times each against its `cfuzzyjoin` subcommand on generated firm names with
 typos (with a city and a ZIP code for the record linkage), at 1,000, 2,000 and
 5,000 observations in each dataset, and `cfuzzyjoin` alone at a larger size.
@@ -243,7 +243,7 @@ numbers. The original commands run once, `cfuzzyjoin` best of ten (three
 at the larger size).
 
 ```sh
-python3 validation/bench.py do cfuzzyjoin_performance --output temp/timings-fuzzy "1000 2000 5000" "50000"
+python3 benchmarks/bench.py do cfuzzyjoin_performance --output temp/timings-fuzzy "1000 2000 5000" "50000"
 ```
 
 The results are on the [cfuzzyjoin page](../commands/cfuzzyjoin.md#performance).
@@ -253,8 +253,8 @@ The results are on the [cfuzzyjoin page](../commands/cfuzzyjoin.md#performance).
 Download the additional data, then run:
 
 ```sh
-python3 scripts/fetch_validation_data.py --collection hdfe
-python3 validation/bench.py hdfe
+python3 scripts/fetch_test_data.py --collection hdfe
+python3 benchmarks/bench.py hdfe
 ```
 
 Check `temp/hdfe_datasets/validation.log` for failures.
@@ -265,10 +265,10 @@ Freeze the baseline and candidate ado files in separate directories, with an
 identical, protocol-compatible plugin binary in both. From the repository root:
 
 ```stata
-do validation/support/hdfe_ado_sample.do "path/to/baseline" "path/to/candidate"
-do validation/support/hdfe_ado_buffers.do "path/to/baseline" "path/to/candidate"
-do validation/support/hdfe_native_screen.do "path/to/baseline" "path/to/candidate"
-do validation/support/hdfe_native_expanded.do "path/to/baseline" "path/to/candidate"
+do tests/stata/lib/hdfe_ado_sample.do "path/to/baseline" "path/to/candidate"
+do tests/stata/lib/hdfe_ado_buffers.do "path/to/baseline" "path/to/candidate"
+do tests/stata/lib/hdfe_native_screen.do "path/to/baseline" "path/to/candidate"
+do tests/stata/lib/hdfe_native_expanded.do "path/to/baseline" "path/to/candidate"
 ```
 
 The sample check compares coefficients, covariance matrices, coefficient names,
@@ -289,8 +289,8 @@ including its display routines, and prints five verbose timing reports for each
 estimator. Run these in separate Stata processes with identical settings:
 
 ```stata
-do validation/performance/hdfe_ado_overhead.do "path/to/baseline" baseline
-do validation/performance/hdfe_ado_overhead.do "path/to/candidate" candidate
+do benchmarks/hdfe_ado_overhead.do "path/to/baseline" baseline
+do benchmarks/hdfe_ado_overhead.do "path/to/candidate" candidate
 ```
 
 Optional arguments select the number of individuals (ten rows each), repetitions
