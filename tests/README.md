@@ -100,6 +100,21 @@ characteristics, sort order, and the data left in memory after an error. The
 Stata installation used for testing has no SAS export, so SAS export is tested
 by reading the files `cexport` writes.
 
+## C tests
+
+The C tests are in `tests/c/`, one folder per area (`sort`, `hdfe`,
+`estimators`, `formats`, `transport`, `host`, `commands`) and the shared mock
+headers in `support/`. Each folder's `test_<area>.py` compiles and runs its
+programs; one file is one program (`sort/sort_work.c` holds three, picked by
+`CTOOLS_CASE_*` selectors).
+
+Two kinds of program differ in how they are built. One that carries the text
+`ctools-test: own-includes` is fetched by file name with `harness()` or
+`unit()` (so these names are unique across folders), and the compiler driver
+does not follow its `#include`s. The others are read by their test module, and
+the driver adds the companion sources listed in `tests/harness/native.py` for
+the production files they include.
+
 ## Check that the tests reject incorrect results
 
 ```sh
@@ -196,7 +211,7 @@ above. It checks every scalar the command publishes in the generate, replace and
 empty-sample paths, that the original data and labels are kept after a failure,
 and that a later call succeeds.
 
-`pytest -k test_six_release_native` checks malformed
+`pytest -k test_cbsample_rangestat_failures_native` checks malformed
 range-bound source indices, every range-statistic scalar publication, and
 bootstrap id-pass allocation/read/store/Break failures in serial and OpenMP
 builds. The `cbsample`, `cdecode`, `cdestring`, `cencode`, `crangestat` and

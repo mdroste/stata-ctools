@@ -698,7 +698,7 @@ def windows_main(argv=None):
                 "-DSD_FASTMODE",
                 "-I",
                 str(ROOT / "src"),
-                str(unit(Path(tmp), "oct21_windows")),
+                str(unit(Path(tmp), "output_windows_paths")),
                 str(ROOT / "src/formats/ctools_output.c"),
                 "-o",
                 str(binary),

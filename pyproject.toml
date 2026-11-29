@@ -9,7 +9,7 @@ indent-style = "space"
 [tool.pytest.ini_options]
 minversion = "9.0"
 testpaths = ["tests"]
-python_files = ["test_*.py", "native_*.py"]
+python_files = ["test_*.py"]
 norecursedirs = [".*", "temp", "build", "src", "data", "stata/lib", "reports"]
 markers = [
     "native: C tests that compile and run without Stata",

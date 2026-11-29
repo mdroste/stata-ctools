@@ -85,15 +85,21 @@ COMPANIONS = {
 }
 
 
+# compile_native() does not follow the #includes of a program in tests/c that
+# carries this text, so it adds no companion sources for them.
+OWN_INCLUDES = "ctools-test: own-includes"
+
+
 def included_sources(path, includes, seen=None):
     seen = set() if seen is None else seen
     path = path.resolve()
     if path in seen or not path.is_file():
         return seen
     seen.add(path)
-    if path.name.endswith(".suite.c"):
-        return seen  # Selected sections declare their own companion includes.
-    for name in re.findall(r'^\s*#include\s+"([^"\n]+\.c)"', path.read_text(encoding="utf-8"), re.M):
+    text = path.read_text(encoding="utf-8")
+    if OWN_INCLUDES in text:
+        return seen  # The program declares its own companion includes.
+    for name in re.findall(r'^\s*#include\s+"([^"\n]+\.c)"', text, re.M):
         for folder in [path.parent, *includes]:
             candidate = folder / name
             if candidate.is_file():
@@ -251,21 +257,26 @@ def run_test(directory, name, source, modules=(), openmp=False):
 
 
 def harness(name):
-    """Include a named C case; the C preprocessor preserves isolated translation units."""
+    """The #include of a C program in tests/c, found by file name in any area folder.
+
+    A file that holds several programs is found by its CTOOLS_CASE_<name> selector.
+    """
     name = name.removesuffix(".c")
     shared = {
-        "p1_native_common": "sort_alloc.h",
-        "sep24_native_alloc": "fault_alloc.h",
+        "sort_alloc": "sort_alloc.h",
+        "fault_alloc": "fault_alloc.h",
         "sort_keys_native": "sort_reference.h",
     }
     if name in shared:
-        return f'#include "{(ROOT / "tests/c" / shared[name]).as_posix()}"\n'
-    matches = [
-        p
-        for p in (ROOT / "tests/c").glob("*.suite.c")
-        if f"#if defined(CTOOLS_CASE_{name})" in p.read_text(encoding="utf-8")
+        return f'#include "{(ROOT / "tests/c/support" / shared[name]).as_posix()}"\n'
+    programs = {p: p.read_text(encoding="utf-8") for p in sorted((ROOT / "tests/c").rglob("*.c"))}
+    named = [p for p, text in programs.items() if p.stem == name and OWN_INCLUDES in text]
+    if len(named) == 1:
+        return f'#include "{named[0].as_posix()}"\n'
+    matches = named or [
+        p for p, text in programs.items() if f"#if defined(CTOOLS_CASE_{name})" in text
     ]
-    if len(matches) != 1:
+    if named or len(matches) != 1:
         raise ValueError(f"Native case {name}: expected one source, found {matches}")
     return f'#define CTOOLS_CASE_{name}\n#include "{matches[0].as_posix()}"\n#undef CTOOLS_CASE_{name}\n'
 
@@ -280,13 +291,13 @@ def sort_source(algorithm, numeric=None, string=None):
     definitions = f'#define SORT_IMPLEMENTATION "ctools_sort_{algorithm}.c"\n'
     if numeric is not None:
         definitions += f"#define NUMERIC_CALL {numeric}\n#define STRING_CALL {string}\n"
-        return harness("sep24_native_alloc") + definitions + harness("sep24_native_7")
+        return harness("fault_alloc") + definitions + harness("merge_sample_alloc_faults")
     definitions += f"#define SORT_ORDER ctools_sort_{algorithm}_order_only\n"
     definitions += f'#define STRING_VARIANTS {1 if algorithm == "counting" else 2}\n'
-    return definitions + harness("sep24_native_sort")
+    return definitions + harness("sort_engine_teams")
 
 
-SPI = f'#include "{(ROOT / "tests/c/spi_mock.h").as_posix()}"\n'
+SPI = f'#include "{(ROOT / "tests/c/support/spi_mock.h").as_posix()}"\n'
 
 
 def run_transfer(name, *, passive=False):

@@ -163,7 +163,7 @@ alternates them with string variables, which keep the old load rule.
 
 ## Tests
 
-`tests/c/transport.suite.c` (`test_transport_adaptive_native`) loads
+`tests/c/transport/transport_adaptive.c` (`test_transport_adaptive_native`) loads
 three numeric variables with exactly 200,000 selected rows, filtered and not,
 and checks that the tiled allocation is reached (fault injection makes it fail
 and the column route take over without changing a value), and two variables

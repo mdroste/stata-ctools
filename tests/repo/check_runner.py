@@ -514,9 +514,14 @@ def test_runner():
     # MSYS2 Python may default to cp1252, which cannot decode UTF-8 source comments.
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        folder = root / "tests/c"
+        folder = root / "tests/c/host"
         folder.mkdir(parents=True)
-        (folder / "encoding.suite.c").write_text(
+        # one file found by its name, one holding a selected program
+        (folder / "encoding_program.c").write_text(
+            f'// UTF-8 closing quote: \u201d\n/* {native_harness.OWN_INCLUDES} */\n',
+            encoding="utf-8",
+        )
+        (folder / "selectors.c").write_text(
             '// UTF-8 closing quote: ”\n#if defined(CTOOLS_CASE_encoding)\n#endif\n',
             encoding="utf-8",
         )
@@ -530,6 +535,8 @@ def test_runner():
         with patch.object(native_harness, "ROOT", root), patch.object(Path, "open", legacy_open):
             source = native_harness.unit(root, "encoding")
             assert "CTOOLS_CASE_encoding" in source.read_text(encoding="utf-8")
+            source = native_harness.unit(root, "encoding_program")
+            assert "host/encoding_program.c" in source.read_text(encoding="utf-8")
     available = launcher.cases()
     # The Linux ASan selection must reach the shared native compiler recipe.
     with tempfile.TemporaryDirectory() as tmp:

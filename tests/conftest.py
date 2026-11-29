@@ -27,7 +27,7 @@ ASAN = {
     "test_cjoinby_paths_native",
     "test_cfuzzyjoin_kernels_native",
     "test_cgeonear_paths_native",
-    "test_sep24_native",
+    "test_failure_cleanup_and_sort_teams_native",
     "test_counting_sort_native",
     "test_csort_ordered_native",
     "test_csort_stream_recovery_native",

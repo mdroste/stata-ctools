@@ -1,5 +1,5 @@
 /* Memory-audit integration contracts; native fault injection lives in
-   test_memory_safety_native.py. Run through the machine's stata wrapper. */
+   tests/c/host/test_host.py. Run through the machine's stata wrapper. */
 do tests/stata/lib/validate_setup.do
 
 capture noisily {
