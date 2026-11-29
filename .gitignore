@@ -27,4 +27,5 @@ __pycache__/
 !docs/benchmarks/hdfe_datasets_*.csv
 
 !docs/benchmarks/readme_profile/timings.csv
+!docs/benchmarks/readme_profile/other_workloads.csv
 

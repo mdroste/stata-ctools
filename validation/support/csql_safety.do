@@ -1,4 +1,5 @@
-* November 28 audit regressions, invoked by the csql command suite.
+* csql input safety: what a failed or unusual query must leave intact.
+* Run by validation/stata/csql.do.
 capture noisily {
     clear
     set obs 1

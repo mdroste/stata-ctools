@@ -507,6 +507,7 @@ static ST_retcode readlong(ST_int var,ST_int obs,char *out,ST_int cap){
 static ST_retcode readfixed(ST_int var,ST_int obs,char *out){(void)var;(void)obs;strcpy(out,"fixed");return 0;}
 static ST_retcode readnumber(ST_int var,ST_int obs,double *out){(void)var;if(fail_numeric)return 459;*out=obs+0.25;return 0;}
 static ST_int poll(void){return cancel;}
+static ST_retcode report(char *message){(void)message;return 0;}
 #include "cexport/cexport_xlsx.c"
 #include "ctools_text.c"
 #include "formats/excel_address.c"
@@ -516,7 +517,9 @@ static void settext(const char *unit,int count){
     payload[length]=0;
 }
 static void run(int expected){
-    XLSXExportContext ctx={0};ctx.nvars=3;
+    /* the binary strL refusal names the variable */
+    static char *names[]={"s","x","t"};
+    XLSXExportContext ctx={0};ctx.nvars=3;ctx.varnames=names;
     ctools_filtered_data fd;ctools_filtered_data_init(&fd);
     assert(xlsx_load_long_text(&ctx,&fd)==expected);
     if(!expected){
@@ -532,7 +535,7 @@ static void run(int expected){
 }
 int main(void){
     mock.nobs1=first;mock.nobs2=last;mock.selobs=selected;mock.pollstd=poll;
-    mock.isstr=isstring;mock.isstrl=islong;mock.isbinary=isbinary;
+    mock.isstr=isstring;mock.isstrl=islong;mock.isbinary=isbinary;mock.spouterr=report;
     mock.sdatalen=bytes;mock.strldata=readlong;mock.sdata=readfixed;mock.safevdata=readnumber;
     settext("a",5000);run(0);
     fail_read=1;run(609);fail_read=0;

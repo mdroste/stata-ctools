@@ -350,7 +350,8 @@ static void verify(const char *path, const dataset *d, size_t group)
                 const char *s = d->str[j][i];
                 size_t l = strlen(s);
                 assert(v.valid[i]);
-                assert(v.off[i + 1] - v.off[i] == l && !memcmp(v.bytes + v.off[i], s, l));
+                /* a column of empty strings has no bytes buffer at all */
+                assert(v.off[i + 1] - v.off[i] == l && (!l || !memcmp(v.bytes + v.off[i], s, l)));
                 continue;
             }
             double x = d->num[j][i];

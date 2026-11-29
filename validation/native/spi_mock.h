@@ -23,6 +23,7 @@ static ST_retcode get_strl(ST_int v, ST_int i, char *out, ST_int capacity) {
     return strl_length;
 }
 static ST_retcode message(char *s) { (void)s; return 0; }
+static ST_retcode save_scalar(char *name, double value) { (void)name; (void)value; return 0; }
 static ST_retcode macro(char *name, char *buf, ST_int len) { (void)name; (void)len; buf[0] = 0; return 0; }
 static ST_retcode getnum(ST_int v, ST_int i, ST_double *out) {
     assert(v >= 1 && v <= 2 && i >= 1 && i <= nrows);
@@ -51,6 +52,6 @@ static void setup(void) {
      * both pairs exactly like Stata does. */
     mock.vdata = getnum; mock.store = putnum;
     mock.sdata = getstr; mock.sstore = putstr; mock.macuse = macro;
-    mock.spouterr = message; mock.spoutsml = message;
+    mock.spouterr = message; mock.spoutsml = message; mock.scalsave = save_scalar;
     mock.missval = 8.98846567431158e307;
 }

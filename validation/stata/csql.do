@@ -423,7 +423,7 @@ csql, query("SELECT * FROM range(0) t(x)") clear
 if _N == 0 & c(k) == 1 test_pass "csql an empty result loads as 0 observations"
 else test_fail "csql an empty result loads as 0 observations" "N = `=_N'"
 
-do "validation/stata/csql_audit.do"
+do "validation/support/csql_safety.do"
 print_summary "csql"
 global CTOOLS_COMPONENT_COMPLETE "csql"
 global CTOOLS_CASE_COMPLETE "csql"
