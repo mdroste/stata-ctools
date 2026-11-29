@@ -34,12 +34,16 @@ program define crangejoin
     * Break is recognized only inside _crangejoin_impl.
     tempvar mobs uobs
     nobreak {
-        macro drop CTOOLS_crangejoin_plugin CTOOLS_crangejoin_mvars
+        macro drop CTOOLS_crangejoin_meta_* CTOOLS_crangejoin_done CTOOLS_crangejoin_types CTOOLS_crangejoin_plugin CTOOLS_crangejoin_mvars
         global CTOOLS_crangejoin_obs `mobs' `uobs'
         if "`mode'" == "" _ctools_undo record CTOOLS_u_crangejoin_
         capture noisily break _crangejoin_impl `macval(0)'
         local rc = _rc
         if `rc' {
+            if "$CTOOLS_crangejoin_done" == "1" & "`mode'" == "" {
+                _ctools_undo clear CTOOLS_u_crangejoin_
+                local mode fast
+            }
             if "$CTOOLS_crangejoin_plugin" != "" {
                 capture program ctools_plugin, plugin using("$CTOOLS_crangejoin_plugin")
                 if "`mode'" == "" {
@@ -55,8 +59,16 @@ program define crangejoin
                 }
                 capture plugin call ctools_plugin, "crangejoin clear"
             }
-            if "`mode'" == "" _ctools_undo rollback CTOOLS_u_crangejoin_
-            macro drop CTOOLS_crangejoin_plugin CTOOLS_crangejoin_mvars CTOOLS_crangejoin_obs
+            if "`mode'" == "" {
+                local types $CTOOLS_crangejoin_types
+                while "`types'" != "" {
+                    gettoken v types : types
+                    gettoken t types : types
+                    quietly recast `t' `v'
+                }
+                _ctools_undo rollback CTOOLS_u_crangejoin_
+            }
+            macro drop CTOOLS_crangejoin_meta_* CTOOLS_crangejoin_done CTOOLS_crangejoin_types CTOOLS_crangejoin_plugin CTOOLS_crangejoin_mvars CTOOLS_crangejoin_obs
             capture mata: mata drop __crangejoin_U
             exit `rc'
         }
@@ -66,7 +78,7 @@ program define crangejoin
             capture plugin call ctools_plugin, "crangejoin clear"
         }
         if "`mode'" == "" _ctools_undo clear CTOOLS_u_crangejoin_
-        macro drop CTOOLS_crangejoin_plugin CTOOLS_crangejoin_mvars CTOOLS_crangejoin_obs
+        macro drop CTOOLS_crangejoin_meta_* CTOOLS_crangejoin_done CTOOLS_crangejoin_types CTOOLS_crangejoin_plugin CTOOLS_crangejoin_mvars CTOOLS_crangejoin_obs
         capture mata: mata drop __crangejoin_U
         * rangejoin replaces the dataset, which empties e(sample) and keeps
         * the other estimation results; the plugin rewrote the rows in place,
@@ -292,7 +304,10 @@ program define _crangejoin_using
         if "`all'" != "" | `: list v in mastervars' {
             local dest `prefix'`v'`suffix'
             confirm name `dest'
-            if `: list dest in mastervars' exit 110
+            if `: list dest in mastervars' {
+                di as error "variable `dest' already defined in the master data"
+                exit 110
+            }
             rename `v' `dest'
         }
         if "`v'" == "`key'" local keyname `dest'
@@ -330,6 +345,8 @@ program define _crangejoin_using
         }
         c_local __crj_using `__ct_call' `__ct_done' `__times'
     }
+    * Keep key characteristics as bytes until the result has committed.
+    mata: _crangejoin_keymeta_save(tokens(st_local("by")))
     * Only the schema of the using data is saved: drop the observations
     * before the variables, by range and not by expression
     if _N quietly drop in 1/l
@@ -460,10 +477,15 @@ program define _crangejoin_master
             local target : word `=max(`mr', `ur')' of `numeric_types'
             if (`mr' == 3 & `ur' == 4) | (`mr' == 4 & `ur' == 3) local target double
         }
-        if "`target'" != "`mt'" quietly recast `target' `v'
+        if "`target'" != "`mt'" {
+            global CTOOLS_crangejoin_types "$CTOOLS_crangejoin_types `v' `mt'"
+            quietly recast `target' `v'
+        }
     }
+    if "$CTOOLS_crangejoin_fault" == "widen" error 1
     if "`mstrl'`ustrl'" != "" {
         nobreak {
+            global CTOOLS_crangejoin_done 1
             * Each copy takes its variable's place: format, label and
             * characteristics (notes included)
             foreach v of local mstrl {
@@ -483,6 +505,9 @@ program define _crangejoin_master
             order `allmaster' `renamed'
         }
     }
+    global CTOOLS_crangejoin_done 1
+    mata: _crangejoin_keymeta_apply(tokens(st_local("by")))
+    if "$CTOOLS_crangejoin_fault" == "committed" error 1
 end
 
 capture mata: mata drop _crangejoin_fill()
@@ -506,6 +531,57 @@ void _crangejoin_fill(string scalar uobs, string rowvector names)
         sel = selectindex(idx :< .)
         if (rows(sel)) values[sel, .] = __crangejoin_U[idx[sel], .]
         st_sstore((a, b), names, values)
+    }
+}
+end
+
+
+mata:
+void _crangejoin_keymeta_save(string rowvector vars)
+{
+    real scalar i, j
+    string colvector names
+    string scalar p
+    for (i=1;i<=cols(vars);i++) {
+        p="CTOOLS_crangejoin_meta_"+strofreal(i)+"_"
+        names=st_dir("char",vars[i],"*")
+        st_global(p+"names",invtokens(names'))
+        for (j=1;j<=rows(names);j++) {
+            st_global(p+strofreal(j),st_global(vars[i]+"["+names[j]+"]"))
+            if (substr(names[j],1,4)=="note")
+                st_global(p+"n"+substr(names[j],5,.),st_global(vars[i]+"["+names[j]+"]"))
+        }
+    }
+}
+void _crangejoin_keymeta_apply(string rowvector vars)
+{
+    real scalar i, j, n, n0, k
+    string rowvector names
+    string colvector have
+    string scalar p, owner, value
+    for (i=1;i<=cols(vars);i++) {
+        p="CTOOLS_crangejoin_meta_"+strofreal(i)+"_"
+        owner=vars[i]
+        names=tokens(st_global(p+"names"))
+        for (j=1;j<=cols(names);j++) {
+            if (substr(names[j],1,4)=="note") continue
+            if (st_global(owner+"["+names[j]+"]")=="")
+                st_global(owner+"["+names[j]+"]",st_global(p+strofreal(j)))
+        }
+        n=strtoreal(st_global(p+"n0"))
+        if (n>=. | n<1) continue
+        n0=strtoreal(st_global(owner+"[note0]"))
+        if (n0>=. | n0<0) n0=0
+        have=J(n0,1,"")
+        for (j=1;j<=n0;j++) have[j]=st_global(owner+"[note"+strofreal(j)+"]")
+        k=n0
+        for (j=1;j<=n;j++) {
+            value=st_global(p+"n"+strofreal(j))
+            if (anyof(have,value)) continue
+            k++
+            st_global(owner+"[note"+strofreal(k)+"]",value)
+        }
+        if (k!=n0) st_global(owner+"[note0]",strofreal(k))
     }
 }
 end

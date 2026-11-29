@@ -126,6 +126,11 @@ program define _ctools_conley_vce, rclass
         }
     }
     markout `touse' `latitude' `longitude' `time' `panel'
+    quietly count if `touse' & abs(`latitude') > 90
+    if r(N) {
+        di as error "`cmd': latitude() must be between -90 and 90 in the estimation sample"
+        exit 198
+    }
     scalar `prefix'conley_cutoff = `dist'
     scalar `prefix'conley_bartlett = ("`bartlett'" != "")
     scalar `prefix'conley_lag = `lagcutoff'

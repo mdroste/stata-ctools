@@ -519,6 +519,10 @@ int creshape_wide_levels(creshape_state *st)
             st->levels[kept++] = *lv;
         }
         st->nlevels = kept;
+        if (!kept) {
+            SF_error("creshape: none of the requested j() values are present\n");
+            rc = 2000;
+        }
     }
     free(nums);
     free(texts);

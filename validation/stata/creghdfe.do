@@ -3523,11 +3523,11 @@ tempfile rb_copy rb_out
 save `rb_copy'
 
 _ctools_rb_case, cmd(creghdfe y x1 x2, absorb(f1 f2) resid(rb_resid) groupvar(rb_group)) ///
-    global(CTOOLS_creghdfe_fault) fault(outputs) testname("[rollback] outputs created")
+    modes("default snapshot") global(CTOOLS_creghdfe_fault) fault(outputs) testname("[rollback] outputs created")
 _ctools_rb_case, cmd(creghdfe y x1 x2, absorb(f1 f2, savefe) resid(rb_resid) groupvar(rb_group)) ///
-    global(CTOOLS_creghdfe_fault) fault(post) testname("[rollback] after plugin and e()")
+    modes("default snapshot") global(CTOOLS_creghdfe_fault) fault(post) testname("[rollback] after plugin and e()")
 _ctools_rb_case, cmd(creghdfe y x1 i.cat if keep [aw=1+abs(x2)], absorb(f1) vce(cluster scl) resid) ///
-    global(CTOOLS_creghdfe_fault) fault(post) testname("[rollback] factors, weights, if, string cluster")
+    modes("default snapshot") global(CTOOLS_creghdfe_fault) fault(post) testname("[rollback] factors, weights, if, string cluster")
 
 * Options snapshot and fast give the default's results; together they are refused
 use `rb_copy', clear

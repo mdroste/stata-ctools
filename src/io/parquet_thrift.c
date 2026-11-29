@@ -150,6 +150,12 @@ static void tr_skip_struct(tr *t)
 
 static void tr_skip(tr *t, int type)
 {
+    if (t->bad) return;
+    if (++t->depth > 64) {
+        t->bad = 1;
+        t->depth--;
+        return;
+    }
     size_t n;
     switch (type)
     {
@@ -210,6 +216,7 @@ static void tr_skip(tr *t, int type)
     default:
         t->bad = 1;
     }
+    t->depth--;
 }
 
 /* LogicalType union: the member id names the type; some carry parameters. */

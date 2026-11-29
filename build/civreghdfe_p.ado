@@ -32,6 +32,7 @@ program define civreghdfe_p, rclass
     marksample touse, novarlist
 
     local depvar "`e(depvar)'"
+    if !inlist("`e(model)'", "first", "rf", "sfirst") & "`e(depvar0)'" != "" local depvar "`e(depvar0)'"
     local fixed_effects "`e(absorb)'"
 
     * After partial(), e(b) omits the partialled-out terms. Without absorb()

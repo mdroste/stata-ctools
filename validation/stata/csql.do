@@ -387,8 +387,13 @@ local rc1 = _rc
 capture confirm file `"`__dir'/lib.bin"'
 local absent = _rc != 0
 csql, install from(`"`__lib'"') library(`"`__dir'/lib.bin"') replace
+csql, query("CREATE TEMP TABLE version_kept AS SELECT 17 AS one")
 csql, version library(`"`__dir'/lib.bin"')
-if `rc1' == 610 & `absent' & `"`r(version)'"' == `"`v'"' test_pass "csql [install] [from] [replace] checks the archive and copies a library"
+local copied_version `"`r(version)'"'
+csql, query("SELECT one FROM version_kept")
+local kept = r(one) == 17
+csql, query("DROP TABLE version_kept")
+if `rc1' == 610 & `absent' & `"`copied_version'"' == `"`v'"' & `kept' test_pass "csql [install] [from] [replace] checks the archive and copies a library"
 else test_fail "csql [install] [from] [replace] checks the archive and copies a library" "r(`rc1'), absent `absent'"
 
 * =============================================================================
@@ -418,6 +423,7 @@ csql, query("SELECT * FROM range(0) t(x)") clear
 if _N == 0 & c(k) == 1 test_pass "csql an empty result loads as 0 observations"
 else test_fail "csql an empty result loads as 0 observations" "N = `=_N'"
 
+do "validation/stata/csql_audit.do"
 print_summary "csql"
 global CTOOLS_COMPONENT_COMPLETE "csql"
 global CTOOLS_CASE_COMPLETE "csql"

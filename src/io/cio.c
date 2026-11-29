@@ -1,7 +1,12 @@
 #include "cio_internal.h"
+#include "ctools_release.h"
 
 static cio_dataset cache;
 void cio_cleanup(void) { cio_dataset_free(&cache); }
+static void cio_release_dataset(void *held) {
+  cio_dataset_free(held);
+  free(held);
+}
 ST_retcode cio_main(const char *args) {
   char op[24], kind[24];
   int index = 0;
@@ -17,7 +22,15 @@ ST_retcode cio_main(const char *args) {
     return cio_blob_info(&cache, col, row, offset);
   }
   if (!strcmp(op, "clear")) {
-    cio_dataset_free(&cache);
+    /* The last call of a command: a large dataset is freed on the release
+     * helper while Stata goes on */
+    cio_dataset *held = malloc(sizeof(*held));
+    if (held) {
+      *held = cache;
+      memset(&cache, 0, sizeof(cache));
+      ctools_release_later_call(cio_release_dataset, held);
+    } else
+      cio_dataset_free(&cache);
     return 0;
   }
   if (!strcmp(op, "scan"))

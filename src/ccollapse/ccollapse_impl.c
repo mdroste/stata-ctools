@@ -684,6 +684,10 @@ ST_retcode ccollapse_main(const char *args)
         return cc_compute(args);
     if (!strcmp(op, "store"))
         return cc_store();
+    if (!strcmp(op, "discard")) {
+        ccollapse_cleanup_state();
+        return 0;
+    }
     ccollapse_cleanup_state();
     ctools_error(CCOLLAPSE_MODULE, "unknown operation");
     return 198;

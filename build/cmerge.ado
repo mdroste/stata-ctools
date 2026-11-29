@@ -5,6 +5,7 @@
 * Mata helpers for optimized operations
 capture mata: mata drop _cmerge_shared_flags()
 capture mata: mata drop _cmerge_chars_record()
+capture mata: mata drop _cmerge_char_add()
 capture mata: mata drop _cmerge_chars_restore()
 capture mata: mata drop _cmerge_any_alias()
 capture mata: mata drop _cmerge_notes_append()
@@ -52,6 +53,11 @@ void _cmerge_chars_record(string scalar ev, string scalar p)
 
 /* Put back the characteristics _cmerge_chars_record kept: drop the ones added
    since and rewrite the ones whose values changed */
+void _cmerge_char_add(string scalar v, string scalar name, string scalar value)
+{
+    if (st_global(v+"["+name+"]")=="") st_global(v+"["+name+"]",value)
+}
+
 void _cmerge_chars_restore(string scalar ev, string scalar p)
 {
     string rowvector old
@@ -173,7 +179,7 @@ void _cmerge_dta_meta_restore()
     if (rows(V) != st_nvar()) _error(3200, "cmerge: the merged data do not match")
     for (i = 1; i <= rows(labs); i++) {
         M = asarray(A, labs[i])
-        if (rows(M)) st_vlmodify(labs[i], strtoreal(M[., 1]), M[., 2])
+        if (rows(M)) _cmerge_labels_define(labs[i], strtoreal(M[., 1]), M[., 2])
     }
     for (j = 1; j <= rows(V); j++) {
         if (st_varname(j) != V[j, 1]) _error(3200, "cmerge: the merged data do not match")
@@ -310,6 +316,7 @@ program define _cmerge_record
         local ++i
         global CTOOLS_cmu_sv`i' `v'
         global CTOOLS_cmu_sl`i' : value label `v'
+        mata: st_global("CTOOLS_cmu_svl`i'", st_varlabel(st_local("v")))
         mata: _cmerge_chars_record("`v'", "CTOOLS_cmu_c`i'_")
     }
     global CTOOLS_cmu_ns = `i'
@@ -370,6 +377,7 @@ program define _cmerge_rollback
             if "`: value label `v''" != "${CTOOLS_cmu_sl`i'}" {
                 label values `v' ${CTOOLS_cmu_sl`i'}
             }
+            mata: st_varlabel(st_local("v"), st_global("CTOOLS_cmu_svl`i'"))
             mata: _cmerge_chars_restore("`v'", "CTOOLS_cmu_c`i'_")
         }
         mata: _cmerge_chars_restore("_dta", "CTOOLS_cmu_d_")
@@ -534,6 +542,14 @@ program define _cmerge_impl, rclass
             di as error "cmerge: no key variables specified"
             exit 198
         }
+    }
+
+    * The native command handles exceptionally wide key tuples and empty
+    * masters, including sorted/assert metadata semantics.
+    if `nkeys' > 32 | _N == 0 {
+        _cmerge_native `"`macval(__cmdline)'"'
+        return add
+        exit
     }
 
     * verbose: wall-clock timers for the timing breakdown, from here
@@ -991,208 +1007,14 @@ program define _cmerge_impl, rclass
     * =========================================================================
 
     if `master_nobs' == 0 | `using_nobs' == 0 {
-        * Like merge, the sorted option is checked here too (r(5))
-        if "`sorted'" != "" & !`merge_by_n' & `using_nobs' > 1 {
-            _cmerge_keys_sorted `keyvars'
-            if !r(sorted) {
-                if `__use_frames' {
-                    frame change `__master_frame'
-                    frame drop `__using_frame'
-                }
-                else restore
-                di as error "using data not sorted"
-                exit 5
-            }
-        }
-        * Save using data if needed; with no using rows, save the new using
-        * variables (and their metadata) as a template instead
-        tempfile using_saved
-        if `using_nobs' > 0 {
-            * Like merge, put the using observations in key order
-            if !`merge_by_n' & "`sorted'" == "" & !`using_sorted' sort `keyvars', stable
-            qui save `using_saved', replace
-        }
-        else {
-            local new_vars ""
-            local i = 0
-            foreach v of local keepusing_names {
-                local ++i
-                if !`: word `i' of `shared_var_flags'' local new_vars `new_vars' `v'
-            }
-            * A placeholder keeps the using _dta metadata when no variable is new
-            local __meta_var ""
-            if "`new_vars'" == "" {
-                tempvar __meta_var
-                local new_vars `__meta_var'
-            }
-            _cmerge_template `"`using_saved'"' "`new_vars'" "`__meta_var'"
-        }
-
         if `__use_frames' {
             frame change `__master_frame'
             frame drop `__using_frame'
         }
-        else {
-            restore
-        }
-
-        if "`sorted'" != "" & !`merge_by_n' & `master_nobs' > 1 {
-            _cmerge_keys_sorted `keyvars'
-            if !r(sorted) {
-                di as error "master data not sorted"
-                exit 5
-            }
-        }
-
-        * Empty-using merges also bypass the C join.
-        if !`merge_by_n' & `using_nobs' == 0 & `master_nobs' > 0 & ///
-            inlist(`merge_code', 0, 2) {
-            capture isid `keyvars', missok
-            if _rc {
-                di as error "cmerge: key variables do not uniquely identify observations in master"
-                exit 459
-            }
-        }
-
-        * By default this path is undone from a record, unless it drops master
-        * observations (keep()) or may reorder them (1:1 sort): then it keeps
-        * an in-memory snapshot frame (preserve before Stata 16)
-        local __preserved = 0
-        if "`snapshot'`fast'" == "" {
-            local __rows_lost = 0
-            if `master_nobs' > 0 & "`keep'" != "" {
-                local __rows_lost = !`: list posof "1" in keep_codes'
-            }
-            if `master_nobs' > 1 & !`merge_by_n' & !`preserve_order' & !`master_sorted' {
-                local __rows_lost = 1
-            }
-            if `__rows_lost' & c(stata_version) >= 16 {
-                frame copy `c(frame)' $CTOOLS_cmerge_snapframe
-            }
-            else if `__rows_lost' {
-                preserve
-                local __preserved = 1
-            }
-            else {
-                local __common `keyvars' `promote_names'
-                local __i = 0
-                foreach v of local keepusing_names {
-                    local ++__i
-                    if `: word `__i' of `shared_var_flags'' local __common `__common' `v'
-                }
-                local __common : list uniq __common
-                _cmerge_record, promote(`__common') shared(`__common')
-            }
-        }
-        if "$CTOOLS_cmerge_fault" == "record" exit 1
-
-        local p = 0
-        foreach var of local promote_names {
-            local ++p
-            local storage : word `p' of `promote_types'
-            quietly recast `storage' `var'
-        }
-
-        * Handle empty master: append using with _merge=2
-        if `master_nobs' == 0 & `using_nobs' > 0 {
-            qui append using `using_saved', `nolabel' `nonotes'
-            if "`nogenerate'" == "" {
-                qui gen byte `generate' = 2
-                _cmerge_label_mergevar `generate'
-            }
-            local merge_master = 0
-            local merge_using = `using_nobs'
-            local merge_matched = 0
-        }
-        * Handle empty using: keep master with _merge=1
-        else if `master_nobs' > 0 & `using_nobs' == 0 {
-            * Add the new using variables (no rows, with their metadata)
-            qui append using `using_saved', `nolabel' `nonotes'
-            if "`nogenerate'" == "" {
-                qui gen byte `generate' = 1
-                _cmerge_label_mergevar `generate'
-            }
-            local merge_master = `master_nobs'
-            local merge_using = 0
-            local merge_matched = 0
-        }
-        * Handle both empty
-        else {
-            qui append using `using_saved', `nolabel' `nonotes'
-            if "`nogenerate'" == "" {
-                qui gen byte `generate' = .
-                _cmerge_label_mergevar `generate'
-            }
-            local merge_master = 0
-            local merge_using = 0
-            local merge_matched = 0
-        }
-        if "`__meta_var'" != "" drop `__meta_var'
-
-        * Handle assert() option for empty datasets (a failure keeps the result)
-        if "`assert'" != "" {
-            capture noisily _cmerge_assert "`assert_codes'" `merge_master' `merge_using' 0 0 0
-            if _rc {
-                local rc = _rc
-                if `__preserved' restore, not
-                exit `rc'
-            }
-        }
-
-        * Handle keep() option for empty datasets
-        if "`keep'" != "" {
-            local empty_result = cond(`master_nobs' > 0, 1, 2)
-            if !`: list empty_result in keep_codes' quietly keep if 0
-        }
-
-        * Like merge, which sorts the master on the keys, a result without
-        * using-only rows is in key order
-        if !`merge_by_n' & !`preserve_order' & _N > 0 {
-            local kept_using = `merge_using'
-            if "`keep'" != "" & !`: list posof "2" in keep_codes' local kept_using = 0
-            if `kept_using' == 0 sort `keyvars', stable
-        }
-
-        * Display merge table for empty datasets
-        if "`noreport'" == "" {
-            * Counts of the categories kept by keep(), as on the main path
-            forvalues c = 1/3 {
-                local kept`c' = ("`keep'" == "" | `: list c in keep_codes')
-            }
-            _cmerge_table "`update'" `=`merge_master'*`kept1'' `=`merge_using'*`kept2'' ///
-                `=`merge_matched'*`kept3'' 0 0 "`generate'"
-        }
-        * Validation hook: fail as Break would once the result is in place
-        if "$CTOOLS_cmerge_fault" == "post" exit 1
-        * merge marks the data changed even when nothing changed
-        mata: st_updata(1)
-
-        * verbose: the timing breakdown (_ctools_timing); no plugin ran
-        if `__do_timing' {
-            quietly _ctools_clock __ct_now
-            local __keys `keyvars'
-            if `merge_by_n' local __keys _n
-            _ctools_timing cmerge, stata("Merge in Stata" `=`__ct_now' - `__ct_start90'') ///
-                info("Mode" "in Stata (an empty dataset)" "Merge type" "`merge_type'" ///
-                "Key variables" "`__keys'" "Master observations" "`master_nobs'" ///
-                "Using observations" "`using_nobs'")
-        }
-
-        * Return results for empty datasets
-        return scalar N = _N
-        return scalar N_1 = `merge_master'
-        return scalar N_2 = `merge_using'
-        return scalar N_3 = `merge_matched'
-        return scalar time = .
-        return local using `"`using'"'
-        if `merge_by_n' {
-            return local keyvars "_n"
-        }
-        else {
-            return local keyvars "`keyvars'"
-        }
-        if `__preserved' restore, not
-        exit 0
+        else restore
+        _cmerge_native `"`macval(__cmdline)'"'
+        return add
+        exit
     }
 
     * Get variable indices in the reduced using dataset using Mata
@@ -1395,9 +1217,9 @@ program define _cmerge_impl, rclass
         local __new_labels : list __using_label_names - __master_labels
         if "`__new_labels'" != "" {
             if "`__label_frame'" != "" {
-                frame `__label_frame': quietly label save `__new_labels' using `"`__using_labels'"', replace
+                frame `__label_frame': mata: _cmerge_labels_write(st_local("__using_labels"), st_local("__new_labels"))
             }
-            else quietly label save `__new_labels' using `"`__using_labels'"', replace
+            else mata: _cmerge_labels_write(st_local("__using_labels"), st_local("__new_labels"))
         }
         if "`__label_frame'" != "" & "`__label_frame'" != "`__one_frame'" frame drop `__label_frame'
         if `__label_reload' quietly use `"`__label_subset'"', clear
@@ -1405,13 +1227,20 @@ program define _cmerge_impl, rclass
     local __shared_i = 0
     local __shared_vars ""
     local __ki = 0
-    foreach v of local keepusing_names {
-        local ++__ki
-        if !`: word `__ki' of `shared_var_flags'' continue
+    local __metadata_vars : list keyvars | keepusing_names
+    foreach v of local __metadata_vars {
+        if !`: list v in master_varlist' continue
         local ++__shared_i
         local __shared_vars `__shared_vars' `v'
         local __sv_`__shared_i' `v'
         local __sv_lbl_`__shared_i' : value label `v'
+        mata: st_local("__sv_varlab_`__shared_i'", st_varlabel(st_local("v")))
+        local __sv_chars_`__shared_i' : char `v'[]
+        local __ch 0
+        foreach c of local __sv_chars_`__shared_i' {
+            local ++__ch
+            mata: st_local("__sv_char_`__shared_i'_`__ch'", st_global(st_local("v")+"["+st_local("c")+"]"))
+        }
         local __sv_nn_`__shared_i' = 0
         if "`nonotes'" == "" {
             local __n : char `v'[note0]
@@ -1530,15 +1359,24 @@ program define _cmerge_impl, rclass
     * characteristics; like merge, a value-label name already defined in the
     * master keeps the master's definition.
     if "`__new_labels'" != "" {
-        quietly do `"`__using_labels'"'
+        mata: _cmerge_labels_read(st_local("__using_labels"))
     }
     qui append using `empty_vars_template', `nolabel' `nonotes'
     if `n_new_vars' == 0 drop `__meta_var'
     forvalues i = 1/`__n_shared' {
         local v `__sv_`i''
+        if "`update'" != "" & `"`: variable label `v''"' == "" {
+            mata: st_varlabel(st_local("v"), st_local("__sv_varlab_`i'"))
+        }
         if "`update'" != "" & "`nolabel'" == "" & "`__sv_lbl_`i''" != "" & ///
             "`: value label `v''" == "" {
             capture label values `v' `__sv_lbl_`i''
+        }
+        local __ch 0
+        foreach c of local __sv_chars_`i' {
+            local ++__ch
+            if substr("`c'",1,4)=="note" continue
+            mata: _cmerge_char_add(st_local("v"), st_local("c"), st_local("__sv_char_`i'_`__ch'"))
         }
         if `__sv_nn_`i'' > 0 {
             mata: _cmerge_notes_append("`v'", "__sv_note_`i'_", `__sv_nn_`i'')
@@ -1685,7 +1523,7 @@ program define _cmerge_impl, rclass
             quietly use `"`__cmerge_dta_path'"', clear
             capture erase `"`__cmerge_dta_path'"'
             mata: _cmerge_dta_meta_restore()
-            if `"`__cm_dl'"' != "" label data `"`__cm_dl'"'
+            if `: length local __cm_dl' label data `"`macval(__cm_dl)'"'
             mata: st_global("S_FN", st_local("__cm_fn")); st_global("S_FNDATE", st_local("__cm_fd"))
             macro drop CTOOLS_cmu_*
         }
@@ -1941,9 +1779,32 @@ program define _cmerge_native, rclass
     local opts `sorted' `force' `noreport' `nolabel' `nonotes' `update' `replace' `debug'
     local keep_codes
     if "`keep'" != "" _cmerge_results keep_codes : `keep'
+    local drop_merge_label 0
     if "`nogenerate'" != "" {
         tempvar marker
         local generate `marker'
+        * A private result marker is needed for cmerge's returned counts.
+        * merge labels it; remove that label only if neither input owned it.
+        mata: st_local("have_merge_label",strofreal(st_vlexists("_merge")))
+        if !`have_merge_label' {
+            local using_merge_label 0
+            if "`nolabel'" == "" {
+                if c(stata_version)>=16 {
+                    tempname label_frame
+                    frame create `label_frame'
+                    frame `label_frame': quietly use `"`using'"', clear
+                    frame `label_frame': mata: st_local("using_merge_label",strofreal(st_vlexists("_merge")))
+                    frame drop `label_frame'
+                }
+                else {
+                    preserve
+                    quietly use `"`using'"', clear
+                    mata: st_local("using_merge_label",strofreal(st_vlexists("_merge")))
+                    restore
+                }
+            }
+            local drop_merge_label = !`using_merge_label'
+        }
     }
     if "`assert'" != "" local opts `opts' assert(`assert')
     if "`generate'" != "" local opts `opts' generate(`generate')
@@ -1963,6 +1824,7 @@ program define _cmerge_native, rclass
             local preserved = 1
         }
     }
+    if "$CTOOLS_cmerge_fault" == "record" exit 1
     * The native merge sorts by keys. Carry the master's original ordinal so
     * this fallback honors the same order option as the plugin. Missing
     * ordinals put using-only rows after the master, retaining their key order.
@@ -1981,6 +1843,7 @@ program define _cmerge_native, rclass
     if `rc' {
         * merge exits 9 only when assert() fails; its result stays in memory
         if `rc' == 9 {
+            if `drop_merge_label' capture label drop _merge
             global CTOOLS_cmerge_assert_failed 1
             if `preserved' restore, not
         }
@@ -1998,6 +1861,7 @@ program define _cmerge_native, rclass
         quietly keep if inlist(`mvar', `keep_list')
     }
     if "`nogenerate'" != "" drop `mvar'
+    if `drop_merge_label' capture label drop _merge
     * verbose: the timing breakdown (_ctools_timing); no plugin ran
     if "`verbose'" != "" {
         quietly _ctools_clock __ct_now
@@ -2180,6 +2044,67 @@ program define _cmerge_clear_sortedby
         mata: st_sstore(1, "`v'", __ctools_sb_hold)
     }
     mata: mata drop __ctools_sb_hold
+end
+
+
+capture mata: mata drop _cmerge_labels_define()
+capture mata: mata drop _cmerge_labels_write()
+capture mata: mata drop _cmerge_labels_read()
+mata:
+
+void _cmerge_labels_define(string scalar name, real colvector values, string colvector text)
+{
+    real scalar j
+    st_vlmodify(name,values,text)
+    // Mata deletes empty mappings. The native command creates them; only
+    // a validated label identifier, numeric code and literal empty text enter it.
+    for(j=1;j<=rows(values);j++) if(text[j]=="")
+        stata("label define "+name+" "+strofreal(values[j],"%21.0g")+" "+char(34)+char(34)+", modify")
+}
+
+// Labels are data: length-prefixed bytes never pass through Stata's parser.
+void _cmerge_labels_write(string scalar path, string scalar names)
+{
+    real scalar fh, i, j
+    real colvector values
+    string colvector labels, text
+    labels = tokens(names)'
+    fh = fopen(path, "w")
+    fput(fh, strofreal(rows(labels)))
+    for (i=1; i<=rows(labels); i++) {
+        st_vlload(labels[i], values, text)
+        fput(fh, labels[i])
+        fput(fh, strofreal(rows(values)))
+        for (j=1; j<=rows(values); j++) {
+            fput(fh, strofreal(values[j], "%21.0g"))
+            fput(fh, strofreal(strlen(text[j])))
+            fwrite(fh, text[j])
+        }
+    }
+    fclose(fh)
+}
+void _cmerge_labels_read(string scalar path)
+{
+    real scalar fh, n, i, j, k, bytes
+    real colvector values
+    string scalar name
+    string colvector text
+    fh = fopen(path, "r")
+    n = strtoreal(fget(fh))
+    for (i=1; i<=n; i++) {
+        name = fget(fh)
+        k = strtoreal(fget(fh))
+        values = J(k,1,.)
+        text = J(k,1,"")
+        for (j=1; j<=k; j++) {
+            values[j] = strtoreal(fget(fh))
+            bytes = strtoreal(fget(fh))
+            if (bytes) text[j] = fread(fh, bytes)
+        }
+        if (!st_vlexists(name)) _cmerge_labels_define(name, values, text)
+    }
+    fclose(fh)
+}
 end
 
 * ctools-helpers:begin (generated by scripts/sync_release.py from src/ado; edit those files)

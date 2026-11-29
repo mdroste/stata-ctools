@@ -572,7 +572,7 @@ program define cjoinby, rclass
     }
     * Break is recognized only inside _cjoinby_impl.
     nobreak {
-        macro drop CTOOLS_cjoinby_plugin CTOOLS_cjoinby_mvars CTOOLS_cjoinby_esvar
+        macro drop CTOOLS_cjoinby_plugin CTOOLS_cjoinby_mvars CTOOLS_cjoinby_esvar CTOOLS_cjoinby_done
         if `esample' {
             _estimates hold `eshold', copy varname(`esvar')
             global CTOOLS_cjoinby_esvar `esvar'
@@ -583,6 +583,10 @@ program define cjoinby, rclass
         local rc = _rc
         if "`caller_frame'" != "" capture frame change `caller_frame'
         if `rc' {
+            if "$CTOOLS_cjoinby_done" == "1" & `undo' {
+                _ctools_undo clear CTOOLS_u_cjoinby_
+                local undo 0
+            }
             if "$CTOOLS_cjoinby_plugin" != "" {
                 capture program ctools_plugin, plugin using("$CTOOLS_cjoinby_plugin")
                 if `undo' & "$CTOOLS_cjoinby_mvars" != "" {
@@ -606,7 +610,7 @@ program define cjoinby, rclass
                 mata: st_updata(`changed0')
             }
             if `presnap' restore
-            macro drop CTOOLS_cjoinby_plugin CTOOLS_cjoinby_mvars CTOOLS_cjoinby_esvar
+            macro drop CTOOLS_cjoinby_plugin CTOOLS_cjoinby_mvars CTOOLS_cjoinby_esvar CTOOLS_cjoinby_done
             mata: _cjoinby_drop_externals()
             if `esample' _cjoinby_esample `eshold' `esvar'
             capture _ctools_cleanup cjoinby
@@ -620,7 +624,7 @@ program define cjoinby, rclass
         }
         if `undo' _ctools_undo clear CTOOLS_u_cjoinby_
         if `presnap' restore, not
-        macro drop CTOOLS_cjoinby_plugin CTOOLS_cjoinby_mvars CTOOLS_cjoinby_esvar
+        macro drop CTOOLS_cjoinby_plugin CTOOLS_cjoinby_mvars CTOOLS_cjoinby_esvar CTOOLS_cjoinby_done
         mata: _cjoinby_drop_externals()
         if `esample' _cjoinby_esample `eshold' `esvar'
         capture _ctools_cleanup cjoinby
@@ -1059,6 +1063,7 @@ program define _cjoinby_impl, rclass
     * The result stands from here on
     * =========================================================================
     nobreak {
+        global CTOOLS_cjoinby_done 1
         if _N > `nout' {
             if `nout' == 0 quietly drop in 1/l
             else quietly drop in `=`nout' + 1'/l
@@ -1103,6 +1108,7 @@ program define _cjoinby_impl, rclass
         }
         * joinby marks the data changed; plugin stores do not
         mata: st_updata(1)
+        if "$CTOOLS_cjoinby_fault" == "committed" error 1
     }
 
     * (without frames: the result stands, not the preserved master)

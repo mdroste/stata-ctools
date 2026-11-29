@@ -13,7 +13,10 @@ typedef struct
     uint32_t n;
 } pq_str;
 
-/* Decoded values of one page (or of a dictionary) */
+/* Decoded values of one page (or of a dictionary). The buffers grow and are
+ * reused from page to page: large blocks allocated and freed for every page
+ * go to the system each time, and on Windows the threads then wait for each
+ * other in its memory manager. */
 typedef struct
 {
     size_t count;
@@ -21,6 +24,8 @@ typedef struct
     uint8_t *fixed;   /* count * width bytes */
     pq_str *strs;     /* BYTE_ARRAY values */
     uint8_t *scratch; /* bytes rebuilt by DELTA_BYTE_ARRAY */
+    uint32_t *codes;  /* dictionary codes and booleans */
+    size_t fixed_cap, strs_cap, scratch_cap, codes_cap;
 } pq_vals;
 
 static void vals_free(pq_vals *v)
@@ -28,7 +33,19 @@ static void vals_free(pq_vals *v)
     free(v->fixed);
     free(v->strs);
     free(v->scratch);
+    free(v->codes);
     memset(v, 0, sizeof(*v));
+}
+
+/* At least bytes bytes in *p, of capacity *cap; the contents are not kept */
+static int scratch_reserve(void **p, size_t *cap, size_t bytes)
+{
+    if (bytes <= *cap)
+        return 1;
+    free(*p);
+    *p = malloc(bytes);
+    *cap = *p ? bytes : 0;
+    return *p != NULL;
 }
 
 static uint32_t le32(const uint8_t *p)
@@ -237,14 +254,13 @@ static int alloc_vals(pq_vals *v, int physical, int width, size_t count)
     v->count = count;
     v->width = width;
     if (physical == PQ_BYTE_ARRAY)
-        v->strs = malloc((count ? count : 1) * sizeof(pq_str));
-    else
-    {
-        if (width && count > SIZE_MAX / (size_t)width)
-            return 909;
-        v->fixed = malloc(count * (size_t)width + 1);
-    }
-    return (v->strs || v->fixed) ? 0 : 909;
+        return count <= SIZE_MAX / sizeof(pq_str) &&
+                       scratch_reserve((void **)&v->strs, &v->strs_cap, (count ? count : 1) * sizeof(pq_str))
+                   ? 0
+                   : 909;
+    if (width && count > (SIZE_MAX - 1) / (size_t)width)
+        return 909;
+    return scratch_reserve((void **)&v->fixed, &v->fixed_cap, count * (size_t)width + 1) ? 0 : 909;
 }
 
 /* PLAIN values */
@@ -321,15 +337,8 @@ static int delta_strings(const uint8_t *p, size_t n, pq_vals *v, size_t count, i
         if (need > ((size_t)1 << 40))
             goto done;
     }
-    if (width)
-        v->fixed = malloc(count * (size_t)width + 1);
-    else
-        v->strs = malloc((count ? count : 1) * sizeof(pq_str));
-    v->count = count;
-    v->width = width;
-    if (prefixed)
-        v->scratch = malloc(need + 1);
-    if ((width ? !v->fixed : !v->strs) || (prefixed && !v->scratch))
+    if (alloc_vals(v, width ? PQ_FLBA : PQ_BYTE_ARRAY, width, count) ||
+        (prefixed && !scratch_reserve((void **)&v->scratch, &v->scratch_cap, need + 1)))
     {
         rc = 909;
         goto done;
@@ -395,27 +404,18 @@ static int decode_values(const uint8_t *p, size_t n, int encoding, const pq_fiel
             return 1;
         if (n < 1 && count)
             return 1;
-        uint32_t *idx = malloc((count ? count : 1) * sizeof(uint32_t));
-        if (!idx)
+        if (!scratch_reserve((void **)&v->codes, &v->codes_cap, (count ? count : 1) * sizeof(uint32_t)))
             return 909;
+        uint32_t *idx = v->codes;
         if (count && rle_decode(p + 1, n - 1, p[0], idx, count))
-        {
-            free(idx);
             return 1;
-        }
         if (alloc_vals(v, physical, width, count))
-        {
-            free(idx);
             return 909;
-        }
         uint32_t most = 0;
         for (size_t i = 0; i < count; i++)
             most = idx[i] > most ? idx[i] : most;
         if (count && most >= dict->count)
-        {
-            free(idx);
             return 1;
-        }
         if (physical == PQ_BYTE_ARRAY)
             for (size_t i = 0; i < count; i++)
                 v->strs[i] = dict->strs[idx[i]];
@@ -429,7 +429,6 @@ static int decode_values(const uint8_t *p, size_t n, int encoding, const pq_fiel
             for (size_t i = 0; i < count; i++)
                 memcpy(v->fixed + i * (size_t)width, dict->fixed + (size_t)idx[i] * (size_t)width,
                        (size_t)width);
-        free(idx);
         return 0;
     }
     case PQ_RLE:
@@ -439,13 +438,12 @@ static int decode_values(const uint8_t *p, size_t n, int encoding, const pq_fiel
         uint32_t len = le32(p);
         if (len > n - 4 || alloc_vals(v, physical, 1, count))
             return 1;
-        uint32_t *bits = malloc((count ? count : 1) * sizeof(uint32_t));
-        if (!bits)
+        if (!scratch_reserve((void **)&v->codes, &v->codes_cap, (count ? count : 1) * sizeof(uint32_t)))
             return 909;
+        uint32_t *bits = v->codes;
         int bad = rle_decode(p + 4, len, 1, bits, count);
         for (size_t i = 0; !bad && i < count; i++)
             v->fixed[i] = (uint8_t)bits[i];
-        free(bits);
         return bad;
     }
     case PQ_DELTA_BINARY_PACKED:
@@ -1169,7 +1167,111 @@ static int page_texts(pq_values *out, const pq_vals *v, const uint32_t *defs, si
     return 0;
 }
 
+/* Room for n more bytes after the at used */
+static int text_room(pq_values *out, size_t at, size_t n)
+{
+    size_t cap = out->capbytes ? out->capbytes : 4096;
+    while (cap - at < n)
+    {
+        if (cap > SIZE_MAX / 2)
+            return 909;
+        cap *= 2;
+    }
+    uint8_t *b = realloc(out->bytes, cap);
+    if (!b)
+        return 909;
+    out->bytes = b;
+    out->capbytes = cap;
+    return 0;
+}
+
+/* page_texts() straight from a page, without listing its values first:
+ * PLAIN values from [p, end) (codes NULL), or the entries dict[codes[k]].
+ * Returns 0, 1 for a value running past the page, or 909. */
+static int page_texts_direct(pq_values *out, const uint8_t *p, const uint8_t *end,
+                             const uint32_t *codes, const pq_str *dict, const uint32_t *defs,
+                             size_t nv, int64_t p0, int64_t first, int64_t last)
+{
+    size_t lo, hi;
+    kept_rows(p0, nv, first, last, &lo, &hi);
+    const size_t base = (size_t)(p0 - first), start = out->nbytes;
+    size_t at = start, longest = out->max_len, k = 0;
+    uint64_t *off = out->off;
+    uint8_t *bytes = out->bytes, *valid = out->valid;
+    size_t cap = out->capbytes;
+    for (size_t i = 0; i < nv; i++)
+    {
+        const int keep = i >= lo && i < hi;
+        if (defs && !defs[i])
+        {
+            if (keep)
+                off[base + i + 1] = at;
+            continue;
+        }
+        const uint8_t *v;
+        size_t n;
+        if (codes)
+        {
+            v = dict[codes[k]].p;
+            n = dict[codes[k]].n;
+            k++;
+        }
+        else
+        {
+            if (end - p < 4)
+                return 1;
+            n = le32(p);
+            p += 4;
+            if (n > (size_t)(end - p))
+                return 1;
+            v = p;
+            p += n;
+        }
+        longest = n > longest ? n : longest;
+        if (!keep)
+            continue;
+        if (cap - at < n)
+        {
+            if (text_room(out, at, n))
+                return 909;
+            bytes = out->bytes;
+            cap = out->capbytes;
+        }
+        copy_value(bytes + at, v, n);
+        at += n;
+        off[base + i + 1] = at;
+        valid[base + i] = 1;
+    }
+    out->max_len = longest;
+    out->nbytes = at;
+    if (at > start && memchr(out->bytes + start, 0, at - start))
+        out->has_nul = 1;
+    return 0;
+}
+
 /* ---- Pages ------------------------------------------------------------------ */
+/* A reader's buffers, reused from page to page and row group to row group */
+typedef struct
+{
+    uint8_t *chunk, *page, *dictpage;
+    size_t chunk_cap, page_cap, dictpage_cap;
+    uint32_t *defs;
+    size_t defs_cap;
+    pq_vals vals, dict;
+    void *zstd;
+} pq_buffers;
+
+static void buffers_free(pq_buffers *b)
+{
+    free(b->chunk);
+    free(b->page);
+    free(b->dictpage);
+    free(b->defs);
+    free(b->zstd);
+    vals_free(&b->vals);
+    vals_free(&b->dict);
+}
+
 typedef struct
 {
     pq_file *f;
@@ -1181,6 +1283,7 @@ typedef struct
     char *err;
     size_t errcap;
     FILE *fp; /* this reader's own handle */
+    pq_buffers *b;
 } pq_ctx;
 
 static int fail(pq_ctx *c, const char *message)
@@ -1189,7 +1292,7 @@ static int fail(pq_ctx *c, const char *message)
     return 691;
 }
 
-static int read_chunk(pq_file *f, FILE *fp, const pq_chunk *ch, uint8_t **buf, size_t *len)
+static int read_chunk(pq_file *f, FILE *fp, const pq_chunk *ch, pq_buffers *b, size_t *len)
 {
     int64_t start = ch->data_offset;
     if (ch->dict_offset > 0 && ch->dict_offset < start)
@@ -1197,10 +1300,9 @@ static int read_chunk(pq_file *f, FILE *fp, const pq_chunk *ch, uint8_t **buf, s
     int64_t n = ch->total_compressed;
     if (start < 4 || n <= 0 || start > f->size || n > f->size - start)
         return 1;
-    *buf = malloc((size_t)n);
-    if (!*buf)
+    if (!scratch_reserve((void **)&b->chunk, &b->chunk_cap, (size_t)n))
         return 909;
-    if (ctools_fseek(fp, start, SEEK_SET) || fread(*buf, 1, (size_t)n, fp) != (size_t)n)
+    if (ctools_fseek(fp, start, SEEK_SET) || fread(b->chunk, 1, (size_t)n, fp) != (size_t)n)
         return 1;
     *len = (size_t)n;
     return 0;
@@ -1210,21 +1312,16 @@ static int read_chunk(pq_file *f, FILE *fp, const pq_chunk *ch, uint8_t **buf, s
 static int read_group(pq_ctx *c, const pq_chunk *ch, int64_t nrows, int leaf_only)
 {
     const pq_field *fd = c->fd;
-    uint8_t *buf = NULL, *page = NULL;
-    size_t len = 0, pagecap = 0;
-    pq_vals dict = {0}, vals = {0};
-    uint32_t *defs = NULL;
-    size_t defcap = 0;
+    pq_buffers *b = c->b;
+    size_t len = 0;
     int have_dict = 0, rc = 0;
     if (!ch->has_meta || ch->has_path)
         return fail(c, "column chunk metadata is missing or refers to another file");
     if (ch->num_values == 0 && nrows == 0)
         return 0;
-    if ((rc = read_chunk(c->f, c->fp, ch, &buf, &len)))
-    {
-        free(buf);
+    if ((rc = read_chunk(c->f, c->fp, ch, b, &len)))
         return rc == 909 ? 909 : fail(c, "column chunk lies outside the file");
-    }
+    const uint8_t *buf = b->chunk;
     size_t pos = 0;
     int64_t done = 0, values_seen = 0;
     int64_t want = leaf_only ? ch->num_values : nrows;
@@ -1264,21 +1361,18 @@ static int read_group(pq_ctx *c, const pq_chunk *ch, int64_t nrows, int leaf_onl
             rc = fail(c, "uncompressed page sizes are inconsistent");
             break;
         }
-        if (usize + 1 > pagecap)
+        /* A dictionary page keeps its own buffer: string values point into it */
+        if (!(h.type == 2 ? scratch_reserve((void **)&b->dictpage, &b->dictpage_cap, usize + 1)
+                          : scratch_reserve((void **)&b->page, &b->page_cap, usize + 1)))
         {
-            free(page);
-            pagecap = usize + 1;
-            page = malloc(pagecap);
-            if (!page)
-            {
-                rc = 909;
-                break;
-            }
+            rc = 909;
+            break;
         }
+        uint8_t *page = h.type == 2 ? b->dictpage : b->page;
         memcpy(page, body, lev);
         /* An uncompressed v2 page is the UNCOMPRESSED codec's copy */
-        const char *msg =
-            pq_decompress(codec, body + lev, (size_t)h.csize - lev, page + lev, usize - lev);
+        const char *msg = pq_decompress_with(codec, body + lev, (size_t)h.csize - lev, page + lev,
+                                             usize - lev, &b->zstd);
         if (msg)
         {
             rc = fail(c, msg);
@@ -1288,27 +1382,19 @@ static int read_group(pq_ctx *c, const pq_chunk *ch, int64_t nrows, int leaf_onl
         {
             if (leaf_only)
                 continue;
-            vals_free(&dict);
             int width = fixed_width(fd->physical, fd->type_length);
             if ((h.encoding != PQ_PLAIN && h.encoding != PQ_PLAIN_DICTIONARY) ||
-                (rc = plain(page, usize, fd->physical, width, &dict, (size_t)h.num_values)))
+                (rc = plain(page, usize, fd->physical, width, &b->dict, (size_t)h.num_values)))
             {
                 rc = rc == 909 ? 909 : fail(c, "dictionary page is corrupt");
                 break;
             }
-            /* String dictionary values point into this page: keep it */
-            if (fd->physical == PQ_BYTE_ARRAY)
-            {
-                dict.scratch = page;
-                page = NULL;
-                pagecap = 0;
-            }
             have_dict = 1;
             /* A dictionary column takes every entry, used or not, in order */
-            for (size_t e = 0; fd->arrow == PA_DICT && e < dict.count && !rc; e++)
+            for (size_t e = 0; fd->arrow == PA_DICT && e < b->dict.count && !rc; e++)
             {
                 uint32_t code;
-                rc = dict_code(c->out, dict.strs[e].p, dict.strs[e].n, &code);
+                rc = dict_code(c->out, b->dict.strs[e].p, b->dict.strs[e].n, &code);
                 if (rc && rc != 909)
                     rc = fail(c, "too many dictionary entries");
             }
@@ -1328,17 +1414,12 @@ static int read_group(pq_ctx *c, const pq_chunk *ch, int64_t nrows, int leaf_onl
         /* Definition levels (flat columns: 0 null, 1 present) */
         const uint8_t *vp = page;
         size_t vn = usize;
-        if (nv + 1 > defcap)
+        if (!scratch_reserve((void **)&b->defs, &b->defs_cap, (nv + 1) * sizeof(uint32_t)))
         {
-            free(defs);
-            defcap = nv + 1;
-            defs = malloc(defcap * sizeof(uint32_t));
-            if (!defs)
-            {
-                rc = 909;
-                break;
-            }
+            rc = 909;
+            break;
         }
+        uint32_t *defs = b->defs;
         size_t present = nv;
         if (fd->max_def)
         {
@@ -1396,8 +1477,45 @@ static int read_group(pq_ctx *c, const pq_chunk *ch, int64_t nrows, int leaf_onl
             done += (int64_t)nv;
             continue;
         }
-        vals_free(&vals);
-        int d = decode_values(vp, vn, h.encoding, fd, have_dict ? &dict : NULL, &vals, present);
+        /* Text in the two common encodings goes straight into the column */
+        const int coded = h.encoding == PQ_PLAIN_DICTIONARY || h.encoding == PQ_RLE_DICTIONARY;
+        if (fast_texts(fd) && (h.encoding == PQ_PLAIN || (coded && have_dict)))
+        {
+            const uint32_t *codes = NULL;
+            int e = 0;
+            if (coded)
+            {
+                if (vn < 1 && present)
+                    e = 1;
+                else if (!scratch_reserve((void **)&b->vals.codes, &b->vals.codes_cap,
+                                          (present ? present : 1) * sizeof(uint32_t)))
+                    e = 909;
+                else if (present && rle_decode(vp + 1, vn - 1, vp[0], b->vals.codes, present))
+                    e = 1;
+                else
+                {
+                    uint32_t most = 0;
+                    for (size_t i = 0; i < present; i++)
+                        most = b->vals.codes[i] > most ? b->vals.codes[i] : most;
+                    if (present && most >= b->dict.count)
+                        e = 1;
+                    codes = b->vals.codes;
+                }
+            }
+            if (!e)
+                e = page_texts_direct(c->out, vp, vp + vn, codes, b->dict.strs,
+                                      fd->max_def ? defs : NULL, nv, p0, c->first, c->last);
+            if (e)
+            {
+                rc = e == 909 ? 909 : fail(c, "page values are corrupt");
+                break;
+            }
+            done += (int64_t)nv;
+            if (c->row + done > c->last && !(c->measure == 2 || (c->measure && whole_column(fd->arrow))))
+                break;
+            continue;
+        }
+        int d = decode_values(vp, vn, h.encoding, fd, have_dict ? &b->dict : NULL, &b->vals, present);
         if (d)
         {
             rc = d == 909 ? 909
@@ -1408,14 +1526,14 @@ static int read_group(pq_ctx *c, const pq_chunk *ch, int64_t nrows, int leaf_onl
         /* The common types a page at a time; the rest row by row */
         const uint32_t *page_defs = fd->max_def ? defs : NULL;
         int whole = 0;
-        if (fast_numbers(fd) && vals.fixed && vals.width == fixed_width(fd->physical, 0))
+        if (fast_numbers(fd) && b->vals.fixed && b->vals.width == fixed_width(fd->physical, 0))
         {
-            page_numbers(c->out, fd, &vals, page_defs, nv, p0, c->first, c->last);
+            page_numbers(c->out, fd, &b->vals, page_defs, nv, p0, c->first, c->last);
             whole = 1;
         }
-        else if (fast_texts(fd) && vals.strs)
+        else if (fast_texts(fd) && b->vals.strs)
         {
-            int e = page_texts(c->out, &vals, page_defs, nv, p0, c->first, c->last);
+            int e = page_texts(c->out, &b->vals, page_defs, nv, p0, c->first, c->last);
             if (e)
                 rc = e == 909 ? 909 : fail(c, "a value cannot be converted");
             whole = 1;
@@ -1431,7 +1549,7 @@ static int read_group(pq_ctx *c, const pq_chunk *ch, int64_t nrows, int leaf_onl
                     c->out->off[idx + 1] = c->out->nbytes;
                 continue;
             }
-            int e = emit(c->out, fd, idx, &vals, k++);
+            int e = emit(c->out, fd, idx, &b->vals, k++);
             if (e)
                 rc = e == 909 ? 909 : fail(c, "a value cannot be converted");
         }
@@ -1444,11 +1562,6 @@ static int read_group(pq_ctx *c, const pq_chunk *ch, int64_t nrows, int leaf_onl
     }
     if (!rc && leaf_only && values_seen < want)
         rc = fail(c, "column chunk ends early");
-    vals_free(&vals);
-    vals_free(&dict);
-    free(defs);
-    free(page);
-    free(buf);
     return rc;
 }
 
@@ -1498,7 +1611,8 @@ int pq_alloc_column(const pq_field *field, int64_t first, int64_t last, pq_value
 int pq_read_groups(pq_file *f, const pq_field *field, int g0, int g1, int64_t first, int64_t last,
                    int measure_all, pq_values *out, char *err, size_t errcap)
 {
-    pq_ctx c = {f, field, out, 0, first, last, measure_all, err, errcap, NULL};
+    pq_buffers buffers = {0};
+    pq_ctx c = {f, field, out, 0, first, last, measure_all, err, errcap, NULL, &buffers};
     c.fp = ctools_fopen(f->path, "rb");
     if (!c.fp)
     {
@@ -1519,12 +1633,14 @@ int pq_read_groups(pq_file *f, const pq_field *field, int g0, int g1, int64_t fi
             if (rc)
             {
                 fclose(c.fp);
+                buffers_free(&buffers);
                 return rc;
             }
         }
         row += nr;
     }
     fclose(c.fp);
+    buffers_free(&buffers);
     /* Rows never reached keep their offsets continuous */
     if (out->off)
         for (size_t i = 0; i < out->n; i++)
@@ -1558,71 +1674,18 @@ int pq_part_view(pq_values *column, size_t base, size_t n, pq_values *part)
     return 0;
 }
 
-int pq_parts_join(pq_values *column, pq_values *const *parts, const size_t *bases, int k)
+void pq_part_merge(pq_values *column, const pq_values *part)
 {
-    int rc = 0;
-    if (column->off)
-    {
-        /* Each part's bytes follow the ones before it, and its offsets shift
-           by as much: the column's bytes are sized once, then the parts copy
-           into their places side by side */
-        uint64_t *shift = malloc((k ? (size_t)k : 1) * sizeof(uint64_t));
-        size_t total = column->nbytes;
-        for (int p = 0; p < k && shift; p++)
-        {
-            shift[p] = total;
-            if (parts[p]->nbytes > SIZE_MAX - total)
-                rc = 909;
-            else
-                total += parts[p]->nbytes;
-        }
-        if (!shift)
-            rc = 909;
-        if (!rc && total > column->capbytes)
-        {
-            uint8_t *b = realloc(column->bytes, total);
-            if (!b)
-                rc = 909;
-            else
-            {
-                column->bytes = b;
-                column->capbytes = total;
-            }
-        }
-        if (!rc)
-        {
-#pragma omp parallel for schedule(dynamic, 1) if (k > 1 && total >= ((size_t)1 << 20))
-            for (int p = 0; p < k; p++)
-            {
-                const pq_values *part = parts[p];
-                if (part->nbytes)
-                    memcpy(column->bytes + shift[p], part->bytes, part->nbytes);
-                uint64_t *dst = column->off + bases[p] + 1;
-                for (size_t i = 0; i < part->n; i++)
-                    dst[i] = part->off[i + 1] + shift[p];
-            }
-            column->nbytes = total;
-        }
-        free(shift);
-    }
-    for (int p = 0; p < k; p++)
-    {
-        pq_values *part = parts[p];
-        if (part->has_nul)
-            column->has_nul = 1;
-        if (part->max_len > column->max_len)
-            column->max_len = part->max_len;
-        if (part->any && (!column->any || part->maxv > column->maxv))
-            column->maxv = part->maxv;
-        if (part->any)
-            column->any = 1;
-        if (part->wide)
-            column->wide = 1;
-        free(part->off);
-        free(part->bytes);
-        memset(part, 0, sizeof(*part));
-    }
-    return rc;
+    if (part->has_nul)
+        column->has_nul = 1;
+    if (part->max_len > column->max_len)
+        column->max_len = part->max_len;
+    if (part->any && (!column->any || part->maxv > column->maxv))
+        column->maxv = part->maxv;
+    if (part->any)
+        column->any = 1;
+    if (part->wide)
+        column->wide = 1;
 }
 
 /* Decompresses every page of every leaf under a (nested) field */
@@ -1631,7 +1694,8 @@ int pq_check_field(pq_file *f, const pq_field *field, char *err, size_t errcap)
     pq_values dummy;
     memset(&dummy, 0, sizeof(dummy));
     pq_field leaf = *field;
-    pq_ctx c = {f, &leaf, &dummy, 0, 0, -1, 0, err, errcap, NULL};
+    pq_buffers buffers = {0};
+    pq_ctx c = {f, &leaf, &dummy, 0, 0, -1, 0, err, errcap, NULL, &buffers};
     c.fp = ctools_fopen(f->path, "rb");
     if (!c.fp)
     {
@@ -1643,5 +1707,6 @@ int pq_check_field(pq_file *f, const pq_field *field, char *err, size_t errcap)
         for (int l = field->first_leaf; l < field->first_leaf + field->nleaf && !rc; l++)
             rc = read_group(&c, &f->groups[g].chunks[l], f->groups[g].num_rows, 1);
     fclose(c.fp);
+    buffers_free(&buffers);
     return rc;
 }

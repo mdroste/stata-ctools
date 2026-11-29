@@ -436,7 +436,7 @@ program define cqreg, eclass byable(recall) prop(sw mi)
     tempname rank_V rank_scale rank_inverse posted_scale
     matrix `rank_V' = __cqreg_Vn
     mata: st_numscalar("`rank_scale'", max(abs(st_matrix("`V'"))))
-    ereturn post `b' `V', esample(`touse') depname(`depvar') obs(`N_final')
+    ereturn post `b' `V', buildfvinfo esample(`touse') depname(`depvar') obs(`N_final')
     mata: st_numscalar("`posted_scale'", max(abs(st_matrix("e(V)"))))
     if !missing(`rank_scale') & `rank_scale' > 0 & `posted_scale' == 0 {
         ereturn clear
@@ -1013,7 +1013,7 @@ program define _ctools_fvsplit, rclass
         local base = 1
         local parts : subinstr local name "#" " ", all
         foreach part of local parts {
-            if !regexm("`part'", "b\.") & !regexm("`part'", "o\.") local base = 0
+            if !regexm("`part'", "[bo][LFDSc0-9]*\.") local base = 0
         }
         local flags `flags' `base'
         if !`base' {

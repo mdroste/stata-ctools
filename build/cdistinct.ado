@@ -120,7 +120,7 @@ program define cdistinct, rclass byable(recall)
         if _N {
             if `__timing' quietly _ctools_clock __ct_call
             plugin call ctools_plugin `keys' `touse', ///
-                "cdistinct nkeys=`nk' `missing' `verbose' `threadopt'"
+                "cdistinct `threadopt' nkeys=`nk' `missing' `verbose'"
             if `__timing' {
                 quietly _ctools_clock __ct_now
                 local __t_call = `__t_call' + `__ct_now' - `__ct_call'

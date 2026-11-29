@@ -15,6 +15,7 @@
 #include "csql/csql_meta.c"
 #include "csql/csql_meta_parquet.c"
 #include "csql/csql_stata_fn.c"
+#include "ctools_utf8.h"
 
 /* the function table of the library (not loaded here) */
 csql_api csql_db;
@@ -79,6 +80,25 @@ static void test_copy(void)
     assert(csql_sql_copy(s3, 0, strlen(s3), &c) == 0);
     const char *s4 = "SELECT 1";
     assert(csql_sql_copy(s4, 0, strlen(s4), &c) == 0);
+    const char *s5 = "COPY t (x) TO 'out.dta'";
+    assert(csql_sql_copy(s5, 0, strlen(s5), &c) == 1 && c.bad_option && !strcmp(c.path, "out.dta"));
+    const char *s6 = "COPY main.t TO 'out.dta'";
+    assert(csql_sql_copy(s6, 0, strlen(s6), &c) == 1 && !strcmp(c.path, "out.dta"));
+}
+
+static void test_audit_boundaries(void)
+{
+    assert(ctools_utf8_valid("caf\xc3\xa9", 5));
+    assert(!ctools_utf8_valid("\xc3", 1));
+    assert(!ctools_utf8_valid("\xc0\x80", 2));
+    assert(!ctools_utf8_valid("\xed\xa0\x80", 3));
+    assert(!ctools_utf8_valid("\xf4\x90\x80\x80", 4));
+    assert(isfinite(inv_normal(1e-320)));
+    double t = inv_t_tail(10, 1e-20);
+    assert(isfinite(t) && fabs(t_tail(10, t) / 1e-20 - 1) < 1e-10);
+    double chi = inv_chi2(3, 1e-20, 1), lo, hi;
+    gamma_pq(1.5, chi / 2, &lo, &hi);
+    assert(isfinite(chi) && fabs(hi / 1e-20 - 1) < 1e-10);
 }
 
 static void test_names(void)
@@ -202,7 +222,8 @@ static void test_parquet_metadata(void)
            s->vars[1].type == csql_meta_type_code("byte", 4));
     assert(s->vars[2].type == 18);
     const csql_vlabel *l = csql_source_label(s, "origin");
-    assert(l && l->n == 2 && l->values[1] == 1 && !strcmp(l->texts[1], "Foreign")); /* .a is left out */
+    assert(l && l->n == 3 && l->values[1] == 1 && !strcmp(l->texts[1], "Foreign"));
+    assert(l->values[2] == 2147483622); /* extended missing label survives */
     assert(s->datalabel && !strcmp(s->datalabel, "1978 automobile data"));
     csql_source_free(s);
 }
@@ -224,6 +245,7 @@ int main(void)
     STEP(test_dates);
     STEP(test_distributions);
     STEP(test_parquet_metadata);
+    STEP(test_audit_boundaries);
     puts("csql_paths: ok");
     return 0;
 }

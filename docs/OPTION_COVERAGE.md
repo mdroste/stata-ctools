@@ -48,6 +48,7 @@ implement).
 | `crangestat` | `interval`, `by`, `excludeself`, `casewise`, `describe`, `local`, `nocheck`, `verbose`, `threads` | `excludeby` (behavior), `snapshot` (behavior), `fast` (behavior) |
 | `creghdfe` | `absorb`, `noabsorb`, `vce`, `fevce`, `cluster`, `verbose`, `tolerance`, `iterate`, `nostandardize`, `dofadjustments`, `groupvar`, `threads`, `quad`, `noconstant`, `keepsingletons`, `noheader`, `notable`, `nofootnote`, `technique`, `transform`, `acceleration`, `preconditioner`, `prune`, `poolsize`, `compact`, `parallel`, `fastregress`, `group_id`, `individual_id`, `aggregation` | `snapshot` (behavior), `fast` (behavior), `nowildtable` (behavior), `nosample` (behavior), `timeit` (behavior), `nowarn` (behavior), `version` (error), `nopartialout` (unsupported), `noregress` (unsupported), `keepmata` (unsupported), `varlist_is_touse` (unsupported) |
 | `creghdfe_p` | `score`, `xb`, `stdp`, `residuals`, `d`, `xbd`, `dresiduals` | — |
+| `creplace` | `nopromote` | — |
 | `creshape` | `i`, `j`, `string` | `atwl` (behavior), `favor` (behavior), `verbose` (behavior), `threads` (behavior) |
 | `csample` | `count`, `by`, `verbose`, `threads` | `pduplicates` (behavior) |
 | `csort` | `verbose`, `algorithm`, `stream`, `threads`, `nosortedby`, `nostream`, `stable` | — |

@@ -1636,7 +1636,7 @@ ST_retcode cqreg_full_regression(const char *args)
     /* The solver sets the residuals only after convergence */
     if (!state->converged) {
         state->time_ipm = ctools_timer_seconds() - ipm_start;
-        ctools_error("cqreg", "IPM solver stopped without convergence after %d iterations", state->iterations);
+        ctools_error("cqreg", "IPM solver stopped without convergence after %d iterations; consider increasing maxiter()", state->iterations);
         rc = 430;
         goto cleanup;
     }

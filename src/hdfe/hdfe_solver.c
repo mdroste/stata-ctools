@@ -883,7 +883,7 @@ ST_int cg_solve_column_threaded(HDFE_State *S, ST_double *y, ST_int thread_id)
     const ST_double *RESTRICT weights = S->weights;
     const ST_int has_weights = S->has_weights;
     const ST_double tol_sq = S->tolerance * S->tolerance;
-    ST_double scale, rounding;
+    ST_double scale, rounding, tiny;
     ST_int round = 1;
 
     if (has_weights && weights != NULL)
@@ -895,6 +895,7 @@ ST_int cg_solve_column_threaded(HDFE_State *S, ST_double *y, ST_int thread_id)
         memcpy(u, r, N * sizeof(ST_double));
         scale = improvement_potential;
         rounding = cg_rounding_floor(scale);
+        tiny = fmin(1e-30, 1e-30 * initial_norm2);
 
         for (iter = 1; iter <= S->maxiter; iter++)
         {
@@ -909,7 +910,7 @@ ST_int cg_solve_column_threaded(HDFE_State *S, ST_double *y, ST_int thread_id)
              * zero step: zero decrease would pass the convergence test below.
              * This guard is invariant to column and common weight scaling;
              * it adds no dot products or data passes. */
-            if (fabs(uv) < 1e-30 || !(uv > 128.0 * DBL_EPSILON * ssr))
+            if (fabs(uv) < tiny || !(uv > 128.0 * DBL_EPSILON * ssr))
             {
                 if (ssr <= 64.0 * DBL_EPSILON * DBL_EPSILON * initial_norm2)
                     return cg_breakdown_result(S, ssr, initial_norm2, iter);
@@ -937,17 +938,17 @@ ST_int cg_solve_column_threaded(HDFE_State *S, ST_double *y, ST_int thread_id)
 
             /* Convergence: recent_ssr / improvement_potential <= tol^2. Checked
              * before the direction update, which a converged column discards. */
-            if (improvement_potential > 1e-30 && recent_ssr <= tol_sq * improvement_potential)
+            if (improvement_potential > tiny && recent_ssr <= tol_sq * improvement_potential)
             {
                 return iter;
             }
-            if (improvement_potential <= 1e-30)
+            if (improvement_potential <= tiny)
             {
                 return iter;
             }
 
             /* CG update: u = r + beta*u (SIMD-accelerated) */
-            beta = (fabs(ssr_old) < 1e-30) ? 0.0 : ssr / ssr_old;
+            beta = (fabs(ssr_old) < tiny) ? 0.0 : ssr / ssr_old;
             ctools_simd_axpby(u, r, 1.0, beta, (size_t)N);
         }
     }
@@ -960,6 +961,7 @@ ST_int cg_solve_column_threaded(HDFE_State *S, ST_double *y, ST_int thread_id)
         memcpy(u, r, N * sizeof(ST_double));
         scale = improvement_potential;
         rounding = cg_rounding_floor(scale);
+        tiny = fmin(1e-30, 1e-30 * initial_norm2);
 
         for (iter = 1; iter <= S->maxiter; iter++)
         {
@@ -968,7 +970,7 @@ ST_int cg_solve_column_threaded(HDFE_State *S, ST_double *y, ST_int thread_id)
             transform_sym_kaczmarz_threaded(S, u, v, S->thread_fe_means, thread_id);
 
             uv = dot_product(u, v, N);
-            if (fabs(uv) < 1e-30 || !(uv > 128.0 * DBL_EPSILON * ssr))
+            if (fabs(uv) < tiny || !(uv > 128.0 * DBL_EPSILON * ssr))
             {
                 if (ssr <= 64.0 * DBL_EPSILON * DBL_EPSILON * initial_norm2)
                     return cg_breakdown_result(S, ssr, initial_norm2, iter);
@@ -994,17 +996,17 @@ ST_int cg_solve_column_threaded(HDFE_State *S, ST_double *y, ST_int thread_id)
 
             /* Convergence: recent_ssr / improvement_potential <= tol^2. Checked
              * before the direction update, which a converged column discards. */
-            if (improvement_potential > 1e-30 && recent_ssr <= tol_sq * improvement_potential)
+            if (improvement_potential > tiny && recent_ssr <= tol_sq * improvement_potential)
             {
                 return iter;
             }
-            if (improvement_potential <= 1e-30)
+            if (improvement_potential <= tiny)
             {
                 return iter;
             }
 
             /* CG update: u = r + beta*u (SIMD-accelerated) */
-            beta = (fabs(ssr_old) < 1e-30) ? 0.0 : ssr / ssr_old;
+            beta = (fabs(ssr_old) < tiny) ? 0.0 : ssr / ssr_old;
             ctools_simd_axpby(u, r, 1.0, beta, (size_t)N);
         }
     }
@@ -1398,17 +1400,11 @@ HDFE_SolveResult partial_out_columns_options(HDFE_State *S, double *data, int N,
                     for (int i = 0; i < N; i++)
                         u[i] = r[i] + beta * u[i];
                     rr = next;
-                    if (transform == 1)
-                    {
-                        /* forward Kaczmarz is not symmetric, so the recurrence's
-                         * residual need not shrink: stop by reghdfe's Hestenes rule */
-                        done = improvement <= 1e-30 * scale || recent <= tol_sq * improvement;
-                    }
-                    else
-                    {
-                        threshold = fmax(roundoff, tol_sq * hdfe_map_dot(S, y, y));
-                        done = rr <= threshold;
-                    }
+                    /* Forward Kaczmarz is nonsymmetric: the improvement
+                     * recurrence cannot certify convergence. Require a small
+                     * projection residual for every transform. */
+                    threshold = fmax(roundoff, tol_sq * hdfe_map_dot(S, y, y));
+                    done = rr <= threshold;
                 }
                 else
                 {

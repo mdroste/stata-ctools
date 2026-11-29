@@ -4,6 +4,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <limits.h>
+#include <math.h>
 #include <stdatomic.h>
 #include "stplugin.h"
 #include "ctools_data_io.h"
@@ -41,7 +42,13 @@ typedef struct
 #else
 #define IO_VDATA_FN ((_stata_)->vdata)
 #endif
-#define IO_VSTORE_FN ((_stata_)->safestore)
+/* Computed IEEE nonfinite results are Stata system missing; all finite
+ * values, including extended missing codes, retain their exact bits. */
+static inline ST_retcode ctools_io_numeric_store(ST_int var, ST_int obs, ST_double value)
+{
+    return (_stata_)->safestore(var, obs, isfinite(value) ? value : SV_missval);
+}
+#define IO_VSTORE_FN ctools_io_numeric_store
 
 /* Maximum string buffer size for Stata string variables */
 #define STATA_STR_MAXLEN 2045

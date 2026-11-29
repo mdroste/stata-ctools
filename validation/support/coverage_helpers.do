@@ -180,6 +180,27 @@ program define coverage_data
     else test_pass "`name'"
 end
 
+* SORT-05: a rejected in/by request must return exactly 190 and preserve data.
+* Successful sampling has a different oracle; equal arbitrary errors never pass.
+capture program drop coverage_byin_rejection
+program define coverage_byin_rejection
+    syntax, REFerence(string asis) CANDidate(string asis) NAME(string)
+    preserve
+    mata: coverage_rejected_input=coverage_snapshot_data()
+    capture quietly `reference'
+    local nr=_rc
+    mata: coverage_compare_data(coverage_rejected_input)
+    local reference_same=`same'
+    restore, preserve
+    capture quietly `candidate'
+    local cr=_rc
+    mata: coverage_compare_data(coverage_rejected_input)
+    local candidate_same=`same'
+    restore
+    if `nr'==190 & `cr'==190 & `reference_same' & `candidate_same' test_pass "`name' rejects in/by with intact data"
+    else coverage_failure "`name'" "expected190; reference=`nr' candidate=`cr' reference unchanged=`reference_same' candidate unchanged=`candidate_same'"
+end
+
 capture program drop coverage_estimate
 program define coverage_estimate
     syntax, REFerence(string asis) CANDidate(string asis) NAME(string) ///

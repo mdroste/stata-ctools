@@ -77,6 +77,12 @@ program define _creghdfe_impl, eclass
         noPARTIALout noREGress KEEPMATA varlist_is_touse ///
         Group_id(string) Individual_id(string) AGgregation(string) *]
 
+    * A refit must reuse the already evaluated sample, including random or
+    * incoming-r() qualifiers, before any mark or helper evaluates them again.
+    if "`__refit_sample'" != "" {
+        local if "if `__refit_sample'"
+        local in
+    }
     * Freeze incoming-r() qualifiers before parsing helpers replace r().
     * An if that names no r() or s() result goes to marksample as it is,
     * which saves a marker variable (a pass over the data).
@@ -941,11 +947,25 @@ program define _creghdfe_impl, eclass
         }
         if "`__checked'" != "" _ctools_newvars `__checked'
     }
-    capture drop __hdfe*
-    foreach __v of local __replaced {
-        capture novarabbrev drop `__v'
+    * Every output is private until estimation, bootstrap and display have
+    * succeeded. Inputs may themselves be replacement destinations.
+    local __publish_names `output_names'
+    local __publish_temps
+    foreach __v of local __publish_names {
+        tempvar __out
+        local __publish_temps `__publish_temps' `__out'
+        foreach __local in resid_varname groupvar fe_sevars fe_nrepvars fe_lbvars fe_ubvars fe_dse {
+            local __mapped
+            foreach __name of local `__local' {
+                if "`__name'" == "`__v'" local __name `__out'
+                local __mapped `__mapped' `__name'
+            }
+            local `__local' `__mapped'
+        }
+        forvalues __g = 1/`next' {
+            if "`ext_out_`__g''" == "`__v'" local ext_out_`__g' `__out'
+        }
     }
-    if "`output_names'" != "" _ctools_newvars `output_names'
     * st_addvar initializes to missing without generate's expression pass.
     * Excluded observations in all optional outputs must remain missing.
     if `compute_resid' quietly mata: st_addvar("double", "`resid_varname'")
@@ -1140,6 +1160,17 @@ program define _creghdfe_impl, eclass
         }
     }
     if `reg_rc' {
+        if `reg_rc' == 498 & `vcetype' == 2 {
+            local __cl_i = 0
+            foreach __cl_v of local clustervar {
+                local ++__cl_i
+                quietly summarize `__cl_v' if `touse', meanonly
+                if r(N) > 0 & r(min) == r(max) {
+                    local __cl_name : word `__cl_i' of `clustervar_orig'
+                    di as error "creghdfe: cluster variable `__cl_name' has only one retained cluster"
+                }
+            }
+        }
         _ctools_cleanup creghdfe
         di as error "Error in regression (rc=`reg_rc')"
         exit `reg_rc'
@@ -1188,8 +1219,7 @@ program define _creghdfe_impl, eclass
             if `__indiv' {
                 tempvar __refit_var
                 quietly generate byte `__refit_var' = 0
-                mata: _g = st_data(., "`__gnum'"); _s = st_data(., "`final_sample'"); _k = J(max(_g), 1, 0); _k[select(_g, _s :== 1)] = J(sum(_s :== 1), 1, 1); _i = selectindex(_g :< .); _r = J(rows(_g), 1, 0); _r[_i] = _k[_g[_i]]; st_store(., "`__refit_var'", _r)
-                mata drop _g _s _k _i _r
+                _creghdfe_group_sample `__gnum' `final_sample' `__refit_var'
             }
             global CTOOLS_creghdfe_refit_ "`__refit_var' `num_singletons'"
             _creghdfe_impl `__creghdfe_args'
@@ -1478,7 +1508,10 @@ program define _creghdfe_impl, eclass
         capture quietly ereturn post `__b_try' `__V_try'
         local __vzero = 0
         if !_rc mata: st_local("__vzero", strofreal(allof(st_matrix("e(V)"), 0) & !allof(st_matrix("`V'"), 0)))
-        if `__vzero' matrix `V' = `V_psd'
+        if `__vzero' {
+            matrix `V' = `V_psd'
+            di as text "Note: covariance repaired to be positive semidefinite; the constant's variance may differ from reghdfe."
+        }
         ereturn clear
     }
     * As reghdfe: a coefficient with zero b and zero variance is omitted
@@ -1486,7 +1519,10 @@ program define _creghdfe_impl, eclass
     * nosample: no e(sample), as reghdfe
     local __esample esample(`final_sample')
     if "`nosample'" != "" local __esample
-    ereturn post `b' `V', `__esample' depname(`depvar_orig') obs(`N_final') `bfv'
+    if ("`constant'" == "noconstant" | !`any_intercept') & colsof(`b') == 1 & `K_keep' == 0 {
+        ereturn post, `__esample' depname(`depvar_orig') obs(`N_final')
+    }
+    else ereturn post `b' `V', `__esample' depname(`depvar_orig') obs(`N_final') `bfv'
     * The weights, which margins and other postestimation commands reuse
     if "`weight'" != "" {
         ereturn local wtype "`weight'"
@@ -1758,6 +1794,34 @@ program define _creghdfe_impl, eclass
     _ctools_cleanup creghdfe
     * Validation hook: fail after the plugin filled the outputs and e() was posted
     if "$CTOOLS_creghdfe_fault" == "post" error 1
+    * Publication is an indivisible rename of already allocated variables.
+    nobreak {
+        local __j = 0
+        foreach __v of local __publish_names {
+            local ++__j
+            local __tmp : word `__j' of `__publish_temps'
+            capture confirm variable `__tmp', exact
+            if _rc continue
+            capture confirm variable `__v', exact
+            if !_rc drop `__v'
+            rename `__tmp' `__v'
+            * Saved result macros must refer to public names, not tempvars.
+            local __macros : e(macros)
+            foreach __m of local __macros {
+                local __text `"`e(`__m')'"'
+                local __text : subinstr local __text "`__tmp'" "`__v'", all
+                ereturn local `__m' `"`macval(__text)'"'
+            }
+        }
+    }
+end
+
+* Extend the retained group sample without creating user-visible Mata globals.
+program define _creghdfe_group_sample, sortpreserve
+    version 14.1
+    args group sample destination
+    quietly bysort `group': replace `destination' = sum(`sample')
+    quietly by `group': replace `destination' = `destination'[_N] > 0 if `group' < .
 end
 
 * Results as reghdfe shows them, after estimation and on replay: the header
@@ -1781,7 +1845,8 @@ program define _creghdfe_show
     syntax [, noHEader noTABle noFOOTnote NOWILDtable *]
     local diopts `"`options'"'
     if "`header'" == "" _creghdfe_header
-    if "`table'" == "" {
+    capture confirm matrix e(b)
+    if "`table'" == "" & !_rc {
         if "`header'" == "" di as text ""
         _coef_table, `diopts'
         if "`e(vce)'" == "bootstrap" & e(N_misreps) > 0 & e(N_misreps) < . {
@@ -2799,6 +2864,11 @@ program define _ctools_conley_vce, rclass
         }
     }
     markout `touse' `latitude' `longitude' `time' `panel'
+    quietly count if `touse' & abs(`latitude') > 90
+    if r(N) {
+        di as error "`cmd': latitude() must be between -90 and 90 in the estimation sample"
+        exit 198
+    }
     scalar `prefix'conley_cutoff = `dist'
     scalar `prefix'conley_bartlett = ("`bartlett'" != "")
     scalar `prefix'conley_lag = `lagcutoff'
@@ -3130,7 +3200,7 @@ program define _ctools_fvsplit, rclass
         local base = 1
         local parts : subinstr local name "#" " ", all
         foreach part of local parts {
-            if !regexm("`part'", "b\.") & !regexm("`part'", "o\.") local base = 0
+            if !regexm("`part'", "[bo][LFDSc0-9]*\.") local base = 0
         }
         local flags `flags' `base'
         if !`base' {

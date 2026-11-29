@@ -24,6 +24,7 @@
 #endif
 
 #include "ctools_file.h"
+#include "ctools_utf8.h"
 #include "ctools_version.h"
 
 /* Stata's smallest missing value; every value at or above it is missing */
@@ -81,11 +82,19 @@ struct pqw_writer
     int open_group; /* a row group was begun and not ended */
     int next_col;
     size_t rows;
+    int bad_column; /* the column of the last value refused, or -1 */
     char **kv_keys, **kv_values;
     size_t *kv_lens;
     int nkv;
     int (*cancelled)(void);
     double t_encode, t_write, t_wait;
+    /* the encoding threads' buffers, and written pages' buffers to fill
+     * again: blocks freed and allocated for every page would go to the system
+     * each time, and on Windows the threads then wait for each other */
+    struct pqw_scratch *scr;
+    int nscr;
+    pqw_buf *pool;
+    int npool;
     /* the background writer */
     pthread_t thread;
     pthread_mutex_t qlock;
@@ -144,12 +153,43 @@ void pqw_set_cancel(pqw_writer *w, int (*fn)(void))
 }
 
 static int writer_join(pqw_writer *w, int abort);
+static void scratch_free(pqw_writer *w);
+
+/* At most this many written pages' buffers are kept to fill again */
+#define PQW_POOL 512
+
+static void pool_take(pqw_writer *w, pqw_buf *b)
+{
+    pthread_mutex_lock(&w->qlock);
+    if (w->npool)
+        *b = w->pool[--w->npool];
+    pthread_mutex_unlock(&w->qlock);
+    b->n = 0;
+}
+
+/* The writer's lock held */
+static void pool_give(pqw_writer *w, pqw_buf *b)
+{
+    if (!w->pool)
+        w->pool = malloc(PQW_POOL * sizeof(pqw_buf));
+    if (w->pool && w->npool < PQW_POOL && b->p && !b->failed)
+    {
+        w->pool[w->npool++] = *b;
+        memset(b, 0, sizeof(*b));
+    }
+    else
+        pqw_buf_free(b);
+}
 
 static void writer_free(pqw_writer *w)
 {
     if (!w)
         return;
     writer_join(w, 1);
+    scratch_free(w);
+    for (int i = 0; i < w->npool; i++)
+        pqw_buf_free(&w->pool[i]);
+    free(w->pool);
     pthread_mutex_destroy(&w->qlock);
     pthread_cond_destroy(&w->qwork);
     pthread_cond_destroy(&w->qdone);
@@ -195,6 +235,7 @@ pqw_writer *pqw_open(const char *path, int ncols, const char *const *names, cons
     w->ncols = ncols;
     w->codec = codec;
     w->level = level;
+    w->bad_column = -1;
     w->names = calloc((size_t)ncols, sizeof(char *));
     w->kinds = malloc((size_t)ncols * sizeof(pqw_kind));
     if (!w->names || !w->kinds)
@@ -317,7 +358,9 @@ static inline uint64_t text_hash(const uint8_t *s, size_t n)
  * dictionary-encoded by a task of its own (local codes); the parts'
  * entries are then merged in row order, which gives every value the code
  * of its first appearance in the column, and the codes are translated part
- * by part. The result is the one a single pass gives, whatever the threads. */
+ * by part. The result is the one a single pass gives, whatever the threads.
+ * The first part goes first: when its entries alone are too many, so are the
+ * column's, and the other parts only measure their values. */
 #define PQW_TEXT_PART ((size_t)1 << 16)
 #define PQW_TEXT_PARTS 16
 
@@ -488,13 +531,14 @@ static int plan_text(col_plan *c, size_t n)
         parts[q].r0 = n * q / np;
         parts[q].r1 = n * (q + 1) / np;
     }
+    part_build(c, &parts[0], limit);
     for (size_t q = 1; q < np; q++)
     {
         text_part *p = &parts[q];
+        p->over = parts[0].over;
 #pragma omp task firstprivate(p) shared(c, limit)
         part_build(c, p, limit);
     }
-    part_build(c, &parts[0], limit);
 #pragma omp taskwait
 
     int use = 1, nomem = 0;
@@ -643,12 +687,25 @@ static void plan_free(col_plan *c)
 /* ---------------------------------------------------------------------------
    Page encoding
    --------------------------------------------------------------------------- */
-typedef struct
+typedef struct pqw_scratch
 {
     pqw_buf payload, comp;
     uint8_t *valid;
     size_t validcap;
 } scratch;
+
+static void scratch_free(pqw_writer *w)
+{
+    for (int t = 0; t < w->nscr; t++)
+    {
+        pqw_buf_free(&w->scr[t].payload);
+        pqw_buf_free(&w->scr[t].comp);
+        free(w->scr[t].valid);
+    }
+    free(w->scr);
+    w->scr = NULL;
+    w->nscr = 0;
+}
 
 static int grow(void **p, size_t *cap, size_t want, size_t size)
 {
@@ -708,6 +765,13 @@ static void numeric_payload(page_task *t, scratch *s)
     switch (k)
     {
     case PQW_DOUBLE:
+        if (!nulls)
+        {
+            if (n)
+                memcpy(out, &x[t->r0], n * 8);
+            o = n * 8;
+            break;
+        }
         for (size_t i = 0; i < n; i++)
             if (s->valid[i])
             {
@@ -1043,8 +1107,10 @@ static void *writer_main(void *arg)
                 err = PQW_ERR_WRITE;
         double dt = now() - t0;
         size_t bytes = j->bytes;
-        job_free(j);
         pthread_mutex_lock(&w->qlock);
+        for (size_t i = 0; i < j->n; i++)
+            pool_give(w, &j->bufs[i]);
+        job_free(j);
         w->t_write += dt;
         w->qbytes -= bytes;
         if (err && !w->werr)
@@ -1141,7 +1207,6 @@ typedef struct
     col_plan *plans;
     int count;
     size_t n;
-    scratch *scr;
     atomic_int failed;
 } encode_job;
 
@@ -1169,7 +1234,8 @@ static void run_page(encode_job *e, page_task *t)
         encode_fail(e, PQW_ERR_CANCEL);
         return;
     }
-    int rc = encode_page(t, &e->scr[thread_id()], e->w->codec, e->w->level);
+    pool_take(e->w, &t->out);
+    int rc = encode_page(t, &e->w->scr[thread_id()], e->w->codec, e->w->level);
     if (rc)
         encode_fail(e, rc);
 }
@@ -1223,15 +1289,89 @@ static void plan_column(encode_job *e, col_plan *c)
         spawn_pages(e, c);
 }
 
+/* UTF-8, checking only past the first byte of 128 or more */
+static inline int text_ok(const char *s, size_t n)
+{
+    uint64_t high = 0;
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8)
+    {
+        uint64_t x;
+        memcpy(&x, s + i, 8);
+        high |= x;
+    }
+    for (; i < n; i++)
+        high |= (unsigned char)s[i];
+    return !(high & UINT64_C(0x8080808080808080)) || ctools_utf8_valid(s, n);
+}
+
+/* Whether rows r0..r1-1 of a column can be written: text must be UTF-8,
+ * dates within Parquet's int32 days */
+static int rows_ok(pqw_kind kind, const pqw_column_data *c, size_t r0, size_t r1)
+{
+    if (kind == PQW_STRING)
+    {
+        for (size_t i = r0; i < r1; i++)
+        {
+            const char *s = c->str[i];
+            size_t n = c->len ? c->len[i] : s ? strlen(s) : 0;
+            if (!text_ok(s, n))
+                return 0;
+        }
+    }
+    else if (kind == PQW_DATE)
+        for (size_t i = r0; i < r1; i++)
+        {
+            double x = c->dbl[i];
+            if (x < PQW_MISSING && (!isfinite(x) || floor(x) - PQW_DAYS_1970 < INT32_MIN ||
+                                    floor(x) - PQW_DAYS_1970 > INT32_MAX))
+                return 0;
+        }
+    return 1;
+}
+
+/* The first of the columns first..first+count-1 holding a value that cannot
+ * be written, or -1; checked in parallel */
+static int refused_column(const pqw_writer *w, int first, int count, const pqw_column_data *cols,
+                          int threads)
+{
+    const size_t n = w->rows, step = (size_t)1 << 16, units = (n + step - 1) / step;
+    int bad = count;
+#pragma omp parallel for collapse(2) schedule(dynamic, 1) reduction(min : bad) num_threads(threads) if (threads > 1 && units > 1)
+    for (int j = 0; j < count; j++)
+        for (size_t u = 0; u < units; u++)
+        {
+            pqw_kind kind = w->kinds[first + j];
+            if (j >= bad || (kind != PQW_STRING && kind != PQW_DATE))
+                continue;
+            if (!rows_ok(kind, &cols[j], u * step, (u + 1) * step < n ? (u + 1) * step : n))
+                bad = j;
+        }
+    return bad < count ? first + bad : -1;
+}
+
+int pqw_bad_column(const pqw_writer *w)
+{
+    return w->bad_column;
+}
+
 int pqw_add_columns(pqw_writer *w, int first, int count, const pqw_column_data *cols, int threads)
 {
     if (!w || !w->open_group || first != w->next_col || count < 1 || first + count > w->ncols)
         return PQW_ERR_ARG;
     if (w->werr)
         return w->werr;
+    for (int j = 0; j < count; j++) {
+        pqw_kind kind = w->kinds[first + j];
+        if (kind == PQW_STRING && !cols[j].str) return PQW_ERR_ARG;
+        if (kind != PQW_STRING && !cols[j].dbl) return PQW_ERR_ARG;
+    }
     if (threads < 1)
         threads = 1;
     double t0 = now();
+    w->bad_column = refused_column(w, first, count, cols, threads);
+    if (w->bad_column >= 0)
+        return 459;
     size_t n = w->rows;
     encode_job e;
     memset(&e, 0, sizeof(e));
@@ -1247,11 +1387,19 @@ int pqw_add_columns(pqw_writer *w, int first, int count, const pqw_column_data *
     int nt = (size_t)threads < est ? threads : (int)est;
     if (nt < 1)
         nt = 1;
-    e.scr = calloc((size_t)nt, sizeof(scratch));
-    if (!e.plans || !e.scr)
+    if (nt > w->nscr)
+    {
+        scratch *s = realloc(w->scr, (size_t)nt * sizeof(scratch));
+        if (s)
+        {
+            memset(s + w->nscr, 0, (size_t)(nt - w->nscr) * sizeof(scratch));
+            w->scr = s;
+            w->nscr = nt;
+        }
+    }
+    if (!e.plans || nt > w->nscr)
     {
         free(e.plans);
-        free(e.scr);
         return PQW_ERR_MEMORY;
     }
     for (int j = 0; j < count; j++)
@@ -1281,13 +1429,6 @@ int pqw_add_columns(pqw_writer *w, int first, int count, const pqw_column_data *
     int rc = atomic_load(&e.failed);
     if (!rc && w->cancelled && w->cancelled())
         rc = PQW_ERR_CANCEL;
-    for (int t = 0; t < nt; t++)
-    {
-        pqw_buf_free(&e.scr[t].payload);
-        pqw_buf_free(&e.scr[t].comp);
-        free(e.scr[t].valid);
-    }
-    free(e.scr);
     w->t_encode += now() - t0;
 
     /* metadata, then the pages to the writer, in file order */

@@ -7,6 +7,7 @@
 * Mata helpers: what the plugin cannot reach through Stata's plugin
 * interface (variable creation, labels, characteristics and notes). The
 * distances and the neighbors are found in the plugin.
+capture mata: mata drop _cgeonear_labels_define()
 capture mata: mata drop _cgeonear_stash()
 capture mata: mata drop _cgeonear_fetch()
 capture mata: mata drop _cgeonear_chars()
@@ -17,6 +18,17 @@ capture mata: mata drop _cgeonear_define_labels()
 capture mata: mata drop _cgeonear_hold_var()
 capture mata: mata drop _cgeonear_apply_var()
 mata:
+
+void _cgeonear_labels_define(string scalar name, real colvector values, string colvector text)
+{
+    real scalar j
+    st_vlmodify(name,values,text)
+    // Mata deletes empty mappings. The native command creates them; only
+    // a validated label identifier, numeric code and literal empty text enter it.
+    for(j=1;j<=rows(values);j++) if(text[j]=="")
+        stata("label define "+name+" "+strofreal(values[j],"%21.0g")+" "+char(34)+char(34)+", modify")
+}
+
 /* Metadata held between the data of the two files, in one external */
 void _cgeonear_stash(string scalar key, transmorphic value)
 {
@@ -131,7 +143,7 @@ void _cgeonear_define_labels(string scalar key)
     names = _cgeonear_fetch(key)
     for (j = 1; j <= rows(names); j++) {
         if (st_vlexists(names[j])) continue
-        st_vlmodify(names[j], _cgeonear_fetch(key + ":v:" + names[j]),
+        _cgeonear_labels_define(names[j], _cgeonear_fetch(key + ":v:" + names[j]),
             _cgeonear_fetch(key + ":t:" + names[j]))
     }
 }
@@ -174,8 +186,13 @@ program define cgeonear, rclass
         nobreak {
             macro drop CTOOLS_cgeonear_plugin
             local cgeonear_newvars
+            local cgeonear_stage ""
+            local original_frame ""
+            if c(stata_version)>=16 local original_frame "`c(frame)'"
             capture noisily break _cgeonear_impl `macval(0)'
             local rc = _rc
+            if "`original_frame'"!="" frame change `original_frame'
+            if "`cgeonear_stage'"!="" capture frame drop `cgeonear_stage'
             if `rc' {
                 if "$CTOOLS_cgeonear_plugin" != "" {
                     capture program ctools_plugin, plugin using("$CTOOLS_cgeonear_plugin")
@@ -459,8 +476,20 @@ program define _cgeonear_impl
         local keeplabs : value label `baseid'
         local dlabel : data label
         local btype : type `baseid'
+        local frame_stage = c(stata_version)>=16
+        if `frame_stage' {
+            local original_frame "`c(frame)'"
+            tempname result_frame retired_frame
+            mata: _cgeonear_hold_labels("b_labels",st_local("baseid"))
+            frame create `result_frame'
+            c_local cgeonear_stage `result_frame'
+            frame change `result_frame'
+            mata: _cgeonear_define_labels("b_labels")
+        }
+        else preserve
         nobreak {
             quietly drop _all
+            if "$CTOOLS_cgeonear_fault" == "outputs" error 909
             quietly label dir
             foreach l in `r(names)' {
                 if !`: list l in keeplabs' label drop `l'
@@ -489,6 +518,16 @@ program define _cgeonear_impl
             global S_FNDATE
             if `rc' exit `rc'
         }
+        if `frame_stage' {
+            nobreak {
+                frame rename `original_frame' `retired_frame'
+                frame rename `result_frame' `original_frame'
+                frame change `original_frame'
+                frame drop `retired_frame'
+                c_local cgeonear_stage
+            }
+        }
+        else restore, not
         quietly _ctools_lap __time_store __ct_lap `__ct_lap'
     }
 

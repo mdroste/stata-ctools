@@ -139,7 +139,7 @@ int csql_on_main(const csql_ctx *ctx)
 }
 
 /* Rows row0.. (1-based rows of the table stata) of strL variable var. */
-static int strl_read_direct(const csql_ctx *ctx, int var, int64_t row0, size_t n, duckdb_vector out)
+static int strl_read_direct(csql_ctx *ctx, int var, int64_t row0, size_t n, duckdb_vector out)
 {
     char small[256];
     for (size_t i = 0; i < n; i++) {
@@ -149,6 +149,11 @@ static int strl_read_direct(const csql_ctx *ctx, int var, int64_t row0, size_t n
         char *buf = (size_t)len + 1 <= sizeof(small) ? small : malloc((size_t)len + 1);
         if (!buf) return 920;
         if (len > 0) SF_strldata(var, obs, buf, len + 1);
+        if (!ctools_utf8_valid(buf, (size_t)len)) {
+            snprintf(ctx->error, sizeof(ctx->error), "invalid UTF-8 in variable %s", ctx->stata->vars[var - 1].name);
+            if (buf != small) free(buf);
+            return 459;
+        }
         DK(vector_assign_string_element_len)(out, (idx_t)i, buf, (idx_t)len);
         if (buf != small) free(buf);
     }
@@ -263,6 +268,10 @@ static int stata_decode(void *arg, const idx_t *proj, size_t nproj, csql_pre *pr
                 sbuf[0] = '\0';
                 SF_sdata(var, CSQL_OBS(i), sbuf);
                 size_t len = strlen(sbuf);
+                if (!ctools_utf8_valid(sbuf, len)) {
+                    snprintf(pre->error, sizeof(pre->error), "invalid UTF-8 in variable %s", b->def.ctx->stata->vars[var - 1].name);
+                    return 459;
+                }
                 const char *p = sbuf;
                 if (len > 12) {
                     p = csql_arena_add(&pre->arena, sbuf, len);
@@ -280,6 +289,10 @@ static int stata_decode(void *arg, const idx_t *proj, size_t nproj, csql_pre *pr
             ST_double z = 0;
             int bad = 1;
             SF_vdata(var, CSQL_OBS(i), &z);
+            if (m == CSQL_MAP_DATE && !csql_is_missing(z) && z != floor(z)) {
+                snprintf(pre->error, sizeof(pre->error), "fractional daily date in variable %s; specify nodatetime to preserve its value", b->def.ctx->stata->vars[var - 1].name);
+                return 459;
+            }
             if (!csql_is_missing(z)) csql_map_store(m, data, i, z, &bad);
             if (!bad) csql_valid_set(valid, i);
         }

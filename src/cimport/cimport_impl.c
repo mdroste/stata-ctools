@@ -454,7 +454,10 @@ static int cimport_parse_header(CImportContext *ctx) {
         if (!candidates || !next_fields) { free(candidates); free(next_fields); free(fields); return -1; }
         for (int i = 0; i < ctx->num_columns; i++) {
             int len = CIMPORT_FIELD_LENGTH(fields[i]);
-            candidates[i] = len && cimport_col_selected(ctx, i) && !cimport_context_numeric(ctx,&fields[i]);
+            const char *raw = ctx->file_data + fields[i].offset;
+            int nonspace = 0;
+            for (int q = 0; q < len; q++) if (raw[q] != ' ' && raw[q] != '\t' && raw[q] != '\r' && raw[q] != '\n') nonspace = 1;
+            candidates[i] = nonspace && cimport_col_selected(ctx, i) && !cimport_context_numeric(ctx,&fields[i]);
         }
         size_t first, last, prev = 0;
         cimport_row_range(&first, &last);
@@ -1332,6 +1335,17 @@ static CImportContext *cimport_parse_csv(const char *filename, char delimiter, b
         : requested_encoding != CIMPORT_ENC_UNKNOWN
             ? cimport_encoding_name(requested_encoding)
             : cimport_detect_charset(ctx->file_data, ctx->file_size);
+    /* A whitespace-only ASCII sample has no charset evidence. Some detector
+     * models classify it as UTF-16BE, including odd byte lengths. Preserve its
+     * actual separators instead of decoding pairs into unrelated characters. */
+    if (!explicit_encoding && requested_encoding == CIMPORT_ENC_UNKNOWN) {
+        bool whitespace = ctx->file_size > 0;
+        for (size_t i = 0; i < ctx->file_size && whitespace; i++) {
+            unsigned char b = (unsigned char)ctx->file_data[i];
+            whitespace = b == ' ' || b == '\t' || b == '\r' || b == '\n';
+        }
+        if (whitespace) source_encoding = "ISO-8859-1";
+    }
     const char *reported_encoding = source_encoding;
 #ifdef _WIN32
     /* Windows Stata preserves the option spelling except for lowercase latin1. */
@@ -1385,6 +1399,7 @@ static CImportContext *cimport_parse_csv(const char *filename, char delimiter, b
                                              source_encoding, &converted,
                                              &converted_size);
       if (rc) {
+        if (rc == 459) cimport_display_error("cimport: malformed UTF-16 text; incomplete or unpaired surrogate\n");
         return cimport_fail(ctx, rc);
       }
       ctx->converted_data = converted;
@@ -1434,10 +1449,11 @@ static CImportContext *cimport_parse_csv(const char *filename, char delimiter, b
      * checked here. */
     ctx->quoted_rows_in_parse = cimport_checks_quoted_rows(ctx) && ctx->file_size >= CIMPORT_MIN_CHUNK * 2 &&
                                 cimport_parse_threads() > 1;
+    int delimiter_rc = normalize_rc;
     if (!normalize_rc && !ctx->quoted_rows_in_parse)
       normalize_rc = cimport_check_quoted_rows(ctx, ctx->file_size);
     if (normalize_rc) {
-      cimport_display_error("cimport: could not normalize delimiters\n");
+      if (delimiter_rc) cimport_display_error("cimport: could not normalize delimiters\n");
       return cimport_fail(ctx, normalize_rc);
     }
 
@@ -4262,6 +4278,8 @@ ST_retcode cimport_main(const char *args) {
                 opts.has_header = (opts.header_row > 0);
             } else if (strcmp(token, "verbose") == 0) {
                 opts.verbose = true;
+            } else if (strncmp(token, "byte=", 5) == 0) {
+                opts.delimiter = (char)atoi(token + 5);
             } else if (strcmp(token, "tab") == 0) {
                 opts.delimiter = '\t';
             } else if (strcmp(token, "space") == 0) {

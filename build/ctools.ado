@@ -16,6 +16,12 @@ program define ctools, rclass
 
     local __ado_version "1.4.0"
     if "`update'" != "" {
+        if "`version'`environment_check'`verbose'`permanently'" != "" | `"`threads'"' != "" {
+            di as error "update may only be combined with force"
+            exit 198
+        }
+        quietly findfile ctools.ado
+        local __active_before `"`r(fn)'"'
         * GitHub's latest release excludes drafts and prereleases. Each
         * release tag holds the installable package in build/.
         local __api "https://api.github.com/repos/mdroste/stata-ctools/releases/latest"
@@ -118,6 +124,18 @@ program define ctools, rclass
                 if "`__stale'" != "" di as text "(records of earlier ctools installs from GitHub were removed from {cmd:ado dir})"
             }
             di as text ""
+            quietly findfile ctools.ado
+            local __active_after `"`r(fn)'"'
+            tempname __active_file
+            file open `__active_file' using `"`macval(__active_after)'"', read text
+            file read `__active_file' __active_header
+            file close `__active_file'
+            if !strpos(`"`macval(__active_header)'"', "version `__latest' ") {
+                di as error "The release was installed, but another ctools.ado still takes precedence:"
+                di as error `"`macval(__active_after)'"'
+                di as error "Remove that older copy from the adopath before using the update."
+                exit 498
+            }
             di as text "{bf:ctools `__latest' has been installed.}"
             di as text "Restart Stata so the new plugin is loaded."
             di as text `"Release notes: {browse "https://github.com/mdroste/stata-ctools/releases/tag/`__tag'"}"'
@@ -257,6 +275,7 @@ program define ctools, rclass
     di as text "  {help csql:csql}         SQL on data, Parquet, CSV and .dta files"
     di as text "  {help cdistinct:cdistinct}    Report distinct values"
     di as text "  {help cegen:cegen}        Extensions to generate"
+    di as text "  {help creplace:creplace}     Replace values (exploratory)"
     di as text "  {help ccollapse:ccollapse}    Collapse to summary statistics"
     di as text "  {help cineq:cineq}        Inequality and distributional statistics"
     di as text "  {help chdfe:chdfe}        Remove fixed effects from variables"

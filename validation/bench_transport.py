@@ -8,6 +8,7 @@ import os
 import platform
 import re
 import shlex
+import shutil
 import statistics
 import subprocess
 import tempfile
@@ -96,6 +97,35 @@ def transport_main(argv=None):
             "-o",
             str(binary),
         ]
+        if platform.system() == "Windows":
+            # Use the same MinGW/OpenMP ABI and static runtime as the package.
+            # Keep the fixture independent of a developer's macOS toolchain.
+            compiler = os.environ.get("CC") or shutil.which("gcc")
+            if not compiler:
+                mingw = Path("C:/msys64/mingw64/bin/gcc.exe")
+                if mingw.exists():
+                    compiler = str(mingw)
+            if not compiler:
+                raise ValueError("Windows transport fixture requires MinGW GCC (set CC)")
+            modules = (
+                "stplugin.c", "ctools_data_io.c", "ctools_types.c",
+                "ctools_threads.c", "ctools_arena.c", "ctools_transport.c",
+                "ctools_data_plan.c", "ctools_data_store.c", "ctools_platform.c",
+                "ctools_cancel.c", "ctools_release.c", "ctools_spi.c",
+                "ctools_sort_counting.c", "ctools_sort_radix_lsd.c",
+                "ctools_sort_timsort.c", "ctools_sort_sample.c",
+                "ctools_sort_merge.c", "ctools_sort_radix_msd.c",
+                "ctools_sort_ips4o.c", "ctools_sort_pairs.c",
+            )
+            cmd = [
+                compiler, "-O3", "-shared", "-DSYSTEM=STWIN32", "-DSD_FASTMODE",
+                "-fopenmp", "-fno-fast-math", "-ffp-contract=off",
+                "-fno-strict-aliasing", "-I" + str(source),
+                str(ROOT / "validation/performance/benchmark_transport.c"),
+                *[str(source / f) for f in modules if (source / f).exists()],
+                "-static-libgcc", "-Wl,-Bstatic", "-lgomp", "-lwinpthread",
+                "-Wl,-Bdynamic", "-o", str(binary),
+            ]
         if not args.prepare_only:
             subprocess.run(cmd, check=True)
         commands.append(cmd)

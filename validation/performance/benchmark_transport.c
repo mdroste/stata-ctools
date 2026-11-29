@@ -50,7 +50,11 @@ STDLL stata_call(int argc, char *argv[])
 {
     if (argc != 4) return 198;
     /* Match ctools_plugin.c's initialization when using its static runtime. */
+#if defined(_WIN32)
+    _putenv_s("KMP_DUPLICATE_LIB_OK", "TRUE");
+#else
     setenv("KMP_DUPLICATE_LIB_OK", "TRUE", 0);
+#endif
     ctools_set_max_threads(atoi(argv[1]));
     int filtered = !strcmp(argv[2], "filtered");
     int filtered_read = !strcmp(argv[2], "filteredread");

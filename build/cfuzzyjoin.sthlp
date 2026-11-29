@@ -422,8 +422,9 @@ plugin reads only the first 244 bytes of each string; {cmd:cfuzzyjoin group}
 compares whole strings.
 
 {pstd}
-The data are limited to 2,147,483,647 observations; strings are compared up
-to 2,045 bytes, and longer {cmd:strL} values on their first 2,045 bytes.
+The data are limited to 2,147,483,647 observations. Matching strings may
+contain at most 2,045 bytes. Longer {cmd:strL} values cause an explicit error;
+shorten the matching variable explicitly if a prefix comparison is intended.
 
 
 {marker examples}{...}

@@ -187,7 +187,8 @@ static int cencode_label_read(size_t maplen, int from_file, ctools_str_hash_tabl
                 ctools_str_hash_insert_value(table, entries[e].text, (int)entries[e].value) != 0)
                 rc = 920;
         }
-        if (declared > 0) label->max_value = entries[declared - 1].value;
+        if (declared > 0 && entries[declared - 1].value > 0)
+            label->max_value = entries[declared - 1].value;
         label->count = (size_t)declared;
     }
     return rc;

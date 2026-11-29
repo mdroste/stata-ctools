@@ -289,6 +289,14 @@ static const char *gzip(const uint8_t *s, size_t n, uint8_t *d, size_t out)
     return message;
 }
 
+const char *pq_decompress_with(int codec, const uint8_t *src, size_t n, uint8_t *dst, size_t out,
+                               void **zstd)
+{
+    if (codec == PQ_ZSTD)
+        return pq_zstd_decompress_with(src, n, dst, out, zstd);
+    return pq_decompress(codec, src, n, dst, out);
+}
+
 const char *pq_decompress(int codec, const uint8_t *src, size_t n, uint8_t *dst, size_t out)
 {
     switch (codec)

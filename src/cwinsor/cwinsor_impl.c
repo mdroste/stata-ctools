@@ -60,9 +60,16 @@ static void apply_permutation(double *data, const perm_idx_t *perm, size_t n, do
  *   g == 0, j > 0  → (sorted[j-1] + sorted[j]) / 2
  *   g == 0, j == 0 → sorted[0]
  */
+static double percentile_position(size_t n, double pctl)
+{
+    const double np = (double)n * pctl;
+    const double h = np / 100.0, nearest = floor(h + 0.5);
+    return nearest >= 1.0 && fabs(np - 100.0 * nearest) < 1e-15 * np ? nearest : h;
+}
+
 static double compute_percentile(double *work, size_t n, double pctl)
 {
-    double h = (double)n * pctl / 100.0;
+    double h = percentile_position(n, pctl);
     size_t j = (size_t)floor(h);
     double g = h - (double)j;
 
@@ -110,14 +117,14 @@ static void compute_two_percentiles(double *work, size_t n,
      * After quickselect at position p: work[0..p] <= work[p+1..n-1].
      * For g>0 or j==0: quickselect at j, partition at j.
      * For g==0 && j>0: quickselect at j-1, partition at j-1. */
-    double h_lo = (double)n * pctl_lo / 100.0;
+    double h_lo = percentile_position(n, pctl_lo);
     size_t k_lo = (size_t)floor(h_lo);
     if (k_lo >= n) k_lo = n - 1;
     double g_lo = h_lo - (double)k_lo;
     size_t split = (g_lo == 0.0 && k_lo > 0) ? k_lo : (k_lo + 1 < n ? k_lo + 1 : n);
 
     /* Compute hi percentile position */
-    double h_hi = (double)n * pctl_hi / 100.0;
+    double h_hi = percentile_position(n, pctl_hi);
     size_t j_hi = (size_t)floor(h_hi);
     double g_hi = h_hi - (double)j_hi;
 

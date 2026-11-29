@@ -27,8 +27,8 @@ void cfuzzyjoin_cleanup_state(void)
     cfj_link_cleanup();
 }
 
-/* The longest string the shared loader reads; cfuzzyjoin compares strL
- * values on their first CFJ_STR_MAXLEN bytes */
+/* The longest matching string supported by the shared loader. Longer strL
+ * values are rejected explicitly so results never contain truncated text. */
 #define CFJ_STR_MAXLEN 2045
 
 /* Does strL variable idx hold a text value longer than CFJ_STR_MAXLEN bytes
@@ -92,7 +92,12 @@ static stata_retcode load_strl_cut(ctools_filtered_data *fd, size_t j, int idx)
             rc = STATA_ERR_STATA_READ;
             break;
         }
-        size_t keep = (size_t)len < CFJ_STR_MAXLEN ? (size_t)len : CFJ_STR_MAXLEN;
+        if ((size_t)len > CFJ_STR_MAXLEN) {
+            SF_error("cfuzzyjoin: strL text longer than 2045 bytes is not supported; shorten the matching variable explicitly\n");
+            rc = STATA_ERR_INVALID_INPUT;
+            break;
+        }
+        size_t keep = (size_t)len;
         char *s = (char *)malloc(keep + 1);
         if (!s)
         {
@@ -118,7 +123,7 @@ stata_retcode cfj_load(ctools_filtered_data *fd, int first, int count, int flags
 
     /* strL variables with values the loader does not read (over 2,045
      * bytes): the loader reads a stand-in variable in their place, then
-     * they are read here cut to 2,045 bytes */
+     * they are checked here and rejected rather than silently truncated */
     unsigned char cut[4096];
     int ncut = 0, standin = 0;
     for (int j = 0; j < count; j++)

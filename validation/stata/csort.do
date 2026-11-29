@@ -1912,13 +1912,9 @@ quietly {
     }
 }
 
-/* The sort marker set on zero observations. Where csort.ado's rule takes
-   that route, the plugin holds the sorted observations ("hold"), the ado
-   drops them, sorts the empty dataset, grows it back with set obs and the
-   plugin writes them ("put"). The result must be what sort, stable gives:
-   data in the same order, the same marker, e(sample), labels, formats,
-   characteristics, notes and xtset settings; and c(sortrngstate) must be
-   left alone, as the final sort of ordered data leaves it. */
+/* SORT-06: public csort retains the host observations when setting the
+   marker. Exercise the datasets formerly eligible for the held shortcut;
+   ordering, metadata, e(sample), and sort RNG remain identical. */
 capture program drop _csort_marker_data
 program define _csort_marker_data
     args n
@@ -1998,18 +1994,16 @@ program define _csort_marker_case
 end
 
 quietly {
-    * string key, two numeric keys, a repeated key, one numeric key from 1
-    * million observations: held; one numeric key below 1 million, keys
-    * already in order: sort, stable. Each case: keys|N|held|options
-    foreach spec in "s x|120000|1|" "t|120000|1|esample xtset" "i x|120000|1|" ///
-        "x x b|120000|1|esample" "f|1000000|1|xtset" "f|120000|0|" "id|1000000|0|" {
+    * All public cases use the safe ordinary marker path: keys|N|held|options.
+    foreach spec in "s x|120000|0|" "t|120000|0|esample xtset" "i x|120000|0|" ///
+        "x x b|120000|0|esample" "f|1000000|0|xtset" "f|120000|0|" "id|1000000|0|" {
         tokenize "`spec'", parse("|")
         local keys "`1'"
         local n "`3'"
         local expect "`5'"
         local opts "`7'"
         capture noisily _csort_marker_case, n(`n') keys(`keys') expect(`expect') `opts'
-        local label "sort marker on zero observations: `keys' N=`n' `opts'"
+        local label "sort marker retains host observations: `keys' N=`n' `opts'"
         if _rc test_fail "`label'" "r(`=_rc')"
         else test_pass "`label'"
     }

@@ -73,7 +73,7 @@ static uint64_t schema_le(const unsigned char *p, int n)
 
 static const unsigned char *schema_take(schema_cursor *c, size_t n)
 {
-    if (c->bad || n > c->len - c->at)
+    if (c->bad || c->at > c->len || n > c->len - c->at)
     {
         c->bad = 1;
         return NULL;
@@ -212,6 +212,7 @@ int ctools_dta_schema_read(const char *path, ctools_dta_schema *s, char *msg, si
     for (int i = 0; i < SCHEMA_MAP_ENTRIES; i++)
         map[i] = schema_uint(&c, 8);
     if (c.bad || label_len >= CTOOLS_DTA_LABEL_BYTES || K > SCHEMA_MAX_VARS || map[9] < c.at ||
+        map[2] < c.at || map[2] > map[9] ||
         map[9] > ((uint64_t)1 << 40) || map[11] < map[9] || map[12] < map[11] ||
         map[12] - map[11] > ((uint64_t)1 << 40))
     {

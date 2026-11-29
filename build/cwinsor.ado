@@ -249,13 +249,17 @@ program define _cwinsor_impl, rclass
     * Floating-point outputs can be written directly from the plugin's double
     * working columns. Native recast otherwise copies and scans each column
     * again, then moves it back through the entire dataset.
+    * gstats-style generate/prefix/weighted outputs retain source precision.
+    * suffix alone keeps winsor2's grouped default-storage convention.
+    local precise_generated = "`generate'`prefix'" != "" | `weighted'
     local direct_outputs = !`inplace' & "`trim'" == ""
     local overlap : list varlist & by
     if "`overlap'" != "" local direct_outputs = 0
     if "`replace'" != "" local direct_outputs = 0
     foreach v of local varlist {
         local output_type : type `v'
-        if "`by'" != "" local output_type "`c(type)'"
+        if "`by'" != "" & (!`precise_generated' | !inlist("`output_type'", "double", "long")) local output_type "`c(type)'"
+        if "`by'" != "" & `precise_generated' & "`output_type'" == "long" local output_type double
         if !inlist("`output_type'", "float", "double") local direct_outputs = 0
     }
 
@@ -317,7 +321,8 @@ program define _cwinsor_impl, rclass
             }
             if `direct_outputs' {
                 local output_type : type `v'
-                if "`by'" != "" local output_type "`c(type)'"
+                if "`by'" != "" & (!`precise_generated' | !inlist("`output_type'", "double", "long")) local output_type "`c(type)'"
+                if "`by'" != "" & `precise_generated' & "`output_type'" == "long" local output_type double
                 * Unfilled storage only when the plugin writes every
                 * observation (no if/in, and no weights or nomissing that
                 * leave observations out)
@@ -387,6 +392,17 @@ program define _cwinsor_impl, rclass
     * Load source + by columns; separate final-type outputs follow them when
     * requested. C uses plugin-local indices for both loading and writing.
     local nvars_target : word count `target_varlist'
+    * Weighted group cutoffs can be fractional even for integer sources.
+    * Promote before the SPI store, retaining the original type for rollback.
+    if `weighted' & "`by'" != "" & "`trim'" == "" {
+        foreach target of local target_varlist {
+            local vtype : type `target'
+            if inlist("`vtype'", "byte", "int", "long") {
+                global CTOOLS_cwinsor_recast "$CTOOLS_cwinsor_recast `target' `vtype'"
+                recast double `target'
+            }
+        }
+    }
 
     local plugin_varlist `target_varlist' `by' `wvar'
     if `direct_outputs' local plugin_varlist `varlist' `by' `wvar' `target_varlist'
@@ -471,7 +487,8 @@ program define _cwinsor_impl, rclass
         label variable `target' `"`source_label'"'
         if "`target'"!="`v'" & !`direct_outputs' {
             local output_type : type `v'
-            if "`by'"!="" & "`trim'"=="" local output_type "`c(type)'"
+            if "`by'"!="" & "`trim'"=="" & (!`precise_generated' | !inlist("`output_type'", "double", "long")) local output_type "`c(type)'"
+            if "`by'" != "" & `precise_generated' & "`output_type'" == "long" local output_type double
             recast `output_type' `target', force
             * recast retains the double working copy's format. gen/egen use
             * the default format for the final storage type instead.

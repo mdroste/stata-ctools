@@ -38,6 +38,9 @@
 #include "ctools_data.h"
 #include "ctools_data_io.h"
 #include "ctools_file.h"
+#include "formats/ctools_output.h"
+#include <math.h>
+#include <limits.h>
 #include "ctools_parse.h"
 #include "ctools_runtime.h"
 #include "stplugin.h"
@@ -78,10 +81,11 @@ static inline ST_int obs_of(const perm_idx_t *map, size_t first_obs, size_t row)
     return (ST_int)(map ? map[row] : first_obs + row);
 }
 
-/* Rows r..r+m-1 of strL variable var: lengths, then the bytes, in parallel */
+/* strL SPI callbacks are only safe on the Stata calling thread. */
 static int read_strl(int var, const perm_idx_t *map, size_t first_obs, size_t r, size_t m, int threads,
                      cpq_strl *out)
 {
+    (void)threads;
     out->len = malloc((m ? m : 1) * sizeof(uint32_t));
     out->ptr = malloc((m ? m : 1) * sizeof(char *));
     size_t *off = malloc((m + 1) * sizeof(size_t));
@@ -91,7 +95,6 @@ static int read_strl(int var, const perm_idx_t *map, size_t first_obs, size_t r,
         return 920;
     }
     atomic_int bad = 0;
-#pragma omp parallel for schedule(static) num_threads(threads) if (m > 4096 && threads > 1)
     for (long long i = 0; i < (long long)m; i++)
     {
         ST_int l = SF_sdatalen(var, obs_of(map, first_obs, r + (size_t)i));
@@ -113,7 +116,6 @@ static int read_strl(int var, const perm_idx_t *map, size_t first_obs, size_t r,
             free(off);
             return 920;
         }
-#pragma omp parallel for schedule(dynamic, 1024) num_threads(threads) if (m > 4096 && threads > 1)
         for (long long i = 0; i < (long long)m; i++)
         {
             char *dst = out->bytes + off[i];
@@ -231,7 +233,7 @@ static int is_time_format(const char *f, const char *unit)
         f++;
     if (*f == '-')
         f++;
-    return f[0] == 't' && f[1] == unit[0];
+    return (f[0] == 't' && f[1] == unit[0]) || (unit[0] == 'd' && f[0] == 'd');
 }
 
 static pqw_kind kind_of(const cpq_var *v)
@@ -277,62 +279,22 @@ static int parse_labels(const char *path, cpq_label **out, int *nout)
     FILE *f = ctools_fopen(path, "rb");
     if (!f)
         return 603;
-    size_t cap = 4096;
-    char *line = malloc(cap);
     cpq_label *labs = NULL;
-    int n = 0, capl = 0, rc = line ? 0 : 920;
-    while (!rc)
+    int n = 0, capl = 0, rc = 0;
+    char name[130], value[64], header[160];
+    char *text = NULL;
+    while (fgets(header, sizeof(header), f))
     {
-        /* one line, any length */
-        size_t len = 0;
-        int c;
-        while ((c = fgetc(f)) != EOF && c != '\n')
-        {
-            if (len + 2 > cap)
-            {
-                char *p = realloc(line, cap * 2);
-                if (!p)
-                {
-                    rc = 920;
-                    break;
-                }
-                line = p;
-                cap *= 2;
-            }
-            line[len++] = (char)c;
+        size_t namelen, textlen;
+        if (sscanf(header, "%zu %63s %zu", &namelen, value, &textlen) != 3 ||
+            !namelen || namelen >= sizeof(name) || textlen > 1000000) { rc = 610; break; }
+        text = malloc(textlen + 1);
+        if (!text) { rc = 920; break; }
+        if (fread(name, 1, namelen, f) != namelen || fread(text, 1, textlen, f) != textlen) {
+            rc = 610; break;
         }
-        if (rc)
-            break;
-        if (len && line[len - 1] == '\r')
-            len--;
-        line[len] = '\0';
-        if (c == EOF && !len)
-            break;
-        static const char head[] = "label define ";
-        static const char tail[] = "\"', modify";
-        size_t tl = sizeof(tail) - 1;
-        if (strncmp(line, head, sizeof(head) - 1) || len < tl || strcmp(line + len - tl, tail))
-        {
-            if (c == EOF)
-                break;
-            continue;
-        }
-        char *p = line + sizeof(head) - 1, *name = p;
-        while (*p && *p != ' ')
-            p++;
-        if (!*p)
-            continue;
-        *p++ = '\0';
-        char *value = p;
-        while (*p && *p != ' ')
-            p++;
-        if (!*p)
-            continue;
-        *p++ = '\0';
-        if (p[0] != '`' || p[1] != '"')
-            continue;
-        char *text = p + 2;
-        size_t textlen = (size_t)(line + len - tl - text);
+        name[namelen] = 0;
+        text[textlen] = 0;
         int k = n - 1;
         if (k < 0 || strcmp(labs[k].name, name))
         {
@@ -366,10 +328,11 @@ static int parse_labels(const char *path, cpq_label **out, int *nout)
         L->count++;
         if (L->entries.failed)
             rc = 920;
-        if (c == EOF)
-            break;
+        free(text);
+        text = NULL;
+        if (rc) break;
     }
-    free(line);
+    free(text);
     fclose(f);
     if (rc)
     {
@@ -481,20 +444,6 @@ static int add_metadata(pqw_writer *w, const cpq_var *vars, int k, int with_labe
     return rc;
 }
 
-/* Not write-through: that would wait for the whole file to reach the disk */
-static int move_into_place(const char *tmp, const char *path)
-{
-#ifdef _WIN32
-    wchar_t *a = ctools_wpath(tmp), *b = ctools_wpath(path);
-    BOOL ok = a && b && MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING);
-    free(a);
-    free(b);
-    return ok ? 0 : -1;
-#else
-    return rename(tmp, path);
-#endif
-}
-
 static int cancel_poll(void)
 {
     return ctools_cancel_requested();
@@ -572,13 +521,14 @@ ST_retcode cparquet_write(const char *args)
     size_t N = sel.data.nobs;
     double t_select = ctools_timer_seconds() - t0, t_load = 0;
 
-    char tmp[4200], err[256] = "";
-    snprintf(tmp, sizeof(tmp), "%s.ctools-tmp", path);
+    char err[256] = "";
+    ctools_output output = {0};
+    if (!rc) rc = ctools_output_prepare(&output, path, strstr(args, "replace") != NULL);
     pqw_writer *w = NULL;
     double t_open = ctools_timer_seconds();
     if (!rc)
     {
-        w = pqw_open(tmp, k, names, kinds, codec, level, err, sizeof(err));
+        w = pqw_open(output.temporary, k, names, kinds, codec, level, err, sizeof(err));
         if (!w)
             rc = 603;
     }
@@ -626,7 +576,9 @@ ST_retcode cparquet_write(const char *args)
             if (!longs)
                 rc = 920;
             double tl = ctools_timer_seconds();
-            int lflags = (marker ? CTOOLS_LOAD_MARKER : CTOOLS_LOAD_SKIP_IF) | CTOOLS_LOAD_NO_SORT_ORDER;
+            /* row tiles: text and numbers are read in one pass over the rows */
+            int lflags = (marker ? CTOOLS_LOAD_MARKER : CTOOLS_LOAD_SKIP_IF) | CTOOLS_LOAD_NO_SORT_ORDER |
+                         CTOOLS_LOAD_ROW_TILES;
             if (!rc && nl)
             {
                 rc = ctools_stata_rc(ctools_data_load(&part, idx, (size_t)nl, o1, o2, lflags));
@@ -653,7 +605,15 @@ ST_retcode cparquet_write(const char *args)
             }
             t_load += ctools_timer_seconds() - tl;
             if (!rc)
+            {
                 rc = pqw_add_columns(w, j, b, cols, threads);
+                const int bad = rc == 459 ? pqw_bad_column(w) : -1;
+                if (bad >= 0)
+                    snprintf(err, sizeof(err),
+                             vars[bad].kind == PQW_DATE ? "date outside Parquet int32 range in variable %s"
+                                                        : "invalid UTF-8 in variable %s",
+                             vars[bad].name);
+            }
             ctools_filtered_data_free(&part);
             for (int q = 0; longs && q < b; q++)
                 strl_free(&longs[q]);
@@ -684,7 +644,7 @@ ST_retcode cparquet_write(const char *args)
         }
         else
             snprintf(err, sizeof(err), "the file could not be written (disk full?)");
-        if (!rc && move_into_place(tmp, path) != 0)
+        if (!rc && (rc = ctools_output_commit(&output)) != 0)
         {
             snprintf(err, sizeof(err), "the file could not be replaced");
             rc = 608;
@@ -693,9 +653,8 @@ ST_retcode cparquet_write(const char *args)
     }
     if (w)
         pqw_abort(w);
-    if (rc)
-        ctools_remove(tmp);
-    else
+    ctools_output_cleanup(&output);
+    if (!rc)
     {
         FILE *f = ctools_fopen(path, "rb");
         if (f)

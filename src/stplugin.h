@@ -220,7 +220,8 @@ STDLL pginit(ST_plugin *p) ;
 #define SF_vstore(i,j,v)	((_stata_)->safestore((i),(j),(v)))
 #else
 #define SF_vdata(i,j,d)		((_stata_)->vdata((i),(j),(d)))
-#define SF_vstore(i,j,v)	((_stata_)->store((i),(j),(v)))
+/* A plugin's i is its varlist position, even when reads use fast mode. */
+#define SF_vstore(i,j,v)	((_stata_)->safestore((i),(j),(v)))
 #endif
 
 #define SF_nobs			((_stata_)->nobs)

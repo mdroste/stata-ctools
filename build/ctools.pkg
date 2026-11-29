@@ -16,6 +16,7 @@ d   cqreg           - Quantile regression with IPM solver
 d   cbinscatter     - Binned scatter plots
 d   cencode/cdecode - Convert value labels
 d   cdestring       - Convert strings to numeric data
+d   creplace        - Exploratory acceleration of replace
 d   csample/cbsample - Sampling and bootstrap draws
 d   cwinsor         - Winsorize or trim variables
 d   crangestat      - Range statistics
@@ -69,6 +70,8 @@ f cbsample.sthlp
 f cdecode.ado
 f cdecode.sthlp
 f cdestring.ado
+f creplace.ado
+f creplace.sthlp
 f cdestring.sthlp
 f cencode.ado
 f cencode.sthlp

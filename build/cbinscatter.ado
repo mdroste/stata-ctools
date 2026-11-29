@@ -5,6 +5,22 @@
 
 program define cbinscatter, eclass
     version 14.1
+    local before
+    capture unab before : _all
+    capture noisily _cbinscatter_impl `macval(0)'
+    local rc = _rc
+    if `rc' {
+        local after
+        capture unab after : _all
+        local added : list after - before
+        if "`added'" != "" drop `added'
+        _ctools_cleanup cbinscatter
+    }
+    exit `rc'
+end
+
+program define _cbinscatter_impl, eclass
+    version 14.1
 
     * Check observation limit (Stata plugin API limitation)
     if _N > 2147483647 {
@@ -556,7 +572,10 @@ program define cbinscatter, eclass
         capture local reported = __cbinscatter_reported
         if _rc local reported = 0
         _ctools_cleanup cbinscatter
-        if "`genxq'" != "" capture drop `genxq'
+        if "`genxq'" != "" {
+            capture confirm variable `genxq', exact
+            if !_rc drop `genxq'
+        }
         if !`reported' di as error "cbinscatter: plugin error (rc=`plugin_rc')"
         exit `plugin_rc'
     }
@@ -598,7 +617,10 @@ program define cbinscatter, eclass
         if _rc {
             local report_rc = _rc
             _ctools_cleanup cbinscatter
-            if "`genxq'" != "" capture drop `genxq'
+            if "`genxq'" != "" {
+            capture confirm variable `genxq', exact
+            if !_rc drop `genxq'
+        }
             exit `report_rc'
         }
     }
@@ -1548,7 +1570,8 @@ program define _cbinscatter_multi, eclass
             gettoken __s_openmp __run : __run
         }
         if `run_rc' {
-            if `k' > 1 & "`genxq'" != "" capture drop `genxq'
+            if `k' > 1 & "`genxq'" != "" capture confirm variable `genxq', exact
+            if !_rc drop `genxq'
             exit `run_rc'
         }
         tempname bins`k' coefs`k'

@@ -240,6 +240,14 @@ Storing into the data in memory, 20 million rows, 100,000 groups:
 
 ## How it works
 
+Invalid UTF-8 causes an error identifying the variable. Stata strL scans use
+one DuckDB thread, including when `threads()` requests more, so a query
+error cannot deadlock a worker waiting for Stata. Fractional daily dates
+require `nodatetime` to keep their numeric values. `local()` preserves
+integer text exactly; scalars still have Stata's double precision limit.
+Partitioned `.dta` output supports up to 16 columns and percent-encodes
+uppercase letters and filesystem-sensitive bytes in folder values.
+
 `csql` loads the official DuckDB library through its C API. It registers the
 data in memory and the `.dta` reader as table functions that read only the
 requested columns, decode in parallel, and keep row order. The rows of the last

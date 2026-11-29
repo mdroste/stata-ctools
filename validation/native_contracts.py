@@ -955,7 +955,7 @@ def test_thread_policy_native():
         binary = tmp / ("thread_policy.exe" if SYSTEM == "Windows" else "thread_policy")
         default = "/usr/bin/clang" if SYSTEM == "Darwin" else "cc"
         command = [
-            *shlex.split(os.environ.get("CC", default)),
+            *[part.strip('"') for part in shlex.split(os.environ.get("CC", default), posix=SYSTEM != "Windows")],
             "-std=gnu11",
             "-O1",
             "-g",

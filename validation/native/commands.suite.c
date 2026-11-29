@@ -570,6 +570,8 @@ static ST_retcode putnum(ST_int v,ST_int r,ST_double x){assert(v>=1&&v<=nv&&r>=1
 static ST_retcode putstr(ST_int v,ST_int r,char *x){assert(v>=1&&v<=nv&&r>=1&&r<=nr);assert(strlen(x)<=2045);if(write_error)return 459;strcpy(strings[v-1][r-1],x);return 0;}
 static ST_retcode macro_save(char *key,char *value){if(!strcmp(key,"_csplit_widths"))strcpy(widths,value);else if(!strcmp(key,"_crangejoin_nout"))strcpy(nout,value);else if(!strcmp(key,"_cinterpolate_nmissing"))strcpy(nmissing,value);else abort();return 0;}
 static ST_retcode macro_get(char *key,char *value,ST_int size){const char *s=!strcmp(key,"_csplit_delim1")?"::":":";assert(size>=(int)strlen(s)+1);strcpy(value,s);return 0;}
+static char error_text[128];
+static ST_retcode error_message(char *text){snprintf(error_text,sizeof(error_text),"%s",text);return 0;}
 int ctools_get_max_threads(void){return 1;}
 double ctools_timer_seconds(void){return 0;}
 void ctools_verbose(const char *m,int v,const char *f,...){(void)m;(void)v;(void)f;}
@@ -652,6 +654,7 @@ static int joining(void){
 int CTOOLS_HARNESS_MAIN(void){
  mock.nobs=nobs;mock.nvars=nvars;mock.nvar=nvars;mock.isstr=isstr;mock.isstrl=isstrl;
  mock.store=putnum;mock.safestore=putnum;mock.sstore=putstr;mock.macresave=macro_save;mock.macuse=macro_get;mock.missval=8.98846567431158e307;
+ mock.spouterr=error_message;
  int (*tests[])(void)={interpolation,cubic_interpolation,splitting,joining};
  for(int k=0;k<4;k++){fail_at=0;assert(tests[k]()==0);int allocations=calls;
   for(int f=1;f<=allocations;f++){fail_at=f;assert(tests[k]()!=0);}
@@ -677,6 +680,7 @@ int CTOOLS_HARNESS_MAIN(void){
  assert(!strcmp(strings[0][2],"c")&&!strcmp(strings[1][2],""));
  reset();nr=2;nv=1;types[0]=1;
  assert(csplit_main("scan 1 2046 1 0 skipif fillall")==2000);assert(alive==0);
+ assert(strstr(error_text,"no nonempty strings")!=NULL);
  reset();nr=3;nv=3;
  numbers[0][0]=10;numbers[0][1]=mock.missval;numbers[0][2]=30;
  numbers[1][0]=0;numbers[1][1]=mock.missval;numbers[1][2]=2;

@@ -4,6 +4,7 @@
 #include "cexport_xls.h"
 #include "cexport/cexport_parse.h"
 #include "ctools_runtime.h"
+#include "ctools_parse.h"
 #include <limits.h>
 #include <ctype.h>
 #include <math.h>
@@ -286,11 +287,10 @@ ST_retcode cexport_xls_main(const char *args) {
     }
     if ((rc = cexport_read_local("missing", &missing)))
         goto done;
-    char *missing_end;
-    missing_number = strtod(missing, &missing_end);
-    while (*missing_end && isspace((unsigned char)*missing_end))
-        missing_end++;
-    missing_numeric = missing_end != missing && !*missing_end && isfinite(missing_number);
+    size_t missing_len = strlen(missing);
+    missing_numeric = missing_len <= INT_MAX &&
+        ctools_parse_double_fast(missing, (int)missing_len, &missing_number, SV_missval) &&
+        missing_number < SV_missval && isfinite(missing_number);
     opts = strdup(args);
     names = calloc((size_t)k, sizeof(char *));
     dates = calloc((size_t)k, sizeof(int));

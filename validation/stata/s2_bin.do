@@ -533,8 +533,8 @@ foreach w in "aw=aw" "fw=fw" "iw=iw" "pw=pw" "aw=tie" {
                         continue
                     }
                     local ok = r(J) == `J' & r(minJ) == `minJ' & r(maxJ) == `maxJ'
-                    * winsorized by() targets are float in cwinsor (winsor2's type)
-                    if "`b'" == "" | "`t'" == "trim" quietly count if `v'_g != `v'_c & !(missing(`v'_g) & missing(`v'_c))
+                    * AGG-08: generate() preserves double source precision.
+                    if "`b'" == "" | "`t'" == "trim" | "`: type `v''" == "double" quietly count if `v'_g != `v'_c & !(missing(`v'_g) & missing(`v'_c))
                     else quietly count if float(`v'_g) != `v'_c & !(missing(`v'_g) & missing(`v'_c))
                     if r(N) | !`ok' local fails `"`fails' [`w' `c' `t' `b' `v': `r(N)' differ, J `ok']"'
                     local ++n

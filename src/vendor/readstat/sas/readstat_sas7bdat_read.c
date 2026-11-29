@@ -93,6 +93,7 @@ typedef struct sas7bdat_ctx_s {
      * 0 undecided, 1 recording, -1 reading as usual */
     int            ctools_state;
     int64_t       *ctools_offsets;
+    size_t         ctools_capacity;
     int64_t        ctools_page_offset;
 } sas7bdat_ctx_t;
 
@@ -505,11 +506,26 @@ static int sas7bdat_ctools_recording(sas7bdat_ctx_t *ctx) {
                     col_info->offset + col_info->width > ctx->row_length)
                 return 0;
         }
-        ctx->ctools_offsets = readstat_malloc((size_t)ctx->row_limit * sizeof(int64_t));
-        if (ctx->ctools_offsets)
-            ctx->ctools_state = 1;
+        ctx->ctools_state = 1;
     }
-    return ctx->ctools_state == 1;
+    if (ctx->ctools_state != 1)
+        return 0;
+    /* Grown as rows arrive, so that a header's row count alone allocates
+     * nothing (readstat_malloc() stops at 16 MiB) */
+    if (ctx->parsed_row_count >= ctx->ctools_capacity) {
+        size_t capacity = ctx->ctools_capacity ? 2 * ctx->ctools_capacity : 65536;
+        if (capacity > ctx->row_limit)
+            capacity = ctx->row_limit;
+        int64_t *offsets = realloc(ctx->ctools_offsets, capacity * sizeof(int64_t));
+        if (!offsets) {
+            /* rows recorded so far cannot be delivered now: fail the read */
+            ctx->ctools_state = -2;
+            return 0;
+        }
+        ctx->ctools_offsets = offsets;
+        ctx->ctools_capacity = capacity;
+    }
+    return 1;
 }
 
 static readstat_error_t sas7bdat_parse_single_row(const char *data, sas7bdat_ctx_t *ctx) {
@@ -529,6 +545,10 @@ static readstat_error_t sas7bdat_parse_single_row(const char *data, sas7bdat_ctx
             return READSTAT_OK;
         }
         ctx->ctools_offsets[ctx->parsed_row_count] = -1;
+    }
+    if (ctx->ctools_state == -2) {
+        retval = READSTAT_ERROR_MALLOC;
+        goto cleanup;
     }
     if (ctx->handle.value) {
         ctx->scratch_buffer_len = 4*ctx->max_col_width+1;
@@ -1217,7 +1237,10 @@ static readstat_error_t sas7bdat_parse_all_pages_pass2(sas7bdat_ctx_t *ctx) {
     int64_t i;
 
     for (i=0; i<ctx->page_count; i++) {
-        if ((retval = sas7bdat_update_progress(ctx)) != READSTAT_OK) {
+        /* (with a view the file position does not move, and a poll per page
+         * costs a system call each) */
+        if ((!ctx->handle.ctools_view || !(i & 255)) &&
+                (retval = sas7bdat_update_progress(ctx)) != READSTAT_OK) {
             goto cleanup;
         }
         ctx->ctools_page_offset = ctx->header_size + i*ctx->page_size;

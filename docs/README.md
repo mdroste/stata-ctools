@@ -31,6 +31,7 @@ detail about individual commands:
 | [cfuzzyjoin](commands/cfuzzyjoin.md) |  |
 | [cgeonear](commands/cgeonear.md) |  |
 | [ctsfill](commands/ctsfill.md) |  |
+| [creplace](commands/creplace.md) |  |
 
 ## Build, test and contribute
 

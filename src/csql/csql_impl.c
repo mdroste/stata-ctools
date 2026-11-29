@@ -437,6 +437,7 @@ typedef struct
     int tempdir_own;       /* csql's own folder (no tempdir()): close removes it */
     int frames_db;         /* the catalog frames is attached */
     csql_source *frames;   /* frames copied in for the next run */
+    char alias_oid[6][32]; /* only replace views this session created */
 } csql_session;
 
 static csql_session sess;
@@ -520,6 +521,7 @@ static void session_close(void)
     sess.lib[0] = '\0';
     sess.con = NULL;
     sess.db = NULL;
+    memset(sess.alias_oid, 0, sizeof(sess.alias_oid));
 }
 
 /* The library: a session opened by another one closes first (its handles
@@ -739,7 +741,6 @@ static void database_done(csql_ctx *ctx, db_use *u)
 
 static int frames_attach(csql_ctx *ctx)
 {
-    if (sess.frames_db) return 0;
     int rc = csql_exec_sql(ctx, "ATTACH IF NOT EXISTS ':memory:' AS frames");
     if (rc) {
         char msg[2400];
@@ -777,24 +778,21 @@ static void session_after_error(csql_ctx *ctx, int rc)
 /* ------------------------------------------------------------ run */
 
 /* SELECT #1, CAST(#2 AS VARCHAR) AS "name", ... FROM (<last>) */
-static int wrap_casts(duckdb_prepared_statement stmt, const char *last, size_t len, csql_buf *out)
+static int wrap_casts(duckdb_prepared_statement stmt, duckdb_result *schema, const char *last, size_t len, csql_buf *out)
 {
     if (!DK(prepared_statement_column_count) || !DK(prepared_statement_column_type) ||
         !DK(prepared_statement_column_name))
         return 0;
-    /* with parameters (args()) the result's types are not known until the
-     * values are bound: no casts then */
-    if (DK(nparams) && DK(nparams)(stmt) > 0) return 0;
-    idx_t n = DK(prepared_statement_column_count)(stmt);
+    idx_t n = schema ? DK(column_count)(schema) : DK(prepared_statement_column_count)(stmt);
     int need = 0;
     for (idx_t j = 0; j < n && !need; j++)
-        need = !csql_type_supported(DK(prepared_statement_column_type)(stmt, j));
+        need = !csql_type_supported(schema ? DK(column_type)(schema, j) : DK(prepared_statement_column_type)(stmt, j));
     if (!need) return 0;
     int rc = csql_buf_str(out, "SELECT ");
     for (idx_t j = 0; j < n && !rc; j++) {
         char pos[32];
-        const char *name = DK(prepared_statement_column_name)(stmt, j);
-        int ok = csql_type_supported(DK(prepared_statement_column_type)(stmt, j));
+        const char *name = schema ? DK(column_name)(schema, j) : DK(prepared_statement_column_name)(stmt, j);
+        int ok = csql_type_supported(schema ? DK(column_type)(schema, j) : DK(prepared_statement_column_type)(stmt, j));
         snprintf(pos, sizeof(pos), "#%llu", (unsigned long long)j + 1);
         rc = csql_buf_str(out, j ? ", " : "");
         if (!ok) rc = rc ? rc : csql_buf_str(out, "CAST(");
@@ -802,7 +800,7 @@ static int wrap_casts(duckdb_prepared_statement stmt, const char *last, size_t l
         if (!ok) rc = rc ? rc : csql_buf_str(out, " AS VARCHAR)");
         rc = rc ? rc : csql_buf_str(out, " AS ");
         rc = rc ? rc : csql_buf_ident(out, name ? name : "");
-        if (name) DK(free)((void *)name);
+        if (name && !schema) DK(free)((void *)name);
     }
     rc = rc ? rc : csql_buf_str(out, " FROM (");
     rc = rc ? rc : csql_buf_add(out, last, len);
@@ -866,36 +864,58 @@ static int read_stata_meta(csql_ctx *ctx, const char *meta, int use_if, const ch
 
 /* Views of the data in memory and of the using file; those this call has
  * no data for are dropped (a session keeps them otherwise). */
+static int make_alias(csql_ctx *ctx, int slot, const char *name, const char *definition)
+{
+    char sql[1024], oid[32] = "", users[32] = "";
+    snprintf(sql, sizeof(sql), "SELECT view_oid::VARCHAR FROM duckdb_views() WHERE database_name='temp' AND schema_name='main' AND view_name='%s'", name);
+    int found = scalar_text(ctx, sql, oid, sizeof(oid)) == 0;
+    int owned = found && sess.alias_oid[slot][0] && !strcmp(oid, sess.alias_oid[slot]);
+    snprintf(sql, sizeof(sql), "SELECT CAST(count(*) AS VARCHAR) FROM (SELECT table_name AS name FROM duckdb_tables() WHERE schema_name='main' UNION ALL SELECT view_name FROM duckdb_views() WHERE schema_name='main' AND database_name <> 'temp') WHERE name='%s'", name);
+    int rc = scalar_text(ctx, sql, users, sizeof(users));
+    if (rc) return rc;
+    if (owned && (!definition || strcmp(users, "0"))) {
+        snprintf(sql, sizeof(sql), "DROP VIEW temp.main.\"%s\"", name);
+        rc = csql_exec_sql(ctx, sql);
+        sess.alias_oid[slot][0] = 0;
+        return rc;
+    }
+    if (!definition || strcmp(users, "0") || (found && !owned)) return 0;
+    rc = csql_exec_sql(ctx, definition);
+    if (rc) return rc;
+    snprintf(sql, sizeof(sql), "SELECT view_oid::VARCHAR FROM duckdb_views() WHERE database_name='temp' AND schema_name='main' AND view_name='%s'", name);
+    return scalar_text(ctx, sql, sess.alias_oid[slot], sizeof(sess.alias_oid[slot]));
+}
+
 static int make_views(csql_ctx *ctx, const run_locals *l)
 {
     csql_buf b = {0};
     int rc = 0, have = ctx->stata && ctx->stata->nvars;
     static const char *const info[] = {"stata_vars", "stata_labels", "stata_chars"};
     if (have) {
-        rc = csql_exec_sql(ctx, "CREATE OR REPLACE TEMP VIEW stata AS SELECT * FROM __csql_stata()");
+        rc = make_alias(ctx, 0, "stata", "CREATE OR REPLACE TEMP VIEW stata AS SELECT * FROM __csql_stata()");
         if (!rc)
-            rc = csql_exec_sql(ctx, "CREATE OR REPLACE TEMP VIEW stata_n AS SELECT * FROM __csql_stata(obs := true)");
+            rc = make_alias(ctx, 1, "stata_n", "CREATE OR REPLACE TEMP VIEW stata_n AS SELECT * FROM __csql_stata(obs := true)");
         for (int i = 0; i < 3 && !rc; i++) {
             char sql[160];
             snprintf(sql, sizeof(sql), "CREATE OR REPLACE TEMP VIEW %s AS SELECT * FROM __csql_%s()", info[i], info[i]);
-            rc = csql_exec_sql(ctx, sql);
+            rc = make_alias(ctx, i + 2, info[i], sql);
         }
     } else {
-        csql_exec_quiet(ctx, "DROP VIEW IF EXISTS temp.main.stata");
-        csql_exec_quiet(ctx, "DROP VIEW IF EXISTS temp.main.stata_n");
+        make_alias(ctx, 0, "stata", NULL);
+        make_alias(ctx, 1, "stata_n", NULL);
         for (int i = 0; i < 3; i++) {
             char sql[160];
             snprintf(sql, sizeof(sql), "DROP VIEW IF EXISTS temp.main.%s", info[i]);
-            csql_exec_quiet(ctx, sql);
+            make_alias(ctx, i + 2, info[i], NULL);
         }
     }
     if (!rc && (l->usingf[0] || have)) {
         csql_buf_str(&b, "CREATE OR REPLACE TEMP VIEW data AS SELECT * FROM ");
         if (l->usingf[0]) using_reader(&b, l->usingf);
         else csql_buf_str(&b, "stata");
-        rc = b.p ? csql_exec_sql(ctx, b.p) : 920;
+        rc = b.p ? make_alias(ctx, 5, "data", b.p) : 920;
     } else if (!rc) {
-        csql_exec_quiet(ctx, "DROP VIEW IF EXISTS temp.main.data");
+        make_alias(ctx, 5, "data", NULL);
     }
     if (rc) {
         char text[2400];
@@ -1004,7 +1024,13 @@ static int read_args(const char *path, run_args *a)
         memcpy(r->text, t2, l2);
         r->text[l2] = '\0';
         r->len = l2;
-        if (r->type == 'n') r->num = strtod(r->text, NULL);
+        if (r->type == 'n') {
+            /* Stata accepts d/D exponents; strtod does not. */
+            for (char *q = r->text; *q; q++) if (*q == 'd' || *q == 'D') *q = 'e';
+            char *endnum;
+            r->num = strtod(r->text, &endnum);
+            if (*endnum || endnum == r->text || !isfinite(r->num)) rc = 198;
+        }
     }
     free(buf);
     if (rc) {
@@ -1019,8 +1045,7 @@ static int bind_args(csql_ctx *ctx, duckdb_prepared_statement stmt, const run_ar
 {
     if (!DK(nparams)) return 0;
     idx_t np = DK(nparams)(stmt);
-    if (!np) return 0;
-    if (np > a->n) {
+    if (np != a->n) {
         snprintf(ctx->error, sizeof(ctx->error), "%sthe statement has %llu parameter%s ($1 or ?); args() gives %llu value%s",
                  prefix, (unsigned long long)np, np == 1 ? "" : "s", (unsigned long long)a->n, a->n == 1 ? "" : "s");
         return 198;
@@ -1033,9 +1058,31 @@ static int bind_args(csql_ctx *ctx, duckdb_prepared_statement stmt, const run_ar
         const run_arg *r = &a->v[k - 1];
         duckdb_state st;
         if (r->type == 'z') st = DK(bind_null)(stmt, k);
-        else if (r->type == 'n' && r->num == floor(r->num) && fabs(r->num) < 9007199254740992.0)
-            st = DK(bind_int64)(stmt, k, (int64_t)r->num);
-        else if (r->type == 'n') st = DK(bind_double)(stmt, k, r->num);
+        else if (r->type == 'n') {
+            char *endint;
+            errno = 0;
+            int64_t exact = strtoll(r->text, &endint, 10);
+            if (!errno && endint != r->text && !*endint) st = DK(bind_int64)(stmt, k, exact);
+            else if (errno == ERANGE && !*endint && DK(bind_hugeint)) {
+                const char *p = r->text;
+                int negative = *p == '-';
+                if (*p == '-' || *p == '+') p++;
+                unsigned __int128 value = 0;
+                unsigned __int128 limit = ((unsigned __int128)1 << 127) - !negative;
+                for (; *p; p++) {
+                    unsigned digit = (unsigned)(*p - '0');
+                    if (digit > 9 || value > (limit - digit) / 10) {
+                        snprintf(ctx->error, sizeof(ctx->error), "args(): integer is outside signed 128-bit range; pass quoted text with an explicit SQL cast");
+                        return 198;
+                    }
+                    value = value * 10 + digit;
+                }
+                if (negative) value = (~value) + 1;
+                duckdb_hugeint huge = {.lower=(uint64_t)value, .upper=(int64_t)(value >> 64)};
+                st = DK(bind_hugeint)(stmt, k, huge);
+            }
+            else st = DK(bind_double)(stmt, k, r->num);
+        }
         else st = DK(bind_varchar_length)(stmt, k, r->text, (idx_t)r->len);
         if (st != DuckDBSuccess) {
             snprintf(ctx->error, sizeof(ctx->error), "%scould not bind the value of $%llu (%s)", prefix,
@@ -1060,6 +1107,29 @@ static int prepare_bound(csql_ctx *ctx, const char *sql, const run_args *a, cons
     int rc = bind_args(ctx, *stmt, a, prefix);
     if (rc) DK(destroy_prepare)(stmt);
     return rc;
+}
+
+/* DuckDB's prepared column metadata remains unresolved for parameters.
+ * Resolve only the schema with LIMIT 0; never evaluate the user's rows twice. */
+static int wrap_bound_casts(csql_ctx *ctx, duckdb_prepared_statement stmt, const char *sql, size_t len,
+                            const run_args *args, csql_buf *out)
+{
+    if (!args->n) return wrap_casts(stmt, NULL, sql, len, out);
+    csql_buf q = {0};
+    csql_buf_str(&q, "SELECT * FROM (");
+    csql_buf_add(&q, sql, len);
+    csql_buf_str(&q, "\n) AS __csql_schema LIMIT 0");
+    duckdb_prepared_statement probe = NULL;
+    int rc = q.p ? prepare_bound(ctx, q.p, args, "", &probe) : 920;
+    csql_buf_free(&q);
+    if (rc) return -1;
+    duckdb_result schema;
+    rc = csql_execute(ctx, probe, 0, &schema);
+    DK(destroy_prepare)(&probe);
+    if (rc) return -1;
+    int wrapped = wrap_casts(NULL, &schema, sql, len, out);
+    DK(destroy_result)(&schema);
+    return wrapped;
 }
 
 /* ------------------------------------------------------------ Parquet metadata */
@@ -1110,13 +1180,21 @@ static int query_texts(csql_ctx *ctx, const char *sql, int ncol,
         DK(destroy_result)(&res);
         return 198;
     }
+    char **texts = calloc(ncol ? (size_t)ncol : 1, sizeof(*texts));
+    size_t *lens = calloc(ncol ? (size_t)ncol : 1, sizeof(*lens));
+    if (!texts || !lens) {
+        free(texts);
+        free(lens);
+        DK(destroy_result)(&res);
+        return 920;
+    }
     duckdb_data_chunk chunk;
     while ((chunk = DK(fetch_chunk)(res)) != NULL) {
         idx_t m = DK(data_chunk_get_size)(chunk);
         for (idx_t i = 0; i < m; i++) {
-            char *texts[8] = {0};
-            size_t lens[8] = {0};
-            for (int c = 0; c < ncol && c < 8; c++) {
+            memset(texts, 0, (size_t)ncol * sizeof(*texts));
+            memset(lens, 0, (size_t)ncol * sizeof(*lens));
+            for (int c = 0; c < ncol; c++) {
                 duckdb_vector v = DK(data_chunk_get_vector)(chunk, (idx_t)c);
                 const uint64_t *valid = DK(vector_get_validity)(v);
                 if (valid && !((valid[i >> 6] >> (i & 63)) & 1)) continue;
@@ -1129,6 +1207,8 @@ static int query_texts(csql_ctx *ctx, const char *sql, int ncol,
         }
         DK(destroy_data_chunk)(&chunk);
     }
+    free(texts);
+    free(lens);
     DK(destroy_result)(&res);
     return 0;
 }
@@ -1275,7 +1355,7 @@ static int write_dta_query(csql_ctx *ctx, const char *q, const char *path, const
         return 198;
     }
     csql_buf alt = {0};
-    if (wrap_casts(stmt, q, strlen(q), &alt) > 0) {
+    if (wrap_bound_casts(ctx, stmt, q, strlen(q), a, &alt) > 0) {
         DK(destroy_prepare)(&stmt);
         rc = prepare_bound(ctx, alt.p, a, prefix, &stmt);
     }
@@ -1303,8 +1383,7 @@ static void hive_value(csql_buf *b, const char *v)
 {
     static const char hex[] = "0123456789ABCDEF";
     for (const unsigned char *p = (const unsigned char *)v; *p; p++) {
-        if ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '.' ||
-            *p == '_' || *p == '-' || *p == ' ') {
+        if ((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_' || *p == '-') {
             char c = (char)*p;
             csql_buf_add(b, &c, 1);
         } else {
@@ -1318,15 +1397,17 @@ typedef struct
 {
     char **vals; /* rows x cols; NULL for NULL */
     size_t nrows, ncols, cap;
+    int failed;
 } combo_list;
 
 static void combo_take(void *arg, char **t, size_t *l, int n)
 {
     combo_list *c = arg;
+    if (c->failed) return;
     if (c->nrows == c->cap) {
         size_t cap = c->cap ? c->cap * 2 : 64;
         char **x = realloc(c->vals, cap * c->ncols * sizeof(char *));
-        if (!x) return;
+        if (!x) { c->failed = 1; return; }
         c->vals = x, c->cap = cap;
     }
     for (int k = 0; k < n; k++) {
@@ -1334,6 +1415,7 @@ static void combo_take(void *arg, char **t, size_t *l, int n)
         if (t[k]) {
             v = malloc(l[k] + 1);
             if (v) memcpy(v, t[k], l[k]), v[l[k]] = '\0';
+            else c->failed = 1;
         }
         c->vals[c->nrows * c->ncols + (size_t)k] = v;
     }
@@ -1383,8 +1465,19 @@ static int copy_dta(csql_ctx *ctx, const char *sql, const csql_copy_stmt *cp, co
             }
             const char *t = e;
             while (t > p && (t[-1] == ' ' || t[-1] == '\t' || t[-1] == '\n' || t[-1] == '\r')) t--;
+            if ((size_t)(t - p) >= sizeof(cols[0])) {
+                csql_buf_free(&inner);
+                snprintf(ctx->error, sizeof(ctx->error), "PARTITION_BY column name is too long");
+                return 198;
+            }
             snprintf(cols[ncols++], sizeof(cols[0]), "%.*s", (int)(t - p), p);
             p = e;
+        }
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ',') p++;
+        if (*p) {
+            csql_buf_free(&inner);
+            snprintf(ctx->error, sizeof(ctx->error), "PARTITION_BY supports at most 16 columns");
+            return 198;
         }
     }
     if (!ncols) {
@@ -1402,7 +1495,7 @@ static int copy_dta(csql_ctx *ctx, const char *sql, const csql_copy_stmt *cp, co
         DK(destroy_prepare)(&stmt);
         if (!rc) DK(destroy_result)(&res);
     }
-    combo_list combos = {NULL, 0, ncols, 0};
+    combo_list combos = {NULL, 0, ncols, 0, 0};
     if (!rc) {
         b.len = 0;
         csql_buf_str(&b, "SELECT DISTINCT ");
@@ -1413,6 +1506,7 @@ static int copy_dta(csql_ctx *ctx, const char *sql, const csql_copy_stmt *cp, co
         }
         csql_buf_str(&b, " FROM __csql_copy ORDER BY ALL");
         rc = b.p ? query_texts(ctx, b.p, (int)ncols, combo_take, &combos, NULL) : 920;
+        if (!rc && combos.failed) rc = 920;
     }
     for (size_t r = 0; !rc && r < combos.nrows; r++) {
         csql_buf dir = {0}, q = {0};
@@ -1545,6 +1639,16 @@ static int csql_run(const char *args)
     if (rc) goto done;
     if (l.meta[0] && (rc = read_stata_meta(ctx, l.meta, ctools_parse_bool_option(args, "if"), l.vars)) != 0)
         goto done;
+    /* DuckDB may join its workers while reporting an error. A worker
+     * waiting for the host's strL service would deadlock that join. */
+    for (size_t j = 0; ctx->stata && j < ctx->stata->nvars; j++) {
+        if (ctx->stata->vars[j].type != CTOOLS_DTA_CODE_STRL) continue;
+        ctx->threads = 1;
+        rc = csql_exec_sql(ctx, "SET threads = 1");
+        if (rc) goto done;
+        sess.threads = 1;
+        break;
+    }
     {
         int k = 0;
         for (csql_source *s = sess.frames; s; s = s->next) s->used = 1, s->order = 1000000 + k++;
@@ -1703,7 +1807,7 @@ static int csql_run(const char *args)
             }
             csql_buf_str(&alt, ")");
         } else if (stype == DUCKDB_STATEMENT_TYPE_SELECT && have_text) {
-            if (wrap_casts(stmt, sql + s0, s1 - s0, &alt) < 0) {
+            if (wrap_bound_casts(ctx, stmt, sql + s0, s1 - s0, &av, &alt) < 0) {
                 DK(destroy_prepare)(&stmt);
                 rc = csql_fail("out of memory", 920);
                 break;
@@ -1788,6 +1892,7 @@ static int csql_run(const char *args)
         t_ran = ctools_timer_seconds();
 
 done:
+    if (!rc && atomic_load(&ctx->cancelled)) rc = 1;
     ctx->query_text = NULL;
     if (ext) DK(destroy_extracted)(&ext);
     if (sess.open) {
@@ -1874,6 +1979,13 @@ static int csql_frame(const char *args)
     rc = session_begin(ctx, &l);
     if (!rc && ctools_parse_bool_option(args, "first")) frames_drop(ctx);
     if (!rc) rc = read_stata_meta(ctx, l.meta, 0, "");
+    for (size_t j = 0; !rc && ctx->stata && j < ctx->stata->nvars; j++) {
+        if (ctx->stata->vars[j].type != CTOOLS_DTA_CODE_STRL) continue;
+        ctx->threads = 1;
+        rc = csql_exec_sql(ctx, "SET threads = 1");
+        if (!rc) sess.threads = 1;
+        break;
+    }
     if (!rc) rc = memory_set(ctx, l.memory, savedmem, sizeof(savedmem));
     if (!rc) rc = frames_attach(ctx);
     if (!rc) {
@@ -1974,10 +2086,14 @@ ST_retcode csql_main(const char *args)
     }
     if (!strcmp(op, "version")) {
         char *lib = csql_local("__csql_lib");
-        int rc = lib ? api_load(lib, msg, sizeof(msg)) : 920;
+        csql_api active = csql_db;
+        int rc = lib ? csql_api_load(lib, msg, sizeof(msg)) : 920;
+        char version[64];
+        snprintf(version, sizeof(version), "%s", csql_db.version);
+        if (sess.open) csql_db = active;
         free(lib);
         if (rc) return csql_fail(msg[0] ? msg : "out of memory", rc);
-        SF_macro_save("_csql_version", csql_db.version);
+        SF_macro_save("_csql_version", version);
         SF_macro_save("_csql_session", sess.open ? "1" : "0");
         return 0;
     }

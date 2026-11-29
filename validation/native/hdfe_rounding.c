@@ -172,6 +172,16 @@ static void rounding_case(int balanced, int weighted)
             assert(!memcmp(got, base, N * sizeof(double)));
         }
 
+    /* HDFE-03: absolute curvature floors must not truncate tiny columns. */
+    assert(solve(&s, 1e-10, centered, base) > 0);
+    const double tiny_scales[] = {1e-10, 1e-17, 1e-20, 1e-40};
+    for (int t = 0; t < 4; t++) {
+        for (int i = 0; i < N; i++) got[i] = centered[i] * tiny_scales[t];
+        assert(cg_solve_column_threaded(&s, got, 0) > 0);
+        for (int i = 0; i < N; i++) got[i] /= tiny_scales[t];
+        assert(apart(got, base) < 1e-8);
+    }
+
     /* All columns at once, on several threads and on one: the same bits, and
      * those of the single-column solves above */
     const double *inputs[K] = {centered, near, far, farther, explained, zero};

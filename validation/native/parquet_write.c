@@ -442,6 +442,47 @@ static void test_dictionary_fallback(void)
     free(s);
 }
 
+/* Audit EXP-05/07/12: reject malformed data and hostile recursive metadata. */
+static void test_audit_boundaries(void)
+{
+    unsigned char nested[4096];
+    memset(nested, 0x19, sizeof(nested)); /* one LIST element, itself a LIST */
+    tr parser = {nested, nested + sizeof(nested), 0, 0};
+    tr_skip(&parser, T_LIST);
+    assert(parser.bad);
+    memset(nested, 0x1a, sizeof(nested));
+    parser = (tr){nested, nested + sizeof(nested), 0, 0};
+    tr_skip(&parser, T_SET);
+    assert(parser.bad);
+    for (size_t i = 0; i + 1 < sizeof(nested); i += 2) { nested[i] = 1; nested[i+1] = 0xbb; }
+    parser = (tr){nested, nested + sizeof(nested), 0, 0};
+    tr_skip(&parser, T_MAP);
+    assert(parser.bad);
+    assert(ctools_utf8_valid("valid \xc3\xa9", 8));
+    assert(!ctools_utf8_valid("\xc0\xaf", 2));
+    assert(!ctools_utf8_valid("\xed\xa0\x80", 3));
+    assert(!ctools_utf8_valid("\xf4\x90\x80\x80", 4));
+    assert(!ctools_utf8_valid("\xe2", 1));
+    const char *names[] = {"bad"};
+    pqw_kind kinds[] = {PQW_STRING};
+    char err[256], path[1024];
+    snprintf(path, sizeof(path), "%s/rejected.parquet", PQW_TEST_DIR);
+    pqw_writer *w = pqw_open(path, 1, names, kinds, 0, 0, err, sizeof(err));
+    assert(w && !pqw_rowgroup_begin(w, 1));
+    char *invalid[] = {"bad\xff"};
+    pqw_column_data col = {NULL, invalid, NULL};
+    assert(pqw_add_columns(w, 0, 1, &col, 4) == 459);
+    pqw_abort(w);
+    kinds[0] = PQW_DATE;
+    w = pqw_open(path, 1, names, kinds, 0, 0, err, sizeof(err));
+    assert(w && !pqw_rowgroup_begin(w, 1));
+    double huge[] = {1e12};
+    col = (pqw_column_data){huge, NULL, NULL};
+    assert(pqw_add_columns(w, 0, 1, &col, 1) == 459);
+    pqw_abort(w);
+    remove(path);
+}
+
 #define STEP(f)                                                                                    \
     do                                                                                             \
     {                                                                                              \
@@ -452,6 +493,7 @@ static void test_dictionary_fallback(void)
 
 int main(void)
 {
+    STEP(test_audit_boundaries);
     STEP(test_rle);
     STEP(test_def_levels);
     STEP(test_snappy);

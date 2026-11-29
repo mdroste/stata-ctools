@@ -288,6 +288,7 @@ int cpsmatch_parse_options(const char *args, cpsmatch_options *opts)
         }
         p += length;
     }
+    if (opts->method != MATCH_NEAREST) opts->n_neighbors = 1;
     if (opts->n_neighbors < 1) return -1;
 
     return 0;

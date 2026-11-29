@@ -37,6 +37,8 @@ speedup over all its cases and sizes.
 | `ccollapse` | `collapse_mean`, `collapse_stats`, `collapse_str`, `collapse_w`, and the same for `gcollapse` and `fcollapse` |
 | `cegen` | `egen_mean`, `egen_tag`, `egen_group`, `egen_median`, the same for `gegen`, and `fegen_group` |
 | `cdistinct` | `distinct`, `gdistinct` |
+| `creplace` | `replace`, `replace_if`, `replace_float`, `replace_int`, `replace_str` (ten identical statements each) |
+| `ctsfill` | `tsfill`, `tsfill_full`, `tsfill_ts` (one time series) |
 | `crangejoin` | `rangejoin`, `rangejoin_wide` (about five matches per row) |
 | `crangestat` | `rangestat`, `rangestat_stats`, `rangestat_x` (window on a continuous key) |
 | `cwinsor` | `winsor` (`gstats winsor`), `winsor2` |
@@ -163,6 +165,17 @@ published but not drawn. To redraw the chart alone:
 ```sh
 python3 validation/bench.py chart-profile
 ```
+
+## Compare replace and tsfill
+
+The `replace` comparisons time ten identical statements, because one takes only
+milliseconds at 1M observations. They are statements `creplace` runs itself
+(see [what runs in C](../commands/creplace.md#what-runs-in-c)); statements it
+passes to `replace` are not timed. The `tsfill` comparisons take about a tenth
+of the observations out of 200-period panels (`tsfill_full` also starts the
+panels late) or out of one time series, `tsset` the data outside the timed
+region, and fill the gaps. After both, every variable is checked against the
+Stata command's result.
 
 ## Compare inequality measures
 

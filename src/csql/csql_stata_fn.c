@@ -142,7 +142,9 @@ static double inv_normal(double p)
     /* two Halley steps on normal(x) = p */
     for (int k = 0; k < 2; k++) {
         double err = normal_cdf(x) - p;
-        double u = err * SQRT2PI * exp(0.5 * x * x);
+        double density = normal_den(x);
+        if (density == 0) break;
+        double u = err / density;
         x = x - u / (1.0 + 0.5 * x * u);
     }
     return x;
@@ -330,7 +332,7 @@ static double inv_t_tail(double df, double p)
 {
     double par[1] = {df};
     if (p == 0.5) return 0;
-    double x0 = inv_normal(1 - p);
+    double x0 = -inv_normal(p);
     if (!isfinite(x0)) return NAN;
     return solve(par, t_dist, t_dens, p <= 0.5 ? p : 1 - p, p <= 0.5, x0, -INFINITY, INFINITY);
 }
@@ -344,7 +346,7 @@ static double wilson_hilferty(double df, double z)
 static double inv_chi2(double df, double p, int upper)
 {
     double par[1] = {df};
-    double z = inv_normal(upper ? 1 - p : p);
+    double z = upper ? -inv_normal(p) : inv_normal(p);
     double x0 = wilson_hilferty(df, z);
     /* the smaller probability, for precision */
     if (p > 0.5) return solve(par, chi2_dist, chi2_dens, 1 - p, !upper, x0, 0, INFINITY);

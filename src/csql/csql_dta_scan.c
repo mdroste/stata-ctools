@@ -316,7 +316,8 @@ static int dta_parse_new(dta_file *f, csql_source *s, char *msg, size_t cap)
     }
     f->width = w;
     f->data_off = map[9] + strlen("<data>");
-    if (f->data_off + f->width * f->nobs > f->map.size) return 610;
+    if (f->data_off > f->map.size ||
+        (f->width && f->nobs > (f->map.size - f->data_off) / f->width)) return 610;
     f->strls_off = map[10] + strlen("<strls>");
     f->strls_end = map[11];
 
@@ -433,7 +434,8 @@ static int dta_parse_old(dta_file *f, csql_source *s, char *msg, size_t cap)
         p += len;
     }
     f->data_off = (uint64_t)(p - b);
-    if (f->data_off + f->width * f->nobs > f->map.size) return 610;
+    if (f->data_off > f->map.size ||
+        (f->width && f->nobs > (f->map.size - f->data_off) / f->width)) return 610;
     f->strls_off = f->strls_end = 0;
     const unsigned char *q = b + f->data_off + f->width * f->nobs;
     while (q + 4 + 33 + 3 <= end) {
@@ -670,6 +672,11 @@ static int dta_decode(void *arg, const idx_t *proj, size_t nproj, csql_pre *pre)
             duckdb_string_t *out = pre->data[c];
             for (size_t i = 0; i < n; i++, cell += f->width) {
                 const unsigned char *z = memchr(cell, 0, t);
+                size_t len = z ? (size_t)(z - cell) : t;
+                if (!ctools_utf8_valid((const char *)cell, len)) {
+                    snprintf(pre->error, sizeof(pre->error), "invalid UTF-8 in variable %s", f->meta->vars[j].name);
+                    return 459;
+                }
                 csql_str_set(&out[i], (const char *)cell, (uint32_t)(z ? (size_t)(z - cell) : t));
                 csql_valid_set(valid, i);
             }
@@ -692,6 +699,10 @@ static int dta_decode(void *arg, const idx_t *proj, size_t nproj, csql_pre *pre)
                 if ((v || o) && !gso_find(f, v, o, &ptr, &len)) {
                     ptr = "";
                     len = 0;
+                }
+                if (!ctools_utf8_valid(ptr, len)) {
+                    snprintf(pre->error, sizeof(pre->error), "invalid UTF-8 in variable %s", f->meta->vars[j].name);
+                    return 459;
                 }
                 csql_str_set(&out[i], ptr, len);
                 csql_valid_set(valid, i);

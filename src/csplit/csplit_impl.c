@@ -118,7 +118,7 @@ ST_retcode csplit_main(const char *args)
         int var = 1;
         if ((rc = ctools_stata_rc(ctools_data_load(&state.input, &var, 1, 0, 0, flags | CTOOLS_LOAD_NO_SORT_ORDER)))) { goto fail; }
         state.nobs = SF_nobs();
-        if (!state.input.data.nobs) { rc = 2000; goto fail; }
+        if (!state.input.data.nobs) { SF_error("csplit: no observations\n"); rc = 2000; goto fail; }
         state.tokens = malloc(state.input.data.nobs * sizeof(*state.tokens));
         if (!state.tokens) { rc = 920; goto fail; }
         double loaded = ctools_timer_seconds();
@@ -161,7 +161,7 @@ ST_retcode csplit_main(const char *args)
                 for (int j = 0; j < maxfields; j++) if (localwidth[j] > widths[j]) widths[j] = localwidth[j];
             }
         }
-        if (!state.fields) { rc = 2000; goto fail; }
+        if (!state.fields) { SF_error("csplit: no nonempty strings in the sample\n"); rc = 2000; goto fail; }
         char sizes[(MAXSTR + 1) * 6 + 1];
         size_t used = 0;
         for (int j = 0; j < state.fields; j++)

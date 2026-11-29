@@ -56,6 +56,7 @@
     X(duckdb_rows_changed, 1)                                                                      \
     X(duckdb_column_count, 1)                                                                      \
     X(duckdb_column_name, 1)                                                                       \
+    X(duckdb_column_type, 1)                                                                       \
     X(duckdb_column_logical_type, 1)                                                               \
     X(duckdb_fetch_chunk, 1)                                                                       \
     X(duckdb_result_chunk_count, 0)                                                                \
@@ -120,6 +121,7 @@
     X(duckdb_replacement_scan_add_parameter, 1)                                                    \
     X(duckdb_nparams, 0)                                                                           \
     X(duckdb_bind_int64, 0)                                                                        \
+    X(duckdb_bind_hugeint, 0)                                                                      \
     X(duckdb_bind_double, 0)                                                                       \
     X(duckdb_bind_varchar_length, 0)                                                               \
     X(duckdb_bind_null, 0)                                                                         \

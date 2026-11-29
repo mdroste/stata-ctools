@@ -358,7 +358,8 @@ program define cpsmatch, rclass sortpreserve
         local smooth = 1
         local matchvars
         foreach v of local outcome {
-            capture drop _s_`v'
+            capture confirm variable _s_`v', exact
+            if !_rc drop _s_`v'
             quietly lpoly `v' _pscore if _treated == 0 & _support == 1, nograph degree(1) ///
                 at(_pscore) generate(_s_`v') bwidth(`bwidth')
             if "`ate'" != "" {
@@ -386,7 +387,8 @@ program define cpsmatch, rclass sortpreserve
         }
         local matchvars
         foreach v of local outcome {
-            capture drop _s_`v'
+            capture confirm variable _s_`v', exact
+            if !_rc drop _s_`v'
             quietly spline `v' _pscore if _treated == 0 & _support == 1, gen(_s_`v') ///
                 nknots(`nknots') nograph
             if "`ate'" != "" {
@@ -427,7 +429,8 @@ program define cpsmatch, rclass sortpreserve
     if `__plugin' {
         if `ai' > 0 {
             foreach v of local outcome {
-                capture drop _self_`v'
+                capture confirm variable _self_`v', exact
+            if !_rc drop _self_`v'
             }
         }
         local __idtype = cond(_N <= 100, "byte", cond(_N <= 32740, "int", "long"))
@@ -525,7 +528,8 @@ program define cpsmatch, rclass sortpreserve
     if `ai' > 0 {
         foreach v of local outcome {
             if !`__plugin' {
-                capture drop _self_`v'
+                capture confirm variable _self_`v', exact
+            if !_rc drop _self_`v'
                 quietly gen double _self_`v' = .
             }
             label variable _self_`v' "cpsmatch: matched value of `v' (T-T & C-C)"
@@ -643,7 +647,7 @@ program define cpsmatch, rclass sortpreserve
         local args "1 2 `outcome_idx' 4 `id_idx' 3"
         local args "`args' `nobs' `method_code' `neighbor' `caliper' `__common'"
         local args "`args' `kernelcode' `bwidth' `with_replace' `handle_ties' `desc_order'"
-        capture noisily plugin call ctools_plugin `allvars' `touse', "cpsmatch `threads_code' `args' `flags' touse"
+        capture noisily plugin call ctools_plugin `allvars' `touse', "cpsmatch `=cond(`threads' > 0, "threads(`threads')", "")' `args' `flags' touse"
         local __rc = _rc
         if `__rc' & `__rc' != 2001 {
             * the state the generated variables had before the plugin's stores
@@ -682,7 +686,7 @@ program define cpsmatch, rclass sortpreserve
         }
     }
     else {
-        _cpsmatch_mata, method(`method') metric(`metric') neighbor(`neighbor') ///
+        _cpsmatch_mata, threads(`threads') method(`method') metric(`metric') neighbor(`neighbor') ///
             caliper(`caliper') kerneltype(`kerneltype') bwidth(`bwidth') ai(`ai') ///
             outcome(`outcome') mahalanobis(`mahalanobis') w(`w') order(`order') ///
             touse(`touse') `ate' `altvariance'
@@ -815,7 +819,7 @@ program define cpsmatch, rclass sortpreserve
                 }
                 plugin call ctools_plugin _pscore `psdens' `cur_outcome' _self_`cur_outcome' ///
                     _`cur_outcome' _treated _id `n1'-`nk' `psx' `psselfx' _support _weight _nn ///
-                    `touse', "cpsmatch ai2016 `: word count `psx'' `neighbor' `ai' `=`pscons' > 0' `n0_on' `n1_on' `att' `atu' `psV' `pskeep' `__aiflags'"
+                    `touse', "cpsmatch `=cond(`threads' > 0, "threads(`threads')", "")' ai2016 `: word count `psx'' `neighbor' `ai' `=`pscons' > 0' `n0_on' `n1_on' `att' `atu' `psV' `pskeep' `__aiflags'"
                 matrix `psq' = (scalar(_cpsmatch_psq1), scalar(_cpsmatch_psq2), ///
                     scalar(_cpsmatch_psq3), scalar(_cpsmatch_psq4), scalar(_cpsmatch_psq5))
                 local v_ate = `fixed_ate'^2 - `psq'[1, 1]
@@ -1332,7 +1336,7 @@ end
 * Mahalanobis-metric matching (nearest neighbor, kernel, llr) and local
 * linear regression matching, over psmatch2's matching order.
 program define _cpsmatch_mata
-    syntax, method(string) metric(string) neighbor(integer) caliper(real) ///
+    syntax, method(string) metric(string) neighbor(integer) caliper(real) THReads(integer) ///
         order(varname) touse(varname) [kerneltype(string) bwidth(real 0.06) ai(integer 0) ///
         outcome(varlist) mahalanobis(string) w(string) ate altvariance]
 
@@ -1405,11 +1409,11 @@ program define _cpsmatch_mata
         local nout : word count `outcome'
         if "`ate'" != "" {
             plugin call ctools_plugin `xvars' _weight _support _nn `ids' `outcome' `matched', ///
-                "cpsmatch mnn `c0' `c1' `t0' `t1' `neighbor' `cal' `W' 0 1 0 `nx' `nout'"
+                "cpsmatch `=cond(`threads' > 0, "threads(`threads')", "")' mnn `c0' `c1' `t0' `t1' `neighbor' `cal' `W' 0 1 0 `nx' `nout'"
             quietly replace _support = 0 if _n1 >= . & _treated == 0
         }
         plugin call ctools_plugin `xvars' _weight _support _nn `ids' `outcome' `matched', ///
-            "cpsmatch mnn `t0' `t1' `c0' `c1' `neighbor' `cal' `W' 0 `=("`ate'" != "")' 0 `nx' `nout'"
+            "cpsmatch `=cond(`threads' > 0, "threads(`threads')", "")' mnn `t0' `t1' `c0' `c1' `neighbor' `cal' `W' 0 `=("`ate'" != "")' 0 `nx' `nout'"
         quietly replace _support = 0 if _n1 >= . & _treated == 1
         if `ai' > 0 {
             * An arm of one row has no same-arm match, and psmatch2 stops
@@ -1430,9 +1434,9 @@ program define _cpsmatch_mata
             local alt = ("`altvariance'" != "")
             local ate1 = ("`ate'" != "")
             plugin call ctools_plugin `xvars' _weight _support `outcome' `self', ///
-                "cpsmatch mnn `c0' `c1' `c0' `c1' `ai' `cal' `W' 1 `ate1' `alt' `nx' `nout'"
+                "cpsmatch `=cond(`threads' > 0, "threads(`threads')", "")' mnn `c0' `c1' `c0' `c1' `ai' `cal' `W' 1 `ate1' `alt' `nx' `nout'"
             plugin call ctools_plugin `xvars' _weight _support `outcome' `self', ///
-                "cpsmatch mnn `t0' `t1' `t0' `t1' `ai' `cal' `W' 1 `ate1' `alt' `nx' `nout'"
+                "cpsmatch `=cond(`threads' > 0, "threads(`threads')", "")' mnn `t0' `t1' `t0' `t1' `ai' `cal' `W' 1 `ate1' `alt' `nx' `nout'"
         }
     }
     else {
@@ -1445,7 +1449,7 @@ program define _cpsmatch_mata
         local nx : word count `xvars'
         local nout : word count `outcome'
         plugin call ctools_plugin `xvars' _weight _support _treated `outcome' `matched', ///
-            "cpsmatch msmooth `c0' `c1' `t0' `t1' `llr' `is_mahal' `W' `kcode' `bwidth' `=("`ate'" != "")' `nx' `nout'"
+            "cpsmatch `=cond(`threads' > 0, "threads(`threads')", "")' msmooth `c0' `c1' `t0' `t1' `llr' `is_mahal' `W' `kcode' `bwidth' `=("`ate'" != "")' `nx' `nout'"
     }
     quietly replace _weight = . if _weight == 0 | _support == 0
 end

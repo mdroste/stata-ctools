@@ -688,6 +688,9 @@ ST_retcode ivest_compute_cue(
         Q_current = Q_new;
     }
 
+    if (iter >= max_iter && ctx->report)
+        SF_error("civreghdfe: warning: CUE reached its iteration limit without convergence\n");
+
     /* Compute final residuals */
     cue_compute_residuals(y, ctx->X_all, beta, N, K_total, current_resid);
     if (resid) {
@@ -736,11 +739,11 @@ ST_retcode ivest_compute_cue(
 
                     if (ctools_cholesky(XZWZX, K_total) == 0) {
                         out_rc = ctools_stata_rc(ctools_invert_from_cholesky(XZWZX, K_total, XZWZX_inv_out));
-                    }
+                    } else out_rc = 498;
                 }
                 if (XZW) free(XZW);
                 if (XZWZX) free(XZWZX);
-            }
+            } else out_rc = 498;
         }
         if (ZOmegaZ) free(ZOmegaZ);
         if (ZOmegaZ_inv) free(ZOmegaZ_inv);

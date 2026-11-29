@@ -714,6 +714,7 @@ static ST_retcode xlsx_edit_file(XLSXExportContext *ctx,
        *fresh = NULL, *merged = NULL, *newshared = NULL;
   char *newbook = NULL, *newrels = NULL, *newtypes = NULL, *newstyles = NULL;
   char shared_path[MAX_PATH_LEN] = "xl/sharedStrings.xml";
+  char styles_path[MAX_PATH_LEN] = "xl/styles.xml";
   char target[MAX_PATH_LEN] = {0}, chain[MAX_PATH_LEN] = {0}, rid[256] = {0};
   /* A file that is not a workbook: native export reports that the file
    * exists (r(602)), or with sheet() that it cannot be loaded. */
@@ -730,7 +731,20 @@ static ST_retcode xlsx_edit_file(XLSXExportContext *ctx,
   book = xedit_zip_text(&in, "xl/workbook.xml");
   rels = xedit_zip_text(&in, "xl/_rels/workbook.xml.rels");
   types = xedit_zip_text(&in, "[Content_Types].xml");
-  styles = xedit_zip_text(&in, "xl/styles.xml");
+  /* Styles may live at any workbook relationship target. */
+  if (rels) {
+    xedit_node rel;
+    const char *at = rels, *end = rels + strlen(rels);
+    while (xedit_find(at, end, "Relationship", &rel)) {
+      char *type = xedit_attr(&rel, "Type"), *to = xedit_attr(&rel, "Target");
+      if (type && to && strlen(type) >= 7 && !strcmp(type + strlen(type) - 7, "/styles")) {
+        if (*to == '/') snprintf(styles_path, sizeof(styles_path), "%s", to + 1);
+        else snprintf(styles_path, sizeof(styles_path), "xl/%s", to);
+      }
+      free(type); free(to); at = rel.end;
+    }
+  }
+  styles = xedit_zip_text(&in, styles_path);
   int had_styles = styles != NULL;
   if (!book || !rels || !types) {
     rc = unreadable;
@@ -1074,7 +1088,7 @@ static ST_retcode xlsx_edit_file(XLSXExportContext *ctx,
   if (!mz_zip_writer_init_file(&out, ctx->filename, 0))
     goto done;
   const char *names[] = {"xl/workbook.xml", "xl/_rels/workbook.xml.rels",
-                         "[Content_Types].xml", "xl/styles.xml", target};
+                         "[Content_Types].xml", styles_path, target};
   const char *values[] = {newbook ? newbook : book, newrels ? newrels : rels,
                           newtypes ? newtypes : types, newstyles, merged};
   for (unsigned i = 0; i < mz_zip_reader_get_num_files(&in); i++) {
@@ -1106,8 +1120,10 @@ done:
                          : "workbook %.400s has a missing or malformed part "
                            "that cexport excel cannot edit\n",
              ctx->input_filename);
-  if (out.m_pState)
-    mz_zip_writer_end(&out);
+  if (out.m_pState && !mz_zip_writer_end(&out) && !rc) {
+    rc = 603;
+    snprintf(ctx->error_message, sizeof(ctx->error_message), "could not close edited XLSX archive\n");
+  }
   if (in.m_pState)
     mz_zip_reader_end(&in);
   free(book);

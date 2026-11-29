@@ -24,6 +24,7 @@
 #include "ctools_cancel.h"
 #include "ctools_config.h"
 #include "ctools_file.h"
+#include "ctools_release.h"
 #include "ctools_threads.h"
 #include <math.h>
 #include <stdatomic.h>
@@ -43,24 +44,89 @@ typedef enum
     ST_EMPTY /* a dictionary column without entries: str1, all empty */
 } pq_storage;
 
-static struct
+typedef struct
 {
     pq_file file;
     int open;
     pq_values *cols;
     pq_storage *storage;
+    struct column_text *text;
     int ncols;
-} state;
+} pq_scan_state;
+
+static pq_scan_state state;
+
+/* Rows r0..r0+n-1 of a text column: row r0+i is the bytes off[i]..off[i+1] */
+typedef struct
+{
+    size_t r0, n;
+    const uint64_t *off;
+    const uint8_t *bytes;
+} text_run;
+
+/* A text column's rows in runs: one, or, for a column decoded in parts, one
+ * per part, whose bytes stay where the part decoded them */
+typedef struct column_text
+{
+    int n; /* runs */
+    text_run *run;
+    pq_values *part; /* the parts the runs point into, or NULL */
+    int nparts;
+} column_text;
+
+static void free_state(pq_scan_state *s)
+{
+    for (int j = 0; s->text && j < s->ncols; j++)
+    {
+        column_text *t = &s->text[j];
+        for (int k = 0; k < t->nparts; k++)
+        {
+            free(t->part[k].off);
+            free(t->part[k].bytes);
+        }
+        free(t->part);
+        free(t->run);
+    }
+    free(s->text);
+    for (int j = 0; s->cols && j < s->ncols; j++)
+        pq_values_free(&s->cols[j]);
+    free(s->cols);
+    free(s->storage);
+    if (s->open)
+        pq_close(&s->file);
+    memset(s, 0, sizeof(*s));
+}
 
 void cparquet_cleanup(void)
 {
-    for (int j = 0; state.cols && j < state.ncols; j++)
-        pq_values_free(&state.cols[j]);
-    free(state.cols);
-    free(state.storage);
-    if (state.open)
-        pq_close(&state.file);
+    free_state(&state);
+}
+
+static void release_state(void *held)
+{
+    free_state(held);
+    free(held);
+}
+
+/* cparquet clear, a load's last call: the decoded columns are freed on the
+ * release helper while Stata goes on. The file is closed first: the caller
+ * may erase or replace it as soon as this returns. */
+static void release_scan(void)
+{
+    if (state.open && state.file.fp)
+    {
+        fclose(state.file.fp);
+        state.file.fp = NULL;
+    }
+    pq_scan_state *held = malloc(sizeof(*held));
+    if (!held)
+    {
+        cparquet_cleanup();
+        return;
+    }
+    *held = state;
     memset(&state, 0, sizeof(state));
+    ctools_release_later_call(release_state, held);
 }
 
 static int local_text(const char *name, char *out, int cap)
@@ -191,7 +257,8 @@ static pq_storage storage_of(const pq_values *v, int *width)
         return ST_DOUBLE;
     case PA_DECIMAL128:
     case PA_DECIMAL256:
-        *width = v->field->precision + 2;
+        /* Sign, decimal point, and the leading zero of DECIMAL(p,p). */
+        *width = v->field->precision + 2 + (v->field->scale >= v->field->precision);
         return *width > 2045 ? ST_STRL : ST_STR;
     case PA_DICT:
         /* Codes into the column's dictionary, labeled with its entries */
@@ -235,19 +302,75 @@ static void *decode_task(void *arg)
     return NULL;
 }
 
-/* Parts per column: one, unless the columns are few against the threads
- * (at most a quarter as many) and there are several row groups, when a
- * column's groups are shared out in runs of about equal rows. With more
- * columns, decoding them side by side keeps the threads busy, and joining
- * text parts would only add a pass. A dictionary column is read whole (its
- * entries are numbered in the order of every row group). */
+/* Parts per column: one, unless there are several row groups and either the
+ * columns are few against the threads (at most a quarter as many) or the
+ * column is text, the costliest to decode; then the column's groups are
+ * shared out in runs of about equal rows. A dictionary column is read whole
+ * (its entries are numbered in the order of every row group). */
 static int parts_for(const pq_file *f, const pq_field *fd, int ncols)
 {
-    size_t threads = (size_t)ctools_get_max_threads();
-    if (f->ngroups < 2 || fd->arrow == PA_DICT || ncols < 1 || (size_t)ncols * 4 > threads)
+    size_t threads = (size_t)ctools_get_max_threads(), parts = 1;
+    if (f->ngroups < 2 || fd->arrow == PA_DICT || ncols < 1)
         return 1;
-    size_t parts = (2 * threads + (size_t)ncols - 1) / (size_t)ncols;
+    if ((size_t)ncols * 4 <= threads)
+        parts = (2 * threads + (size_t)ncols - 1) / (size_t)ncols;
+    else if (fd->arrow == PA_UTF8 || fd->arrow == PA_LARGE_UTF8)
+        parts = threads / 2;
+    if (parts < 1)
+        parts = 1;
     return parts < (size_t)f->ngroups ? (int)parts : f->ngroups;
+}
+
+/* A task's expected cost: the bytes of its chunks and its rows, text the
+ * dearest of both */
+static double task_cost(const pq_task *t)
+{
+    const int text = t->field->arrow == PA_UTF8 || t->field->arrow == PA_LARGE_UTF8;
+    double cost = 0;
+    for (int g = t->g0; g < t->g1; g++)
+        cost += (double)t->file->groups[g].chunks[t->field->leaf].total_compressed +
+                (text ? 16.0 : 2.0) * (double)t->file->groups[g].num_rows;
+    return cost;
+}
+
+typedef struct
+{
+    pq_task *task;
+    double cost;
+} pq_queued;
+
+static int costlier(const void *a, const void *b)
+{
+    const pq_queued *x = a, *y = b;
+    if (x->cost != y->cost)
+        return x->cost > y->cost ? -1 : 1;
+    return x->task < y->task ? -1 : x->task > y->task;
+}
+
+static void *decode_queued(void *arg)
+{
+    return decode_task(((pq_queued *)arg)->task);
+}
+
+/* Runs the tasks on the pool, the costliest first: a long one started last
+ * would leave the other threads waiting for it */
+static void run_tasks(pq_task *tasks, int ntasks)
+{
+    ctools_persistent_pool *pool = ntasks > 1 ? ctools_get_global_pool() : NULL;
+    pq_queued *queue = pool ? malloc((size_t)ntasks * sizeof(*queue)) : NULL;
+    if (queue)
+    {
+        for (int t = 0; t < ntasks; t++)
+            queue[t] = (pq_queued){&tasks[t], task_cost(&tasks[t])};
+        qsort(queue, (size_t)ntasks, sizeof(*queue), costlier);
+    }
+    if (queue && !ctools_persistent_pool_submit_batch(pool, decode_queued, queue, (size_t)ntasks,
+                                                      sizeof(*queue)))
+        ctools_persistent_pool_wait(pool);
+    else
+        for (int t = 0; t < ntasks; t++)
+            decode_task(&tasks[t]);
+    free(queue);
 }
 
 /* The parts' row groups: part k is groups [cut[k], cut[k+1]) */
@@ -259,9 +382,12 @@ static void group_runs(const pq_file *f, int parts, int *cut)
     for (int g = 0; g < f->ngroups && k < parts; g++)
     {
         seen += f->groups[g].num_rows;
-        /* Close part k-1 after group g once its share of the rows is reached,
+        /* Close part k-1 at the group boundary nearest its share of the rows,
            leaving at least a group for each part still to come */
-        if ((double)seen >= (double)total * k / parts && f->ngroups - (g + 1) >= parts - k)
+        const int64_t next = g + 1 < f->ngroups ? f->groups[g + 1].num_rows : 0;
+        if (((double)seen + (double)next / 2 >= (double)total * k / parts ||
+             f->ngroups - (g + 1) <= parts - k) &&
+            f->ngroups - (g + 1) >= parts - k)
             cut[k++] = g + 1;
     }
     while (k < parts)
@@ -324,6 +450,43 @@ static int plan_tasks(pq_file *f, const pq_field *const *fields, int n, int64_t 
     return t;
 }
 
+/* The runs of a column's text: its own arrays, or those of its k decoded
+ * parts (tasks, in row order), whose bytes the runs take over */
+static int text_runs(const pq_values *column, pq_task *tasks, int k, column_text *out)
+{
+    if (!column->off)
+        return 0;
+    out->run = calloc(tasks ? (size_t)k : 1, sizeof(text_run));
+    out->part = tasks ? calloc((size_t)k, sizeof(pq_values)) : NULL;
+    if (!out->run || (tasks && !out->part))
+        return 909;
+    if (!tasks)
+    {
+        out->run[0] = (text_run){0, column->n, column->off, column->bytes};
+        out->n = 1;
+        return 0;
+    }
+    for (int u = 0; u < k; u++)
+    {
+        out->part[u] = tasks[u].part;
+        tasks[u].part.off = NULL;
+        tasks[u].part.bytes = NULL;
+        if (out->part[u].n)
+            out->run[out->n++] = (text_run){tasks[u].base, out->part[u].n, out->part[u].off,
+                                            out->part[u].bytes};
+    }
+    out->nparts = k;
+    return 0;
+}
+
+/* The run holding row i, from run r on */
+static inline int run_of(const column_text *t, size_t i, int r)
+{
+    while (i >= t->run[r].r0 + t->run[r].n)
+        r++;
+    return r;
+}
+
 static int scan(void)
 {
     cparquet_cleanup();
@@ -366,7 +529,8 @@ static int scan(void)
     }
     state.cols = calloc(n ? (size_t)n : 1, sizeof(pq_values));
     state.storage = calloc(n ? (size_t)n : 1, sizeof(pq_storage));
-    if (!state.cols || !state.storage)
+    state.text = calloc(n ? (size_t)n : 1, sizeof(column_text));
+    if (!state.cols || !state.storage || !state.text)
     {
         free(list);
         return 909;
@@ -399,17 +563,9 @@ static int scan(void)
     }
     /* Columns, and runs of a column's row groups, decode independently, each
        with its own file handle */
-    ctools_persistent_pool *pool = ntasks > 1 ? ctools_get_global_pool() : NULL;
-    if (pool && !ctools_persistent_pool_submit_batch(pool, decode_task, tasks, (size_t)ntasks,
-                                                     sizeof(pq_task)))
-        ctools_persistent_pool_wait(pool);
-    else
-        for (int t = 0; t < ntasks; t++)
-            decode_task(&tasks[t]);
+    run_tasks(tasks, ntasks);
     /* The first failing column, in order, reports (and within it the first
-       failing run of row groups); a column's parts then join it in order */
-    pq_values **parts = malloc((ntasks ? (size_t)ntasks : 1) * sizeof(*parts));
-    size_t *bases = malloc((ntasks ? (size_t)ntasks : 1) * sizeof(*bases));
+       failing run of row groups); a column's parts are then summed up into it */
     for (int t = 0; t < ntasks;)
     {
         int t1 = t;
@@ -421,31 +577,23 @@ static int scan(void)
                 rc = tasks[u].rc;
                 snprintf(err, sizeof(err), "%s", tasks[u].err);
             }
-        if (tasks[t].out == &tasks[t].part)
+        if (!rc)
         {
-            int k = 0;
-            for (int u = t; parts && bases && u < t1; u++, k++)
-            {
-                parts[k] = &tasks[u].part;
-                bases[k] = tasks[u].base;
-            }
-            int jr = parts && bases ? pq_parts_join(&state.cols[tasks[t].column], parts, bases, k) : 909;
-            if (jr && !rc)
-                rc = jr;
+            const int split = tasks[t].out == &tasks[t].part;
+            for (int u = t; split && u < t1; u++)
+                pq_part_merge(&state.cols[tasks[t].column], &tasks[u].part);
+            rc = text_runs(&state.cols[tasks[t].column], split ? &tasks[t] : NULL, t1 - t,
+                           &state.text[tasks[t].column]);
         }
         t = t1;
     }
-    /* Parts never joined (no memory to join them) */
+    /* Parts of columns that failed */
     for (int t = 0; t < ntasks; t++)
         if (tasks[t].out == &tasks[t].part)
         {
             free(tasks[t].part.off);
             free(tasks[t].part.bytes);
-            tasks[t].part.off = NULL;
-            tasks[t].part.bytes = NULL;
         }
-    free(parts);
-    free(bases);
     free(tasks);
     for (int j = 0; j < n && !rc; j++)
     {
@@ -549,17 +697,26 @@ static int store_rows(int j, size_t i0, size_t i1, char *buf)
     }
     else if (st == ST_STR)
     {
-        for (size_t i = i0; i < i1 && !rc; i++)
+        const column_text *t = &state.text[j];
+        int r = 0;
+        for (size_t i = i0; i < i1 && !rc;)
         {
-            size_t len = (size_t)(v->off[i + 1] - v->off[i]);
-            if (!v->valid[i] || !len)
+            r = run_of(t, i, r);
+            const text_run *u = &t->run[r];
+            const size_t end = u->r0 + u->n < i1 ? u->r0 + u->n : i1;
+            for (; i < end && !rc; i++)
             {
-                rc = SF_sstore(var, (int)i + 1, "");
-                continue;
+                const size_t a = i - u->r0;
+                size_t len = (size_t)(u->off[a + 1] - u->off[a]);
+                if (!v->valid[i] || !len)
+                {
+                    rc = SF_sstore(var, (int)i + 1, "");
+                    continue;
+                }
+                memcpy(buf, u->bytes + u->off[a], len);
+                buf[len] = 0;
+                rc = SF_sstore(var, (int)i + 1, buf);
             }
-            memcpy(buf, v->bytes + v->off[i], len);
-            buf[len] = 0;
-            rc = SF_sstore(var, (int)i + 1, buf);
         }
     }
     else if (v->i64)
@@ -676,10 +833,14 @@ static int blobfile(int j, int dict)
     /* Long values in few large writes, not a 4-byte prefix and a value per call
        through the runtime's small default buffer */
     setvbuf(out, NULL, _IOFBF, (size_t)4 << 20);
-    int rc = 0;
+    int rc = 0, r = 0;
+    const column_text *t = &state.text[j - 1];
     for (size_t i = 0; i < v->n && !rc; i++)
     {
-        uint64_t len = v->valid[i] ? v->off[i + 1] - v->off[i] : 0;
+        r = run_of(t, i, r);
+        const text_run *u = &t->run[r];
+        const size_t a = i - u->r0;
+        uint64_t len = v->valid[i] ? u->off[a + 1] - u->off[a] : 0;
         if (len > UINT32_MAX)
         {
             rc = 109;
@@ -687,7 +848,7 @@ static int blobfile(int j, int dict)
         }
         uint8_t head[4] = {(uint8_t)len, (uint8_t)(len >> 8), (uint8_t)(len >> 16),
                            (uint8_t)(len >> 24)};
-        if (fwrite(head, 1, 4, out) != 4 || (len && fwrite(v->bytes + v->off[i], 1, (size_t)len, out) != len))
+        if (fwrite(head, 1, 4, out) != 4 || (len && fwrite(u->bytes + u->off[a], 1, (size_t)len, out) != len))
             rc = 693;
     }
     if (fclose(out) && !rc)
@@ -713,7 +874,7 @@ ST_retcode cparquet_main(const char *args)
         return blobfile(j, op[0] == 'd');
     if (!strcmp(op, "clear"))
     {
-        cparquet_cleanup();
+        release_scan();
         return 0;
     }
     if (!strcmp(op, "write"))

@@ -24,6 +24,7 @@ Most ctools commands are written in C and run in parallel.
 | `cdestring` | `destring` | — |
 | `cdistinct` | `distinct` | Counts each variable or joint combinations |
 | `cegen` | `egen`, and `egenmore`'s `xtile()` | `by()` without sorting; the same result on every run and for any thread count |
+| `creplace` | `replace` | — |
 | `chdfe` | `hdfe` | Removes categorical effects and group-specific slopes in C |
 | `cinterpolate` | `ipolate`, `cipolate` | Preserves input row order |
 | `ctsfill` | `tsfill` | `generate()` marks the added observations; `r(N_added)` |

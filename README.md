@@ -15,15 +15,38 @@
 
 ## Overview
 
-**ctools** provides really fast drop-in replacements for common Stata programs. The syntax of ctools is largely unchanged from the commands they replace, sometimes with additional features; see the [compatibility table](docs/COMPATIBILITY.md).
+**ctools** provides really fast drop-in replacements for a couple dozen commonly-used Stata programs. The syntax of ctools is largely unchanged from the commands they replace, sometimes with additional functionality; see the [compatibility table](docs/COMPATIBILITY.md).
 
-Except for `csql`, each ctools command reimplements an existing Stata command and is pinned to one version of it. [Attribution](docs/ATTRIBUTION.md) lists each original command, its authors, and the pinned version. The same information appears in each command's help file.
+
+## Installation
+
+ctools requires Stata 14.1+, macOS 11 or later (Apple Silicon or Intel), Windows 10 or
+later (x86-64), or x86-64 Linux with glibc 2.17 or later. See [PLATFORMS.md](docs/development/PLATFORMS.md).
+
+You can install the latest version of ctools from GitHub within Stata:
+```stata
+net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace
+```
+
+Alternatively, you can install a recent stable version from SSC within Stata:
+```stata
+ssc install ctools, replace
+```
+
+You can also manually install ctools by downloading the latest ZIP from [Releases](https://github.com/mdroste/stata-ctools/releases)
+and copying its contents to a directory on your Stata [ADOPATH](https://www.stata.com/support/faqs/programming/search-path-for-ado-files/).
+
+Once ctools is installed, you can update to the latest version by either reinstalling from GitHub or running the following command within Stata:
+```stata
+ctools, update
+```
+
 
 ### Commands
 
 <p align="center"><img src="docs/benchmarks/readme_profile/speedups.svg" alt="Speedup of each ctools command over the commands it replaces" width="760"></p>
 
-<sub>Each bar spans the smallest to largest speedup over every case benchmarked for that command (different options, file formats and data shapes) on 1M, 10M and 25M observations of 20 mixed-type variables. Speedups above 1,000× are shown as >1,000×. The fuzzy-join commands were timed on their own workload of 1,000–5,000 observations, described on their command page, since they compare every pair of strings. Your mileage may vary. See [benchmark details and results](docs/performance/README.md).</sub>
+<sub>Your mileage may vary. See [benchmark details and results](docs/performance/README.md).</sub>
 
 Each ctools command reimplements the commands next to it, except where marked †. See [Attribution](docs/ATTRIBUTION.md) for authors and pinned versions.
 
@@ -38,6 +61,7 @@ Each ctools command reimplements the commands next to it, except where marked �
 | [`creshape`](docs/commands/creshape.md) | `reshape`<br>[`greshape`](https://github.com/mcaceresb/gtools)†<br>[`fastreshape`](https://github.com/mdroste/stata-fastreshape)† | Wide to long and back |
 | [`ccollapse`](docs/commands/ccollapse.md) | `collapse`<br>[`gcollapse`](https://github.com/mcaceresb/gtools)†<br>[`fcollapse`](https://github.com/sergiocorreia/ftools)† | Dataset of summary statistics |
 | [`cegen`](docs/commands/cegen.md) | `egen`<br>[`gegen`](https://github.com/mcaceresb/gtools)†<br>[`fegen`](https://github.com/sergiocorreia/ftools)† | Extensions to `generate` |
+| [`creplace`](docs/commands/creplace.md) | `replace` | Replace values of a variable (exploratory: common statements are faster, others run `replace`) |
 | [`crangestat`](docs/commands/crangestat.md) | [`rangestat`](https://ideas.repec.org/c/boc/bocode/s458161.html)<br>[`asrol`](https://ideas.repec.org/c/boc/bocode/s458075.html)† | Statistics over ranges of observations |
 | [`cdistinct`](docs/commands/cdistinct.md) | [`distinct`](https://doi.org/10.1177/1536867X231212454)<br>[`gdistinct`](https://github.com/mcaceresb/gtools)† | Report distinct values |
 | [`cencode`](docs/commands/cencode.md) | `encode` | String to labeled numeric |
@@ -61,38 +85,15 @@ Each ctools command reimplements the commands next to it, except where marked �
 | [`cfuzzyjoin`](docs/commands/cfuzzyjoin.md) | [`reclink`](https://ideas.repec.org/c/boc/bocode/s456876.html)<br>[`matchit`](https://ideas.repec.org/c/boc/bocode/s457992.html)<br>[`strgroup`](https://ideas.repec.org/c/boc/bocode/s457151.html) | Fuzzy record linkage, similarity joins, groups of similar strings |
 | [`csql`](docs/commands/csql.md) | [`parqit`](https://github.com/reisportela/parqit)† | SQL through [DuckDB](https://duckdb.org) on data in memory, frames, and Parquet, CSV, JSON and `.dta` files |
 
-Stata built-in commands are plain; community-contributed commands link to their source.
-† Alternative shown for comparison only; ctools does not reimplement it. `parqit` also runs DuckDB inside Stata, through Stata-style commands rather than SQL; the two have not been timed against each other.
+† Alternative command that ctools doesn't reimplement, but is benchmarked for comparison.
 
-## Installation
 
-ctools requires Stata 14.1+, macOS 11 or later (Apple Silicon or Intel), Windows 10 or
-later (x86-64), or x86-64 Linux with glibc 2.17 or later. See [PLATFORMS.md](docs/development/PLATFORMS.md).
+### Speed Improvements
 
-You can install the latest version of ctools from this GitHub repository within Stata:
-```stata
-net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace
-```
+<p align="center"><img src="docs/benchmarks/readme_profile/speedups.svg" alt="Speedup of each ctools command over the commands it replaces" width="760"></p>
 
-Alternatively, you can install a recent stable version from SSC:
-```stata
-ssc install ctools, replace
-```
+<sub>Your mileage may vary. See [benchmark details and results](docs/performance/README.md).</sub>
 
-For a drag-and-drop installation, download `ctools-<version>.zip` from
-[GitHub Releases](https://github.com/mdroste/stata-ctools/releases), unzip it,
-and copy its contents into a directory on your Stata
-[ADOPATH](https://www.stata.com/support/faqs/programming/search-path-for-ado-files/)
-(for example, PERSONAL, whose location is shown by `sysdir`). The ZIP includes
-all ado and help files and all four platform plugins; Stata selects the right
-plugin automatically. Restart Stata after replacing an installed plugin.
-
-Once ctools is installed, you can update to the latest version by either reinstalling from GitHub or running the following command within Stata:
-```stata
-ctools, update
-```
-This checks GitHub for the latest release and installs it if it is newer than
-your version.
 
 ## Documentation
 
@@ -103,14 +104,15 @@ See the [documentation index](docs/README.md) for command guides, development an
 - [Attribution](docs/ATTRIBUTION.md): the original command behind each ctools command, its authors, and the pinned version.
 - [Installation and building from source](docs/INSTALLATION.md) and the [developer guide](docs/development/README.md).
 
+
 ## Authorship
 
-99.9% of this code was written by AI. Most of the package was written in January 2026 by Claude Opus 4.5 and ChatGPT 5.2, back when it was still surprising for programs to be written like this. More recent bugfixes and improvements were written by Claude Fable 5.1, Claude Opus 5.5, and GPT 6.0/6.1 Astra/Sol.
+99.9% of this code was written by AI. Most of the package was written in January 2026 by a combination of Claude Opus 4.5 and ChatGPT 5.2. More recent improvements have been written by successive models up to and including Claude Fable 5.2 / Opus 5.5, Gemini 4 Neon, and ChatGPT 6.2 Astra/Sol.
 
 
 ## Thanks
 
-ctools reimplements commands written by the people below, and builds on their work. See [Attribution](docs/ATTRIBUTION.md) for the references to cite.
+ctools builds on the work of the many authors listed below who have graciously provided their programs and code freely online. See [Attribution](docs/ATTRIBUTION.md) for the references to cite.
 
 - Sergio Correia for [ftools](https://github.com/sergiocorreia/ftools), [reghdfe](https://github.com/sergiocorreia/reghdfe) (with Noah Constantine), [ivreghdfe](https://github.com/sergiocorreia/ivreghdfe) (with Lars Vilhuber), and [hdfe](https://ideas.repec.org/c/boc/bocode/s457985.html), as well as tons of helpful comments and suggestions
 - Sergio Correia, Paulo Guimarães, and Thomas Zylkin for [ppmlhdfe](https://github.com/sergiocorreia/ppmlhdfe)

@@ -559,6 +559,17 @@
       ]
     },
     {
+      "command": "creplace",
+      "intro": "`creplace` is an exploratory accelerator for Stata's built-in `replace`. Recognized expressions use a streaming C implementation; other syntax is delegated to the installed Stata command under the caller's version.",
+      "originals": [
+        {
+          "name": "replace",
+          "kind": "builtin",
+          "authors": "StataCorp LLC"
+        }
+      ]
+    },
+    {
       "command": "cmerge",
       "intro": "`cmerge` reimplements `merge`, an official Stata command. It follows the syntax and results of `merge`.",
       "originals": [

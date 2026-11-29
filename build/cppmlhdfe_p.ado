@@ -47,6 +47,8 @@ program define cppmlhdfe_p
         rename `varlist' `target'
         exit
     }
+    if "`e(exposure)'" != "" confirm numeric variable `e(exposure)', exact
+    else if "`e(offset)'" != "" confirm numeric variable `e(offset)', exact
     * _predict adds e(offset). Exposure needs its logarithm instead.
     _predict double `varlist' `if' `in', xb nooffset
     if "`e(exposure)'" != "" {
@@ -81,6 +83,8 @@ program define cppmlhdfe_p
     tempvar fitted
     generate double `fitted' = exp(`varlist') `if' `in'
     local y `e(depvar)'
+    local __base = regexr("`y'", "^.*[.]", "")
+    confirm numeric variable `__base', exact
     quietly tsrevar `y'
     local y `r(varlist)'
     if "`opt'" == "deviance" {

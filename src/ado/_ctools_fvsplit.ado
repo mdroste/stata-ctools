@@ -18,7 +18,7 @@ program define _ctools_fvsplit, rclass
         local base = 1
         local parts : subinstr local name "#" " ", all
         foreach part of local parts {
-            if !regexm("`part'", "b\.") & !regexm("`part'", "o\.") local base = 0
+            if !regexm("`part'", "[bo][LFDSc0-9]*\.") local base = 0
         }
         local flags `flags' `base'
         if !`base' {

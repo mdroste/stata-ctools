@@ -1780,6 +1780,11 @@ static ST_int cqreg_fn_solve_core(cqreg_ipm_state *ipm,
 
             corrector_loop1(&g0, &gfpfd, dxdz, dsdw, xinv, sinv,
                            z, x_p, w, s, dz, dx, dw, ds, fp, fd, N);
+            /* Correct second-order scaling on the failure-only QR retry. */
+            if (use_qr) for (i = 0; i < N; i++) {
+                dxdz[i] *= xinv[i];
+                dsdw[i] *= sinv[i];
+            }
 
             ST_double mu = pow(gfpfd / g0, 3.0) * g0 / (2.0 * N);
 #if FN_TIMING
@@ -2065,9 +2070,9 @@ ST_int cqreg_fn_solve(cqreg_ipm_state *ipm, const ST_double *Y,
     const ST_double *X, ST_double tau, ST_double *beta)
 {
     ST_int result = cqreg_fn_solve_core(ipm, Y, X, tau, beta, 0);
-    /* Retry numerical breakdown with QR. Exhausting maxiter remains an error;
-     * the requested gap tolerance is unchanged for both factorizations. */
-    if (!ipm->converged && ipm->iterations < ipm->config.maxiter) {
+    /* Retry failure, including exhausted iterations, with QR and the corrected
+     * second-order scaling. The requested iteration limit and tolerance remain. */
+    if (!ipm->converged) {
         result = cqreg_fn_solve_core(ipm, Y, X, tau, beta, 1);
     }
     return result;

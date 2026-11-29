@@ -204,16 +204,19 @@ deviations and standard errors of the mean can differ in the last digit from
 those of Stata/MP, which splits each group's sum of squared deviations across
 processors; with {cmd:set processors 1}, they are identical for unweighted,
 {opt fweight}ed and {opt iweight}ed data. Weighted percentiles can differ at
-an exact boundary (see below).
+or very near a cumulative-weight boundary (see below).
 
 {pstd}
-{ul:Weighted percentiles at an exact boundary.} When a weighted percentile
-falls exactly between two values and the weights are not exactly representable
+{ul:Weighted percentiles near a boundary.} When a weighted percentile
+falls at or very near a cumulative-weight boundary and the weights are not exactly representable
 (0.1, 0.7, ...), {cmd:collapse}'s result depends on the order of the
 observations and on {cmd:set processors}. {cmd:ccollapse}'s result depends on
-neither, nor on the number of threads, and at such a boundary it can be the
-other of the two values {cmd:collapse} can give. Weights whose sums are exact
-(integers, halves, {cmd:float} values) give identical results. Groups whose
+neither, nor on the number of threads. Its exact cumulative-weight comparison
+can select an endpoint where {cmd:collapse} averages adjacent values, including
+groups with mixed double weights such as 0.1 and 0.3. This can change a
+percentile by half the gap between observations, rather than only its last
+digit. Weights whose cumulative sums and percentile boundary are exactly
+representable avoid this rounding difference. Groups whose
 {opt iweight}s add to zero or less follow {cmd:collapse}'s rescaling of the
 weights to w*n/W; a total of exactly zero gives missing.
 

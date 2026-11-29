@@ -50,7 +50,7 @@ program define ctsfill, rclass
     local sorted0 : list retokenize sorted0
     * the plugin interface reads at most 2,147,483,647 observations: more
     * (Stata/MP) go to tsfill
-    if `N0' > 2147483647 local route tsfill
+    if _N > 2147483647 local route tsfill
 
     * Without observations tsfill only sorts (which sets the sort order).
     * (With a panel variable tsfill itself then fails, r(111), on a variable
@@ -82,6 +82,8 @@ program define ctsfill, rclass
         * of 3,000 variables take 0.03 s on the medium route against 0.28 s.
         * (CTOOLS_ctsfill_route stage forces the stage: validation hook.)
         local stage = "`route'" == "stage" | ("`route'" != "medium" & `N0' >= 3000 * c(k))
+        local esample : e(functions)
+        if `: list posof "sample" in esample' local stage 0
         local staged 0
         local held 0
         * Break is held from here: on the staged route the plugin has the only
@@ -208,6 +210,7 @@ program define ctsfill, rclass
             if `rc' & !`held' capture plugin call ctools_plugin, "ctsfill clear"
         }
         if `rc' {
+            if !`held' & "`sorted0'" != "" quietly sort `sorted0', stable
             _ctsfill_drop
             exit `rc'
         }

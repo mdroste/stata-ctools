@@ -242,7 +242,7 @@ int cio_scan_xls(cio_dataset *dataset, const char *path)
               cio_xls_result_order);
     int r0, c0, r1, c1;
     cio_xls_used_range(ws, &r0, &c0, &r1, &c1);
-    int used_r1 = r1;
+    int used_r1 = r1, used_r0 = r0, used_c0 = c0;
     if (*range)
     {
         const char *end;
@@ -262,7 +262,9 @@ int cio_scan_xls(cio_dataset *dataset, const char *path)
         }
         /* Like native, the range must lie within the worksheet's data area. */
         int last_row = used_r1 < 0 ? -1 : ws->rows.lastrow, last_col = used_r1 < 0 ? -1 : ws->rows.lastcol;
-        const char *outside = c0 > last_col ? "column range in option cellrange();\n    The upper left column is right of the data area in the worksheet."
+        const char *outside = c0 < used_c0 ? "column range in option cellrange();\n    The upper left column is left of the data area in the worksheet."
+                              : r0 < used_r0 ? "row range in option cellrange();\n    The upper left row is above the data area in the worksheet."
+                              : c0 > last_col ? "column range in option cellrange();\n    The upper left column is right of the data area in the worksheet."
                               : c1 > last_col ? "column range in option cellrange();\n    The lower right column is right of the data area in the worksheet."
                               : r0 > last_row ? "row range in option cellrange();\n    The upper left row is after the data area in the worksheet."
                               : r1 > last_row ? "row range in option cellrange();\n    The lower right row is after the data area in the worksheet."

@@ -148,6 +148,9 @@ pqw_writer *pqw_open(const char *path, int ncols, const char *const *names, cons
    columns). Columns are encoded with up to threads OpenMP threads. */
 int pqw_rowgroup_begin(pqw_writer *w, size_t nrows);
 int pqw_add_columns(pqw_writer *w, int first, int count, const pqw_column_data *cols, int threads);
+/* After 459 from pqw_add_columns: the column holding text that is not UTF-8,
+ * or a date beyond Parquet's range (-1: none) */
+int pqw_bad_column(const pqw_writer *w);
 int pqw_rowgroup_end(pqw_writer *w);
 /* File key-value metadata, written in the footer: copied. */
 int pqw_add_kv(pqw_writer *w, const char *key, const char *value, size_t vlen);

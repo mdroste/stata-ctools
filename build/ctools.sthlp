@@ -151,6 +151,7 @@ count that will apply once the global is cleared.
 {p2col:{help csql}}Query data and Parquet, CSV, JSON and .dta files with SQL (DuckDB){p_end}
 {p2col:{help cdistinct}}Report distinct values{p_end}
 {p2col:{help cegen}}Extensions to generate{p_end}
+{p2col:{help creplace}}Replace values (exploratory){p_end}
 {p2col:{help ccollapse}}Make dataset of summary statistics{p_end}
 {p2col:{help chdfe}}Remove fixed effects from variables{p_end}
 {p2col:{help csort}}Sort dataset{p_end}
@@ -289,6 +290,8 @@ egenmore by Ulrich Kohler and Nicholas J. Cox{p_end}
 J. Cox{p_end}
 {p2col:{help csort##acknowledgments:csort}}Stata's {cmd:sort} (built
 in){p_end}
+{p2col:{help creplace##acknowledgments:creplace}}Stata's {cmd:replace} (built
+in){p_end}
 {p2col:{help cmerge##acknowledgments:cmerge}}Stata's {cmd:merge}
 ({cmd:merge.ado} 3.2.13, September 12, 2023){p_end}
 {p2col:{help cjoinby##acknowledgments:cjoinby}}Stata's {cmd:joinby}
@@ -384,7 +387,7 @@ Online: {help cimport}, {help cexport}, {help csql}, {help csort}, {help cmerge}
 {help crangestat}, {help creghdfe}, {help civreghdfe}, {help cqreg}, {help cpsmatch},
 {help cbinscatter}, {help cppmlhdfe}, {help cinterpolate}, {help csplit},
 {help crangejoin}, {help cgeonear}, {help cjoinby}, {help creshape}, {help cfuzzyjoin}, {help cdistinct}, {help chdfe},
-{help ccollapse}
+{help ccollapse}, {help creplace}, {help ctsfill}
 {p_end}
 
 {psee}

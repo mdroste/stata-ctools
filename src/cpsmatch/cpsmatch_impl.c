@@ -951,11 +951,11 @@ static ST_retcode cpsmatch_ai2016_main(const char *args)
     memcpy(vname, p, len);
     p += len;
     const int kc = k + (hascons ? 1 : 0);
-    int keep[128];
-    if (kc > 128) return 198;
+    int *keep = ctools_safe_malloc2((size_t)(kc ? kc : 1), sizeof(*keep));
+    if (!keep) return 920;
     for (int j = 0; j < kc; j++) {
         keep[j] = (int)strtol(p, &end, 10);
-        if (end == p) return 198;
+        if (end == p) { free(keep); return 198; }
         p = end;
     }
     /* clear: then this outcome's _<outcome> is cleared for the controls;
@@ -967,18 +967,18 @@ static ST_retcode cpsmatch_ai2016_main(const char *args)
         size_t w = strcspn(p, " ");
         if (w == 5 && !strncmp(p, "clear", 5)) clear = 1;
         else if (w == 5 && !strncmp(p, "final", 5)) final = 1;
-        else if (w) return 198;
+        else if (w) { free(keep); return 198; }
         p += w;
     }
     ST_retcode rc = 0;
     /* ... then _support, _weight, _nn; the sample marker last */
     const int nvars = 7 + K + 2 * k + 3;
     int *vars = ctools_safe_malloc2((size_t)nvars, sizeof(int));
-    double *V = ctools_safe_malloc2((size_t)(kc ? kc * kc : 1), sizeof(double));
+    double *V = ctools_safe_malloc3((size_t)(kc ? kc : 1), (size_t)(kc ? kc : 1), sizeof(double));
     if (!vars || !V) {
         free(vars);
         free(V);
-        return 920;
+        { free(keep); return 920; }
     }
     for (int j = 0; j < nvars; j++) vars[j] = j + 1;
     for (int a = 0; a < kc && !rc; a++)
@@ -987,8 +987,9 @@ static ST_retcode cpsmatch_ai2016_main(const char *args)
     if (rc) {
         free(vars);
         free(V);
-        return rc;
+        { free(keep); return rc; }
     }
+    free(keep);
     ctools_filtered_data filtered;
     ctools_filtered_data_init(&filtered);
     stata_retcode load_rc = ctools_data_load(&filtered, vars, (size_t)nvars, 0, 0,
@@ -1129,16 +1130,15 @@ static ST_retcode cpsmatch_ai2016_main(const char *args)
             }
             const double div[5] = {n0 + n1, n1, n1, n0, n0};
             for (int e = 0; e < 5; e++) {
-                double c[128], r[128];
+                double *c = sums + (size_t)e * kc;
                 for (int j = 0; j < kc; j++) c[j] = psm_div(sums[e * kc + j], div[e]);
                 /* (c * V) * c' */
-                for (int b = 0; b < kc; b++) {
-                    double s = 0.0;
-                    for (int a = 0; a < kc; a++) s = psm_add(s, psm_mul(c[a], V[a * kc + b]));
-                    r[b] = s;
-                }
                 double s = 0.0;
-                for (int b = 0; b < kc; b++) s = psm_add(s, psm_mul(r[b], c[b]));
+                for (int b = 0; b < kc; b++) {
+                    double r = 0.0;
+                    for (int a = 0; a < kc; a++) r = psm_add(r, psm_mul(c[a], V[(size_t)a * kc + b]));
+                    s = psm_add(s, psm_mul(r, c[b]));
+                }
                 q[e] = s;
             }
         }
@@ -1198,7 +1198,6 @@ static ST_retcode cpsmatch_ai2016_main(const char *args)
     return rc;
 }
 
-enum { PSM_FIT_MAXK = 64 };
 
 /* ------------------------------------------------------------------------
  * The Mata engine's matching loops (Mahalanobis metric, and local linear
@@ -1242,12 +1241,11 @@ static void psm_hoare_select(psm_dpair *a, size_t n, size_t k)
 /* Mata's quadratic form of the row difference: rowsum((delta * W) :* delta) */
 static inline double psm_qform(const double *const *X, int nx, size_t r, size_t i, const double *W)
 {
-    double delta[PSM_FIT_MAXK], s = 0.0;
-    for (int l = 0; l < nx; l++) delta[l] = psm_sub(X[l][r], X[l][i]);
+    double s = 0.0;
     for (int m = 0; m < nx; m++) {
         double t = 0.0;
-        for (int l = 0; l < nx; l++) t = psm_add(t, psm_mul(delta[l], W[l * nx + m]));
-        const double v = psm_mul(t, delta[m]);
+        for (int l = 0; l < nx; l++) t = psm_add(t, psm_mul(psm_sub(X[l][r], X[l][i]), W[(size_t)l * nx + m]));
+        const double v = psm_mul(t, psm_sub(X[m][r], X[m][i]));
         if (!psm_missing(v, SV_missval)) s = s + v; /* rowsum skips missing */
     }
     return s;
@@ -1280,7 +1278,7 @@ static ST_retcode cpsmatch_mnn_main(const char *args)
     char wname[64];
     int self = 0, ate = 0, altvar = 0, nx = 0, nout = 0;
     if (sscanf(p, " %63s %d %d %d %d %d", wname, &self, &ate, &altvar, &nx, &nout) != 6 ||
-        nx < 1 || nx > PSM_FIT_MAXK || nout < 0)
+        nx < 1 || nout < 0)
         return 198;
     const ptrdiff_t t0 = (ptrdiff_t)v[0], t1 = (ptrdiff_t)v[1], c0 = (ptrdiff_t)v[2],
                     c1 = (ptrdiff_t)v[3];
@@ -1290,12 +1288,14 @@ static ST_retcode cpsmatch_mnn_main(const char *args)
     const int nids = self ? 0 : K + 1; /* _nn and _n1.._nK */
     const int nvars = nx + 2 + nids + 2 * nout;
     ST_retcode rc = 0;
-    double W[PSM_FIT_MAXK * PSM_FIT_MAXK];
+    double *W = ctools_safe_malloc3((size_t)nx, (size_t)nx, sizeof(*W));
+    const double **X = ctools_safe_malloc2((size_t)nx, sizeof(*X));
+    if (!W || !X) { free(W); free(X); return 920; }
     for (int a = 0; a < nx && !rc; a++)
         for (int b = 0; b < nx && !rc; b++) rc = SF_mat_el(wname, a + 1, b + 1, &W[a * nx + b]);
-    if (rc) return rc;
+    if (rc) { free(W); free(X); return rc; }
     int *vars = ctools_safe_malloc2((size_t)nvars, sizeof(int));
-    if (!vars) return 920;
+    if (!vars) { free(W); free(X); return 920; }
     for (int j = 0; j < nvars; j++) vars[j] = j + 1;
     ctools_filtered_data fd;
     ctools_filtered_data_init(&fd);
@@ -1304,10 +1304,9 @@ static ST_retcode cpsmatch_mnn_main(const char *args)
     free(vars);
     if (lrc != STATA_OK) {
         ctools_filtered_data_free(&fd);
-        return ctools_stata_rc(lrc);
+        { free(W); free(X); return ctools_stata_rc(lrc); }
     }
     const size_t n = fd.data.nobs;
-    const double *X[PSM_FIT_MAXK];
     for (int l = 0; l < nx; l++) X[l] = fd.data.vars[l].data.dbl;
     double *weight = fd.data.vars[nx].data.dbl, *support = fd.data.vars[nx + 1].data.dbl;
     double *nn = self ? NULL : fd.data.vars[nx + 2].data.dbl;
@@ -1321,7 +1320,7 @@ static ST_retcode cpsmatch_mnn_main(const char *args)
             rc = psm_store(&col, 1, n, fd.obs_map, 0);
         }
         ctools_filtered_data_free(&fd);
-        return rc;
+        { free(W); free(X); return rc; }
     }
     const size_t n_t = (size_t)(t1 - t0 + 1), n_d = (size_t)(c1 - c0 + 1);
     const int threads = psm_threads(n_t * n_d / 64 + 1);
@@ -1335,7 +1334,7 @@ static ST_retcode cpsmatch_mnn_main(const char *args)
         free(npick);
         free(uses);
         ctools_filtered_data_free(&fd);
-        return 920;
+        { free(W); free(X); return 920; }
     }
 #pragma omp parallel for schedule(dynamic, 16) num_threads(threads) if (threads > 1)
     for (ptrdiff_t i = t0; i <= t1; i++) {
@@ -1402,20 +1401,26 @@ static ST_retcode cpsmatch_mnn_main(const char *args)
         for (size_t r = 0; r < n; r++)
             for (unsigned u = 0; u < uses[r]; u++) weight[r] = psm_add(weight[r], add);
     }
-    psm_store_col cols[4 + 2 * PSM_FIT_MAXK];
+    psm_store_col *cols = ctools_safe_malloc2(2 + (size_t)nids + (size_t)nout, sizeof(*cols));
+    if (!cols) {
+        free(work); free(picks); free(npick); free(uses);
+        ctools_filtered_data_free(&fd);
+        { free(W); free(X); return 920; }
+    }
     size_t nc = 0;
     cols[nc++] = (psm_store_col){weight, nx + 1};
     cols[nc++] = (psm_store_col){support, nx + 2};
     for (int q = 0; q < nids; q++) cols[nc++] = (psm_store_col){fd.data.vars[nx + 2 + q].data.dbl, nx + 3 + q};
-    for (int o = 0; o < nout && nc < sizeof(cols) / sizeof(cols[0]); o++)
+    for (int o = 0; o < nout; o++)
         cols[nc++] = (psm_store_col){fd.data.vars[ybase + nout + o].data.dbl, ybase + nout + o + 1};
     rc = psm_store(cols, nc, n, fd.obs_map, 0);
+    free(cols);
     free(work);
     free(picks);
     free(npick);
     free(uses);
     ctools_filtered_data_free(&fd);
-    return rc;
+    { free(W); free(X); return rc; }
 }
 
 /* _cpsmatch_kernel's weight before normalization (missing outside the
@@ -1452,19 +1457,21 @@ static ST_retcode cpsmatch_msmooth_main(const char *args)
     int llr = 0, mahal = 0, kernel = 0, ate = 0, nx = 0, nout = 0;
     char wname[64];
     if (sscanf(p, " %d %d %63s %d %lf %d %d %d", &llr, &mahal, wname, &kernel, &bw, &ate, &nx,
-               &nout) != 8 || nx < 1 || nx > PSM_FIT_MAXK || nout < 0)
+               &nout) != 8 || nx < 1 || nout < 0)
         return 198;
     const ptrdiff_t c0 = (ptrdiff_t)v[0], c1 = (ptrdiff_t)v[1], t0 = (ptrdiff_t)v[2],
                     t1 = (ptrdiff_t)v[3];
     ST_retcode rc = 0;
-    double W[PSM_FIT_MAXK * PSM_FIT_MAXK];
+    double *W = ctools_safe_malloc3((size_t)nx, (size_t)nx, sizeof(*W));
+    const double **X = ctools_safe_malloc2((size_t)nx, sizeof(*X));
+    if (!W || !X) { free(W); free(X); return 920; }
     if (mahal)
         for (int a = 0; a < nx && !rc; a++)
             for (int b = 0; b < nx && !rc; b++) rc = SF_mat_el(wname, a + 1, b + 1, &W[a * nx + b]);
-    if (rc) return rc;
+    if (rc) { free(W); free(X); return rc; }
     const int nvars = nx + 3 + 2 * nout;
     int *vars = ctools_safe_malloc2((size_t)nvars, sizeof(int));
-    if (!vars) return 920;
+    if (!vars) { free(W); free(X); return 920; }
     for (int j = 0; j < nvars; j++) vars[j] = j + 1;
     ctools_filtered_data fd;
     ctools_filtered_data_init(&fd);
@@ -1473,10 +1480,9 @@ static ST_retcode cpsmatch_msmooth_main(const char *args)
     free(vars);
     if (lrc != STATA_OK) {
         ctools_filtered_data_free(&fd);
-        return ctools_stata_rc(lrc);
+        { free(W); free(X); return ctools_stata_rc(lrc); }
     }
     const size_t n = fd.data.nobs;
-    const double *X[PSM_FIT_MAXK];
     for (int l = 0; l < nx; l++) X[l] = fd.data.vars[l].data.dbl;
     double *weight = fd.data.vars[nx].data.dbl, *support = fd.data.vars[nx + 1].data.dbl;
     const double *treated = fd.data.vars[nx + 2].data.dbl;
@@ -1489,7 +1495,7 @@ static ST_retcode cpsmatch_msmooth_main(const char *args)
     if (!donors || !Q || !B || !S || !has) {
         free(donors); free(Q); free(B); free(S); free(has);
         ctools_filtered_data_free(&fd);
-        return 920;
+        { free(W); free(X); return 920; }
     }
     const kernel_type_t kt = (kernel_type_t)kernel;
 #define MS_D(j, i) (mahal ? psm_qform(X, nx, (j), (i), W) : psm_sub(X[0][(j)], X[0][(i)]))
@@ -1637,20 +1643,26 @@ static ST_retcode cpsmatch_msmooth_main(const char *args)
         }
     }
 #undef MS_D
-    psm_store_col cols[3 + PSM_FIT_MAXK];
+    psm_store_col *cols = ctools_safe_malloc2(2 + (size_t)nout, sizeof(*cols));
+    if (!cols) {
+        free(donors); free(Q); free(B); free(S); free(has);
+        ctools_filtered_data_free(&fd);
+        { free(W); free(X); return 920; }
+    }
     size_t nc = 0;
     cols[nc++] = (psm_store_col){weight, nx + 1};
     cols[nc++] = (psm_store_col){support, nx + 2};
-    for (int o = 0; o < nout && nc < sizeof(cols) / sizeof(cols[0]); o++)
+    for (int o = 0; o < nout; o++)
         cols[nc++] = (psm_store_col){fd.data.vars[ybase + nout + o].data.dbl, ybase + nout + o + 1};
     rc = psm_store(cols, nc, n, fd.obs_map, 0);
+    free(cols);
     free(donors);
     free(Q);
     free(B);
     free(S);
     free(has);
     ctools_filtered_data_free(&fd);
-    return rc;
+    { free(W); free(X); return rc; }
 }
 
 /* Rows outside the sample, for _id after the sample's rows: by score (its

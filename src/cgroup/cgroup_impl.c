@@ -176,12 +176,11 @@ ST_retcode cgroup_main(const char *args)
 /* 1 when every value of strL variable var in obs1..obs2 can be loaded. */
 static int cgroup_strl_readable(int var, ST_int obs1, ST_int obs2)
 {
-    int bad = 0;
-    #pragma omp parallel for schedule(static) if (obs2 - obs1 >= MIN_OBS_PER_THREAD * 2) reduction(|:bad)
+    /* Stata's strL SPI accesses session-owned state and is not thread safe. */
     for (ST_int obs = obs1; obs <= obs2; obs++) {
-        if (!bad && !ctools_io_strl_readable(var, obs)) bad = 1;
+        if (!ctools_io_strl_readable(var, obs)) return 0;
     }
-    return !bad;
+    return 1;
 }
 
 ST_retcode cgroup_strlcheck_main(const char *args)

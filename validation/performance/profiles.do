@@ -25,10 +25,19 @@ set graphics off
 if `"`outdir'"' == "" local outdir "docs/benchmarks/readme_profile"
 if `"`sizes'"' == "" local sizes "1000000 10000000 25000000"
 if "`threads'" == "" local threads = c(processors)
-local allpairs "export export_excel export_spss export_sasxport8 export_dbase export_pq import import_excel import_spss import_sas import_sasxport8 import_dbase import_parquet import_pq sort sort_str hashsort merge merge_11 fmerge join joinby reshape_wide reshape_long greshape_wide greshape_long fastreshape_wide fastreshape_long collapse_mean collapse_stats collapse_str collapse_w gcollapse_mean gcollapse_stats gcollapse_str gcollapse_w fcollapse_mean fcollapse_stats fcollapse_str fcollapse_w egen_mean egen_tag egen_group egen_median gegen_mean gegen_tag gegen_group gegen_median fegen_group sample bsample encode decode destring distinct gdistinct ineqdeco ineqdec0 ipolate cipolate split rangejoin rangejoin_wide geonear geodist winsor winsor2 rangestat rangestat_stats rangestat_x binscatter binscatter_controls binscatter2 binsreg binsreg_absorb binsreg_controls reghdfe reghdfe_1fe reghdfe_3fe reghdfe_cluster reghdfe_aw fereg gregress ivreghdfe ivreghdfe_3fe ivreghdfe_cluster givregress ppmlhdfe ppmlhdfe_1fe ppmlhdfe_3fe ppmlhdfe_cluster feppml gpoisson hdfe hdfe_1fe hdfe_3fe hdfe_many psmatch2 psmatch2_nn5 psmatch2_probit psmatch2_ate qreg"
+local allpairs "export export_excel export_spss export_sasxport8 export_dbase export_pq import import_excel import_spss import_sas import_sasxport8 import_dbase import_parquet import_pq sort sort_str hashsort merge merge_11 fmerge join joinby reshape_wide reshape_long greshape_wide greshape_long fastreshape_wide fastreshape_long collapse_mean collapse_stats collapse_str collapse_w gcollapse_mean gcollapse_stats gcollapse_str gcollapse_w fcollapse_mean fcollapse_stats fcollapse_str fcollapse_w egen_mean egen_tag egen_group egen_median gegen_mean gegen_tag gegen_group gegen_median fegen_group sample bsample encode decode destring replace replace_if replace_float replace_int replace_str distinct gdistinct ineqdeco ineqdec0 ipolate cipolate tsfill tsfill_full tsfill_ts split rangejoin rangejoin_wide geonear geodist winsor winsor2 rangestat rangestat_stats rangestat_x binscatter binscatter_controls binscatter2 binsreg binsreg_absorb binsreg_controls reghdfe reghdfe_1fe reghdfe_3fe reghdfe_cluster reghdfe_aw fereg gregress ivreghdfe ivreghdfe_3fe ivreghdfe_cluster givregress ppmlhdfe ppmlhdfe_1fe ppmlhdfe_3fe ppmlhdfe_cluster feppml gpoisson hdfe hdfe_1fe hdfe_3fe hdfe_many psmatch2 psmatch2_nn5 psmatch2_probit psmatch2_ate qreg"
 if `"`pairs'"' == "" local pairs "`allpairs'"
 capture mkdir "`outdir'"
 log using "`outdir'/profile.log", text replace name(profile)
+
+* One replace takes a few milliseconds at 1M observations, close to the
+* timer's resolution, so the replace pairs time ten identical statements.
+program define profile_repeat
+    gettoken times 0 : 0
+    forvalues i = 1/`times' {
+        `0'
+    }
+end
 
 program define profile_readme
     args outdir sizes threads pairs allpairs
@@ -41,7 +50,7 @@ program define profile_readme
     ctools, version
     di "PROFILE_SETTINGS sizes=`sizes' variables=20 processors=`threads' seed=95183 pairs=`pairs'"
     foreach cmd in cimport cexport csort cmerge cjoinby csample cbsample cencode cdecode ///
-        cdestring cdistinct distinct cinterpolate csplit crangejoin cqreg cwinsor crangestat cpsmatch ///
+        cdestring creplace ctsfill cdistinct distinct cinterpolate csplit crangejoin cqreg cwinsor crangestat cpsmatch ///
         cbinscatter creghdfe civreghdfe cppmlhdfe chdfe rangejoin rangestat gstats winsor2 ///
         psmatch2 binscatter binscatter2 binsreg reghdfe fereg ivreghdfe ppmlhdfe feppml hdfe ///
         cipolate ftools ivreg2 cgeonear geonear geodist cineq ineqdeco ineqdec0 ///
@@ -289,6 +298,26 @@ program define profile_readme
         local c_decode "cdecode category, gen(result)"
         local ref_destring "destring number, gen(result)"
         local c_destring "cdestring number, gen(result)"
+        * replace: arithmetic into a double, a function with a condition, a
+        * float self-update, an integer constant and a string constant. These
+        * are statements creplace runs itself; others go to replace.
+        local ref_replace "profile_repeat 10 replace y = x1 * 2 + 1"
+        local c_replace "profile_repeat 10 creplace y = x1 * 2 + 1"
+        local ref_replace_if "profile_repeat 10 replace y = sqrt(abs(x1)) if x2 > 0"
+        local c_replace_if "profile_repeat 10 creplace y = sqrt(abs(x1)) if x2 > 0"
+        local ref_replace_float "profile_repeat 10 replace x2 = x2 * 1.1"
+        local c_replace_float "profile_repeat 10 creplace x2 = x2 * 1.1"
+        local ref_replace_int "profile_repeat 10 replace count = 0 if flag == 1"
+        local c_replace_int "profile_repeat 10 creplace count = 0 if flag == 1"
+        local ref_replace_str `"profile_repeat 10 replace region = "Other" if category == 4"'
+        local c_replace_str `"profile_repeat 10 creplace region = "Other" if category == 4"'
+        * The gaps are made when the data are loaded for these pairs (below).
+        local ref_tsfill "tsfill"
+        local c_tsfill "ctsfill"
+        local ref_tsfill_full "tsfill, full"
+        local c_tsfill_full "ctsfill, full"
+        local ref_tsfill_ts "tsfill"
+        local c_tsfill_ts "ctsfill"
         local ref_distinct "distinct firm group region sector"
         local c_distinct "cdistinct firm group region sector"
         local ref_ipolate "ipolate yi month, by(firm) gen(result) epolate"
@@ -518,6 +547,19 @@ program define profile_readme
                     quietly gen double income = exp(10 + .9*z)
                     quietly gen float w = .5 + runiform()
                 }
+                * tsfill pairs: about a tenth of the observations are taken out
+                * of the panels (firm by 200 months) or of one series, and
+                * tsfill puts them back. With full, panels also start late.
+                * Not timed.
+                if inlist("`cmd'","tsfill","tsfill_full") {
+                    quietly drop if inrange(month,1,198) & mod(firm*7+month,10)==3
+                    if "`cmd'"=="tsfill_full" quietly drop if month < mod(firm,20)
+                    quietly tsset firm month
+                }
+                if "`cmd'"=="tsfill_ts" {
+                    quietly drop if mod(id,10)==3
+                    quietly tsset id
+                }
                 * Reshape pairs use firm, month and two variables; the long
                 * pairs start from the wide form.
                 gettoken stem variant : cmd, parse("_")
@@ -576,6 +618,15 @@ program define profile_readme
                     if inlist("`stem'","egen","gegen","fegen") {
                         capture assert !missing(result)
                         if _rc local checkrc = _rc
+                    }
+                    * Both commands leave the same values in every variable.
+                    if inlist("`stem'","replace","tsfill") {
+                        quietly _datasignature, fast
+                        if "`method'"=="ref" local signature_ref "`r(datasignature)'"
+                        else {
+                            capture assert "`r(datasignature)'"=="`signature_ref'"
+                            if _rc local checkrc = _rc
+                        }
                     }
                     * Every kept observation is paired with an event of its firm.
                     if "`cmd'"=="joinby" {

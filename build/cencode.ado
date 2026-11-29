@@ -215,6 +215,7 @@ program define _cencode_impl, rclass
         local __native = !`__ce_v3'
         local __labelmap ""
         mata: st_local("__existing", strofreal(st_vlexists(st_local("this_label"))))
+        if !`__existing' & "`noextend'" != "" local __native 1
         if `__existing' & !`__native' {
             local __ce_ok = 0
             tempfile __ce_mapfile
@@ -291,6 +292,13 @@ program define _cencode_impl, rclass
             continue
         }
         local n_unique = scalar(_cencode_n_unique)
+        if `n_unique' == 0 {
+            drop `destvar'
+            _cencode_native `srcvar' `destvar' `this_label' `"`if' `in'"' `noextend'
+            return scalar N_unique = r(N_unique)
+            if `i' < `n_vars' local __moved = 1
+            continue
+        }
         local __route = scalar(_cencode_label_route)
         local __n_install = 0
 

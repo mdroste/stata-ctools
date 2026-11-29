@@ -17,7 +17,30 @@ program define creshape, rclass
     gettoken sub : 0, parse(" ,")
     if "`sub'" == "long" | "`sub'" == "wide" {
         gettoken sub 0 : 0, parse(" ,")
-        _creshape_impl `sub' `0'
+        local esample : e(functions)
+        local holdsample : list posof "sample" in esample
+        if !`holdsample' {
+            _creshape_impl `sub' `0'
+            return add
+            exit
+        }
+        * Save only the hidden sample bitmap, not the input dataset.
+        tempname eshold esbitmap
+        tempvar esvar
+        nobreak {
+            _estimates hold `eshold', copy varname(`esvar')
+            mata: `esbitmap' = st_data(., st_local("esvar"))
+            drop `esvar'
+            capture noisily break _creshape_impl `sub' `0'
+            local rc = _rc
+            if `rc' {
+                quietly gen byte `esvar' = 0
+                mata: st_store(.,st_local("esvar"),`esbitmap')
+            }
+            _estimates unhold `eshold'
+            mata: mata drop `esbitmap'
+        }
+        if `rc' exit `rc'
         return add
         exit
     }

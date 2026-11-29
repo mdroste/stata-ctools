@@ -481,8 +481,17 @@ int ci_parse_columns(const char *shown, const char *hidden, ci_column **out, siz
             }
             size_t found = n;
             for (size_t j = 0; j < n; j++)
+            {
+                if (!ci_same_stat(&cols[j].stat, &c.stat) &&
+                    ci_has_name(cols[j].aliases, c.name)) {
+                    if (bad && badlen) snprintf(bad, badlen, "%s", c.name);
+                    *why = "different statistics have the same result name";
+                    free(cols);
+                    return 198;
+                }
                 if (ci_same_stat(&cols[j].stat, &c.stat))
                     found = j;
+            }
             if (found < n)
             {
                 /* the same statistic again: one column, both names */

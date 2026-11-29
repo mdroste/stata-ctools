@@ -167,6 +167,23 @@ program define civreghdfe, eclass byable(recall)
         local if "if `__incoming_sample'"
     }
 
+    * Evaluate a nontrivial weight once, before marksample and helper calls.
+    * Reuse the same data on collinearity and fixed-effect refits.
+    local __weight_typed `"`exp'"'
+    if "`weight'" != "" {
+        local __we = strtrim(`"`exp'"')
+        if substr(`"`__we'"', 1, 1) == "=" local __we = strtrim(substr(`"`__we'"', 2, .))
+        capture confirm numeric variable `__we', exact
+        if _rc {
+            tempvar __weight_sample __weight_value
+            mark `__weight_sample' `if' `in'
+            quietly generate double `__weight_value' = `__we' if `__weight_sample'
+            local if "if `__weight_sample'"
+            local in
+            local exp "= `__weight_value'"
+        }
+    }
+
     * level(): checked as cilevel checks it, and remembered as given (with
     * vce(bootstrap) it also sets the bootstrap's level)
     local __cmdlevel `"`level'"'
@@ -229,6 +246,15 @@ program define civreghdfe, eclass byable(recall)
     tempname temp_cstat temp_cstat_df temp_endogtest_stat temp_endogtest_df
     tempname temp_redund_stat temp_redund_df
 
+    if "`cluster'" != "" & regexm(`"`vce'"', "^cluster") {
+        local __vcl = strtrim(substr(`"`vce'"', 8, .))
+        local __vcl : subinstr local __vcl "(" "", all
+        local __vcl : subinstr local __vcl ")" "", all
+        if strtrim("`__vcl'") != strtrim("`cluster'") {
+            di as error "cluster() and vce(cluster ...) must name the same variables"
+            exit 198
+        }
+    }
     * Handle standalone robust/cluster as aliases for vce()
     if "`cluster'" != "" & `"`vce'"' == "" {
         local vce "cluster `cluster'"
@@ -1524,6 +1550,7 @@ program define civreghdfe, eclass byable(recall)
     scalar __civreghdfe_has_cluster2 = (`vce_type' == 3)
     scalar __civreghdfe_has_weights = `has_weights'
     scalar __civreghdfe_weight_type = `weight_type'
+    scalar __civreghdfe_iweight = ("`weight'" == "iweight")
     scalar __civreghdfe_vce_type = `vce_type'
     scalar __civreghdfe_maxiter = `maxiter'
     scalar __civreghdfe_map = `__map'
@@ -2029,14 +2056,19 @@ program define civreghdfe, eclass byable(recall)
                 di as text "Vars dropped:" _col(21) "`__civ_collin'"
             }
             local __wgt
-            if "`weight'" != "" local __wgt [`weight'=`weight_expr']
+            if "`weight'" != "" local __wgt [`weight'=`weight_var']
             local __rerun_spec `depvar' `__rerun_inexog'
             if `is_iv_model' local __rerun_spec `__rerun_spec' (`__rerun_endo' = `__rerun_exexog')
+            local __first_singletons = scalar(__civreghdfe_num_singletons)
+            local __first_rows = scalar(__civreghdfe_N_rows)
             _ctools_cleanup civreghdfe
             if `"`__civ_opts'"' == "" local __civ_opts ","
             civreghdfe `__rerun_spec' if `__civ_sample' `__wgt' `__civ_opts' civrerun ///
                 civcollin(`__civ_collin') civecollin(`__civ_ecollin') civdups(`__dups')
             ereturn local cmdline `"`cmdline'"'
+            ereturn scalar num_singletons = e(num_singletons) + `__first_singletons'
+            ereturn scalar N_full = `__first_rows' + `__first_singletons'
+            if "`weight'" != "" ereturn local wexp `"`__weight_typed'"'
             exit
         }
     }
@@ -2053,10 +2085,6 @@ program define civreghdfe, eclass byable(recall)
             }
         }
     }
-    if "`residuals'" != "" {
-        if "`residuals2'" != "" capture drop `residuals'
-        rename `stored_resid' `residuals'
-    }
     _ctools_lap t_plugin __ct_lap99 `__ct_lap99'
     quietly _ctools_clock __ct_lap98
 
@@ -2064,6 +2092,13 @@ program define civreghdfe, eclass byable(recall)
     if "`noreturn'" != "" {
         di as text "(noreturn specified - skipping result storage)"
         if `__bsrun' | `__wild' capture _civreghdfe_bs_release
+    if "`residuals'" != "" {
+        nobreak {
+            capture confirm variable `residuals', exact
+            if !_rc drop `residuals'
+            rename `stored_resid' `residuals'
+        }
+    }
         _ctools_cleanup civreghdfe
         exit 0
     }
@@ -2501,7 +2536,7 @@ program define civreghdfe, eclass byable(recall)
             local __fs_terms `__fs_terms' `__n'
             local __fs_omit `__fs_omit' 0
         }
-        else if regexm("`__n'", "o\.") & !regexm("`__n'", "b\.") {
+        else if regexm("`__n'", "o[LFDSc0-9]*\.") & !regexm("`__n'", "b[LFDSc0-9]*\.") {
             local __fs_terms `__fs_terms' `__n'
             local __fs_omit `__fs_omit' 1
         }
@@ -2576,11 +2611,11 @@ program define civreghdfe, eclass byable(recall)
         ereturn local vcetype "Robust"
     }
     else if `vce_type' == 2 {
-        ereturn local vcetype "Cluster"
+        ereturn local vcetype "Robust"
         ereturn local clustvar "`cluster_var'"
     }
     else if `vce_type' == 3 {
-        ereturn local vcetype "Two-way Cluster"
+        ereturn local vcetype "Robust"
         * Both variables, as ivreghdfe posts them
         ereturn local clustvar "`cluster_var' `cluster_var2'"
         ereturn local clustvar1 "`cluster_var'"
@@ -2663,6 +2698,13 @@ program define civreghdfe, eclass byable(recall)
         if `has_cons' local __yy = `tss' + `__shift'
         else local __yyc = `tss' - `__shift'
     }
+    if `G' > 0 {
+        local __has_abs_intercept = 0
+        forvalues __g = 1/`n_absorb' {
+            if `absorb_int_`__g'' local __has_abs_intercept = 1
+        }
+        if !`__has_abs_intercept' local __yyc = scalar(__civreghdfe_tss_centered)
+    }
     ereturn scalar yy = `__yy'
     ereturn scalar yyc = `__yyc'
     ereturn scalar r2u = 1 - `rss' / `__yy'
@@ -2736,13 +2778,12 @@ program define civreghdfe, eclass byable(recall)
     capture ereturn scalar rankS = scalar(__civreghdfe_rankS)
     tempname __Vd
     matrix `__Vd' = vecdiag(e(V))
-    local __rankV = 0
-    forvalues __j = 1/`=colsof(`__Vd')' {
-        if `__Vd'[1, `__j'] != 0 local ++__rankV
-    }
+    matrix `__Vd' = syminv(e(V))
+    local __rankV = colsof(e(V)) - diag0cnt(`__Vd')
     ereturn scalar rankV = `__rankV'
     ereturn scalar ll = -0.5 * (`N_used' * ln(2 * _pi) + `N_used' * ln(`rss' / `N_used') + `N_used')
     capture ereturn scalar num_singletons = scalar(__civreghdfe_num_singletons)
+    if e(num_singletons) > 0 & e(num_singletons) < . di as text "(dropped `=e(num_singletons)' singleton observations)"
     ereturn scalar N_full = `N'
 
     * Number of absorbed fixed effect dimensions (matches reghdfe/ivreghdfe):
@@ -2834,10 +2875,10 @@ program define civreghdfe, eclass byable(recall)
         quietly gen double `__fe_y' = `depvar_var' - `__fe_xb' if `__fe_smp'
         if colnumb(e(b), "_cons") < . quietly replace `__fe_y' = `__fe_y' + _b[_cons] if `__fe_smp'
         local __fe_wgt
-        if "`weight'" != "" local __fe_wgt [`weight'=`weight_expr']
+        if "`weight'" != "" local __fe_wgt [`weight'=`weight_var']
         _estimates hold `__fe_hold', restore
         capture noisily quietly creghdfe `__fe_y' `__fe_w' `__fe_wgt' if `__fe_smp', ///
-            absorb(`fe_terms', savefe) keepsingletons
+            absorb(`fe_terms', savefe) keepsingletons nowarn tolerance(`tolerance') iterate(`maxiter') threads(`threads')
         local __fe_rc = _rc
         local __fe_cons 0
         if !`__fe_rc' local __fe_cons = _b[_cons]
@@ -2899,7 +2940,7 @@ program define civreghdfe, eclass byable(recall)
         quietly gen byte `__gv_smp' = e(sample)
         _estimates hold `__gv_hold', restore
         capture noisily quietly creghdfe `depvar_var' if `__gv_smp', absorb(`fe_terms') ///
-            groupvar(`groupvar') keepsingletons
+            groupvar(`groupvar') keepsingletons nowarn tolerance(`tolerance') iterate(`maxiter') threads(`threads')
         local __gv_rc = _rc
         _estimates unhold `__gv_hold'
         if `__gv_rc' {
@@ -3286,6 +3327,13 @@ program define civreghdfe, eclass byable(recall)
         matrix rownames `__fm' = rmse sheapr2 pr2 F df df_r pvalue SWF SWFdf1 SWFdf2 SWFp ///
             SWchi2 SWchi2p SWr2 APF APFdf1 APFdf2 APFp APchi2 APchi2p APr2
         matrix colnames `__fm' = `__endo1'
+        forvalues __e = 1/`__n_fs' {
+            local __idx = `__fs_index_`__e''
+            if `__idx' > 0 {
+                ereturn scalar F_first`__e' = `__fm'[4, `__idx']
+                ereturn scalar partial_r2_`__e' = `__fm'[3, `__idx']
+            }
+        }
         ereturn matrix first = `__fm'
         ereturn scalar arf = scalar(__civreghdfe_arf)
         ereturn scalar ardf = scalar(__civreghdfe_ardf)
@@ -3319,7 +3367,7 @@ program define civreghdfe, eclass byable(recall)
     foreach __l in endogvars exogvars instruments {
         local __disp_`__l'
         foreach __t of local `__l' {
-            if !regexm("`__t'", "o\.") local __disp_`__l' `__disp_`__l'' `__t'
+            if !regexm("`__t'", "o[LFDSc0-9]*\.") local __disp_`__l' `__disp_`__l'' `__t'
         }
     }
     local __disp_partial
@@ -3670,6 +3718,14 @@ program define civreghdfe, eclass byable(recall)
             threads(`__threads') openmp(`__openmp')
     }
 
+    if "$CTOOLS_civreghdfe_fault" == "publish" error 459
+    if "`residuals'" != "" {
+        nobreak {
+            capture confirm variable `residuals', exact
+            if !_rc drop `residuals'
+            rename `stored_resid' `residuals'
+        }
+    }
     _ctools_cleanup civreghdfe
 end
 
@@ -4725,10 +4781,14 @@ program define _civreghdfe_disp, eclass
     ereturn local depvar `"`e(_civ_depvar)'"'
     ereturn local clustvar
     if `vce_type' != 0 & !inlist("`e(vce)'", "bootstrap", "conley") ereturn local vcetype "Robust"
-    ereturn display, level(`level') `dispopt'
+    capture noisily ereturn display, level(`level') `dispopt'
+    local __display_rc = _rc
     ereturn local depvar `"`depname_use'"'
     ereturn local clustvar `"`__cv'"'
     ereturn local vcetype `"`__vt'"'
+    if `__display_rc' exit `__display_rc'
+    tempname __table_hold
+    _return hold `__table_hold'
     if "`e(vce)'" == "conley" & `K_endog' > 0 {
         di as text "Note: diagnostics are heteroskedasticity-robust; standard errors are Conley."
     }
@@ -4746,7 +4806,10 @@ program define _civreghdfe_disp, eclass
     if "`e(fevce)'" == "bootstrap" & e(fe_norm_warning) == 1 _civreghdfe_fe_warning
     if "`e(wb_method)'" != "" & "`nowildtable'" == "" _ctools_wild_table
 
-    if "`footer'" != "" exit
+    if "`footer'" != "" {
+        _return restore `__table_hold'
+        exit
+    }
 
     * ivreghdfe's first footer (not for OLS without a J statistic): the
     * identification tests, the redundancy test, the overidentification
@@ -4962,6 +5025,7 @@ program define _civreghdfe_disp, eclass
             di as text ""
         }
     }
+    _return restore `__table_hold'
 end
 
 * ivreg2's summary of the first-stage statistics (its DispFFirst), from
@@ -5501,6 +5565,11 @@ program define _ctools_conley_vce, rclass
         }
     }
     markout `touse' `latitude' `longitude' `time' `panel'
+    quietly count if `touse' & abs(`latitude') > 90
+    if r(N) {
+        di as error "`cmd': latitude() must be between -90 and 90 in the estimation sample"
+        exit 198
+    }
     scalar `prefix'conley_cutoff = `dist'
     scalar `prefix'conley_bartlett = ("`bartlett'" != "")
     scalar `prefix'conley_lag = `lagcutoff'
@@ -5832,7 +5901,7 @@ program define _ctools_fvsplit, rclass
         local base = 1
         local parts : subinstr local name "#" " ", all
         foreach part of local parts {
-            if !regexm("`part'", "b\.") & !regexm("`part'", "o\.") local base = 0
+            if !regexm("`part'", "[bo][LFDSc0-9]*\.") local base = 0
         }
         local flags `flags' `base'
         if !`base' {

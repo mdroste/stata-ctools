@@ -871,6 +871,22 @@ ST_retcode cfj_link_using(const char *args)
     }
     lk.perfect = (double)nperfect;
 
+    /* reclink reads master matching values into expression locals, which
+     * trim leading ASCII blanks for fuzzy scoring and blocking tests.
+     * Its initial perfect-match merge compares the original bytes, so this
+     * normalization must occur only after perfect matches are identified.
+     * The in-memory master and its output payload retain the original text. */
+    for (int j = 1; j <= lk.k; j++) {
+        stata_variable *v = &lk.mfd.data.vars[j];
+        if (!is_str(v)) continue;
+        for (size_t i = 0; i < lk.nm; i++) {
+            char *s = v->data.str[i], *p = s;
+            if (!s) continue;
+            while (*p == ' ') p++;
+            if (p != s) memmove(s, p, strlen(p) + 1);
+        }
+    }
+
     /* Blocking indexes over the combinations */
     int orbvars[64], reqvars[64], norb = 0, nreq = 0;
     for (int i = 0; i < k; i++)

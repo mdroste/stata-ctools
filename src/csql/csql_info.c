@@ -121,6 +121,10 @@ static void info_function(duckdb_function_info info, duckdb_data_chunk output)
     info_state *st = DK(function_get_init_data)(info);
     const csql_source *s = b->ctx->stata;
     size_t cap = (size_t)DK(vector_size)(), n = 0;
+    if (!s) {
+        DK(data_chunk_set_size)(output, 0);
+        return;
+    }
     char type[16];
     if (b->kind == INFO_VARS) {
         for (; st->next < b->nrows && n < cap; st->next++, n++) {

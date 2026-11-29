@@ -395,7 +395,7 @@ program define chdfe, eclass
     if `__timing' quietly _ctools_clock __ct_call
     capture noisily plugin call ctools_plugin `inputs' `fevars' `slopevars' `clusters' `weightvar' ///
         `outputs' `used' `groupoutput' `touse', ///
-        "chdfe `k' `g' `nc' `wt' `keeps' `maxiterations' `flags' `poolsize' `trans' `accel' `hasgroup' `slopecodes' tol=`tolerance' `threadopt' `verbose' `storeids' `prefilled' `rowspace' fillall `__screen'"
+        "chdfe `threadopt' `k' `g' `nc' `wt' `keeps' `maxiterations' `flags' `poolsize' `trans' `accel' `hasgroup' `slopecodes' tol=`tolerance' `verbose' `storeids' `prefilled' `rowspace' fillall `__screen'"
     local rc = _rc
     if `__timing' {
         quietly _ctools_clock __ct_done
@@ -444,7 +444,8 @@ program define chdfe, eclass
             if `chdfe_N' < _N quietly keep if `used'
             keep `retain'
             foreach dest of local destinations {
-                capture drop `dest'
+                capture confirm variable `dest', exact
+                if !_rc drop `dest'
             }
         }
         forvalues j=1/`k' {
@@ -460,12 +461,14 @@ program define chdfe, eclass
         if "`clear'`keepids'"=="clearkeepids" {
             forvalues j=1/`original' {
                 local source : word `j' of `idvars'
-                capture drop __ID`j'__
+                capture confirm variable __ID`j'__, exact
+                if !_rc drop __ID`j'__
                 rename `source' __ID`j'__
             }
             forvalues j=1/`nc' {
                 local source : word `j' of `clusters'
-                capture drop __CL`j'__
+                capture confirm variable __CL`j'__, exact
+                if !_rc drop __CL`j'__
                 rename `source' __CL`j'__
             }
         }
@@ -478,7 +481,8 @@ program define chdfe, eclass
     if `rc' {
         if "`clear'"=="" {
             foreach v in `destinations' `sample' `groupvar' {
-                capture drop `v'
+                capture confirm variable `v', exact
+                if !_rc drop `v'
             }
         }
         exit `rc'

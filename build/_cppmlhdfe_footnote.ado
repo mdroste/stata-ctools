@@ -40,8 +40,8 @@ end
 * result. This writes the same SMCL, line by line, with display alone: the
 * class system took about 8 ms per table (a third of a fit's display).
 * Without a put-table name a _tab object records nothing besides its output,
-* but it clears r() and leaves s(result) "1" (the width of its last
-* column); so does this.
+* Preserve r(table) from the coefficient display; only s(result), the
+* width of the last column, is published by this helper.
 program define _ctools_dof_table, sclass
     version 14.1
     syntax name(name=table), names(string asis) width(integer)
@@ -84,7 +84,6 @@ program define _ctools_dof_table, sclass
     di _col(1) "{text}`hl'{c BT}`hr'{c BRC}"
     if `explain_exact' di as text "? = number of redundant parameters may be higher"
     if `explain_nested' di as text "* = FE nested within cluster; treated as redundant for DoF computation"
-    _ctools_dof_table_rclear
     sreturn clear
     sreturn local result "1"
 end

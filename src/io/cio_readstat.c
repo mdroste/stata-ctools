@@ -3,6 +3,7 @@
 #include "cimport/cimport_encoding.h"
 #include "ctools_cancel.h"
 #include "vendor/readstat/readstat_iconv.h"
+#include "vendor/readstat/readstat_writer.h"
 #include "vendor/readstat/spss/readstat_sav_compress.h"
 #include <stdatomic.h>
 
@@ -1231,6 +1232,156 @@ int cio_xport_names(int nvar, char (*names)[301], char (*sets)[301], int rename)
     return rc;
 }
 
+/* What encoding a record needs; strings[j] is 1 for str#, 2 for strL */
+typedef struct
+{
+    readstat_writer_t *w;
+    readstat_variable_t **vars;
+    const int *dates, *strings;
+    int nvar, spss, xport, xport8;
+} cio_row_writer;
+
+/* Encodes observation i into row (the writer's row_len bytes) through the
+ * format's own value writers, as readstat_insert_*() would. Returns a Stata
+ * code, with *err the codec's. */
+static int cio_encode_row(const cio_row_writer *e, unsigned char *row, int i, char *s, size_t cap,
+                          readstat_error_t *err)
+{
+    const readstat_writer_callbacks_t *call = &e->w->callbacks;
+    int rc;
+    memset(row, 0, e->w->row_len);
+    *err = READSTAT_OK;
+    for (int j = 0; j < e->nvar; j++)
+    {
+        const readstat_variable_t *v = e->vars[j];
+        unsigned char *at = row + v->offset;
+        if (e->strings[j])
+        {
+            if (e->strings[j] == 2)
+            {
+                int length = SF_sdatalen(j + 1, i);
+                if (length < 0 || (size_t)length >= cap)
+                    return 109;
+                if (SF_strldata(j + 1, i, s, (int)cap) != length)
+                    return 609;
+                s[length] = 0;
+            }
+            else if ((rc = SF_sdata(j + 1, i, s)))
+                return rc;
+            *err = call->write_string(at, v, s);
+        }
+        else
+        {
+            double x;
+            if ((rc = (_stata_)->safevdata(j + 1, i, &x)))
+                return rc;
+            if (SF_is_missing(x))
+            {
+                uint64_t bits, base;
+                double mv = SV_missval;
+                memcpy(&bits, &x, 8);
+                memcpy(&base, &mv, 8);
+                int n = (int)((bits - base) >> 40);
+                *err = n && !e->spss ? call->write_missing_tagged(at, v, (char)('A' + n - 1))
+                                     : call->write_missing_number(at, v);
+            }
+            else
+            {
+                const int date = e->dates[j];
+                if (e->spss && date)
+                    x = ((date != 2 ? x * 86400000 : x) + 11903760000000.0) / 1000;
+                else if (e->xport8 && date && date != 2)
+                    x *= 86400000;
+                else if (e->xport)
+                { /* Transport preserves Stata numeric units. */
+                }
+                else if (date >= 2)
+                    x /= 1000;
+                *err = call->write_double(at, v, x);
+            }
+        }
+        if (*err != READSTAT_OK)
+            return 0;
+    }
+    return 0;
+}
+
+/* Encodes SAV or XPORT records in chunks side by side and writes them in
+ * order, so that the first observation to fail is the one reported. Follows
+ * the first readstat_begin_row(), which wrote the header. */
+static int cio_write_rows(const cio_row_writer *e, const cio_rows *rows, size_t cap,
+                          readstat_error_t *err)
+{
+    readstat_writer_t *w = e->w;
+    const size_t length = w->row_len;
+    /* SPSS's row compression, as sav_write_compressed_row() applies it */
+    const size_t bound = e->spss ? sav_compressed_row_bound(length) : length;
+    const size_t per = length < (1 << 18) ? (1 << 18) / (length ? length : 1) : 1;
+    const size_t chunks = (rows->n + per - 1) / per;
+    const int threads = cio_threads(chunks);
+    int result = 0;
+    readstat_error_t failure = READSTAT_OK;
+    atomic_int stop = 0;
+#pragma omp parallel num_threads(threads) if (threads > 1)
+    {
+        unsigned char *row = malloc(length ? length : 1);
+        unsigned char *out = malloc(per * (bound ? bound : 1));
+        char *s = malloc(cap);
+        readstat_writer_t copy = *w;
+#pragma omp for ordered schedule(static, 1)
+        for (size_t c = 0; c < chunks; c++)
+        {
+            const size_t first = c * per;
+            const size_t count = first + per < rows->n ? per : rows->n - first;
+            size_t bytes = 0;
+            int rc = row && out && s ? 0 : 909;
+            readstat_error_t bad = READSTAT_OK;
+            if (!rc && !atomic_load(&stop))
+            {
+                if (ctools_cancel_requested())
+                    rc = 1;
+                for (size_t r = 0; !rc && bad == READSTAT_OK && r < count; r++)
+                {
+                    rc = cio_encode_row(e, row, cio_row(rows, first + r), s, cap, &bad);
+                    if (rc || bad != READSTAT_OK)
+                        break;
+                    if (e->spss)
+                    {
+                        copy.current_row = (int)(first + r);
+                        bytes += sav_compress_row(out + bytes, row, length, &copy);
+                    }
+                    else
+                    {
+                        memcpy(out + bytes, row, length);
+                        bytes += length;
+                    }
+                }
+            }
+#pragma omp ordered
+            {
+                if (!atomic_load(&stop))
+                {
+                    if (!rc && bad == READSTAT_OK && bytes)
+                        bad = readstat_write_bytes(w, out, bytes);
+                    if (rc || bad != READSTAT_OK)
+                    {
+                        result = rc;
+                        failure = bad;
+                        atomic_store(&stop, 1);
+                    }
+                }
+            }
+        }
+        free(row);
+        free(out);
+        free(s);
+    }
+    *err = failure;
+    if (!result && failure == READSTAT_OK)
+        w->current_row = (int)rows->n;
+    return result;
+}
+
 int cio_do_export(const char *kind, const char *selection)
 {
     if (!strcmp(kind, "shp"))
@@ -1268,6 +1419,7 @@ int cio_do_export(const char *kind, const char *selection)
     readstat_variable_t **vars = calloc((size_t)nvar, sizeof(*vars));
     int *dates = calloc((size_t)nvar, sizeof(int));
     char *s = NULL;
+    int *strings = NULL;
     size_t stringcap = 0, stringneed = 0; /* stringcap is always the real size of s */
     FILE *fp = NULL;
     if (!vars || !dates || !names || !sets)
@@ -1360,6 +1512,23 @@ int cio_do_export(const char *kind, const char *selection)
                 }
                 if ((int)logical > width)
                     width = (int)logical;
+            }
+        }
+        if (!strcmp(kind, "sasxport5")) {
+            if (isstr && width > 200) {
+                SF_error("cexport sasxport5: strings may not exceed 200 bytes\n");
+                rc = 459;
+                goto done;
+            }
+            if (!isstr) for (size_t r = 0; r < rows.n; r++) {
+                double x;
+                if ((rc = (_stata_)->safevdata(j + 1, cio_row(&rows, r), &x))) goto done;
+                if (!SF_is_missing(x) && (!isfinite(x) || fabs(x) >= ldexp(1.0, 252) ||
+                    (x != 0 && fabs(x) < ldexp(1.0, -260)))) {
+                    SF_error("cexport sasxport5: numeric value outside SAS transport range\n");
+                    rc = 459;
+                    goto done;
+                }
             }
         }
         vars[j] = readstat_add_variable(
@@ -1508,76 +1677,52 @@ int cio_do_export(const char *kind, const char *selection)
         err = readstat_begin_writing_xport(w, fp, (long)nobs);
     if (err != READSTAT_OK)
         goto codec_error;
-    for (size_t r = 0; r < rows.n; r++)
+    strings = calloc((size_t)nvar, sizeof(int));
+    if (!strings)
     {
-        int i = cio_row(&rows, r);
-        if ((i & 4095) == 0 && SF_poll())
-        {
-            rc = 1;
-            goto done;
-        }
-        if ((err = readstat_begin_row(w)) != READSTAT_OK)
+        rc = 909;
+        goto done;
+    }
+    int strl = 0;
+    for (int j = 0; j < nvar; j++)
+    {
+        strings[j] = !SF_var_is_string(j + 1) ? 0 : SF_var_is_strl(j + 1) ? 2 : 1;
+        strl |= strings[j] == 2;
+    }
+    cio_row_writer encoder = {w, vars, dates, strings, nvar, !strcmp(kind, "spss"),
+                              !strncmp(kind, "sasxport", 8), !strcmp(kind, "sasxport8")};
+    /* SAV and XPORT records are encoded side by side; SAS7BDAT pages, and
+     * strL values (read only on this thread), one at a time */
+    if (rows.n && !strl && strcmp(kind, "sas"))
+    {
+        err = readstat_begin_row(w);
+        if (err != READSTAT_OK)
             goto codec_error;
-        for (int j = 0; j < nvar; j++)
+        rc = cio_write_rows(&encoder, &rows, stringneed ? stringneed : 1, &err);
+        if (err != READSTAT_OK)
+            goto codec_error;
+        if (rc)
+            goto done;
+    }
+    else
+        for (size_t r = 0; r < rows.n; r++)
         {
-            if (SF_var_is_string(j + 1))
+            int i = cio_row(&rows, r);
+            if ((i & 4095) == 0 && SF_poll())
             {
-                if (SF_var_is_strl(j + 1))
-                {
-                    int length = SF_sdatalen(j + 1, i);
-                    if (length < 0 || (size_t)length >= stringcap)
-                    {
-                        rc = 109;
-                        goto done;
-                    }
-                    if (SF_strldata(j + 1, i, s, (int)stringcap) != length)
-                    {
-                        rc = 609;
-                        goto done;
-                    }
-                    s[length] = 0;
-                }
-                else if ((rc = SF_sdata(j + 1, i, s)))
-                    goto done;
-                err = readstat_insert_string_value(w, vars[j], s);
+                rc = 1;
+                goto done;
             }
-            else
-            {
-                double x;
-                if ((rc = (_stata_)->safevdata(j + 1, i, &x)))
-                    goto done;
-                if (SF_is_missing(x))
-                {
-                    uint64_t bits, base;
-                    double mv = SV_missval;
-                    memcpy(&bits, &x, 8);
-                    memcpy(&base, &mv, 8);
-                    int n = (int)((bits - base) >> 40);
-                    if (n && strcmp(kind, "spss"))
-                        err = readstat_insert_tagged_missing_value(w, vars[j], (char)('A' + n - 1));
-                    else
-                        err = readstat_insert_missing_value(w, vars[j]);
-                }
-                else
-                {
-                    if (!strcmp(kind, "spss") && dates[j])
-                        x = ((dates[j] != 2 ? x * 86400000 : x) + 11903760000000.0) / 1000;
-                    else if (!strcmp(kind, "sasxport8") && dates[j] && dates[j] != 2)
-                        x *= 86400000;
-                    else if (!strncmp(kind, "sasxport", 8))
-                    { /* Transport preserves Stata numeric units. */
-                    }
-                    else if (dates[j] >= 2)
-                        x /= 1000;
-                    err = readstat_insert_double_value(w, vars[j], x);
-                }
-            }
+            if ((err = readstat_begin_row(w)) != READSTAT_OK)
+                goto codec_error;
+            rc = cio_encode_row(&encoder, w->row, i, s, stringcap, &err);
             if (err != READSTAT_OK)
                 goto codec_error;
+            if (rc)
+                goto done;
+            if ((err = readstat_end_row(w)) != READSTAT_OK)
+                goto codec_error;
         }
-        if ((err = readstat_end_row(w)) != READSTAT_OK)
-            goto codec_error;
-    }
     if ((err = readstat_end_writing(w)) != READSTAT_OK)
         goto codec_error;
     if (fclose(fp))
@@ -1614,6 +1759,7 @@ done:
     ctools_output_cleanup(&output);
     for (int i = 0; i < 2; i++) ctools_output_cleanup(&companions[i]);
     free(s);
+    free(strings);
     free(vars);
     free(dates);
     free(names);

@@ -92,6 +92,13 @@ cimport delimited extvarlist using filename [, options]
 
 As in `import delimited`, an `extvarlist` renames the first variables in order after the import, keeping the case as typed; it does not affect header detection.
 
+When delimiter or header detection is ambiguous, specify `delimiters()` and
+`varnames()` explicitly. Automatic detection uses sampled text and can choose a
+different interpretation than Stata for files mixing several potential separators
+or containing only reserved words in the first row. Malformed UTF-16 surrogate
+sequences are rejected with r(459), before the data in memory change; native Stata
+may consume the following delimiter in those files.
+
 ## Options
 
 ### Main Options

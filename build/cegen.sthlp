@@ -68,7 +68,11 @@ by-groups are found without sorting the data.
 Where a function takes {it:exp}, any Stata expression is allowed. An
 expression other than a variable name is first evaluated with
 {cmd:generate}, within by-groups when it refers to {cmd:_n}, {cmd:_N}, a
-subscript, or {cmd:sum()}.
+subscript, or {cmd:sum()}. This group-local interpretation also applies to
+{cmd:median()}, {cmd:pctile()}, {cmd:iqr()} and {cmd:mad()}; native {cmd:egen}
+may evaluate such expressions in a different order for these functions.
+To make the interpretation explicit when comparing commands, generate the
+expression into a variable under the intended {cmd:by} order first.
 
 
 {marker functions}{...}

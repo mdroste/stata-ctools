@@ -282,6 +282,16 @@ folder ({cmd:c(tmpdir)}), which {cmd:csql, close} removes.
 {phang}
 {opt threads(#)} sets the number of threads for this call. The default is
 the ctools setting; see {help ctools##threads:ctools, threads()}.
+When the data read from Stata contain strL variables, DuckDB uses one
+thread so that strL reads and query errors return safely to Stata.
+
+{pstd}
+Text must be valid UTF-8. An invalid string causes an error naming its
+variable; it is never silently converted to an empty value. Fractional
+daily dates require {opt nodatetime} to preserve their numeric values.
+For partitioned .dta output, at most 16 partition columns are supported;
+uppercase letters and filesystem-sensitive bytes in folder values are
+percent-encoded to keep distinct values distinct on Windows.
 
 {phang}
 {opt library(filename)} names the DuckDB library to load, for example a

@@ -58,6 +58,7 @@ These commands are pinned to official Stata commands as shipped with StataNow/MP
 | [`csplit`](#csplit) | `split` | `split.ado` 2.1.0 | November 2, 2021 | Written by Nicholas J. Cox |
 | [`cdestring`](#cdestring) | `destring` | `destring.ado` 2.4.4 | September 15, 2016 | Originally written by Nicholas J. Cox |
 | [`csort`](#csort) | `sort` | Built in |  |  |
+| [`creplace`](#creplace) | `replace` | Built in |  |  |
 | [`cmerge`](#cmerge) | `merge` | `merge.ado` 3.2.13 | September 12, 2023 |  |
 | [`cjoinby`](#cjoinby) | `joinby` | `joinby.ado` 2.1.0 | December 22, 2022 |  |
 | [`creshape`](#creshape) | `reshape` | `reshape.ado` 4.7.1 | October 4, 2023 |  |
@@ -502,6 +503,17 @@ References:
 |  |  |
 | --- | --- |
 | **Command** | `sort` (official Stata) |
+| **Authors** | StataCorp LLC |
+| **Version** | Built in (no version line) |
+| **Shipped with** | StataNow 19.5 (revision 14 Oct 2026) |
+
+### `creplace`
+
+`creplace` is an exploratory accelerator for Stata's built-in `replace`. Recognized expressions use a streaming C implementation; other syntax is delegated to the installed Stata command under the caller's version.
+
+|  |  |
+| --- | --- |
+| **Command** | `replace` (official Stata) |
 | **Authors** | StataCorp LLC |
 | **Version** | Built in (no version line) |
 | **Shipped with** | StataNow 19.5 (revision 14 Oct 2026) |

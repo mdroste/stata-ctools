@@ -4,6 +4,17 @@
 
 program define cppmlhdfe, eclass
     version 14.1
+    capture noisily _cppmlhdfe_impl `0'
+    local rc = _rc
+    if `rc' {
+        capture _cppmlhdfe_bs_release
+        capture _ctools_cleanup cppmlhdfe
+        exit `rc'
+    }
+end
+
+program define _cppmlhdfe_impl, eclass
+    version 14.1
 
     if replay() {
         * As ppmlhdfe: the standalone options version and reload, else the
@@ -34,6 +45,9 @@ program define cppmlhdfe, eclass
         local 0 `"`__lhs', `__opts'"'
     }
 
+    local __ppml_args `"`0'"'
+    local __refit_sample : word 1 of $CTOOLS_cppmlhdfe_refit_
+    global CTOOLS_cppmlhdfe_refit_
     * Check observation limit (Stata plugin API limitation)
     if _N > 2147483647 {
         di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
@@ -51,10 +65,10 @@ program define cppmlhdfe, eclass
     syntax varlist(min=1 fv ts) [aw fw pw] [if] [in] [, Absorb(string) VCE(string) FEVCE(string) Verbose(integer 0) ///
         TOLerance(real 1e-8) ITERATE(integer 10000) THReads(integer 0) ///
         EXPosure(varname) OFFset(varname) ///
-        IRLSTOLerance(real -1) IRLSMAXiter(integer 10000) ///
+        IRLSTOLerance(real 0) IRLSMAXiter(integer 10000) ///
         SEPTOLerance(real 1e-8) ///
         DOFadjustments(string) D(name) D2 NOAbsorb KEEPSINgletons ///
-        CLuster(string) MAXITerations(integer 10000) ITOLerance(real -1) ///
+        CLuster(string) MAXITerations(integer 10000) ITOLerance(real 0) ///
         SEParation(string) EForm IRr noLog TIMEit ///
         GUESS(string) Standardize_data(integer 1) Min_ok(integer 1) ///
         Use_exact_solver(integer 0) Use_exact_partial(integer -1) Use_heuristic_tol(integer 1) ///
@@ -70,6 +84,10 @@ program define cppmlhdfe, eclass
     * The absorb() suboptions ppmlhdfe passes to reghdfe, and its GLM
     * properties (min_ok(), relu_tol()...) there
     local save_all_fe = 0
+    if "`__refit_sample'" != "" {
+        local if "if `__refit_sample'"
+        local in
+    }
     local hdfe_verbose
     local comma = strpos("`absorb'",",")
     if `comma' {
@@ -181,13 +199,13 @@ program define cppmlhdfe, eclass
     if missing(`transform_code',`btol',`conlim',`poolsize') | `poolsize'<0 | `btol'<=0 | `conlim'<=0 error 198
 
     * Match ppmlhdfe defaults: if IRLS tolerance is not specified, use tolerance()
-    if `irlstolerance' < 0 {
+    if `irlstolerance' == 0 {
         local irlstolerance `tolerance'
     }
 
     if `iterate' < 1 | `irlsmaxiter' < 1 | `threads'<0 | ///
         missing(`tolerance', `irlstolerance', `septolerance', `iterate', `irlsmaxiter', `threads', `itolerance') | ///
-        `tolerance' <= 0 | `irlstolerance' <= 0 | `septolerance' <= 0 {
+        `tolerance' <= 0 | `irlstolerance' <= 0 | `septolerance' <= 0 | `itolerance' < 0 {
         di as error "cppmlhdfe: iteration limits and tolerances must be positive"
         exit 198
     }
@@ -887,7 +905,7 @@ program define cppmlhdfe, eclass
         local model_vars `absorb_model_vars' `exposure' `offset'
         fvrevar `depvar_orig' `indepvars', list
         local model_vars `model_vars' `r(varlist)'
-        local exp_tokens = ustrregexra(`"`exp' `clustervar_orig' `conley_vars'"', "[^A-Za-z0-9_]", " ")
+        local exp_tokens = ustrregexra(`"`exp' `clustervar_orig' `conley_vars' `guess' `bs_strata' `if'"', "[^A-Za-z0-9_]", " ")
         local model_vars `model_vars' `exp_tokens'
         local used_targets : list automatic_targets & model_vars
         if "`used_targets'" != "" {
@@ -1191,6 +1209,22 @@ program define cppmlhdfe, eclass
         exit `reg_rc'
     }
 
+    * Re-expand on the screened sample: singleton/separated-only levels
+    * cannot determine a base category for the fitted model.
+    if "`indepvars'" != "" & (`total_singletons' + `total_separated' > 0) {
+        fvexpand `indepvars' if `final_sample'
+        local __final_names `r(varlist)'
+        if "`__final_names'" != "`coef_names_all'" {
+            if `__bsrun' | `__wild' capture _cppmlhdfe_bs_release
+            global CTOOLS_cppmlhdfe_refit_ "`final_sample'"
+            _cppmlhdfe_impl `__ppml_args'
+            ereturn scalar num_singletons = e(num_singletons) + `total_singletons'
+            ereturn scalar num_separated = e(num_separated) + `total_separated'
+            ereturn scalar N_full = e(N_full) + `total_singletons' + `total_separated'
+            exit
+        }
+    }
+
     * vce(bootstrap): the replicates on the final fit, in chunks
     if `__wild' {
         capture noisily _cppmlhdfe_wild, reps(`wb_reps') type(`wb_type') ptype(`wb_ptype_code') ///
@@ -1484,7 +1518,7 @@ program define cppmlhdfe, eclass
     * Posting and publication of the automatic outputs are one transaction:
     * a Break cannot separate the new e() from the outputs it refers to
     nobreak {
-    ereturn post `b' `V', esample(`final_sample') depname(`depvar_orig') obs(`N_final') `bfv'
+    ereturn post `b' `V', buildfvinfo esample(`final_sample') depname(`depvar_orig') obs(`N_final')
 
     * Store e() results
     ereturn scalar N = `N_final'
@@ -2509,6 +2543,11 @@ program define _ctools_conley_vce, rclass
         }
     }
     markout `touse' `latitude' `longitude' `time' `panel'
+    quietly count if `touse' & abs(`latitude') > 90
+    if r(N) {
+        di as error "`cmd': latitude() must be between -90 and 90 in the estimation sample"
+        exit 198
+    }
     scalar `prefix'conley_cutoff = `dist'
     scalar `prefix'conley_bartlett = ("`bartlett'" != "")
     scalar `prefix'conley_lag = `lagcutoff'
@@ -2840,7 +2879,7 @@ program define _ctools_fvsplit, rclass
         local base = 1
         local parts : subinstr local name "#" " ", all
         foreach part of local parts {
-            if !regexm("`part'", "b\.") & !regexm("`part'", "o\.") local base = 0
+            if !regexm("`part'", "[bo][LFDSc0-9]*\.") local base = 0
         }
         local flags `flags' `base'
         if !`base' {

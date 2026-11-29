@@ -1715,7 +1715,10 @@ static ST_retcode xlsx_write_file(XLSXExportContext *ctx, ctools_filtered_data *
         return 603;
     }
 
-    mz_zip_writer_end(&zip);
+    if (!mz_zip_writer_end(&zip)) {
+        snprintf(ctx->error_message, sizeof(ctx->error_message), "Failed to close XLSX archive\n");
+        return 603;
+    }
     return 0;
 }
 
@@ -1728,6 +1731,18 @@ static ST_retcode xlsx_write_file(XLSXExportContext *ctx, ctools_filtered_data *
 
 
 static ST_retcode xlsx_load_long_text(XLSXExportContext *ctx, ctools_filtered_data *fd) {
+    for (int j = 0; j < ctx->nvars; j++) {
+        if (!SF_var_is_strl(j + 1)) continue;
+        for (int i = SF_in1(); i <= SF_in2(); i++) {
+            if (SF_ifobs(i) && SF_var_is_binary(j + 1, i)) {
+                snprintf(ctx->error_message, sizeof(ctx->error_message),
+                         "cexport excel: binary strL in variable %.130s at observation %d\n",
+                         ctx->varnames[j], i);
+                SF_error(ctx->error_message);
+                return 109;
+            }
+        }
+    }
     return ctools_load_text_data(fd,ctx->nvars,(ctools_text_policy){0, MAX_CELL_CONTENT, CTOOLS_LOAD_CHECK_IF});
 }
 

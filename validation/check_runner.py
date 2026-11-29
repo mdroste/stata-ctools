@@ -181,7 +181,15 @@ class performance_ProfileEvidence(unittest.TestCase):
             if shared:
                 command = timed[shared[1]]
             ctools = bench_profiles.profile_CTOOLS.get(pair, "c" + pair).split(",")[0]
-            self.assertEqual(command.split()[0], ctools, pair)
+            # A command too quick to time once is repeated by profile_repeat,
+            # the same number of times as its Stata command.
+            words = command.split()
+            if words[0] == "profile_repeat":
+                times = words[1]
+                self.assertIn(f"local ref_{pair} ", workload)
+                self.assertRegex(workload, rf'local ref_{pair} `?"profile_repeat {times} ')
+                words = words[2:]
+            self.assertEqual(words[0].rstrip(","), ctools, pair)
 
 
 class performance_AuditEvidence(unittest.TestCase):

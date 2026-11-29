@@ -276,6 +276,26 @@ ST_retcode ols_residualize(
         }
     }
 
+    /* Translating a control does not change the residual space. Avoid raw
+     * cross-products losing its variance when the level dwarfs its spread.
+     * Leave ordinary designs on their existing arithmetic path. */
+    for (j = 1; j < K_full; j++) {
+        ST_double *col = X_full + (size_t)j * N;
+        long double sum = 0.0L, sw = 0.0L, ss = 0.0L;
+        for (i = 0; i < N; i++) {
+            const long double wi = weights ? weights[i] : 1.0L;
+            sw += wi;
+            sum += wi * col[i];
+        }
+        const ST_double mean = sw > 0 ? (ST_double)(sum / sw) : 0.0;
+        for (i = 0; i < N; i++) {
+            const long double d = (long double)col[i] - mean;
+            ss += (weights ? weights[i] : 1.0L) * d * d;
+        }
+        if (sw > 0 && (long double)mean * mean * sw > 10000.0L * ss)
+            for (i = 0; i < N; i++) col[i] -= mean;
+    }
+
     /* Compute X'X */
     rc = compute_xtx_weighted(X_full, N, K_full, weights, XtX);
     if (rc != CBINSCATTER_OK) goto cleanup;

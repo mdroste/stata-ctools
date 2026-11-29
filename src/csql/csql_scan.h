@@ -19,6 +19,7 @@
  * csql_read_strls.
  */
 #include "csql/csql_internal.h"
+#include "ctools_utf8.h"
 
 typedef struct
 {
@@ -36,6 +37,7 @@ typedef struct
     unsigned char *copy;  /* [nproj] strings in the arena: copy when served */
     csql_arena arena;
     int rc;
+    char error[256];
 } csql_pre;
 
 /* Decode rows [pre->r0, pre->r0 + pre->n) of the projected columns into pre

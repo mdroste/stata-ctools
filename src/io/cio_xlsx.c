@@ -224,7 +224,9 @@ int cio_scan_xlsx(cio_dataset *dataset, const char *path)
         goto done;
     /* Like native, a cellrange() must lie within the worksheet's data area. */
     const XLSXCellRange *cr = &x.cell_range;
-    const char *outside = cr->start_col > x.area_max_col ? "column range in option cellrange();\n    The upper left column is right of the data area in the worksheet."
+    const char *outside = cr->start_col >= 0 && cr->start_col < x.min_col ? "column range in option cellrange();\n    The upper left column is left of the data area in the worksheet."
+                          : cr->start_row >= 0 && cr->start_row < x.min_row ? "row range in option cellrange();\n    The upper left row is above the data area in the worksheet."
+                          : cr->start_col > x.area_max_col ? "column range in option cellrange();\n    The upper left column is right of the data area in the worksheet."
                           : cr->end_col > x.area_max_col ? "column range in option cellrange();\n    The lower right column is right of the data area in the worksheet."
                           : cr->start_row > x.area_max_row ? "row range in option cellrange();\n    The upper left row is after the data area in the worksheet."
                           : cr->end_row > x.area_max_row ? "row range in option cellrange();\n    The lower right row is after the data area in the worksheet."

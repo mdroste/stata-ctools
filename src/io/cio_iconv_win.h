@@ -128,7 +128,30 @@ static inline size_t cio_iconv(iconv_t c, char **in, size_t *inleft, char **out,
     /* Like iconv, convert every complete unit and leave an incomplete
        trailing UTF-16 byte in *inleft, reported as EINVAL. */
     size_t usable = *inleft;
-    int partial = 0, n;
+    int partial = 0, invalid = 0, n;
+    /* Windows' permissive bulk decoder can consume an ASCII delimiter as
+       the trail of a malformed DBCS character. Stop before that lead byte;
+       iconv callers then discard just it and retry the untouched delimiter. */
+    if (c->source == 932 || c->source == 936 || c->source == 949 || c->source == 950 ||
+        c->source == 51949) {
+        const unsigned char *b = (const unsigned char *)*in;
+        for (size_t i = 0; i < usable; i++) {
+            int euc = c->source == 51949;
+            int lead = euc ? b[i] >= 0xa1 : IsDBCSLeadByteEx(c->source, b[i]);
+            if (!lead) continue;
+            int valid = i + 1 < usable;
+            if (valid) {
+                unsigned trail = b[i + 1];
+                valid = euc ? trail >= 0xa1 && trail <= 0xfe :
+                        c->source == 932 ? trail >= 0x40 && trail <= 0xfc && trail != 0x7f :
+                        c->source == 950 ? ((trail >= 0x40 && trail <= 0x7e) || (trail >= 0xa1 && trail <= 0xfe)) :
+                        c->source == 949 ? ((trail >= 'A' && trail <= 'Z') || (trail >= 'a' && trail <= 'z') || (trail >= 0x81 && trail <= 0xfe)) :
+                        trail >= 0x40 && trail <= 0xfe && trail != 0x7f;
+            }
+            if (!valid) { usable = i; invalid = 1; break; }
+            i++;
+        }
+    }
     if (c->source == 1200 || c->source == 1201)
     {
         partial = (int)(usable % 2);
@@ -189,6 +212,11 @@ static inline size_t cio_iconv(iconv_t c, char **in, size_t *inleft, char **out,
     *inleft -= usable;
     *out += bytes;
     *outleft -= (size_t)bytes;
+    if (invalid)
+    {
+        errno = EILSEQ;
+        return (size_t)-1;
+    }
     if (partial)
     {
         errno = EINVAL;

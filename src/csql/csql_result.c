@@ -270,6 +270,7 @@ static double value_at(const res_col *c, const void *d, size_t i)
         int32_t days = ((const duckdb_date *)d)[i].days;
         /* +-infinity dates */
         if (days == INT32_MAX || days == -INT32_MAX) return csql_missing();
+        if (c->period == 'c') return ((double)days + CSQL_DAYS_1960_1970) * 86400000.0;
         if (c->period) return (double)csql_period_of_day((int64_t)days + CSQL_DAYS_1960_1970, c->period);
         return (double)days + CSQL_DAYS_1960_1970;
     }
@@ -279,7 +280,10 @@ static double value_at(const res_col *c, const void *d, size_t i)
         double ms = c->div == 1 ? (double)v : c->div < 1 ? (double)v * 1000.0
                                                          : (double)(v / (int64_t)c->div) +
                                                                (double)(v % (int64_t)c->div) / c->div;
-        return ms + (double)CSQL_MS_1960_1970;
+        ms += (double)CSQL_MS_1960_1970;
+        if (c->period == 'd') return floor(ms / 86400000.0);
+        if (c->period) return (double)csql_period_of_day((int64_t)floor(ms / 86400000.0), c->period);
+        return ms;
     }
     case K_TIME: {
         int64_t v = ((const int64_t *)d)[i];
@@ -512,7 +516,12 @@ static void inherit(csql_ctx *ctx, res_col *c, int labels, const csql_source **l
             } else if (c->kind == K_DATE) copy = src_date;
             else if (c->kind == K_TS) copy = src_tc;
             else if (c->kind == K_TIME || c->kind == K_ENUM || c->kind == K_BOOL) copy = 0;
-            else copy = !(ctx->datetime && (src_date || src_tc || per));
+            else {
+                /* Parquet metadata may describe numeric period counts;
+                 * DuckDB has not mapped those integers to DATE. */
+                int parquet = strstr(best->origin, ".parquet") != NULL || strstr(best->origin, ".parq") != NULL;
+                copy = !(ctx->datetime && (src_date || src_tc || per)) || (parquet && per);
+            }
             if (copy) snprintf(c->format, sizeof(c->format), "%s", bv->format);
         }
         if (src_string && dst_string && bv->format[1] == '-' && c->stype == CTOOLS_DTA_STR)
@@ -1066,6 +1075,27 @@ static void save_first_row(const res_col *cols, size_t ncols, duckdb_data_chunk 
             snprintf(sname, sizeof(sname), "__csql_v%llu", (unsigned long long)j + 1);
             SF_scal_save(sname, v);
             number_text(v, text, sizeof(text));
+            if (ok && c->kind == K_INT)
+                snprintf(text, sizeof(text), "%lld", (long long)int_at(d, c->bytes, 0));
+            else if (ok && c->kind == K_UINT)
+                snprintf(text, sizeof(text), "%llu", (unsigned long long)uint_at(d, c->bytes, 0));
+            else if (ok && (c->kind == K_HUGE || c->kind == K_UHUGE)) {
+                duckdb_uhugeint h;
+                memcpy(&h, d, sizeof(h));
+                unsigned __int128 bits = ((unsigned __int128)h.upper << 64) | h.lower;
+                int negative = c->kind == K_HUGE && (h.upper >> 63);
+                if (negative) bits = (~bits) + 1;
+                char reversed[40];
+                size_t len = 0, pos = 0;
+                do { reversed[len++] = '0' + (char)(bits % 10); bits /= 10; } while (bits);
+                if (negative) text[pos++] = '-';
+                while (len) text[pos++] = reversed[--len];
+                text[pos] = 0;
+            }
+            if (ok && ((c->kind == K_INT && (int_at(d, c->bytes, 0) > INT64_C(9007199254740992) || int_at(d, c->bytes, 0) < -INT64_C(9007199254740992))) ||
+                       (c->kind == K_UINT && uint_at(d, c->bytes, 0) > UINT64_C(9007199254740992)) ||
+                       ((c->kind == K_HUGE || c->kind == K_UHUGE) && fabs(v) >= 9007199254740992.0)))
+                ctools_msg("", "{txt}note: %s exceeds exact scalar integer precision; use local() for integer text", c->name);
             SF_macro_save(mname, text);
         }
     }
@@ -1406,6 +1436,11 @@ static int store_plan(csql_ctx *ctx, duckdb_result *res, const csql_out_opts *op
         if (j == jn) continue;
         res_col *c = &cols[j];
         const csql_meta_var *ev = NULL;
+        if (opts->replace && c->orig && strcmp(c->orig, c->name)) {
+            snprintf(ctx->error, sizeof(ctx->error), "replace requires unique, valid Stata column names: %s", c->orig);
+            rc = 198;
+            break;
+        }
         for (size_t v = 0; v < mem->nvars && !ev; v++)
             if (!strcmp(mem->vars[v].name, c->name)) ev = &mem->vars[v];
         if (ev && !opts->replace) {
@@ -1420,6 +1455,11 @@ static int store_plan(csql_ctx *ctx, duckdb_result *res, const csql_out_opts *op
             ctools_dta_type et = code_type(ev->type, &ew);
             /* a DATE into a %tm (%tq, %th, %tw) variable: its periods */
             if (c->kind == K_DATE && ctx->datetime) c->period = csql_period_format(ev->format);
+            if (c->kind == K_DATE && ctx->datetime && fmt_kind(ev->format, "tc")) c->period = 'c';
+            if (c->kind == K_TS && ctx->datetime) {
+                c->period = csql_period_format(ev->format);
+                if (fmt_kind(ev->format, "td") || (ev->format[0] == '%' && ev->format[1] == 'd')) c->period = 'd';
+            }
             int estr = !numeric_stype(et), cstr = !numeric_stype(c->stype);
             if (c->kind == K_NULL) {
                 /* NULL clears a variable of either kind */

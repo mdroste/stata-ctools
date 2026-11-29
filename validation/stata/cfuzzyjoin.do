@@ -1280,19 +1280,15 @@ else {
     if _rc test_fail "extra group: strL equals str#" "groups differ"
     else test_pass "extra group: strL equals str#"
 }
-* strL beyond 2,045 bytes: compared on the first 2,045 bytes (documented)
+* STR-07: reject oversize strL, preserving original text.
 clear
 quietly set obs 3
 quietly gen strL s = "abcdefghij" * 300
 quietly replace s = s + "tail" in 2
 quietly replace s = "Q" + s in 3
 capture noisily cfuzzyjoin group s, gen(g) threshold(0.0001)
-if _rc test_fail "extra group: strL compared on 2,045 bytes" "r(`=_rc')"
-else {
-    capture assert g[1] == g[2] & g[3] != g[1]
-    if _rc test_fail "extra group: strL compared on 2,045 bytes" "groups `=g[1]' `=g[2]' `=g[3]'"
-    else test_pass "extra group: strL compared on 2,045 bytes"
-}
+if _rc==198 & strlen(s[2])==3004 test_pass "extra group: oversize strL refused intact"
+else test_fail "extra group: oversize strL refused intact" "unexpected result"
 
 * thresholds at the cutoff (normalize(longer): 1/4 and 1/8; none: 1 edit;
 * shorter: 1/3)
@@ -1431,19 +1427,15 @@ quietly recast strL s1 s2
 foreach sim in "bigram" "token" {
     _cfx_cpar s1 s2, testname("extra match columns strL: `sim'") opts(sim(`sim'))
 }
-* strL values beyond 2,045 bytes: compared on their first 2,045 (documented)
+* STR-07: reject oversize strL instead of returning truncated values.
 clear
 quietly set obs 2
 quietly gen strL s1 = "abcdefghij" * 300
 quietly gen strL s2 = s1 + "tail"
 quietly replace s2 = "zz" in 2
 capture noisily cfuzzyjoin match s1 s2, gen(sc)
-if _rc test_fail "extra match columns: strL compared on 2,045 bytes" "r(`=_rc')"
-else {
-    capture assert sc[1] == 1 & sc[2] == 0
-    if _rc test_fail "extra match columns: strL compared on 2,045 bytes" "scores `=sc[1]' `=sc[2]'"
-    else test_pass "extra match columns: strL compared on 2,045 bytes"
-}
+if _rc==198 & strlen(s1[1])==3000 test_pass "extra match columns: oversize strL refused intact"
+else test_fail "extra match columns: oversize strL refused intact" "unexpected result"
 * all strings empty
 clear
 quietly set obs 3

@@ -1014,11 +1014,13 @@ if `mocked' {
 * Records: old, main, elsewhere, new; shared file from the new release; new,
 * elsewhere and the dropped old file present. Then: the only record kept,
 * none added, its files present.
-if `mocked' & !`rc_records' & "`: word 1 of `counts''`: word 2 of `counts''`: word 3 of `counts''`: word 4 of `counts''`: word 5 of `counts''`: word 6 of `counts''`: word 7 of `counts''`: word 8 of `counts''" == "00111110" {
+* This fixture deliberately keeps the old mocked ctools.ado first on adopath;
+* the post-install shadow check must report498 after records/files update.
+if `mocked' & `rc_records' == 498 & "`: word 1 of `counts''`: word 2 of `counts''`: word 3 of `counts''`: word 4 of `counts''`: word 5 of `counts''`: word 6 of `counts''`: word 7 of `counts''`: word 8 of `counts''" == "00111110" {
     test_pass "ctools update removes records of earlier GitHub installs"
 }
 else test_fail "ctools update records" "mocked=`mocked' rc=`rc_records' counts=`counts'"
-if `mocked' & !`rc_same' & "`: word 9 of `counts''`: word 10 of `counts''`: word 11 of `counts''`: word 12 of `counts''" == "1011" {
+if `mocked' & `rc_same' == 498 & "`: word 9 of `counts''`: word 10 of `counts''`: word 11 of `counts''`: word 12 of `counts''" == "1011" {
     test_pass "ctools update keeps the only record when net records nothing"
 }
 else test_fail "ctools update without a new record" "mocked=`mocked' rc=`rc_same' counts=`counts'"

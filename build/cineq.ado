@@ -598,7 +598,8 @@ program define _cineq_impl, rclass
                 di as txt "Distributional summary statistics, `sumdist' quantile groups" _continue
                 if `nby' {
                     _cineq_keytext `by', obs(`=`I'[`g', 1]')
-                    di as txt ", " as res `"`r(text)'"'
+                    local keytext = r(text)
+                    di as txt ", " as res `"`macval(keytext)'"'
                 }
                 else di
                 _cineq_sumdist, matrix(`R') row(`g') ngroups(`sumdist') spec(`spec')
@@ -616,7 +617,8 @@ program define _cineq_impl, rclass
                     di as txt "Decomposition of the `iname' by source" _continue
                     if `nby' {
                         _cineq_keytext `by', obs(`=`I'[`g', 1]')
-                        di as txt ", " as res `"`r(text)'"'
+                        local keytext = r(text)
+                    di as txt ", " as res `"`macval(keytext)'"'
                     }
                     else di
                     _cineq_sources, matrix(`X') first(`=(`g' - 1) * (`nsrc' + 1) + 1') ///
@@ -1076,9 +1078,9 @@ program define _cineq_keytext, rclass
             if "`vl'" != "" & !missing(`x') & `x' == floor(`x') local t : label `vl' `x'
             else local t = string(`x', "`: format `v''")
         }
-        local text `"`text'`=cond(`"`text'"' == "", "", " ")'`v' = `=strtrim(`"`t'"')'"'
+        mata: st_local("text", st_local("text") + (strlen(st_local("text")) ? " " : "") + st_local("v") + " = " + strtrim(st_local("t")))
     }
-    return local text `"`text'"'
+    return local text `"`macval(text)'"'
 end
 
 * sumdist's table of one row of results: spec holds, for each of q, qrel,
@@ -1192,29 +1194,29 @@ program define _cineq_graph
         if "`bygroup'" != "" {
             local o = `submatrix'[`r', 2]
             _cineq_keytext `by' `bygroup', obs(`o')
-            local lab `"`r(text)'"'
+            local lab = r(text)
         }
         else if `nby' {
             _cineq_keytext `by', obs(`=`obsmat'[`r', 1]')
-            local lab `"`r(text)'"'
+            local lab = r(text)
         }
-        local order `"`order' `r' `"`lab'"'"'
+        local order `"`macval(order)' `r' `"`macval(lab)'"'"'
     }
     local legend legend(off)
-    if `nc' > 1 local legend legend(order(`order'))
+    if `nc' > 1 local legend legend(order(`macval(order)'))
     if "`type'" == "lorenz" {
         twoway `plots' (function y = x, range(0 1) lpattern(dash)), ///
             xtitle("Cumulative population share") ytitle("Cumulative share of `varname'") ///
-            title("Lorenz curve") aspectratio(1) `legend' `options'
+            title("Lorenz curve") aspectratio(1) `macval(legend)' `options'
     }
     else if "`type'" == "glorenz" {
         twoway `plots', xtitle("Cumulative population share") ///
             ytitle("Generalized Lorenz ordinate of `varname'") title("Generalized Lorenz curve") ///
-            `legend' `options'
+            `macval(legend)' `options'
     }
     else {
         twoway `plots', xtitle("Population share") ytitle("`varname'") ///
-            title("Pen's parade (quantile function)") `legend' `options'
+            title("Pen's parade (quantile function)") `macval(legend)' `options'
     }
 end
 
@@ -1334,9 +1336,9 @@ program define _cineq_table
                 if "`vl`k''" != "" & !missing(`x') & `x' == floor(`x') local t : label `vl`k'' `x'
                 else local t = string(`x', "`vf`k''")
             }
-            local t = usubstr(`"`t'"', 1, 24)
-            local t`r'_`k' `"`t'"'
-            local kw`k' = max(`kw`k'', udstrlen(`"`t'"'))
+            local t = usubstr(`"`macval(t)'"', 1, 24)
+            local t`r'_`k' : copy local t
+            local kw`k' = max(`kw`k'', udstrlen(`"`macval(t)'"'))
         }
     }
     local keyw 0
@@ -1402,11 +1404,11 @@ program define _cineq_table
         forvalues r = 1/`rows' {
             local line
             forvalues k = 1/`nk' {
-                local line `"`line' %`kw`k''s `"`t`r'_`k''"' " ""'
+                local line `"`macval(line)' %`kw`k''s `"`macval(t`r'_`k')'"' " ""'
             }
             if `nk' == 0 local line `"" ""'
             local cells : subinstr local tmpl "@R" "`r'", all
-            di as txt `line' "{c |}" as res `cells'
+            di as txt `macval(line)' "{c |}" as res `cells'
             if `boot' {
                 local cells : subinstr local stmpl "@R" "`r'", all
                 di as txt `blank' "{c |}" as res `cells'

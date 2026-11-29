@@ -134,6 +134,10 @@ program define csample, byable(onecall)
         scalar _csample_threads = 0
         exit 0
     }
+    if "`by'" != "" & "`in'" != "" {
+        di as error "in may not be combined with by()"
+        exit 190
+    }
     * sample leaves the data sorted by the by() variables
     local sort_by `by'
 
@@ -239,6 +243,7 @@ program define csample, byable(onecall)
     * Call plugin with ALL variables (cencode pattern)
     * Pass keep_idx so C code knows which variable to write to
     if `__timing' quietly _ctools_clock __ct_call
+    nobreak {
     plugin call ctools_plugin `allvars' `touse', ///
         "csample `threads_opt' `keep_idx' `nby' `by_indices' `opts'"
     if `__timing' quietly _ctools_clock __ct_post
@@ -258,6 +263,7 @@ program define csample, byable(onecall)
     * As sample, leave the data sorted by the by() variables (stable: the
     * kept observations keep their order within each group)
     if "`sort_by'" != "" sort `sort_by', stable
+    }
 
     * Summary message
     local dropped = scalar(_csample_dropped)

@@ -54,6 +54,7 @@ COMPANIONS = {
     "csample/csample_impl.c": ["ctools_group.c"],
     "cbsample/cbsample_impl.c": ["ctools_group.c"],
     "cexport/cexport_parse.c": ["formats/ctools_output.c"],
+    "formats/ctools_dta.c": ["formats/ctools_output.c"],
     "cexport/cexport_xlsx.c": ["ctools_text.c", "formats/excel_address.c"],
     "formats/xlsx_xml.c": ["formats/excel_address.c"],
     "cppmlhdfe/cppmlhdfe_irls.c": [
@@ -325,7 +326,7 @@ def run_transfer(name, *, passive=False):
                     ]
             else:
                 flags += [
-                    "-DSYSTEM=OPUNIX",
+                    "-DSYSTEM=STWIN32" if platform.system() == "Windows" else "-DSYSTEM=OPUNIX",
                     "-D_GNU_SOURCE",
                     "-ffunction-sections",
                     "-fdata-sections",
@@ -343,6 +344,8 @@ def run_transfer(name, *, passive=False):
                         str(source_dir / f)
                         for f in ("ctools_types.c", "ctools_arena.c", "ctools_threads.c")
                     ],
+                    *([str(p) for p in sorted(source_dir.glob("ctools_sort_*.c"))]
+                      if platform.system() == "Windows" else []),
                     "-o",
                     str(binary),
                 ],

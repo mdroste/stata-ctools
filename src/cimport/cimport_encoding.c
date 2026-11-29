@@ -719,6 +719,25 @@ int cimport_convert_named_to_utf8(const char *data, size_t size, const char *nam
     }
     if (!strcmp(canonical,"utf32le") || !strcmp(canonical,"utf32be") ||
         !strcmp(canonical,"utf16be")) return 198;
+    /* A malformed UTF-16 surrogate can make the platform decoder consume
+       the following delimiter. Reject it before conversion rather than
+       silently changing the records or substituting an unrequested value. */
+    if (!strcmp(canonical,"utf-16le") || !strcmp(canonical,"UTF-16LE") ||
+        !strcmp(canonical,"utf-16be") || !strcmp(canonical,"UTF-16BE")) {
+        int little = canonical[strlen(canonical)-2] == 'l' || canonical[strlen(canonical)-2] == 'L';
+        const unsigned char *b = (const unsigned char *)data;
+        if (size & 1) return 459;
+        for (size_t i=0; i<size; i+=2) {
+            unsigned u = little ? b[i] | (unsigned)b[i+1]<<8 : (unsigned)b[i]<<8 | b[i+1];
+            if (u >= 0xdc00 && u <= 0xdfff) return 459;
+            if (u >= 0xd800 && u <= 0xdbff) {
+                if (i+3 >= size) return 459;
+                unsigned v = little ? b[i+2] | (unsigned)b[i+3]<<8 : (unsigned)b[i+2]<<8 | b[i+3];
+                if (v < 0xdc00 || v > 0xdfff) return 459;
+                i += 2;
+            }
+        }
+    }
     if (!strcmp(canonical,"utf-32le") || !strcmp(canonical,"utf-32be")) {
         CImportEncoding enc=!strcmp(canonical,"utf-32le") ? CIMPORT_ENC_UTF32LE : CIMPORT_ENC_UTF32BE;
         CImportEncodingDetection detected=cimport_detect_encoding(data,size);

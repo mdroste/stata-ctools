@@ -898,6 +898,7 @@ static ST_retcode do_iv_regression(void)
     const int bs_retain = civreghdfe_boot_retain_requested && civreghdfe_boot_retain_hook;
     ST_int *bs_partial = NULL, *bs_collin_z = NULL;
     ST_double *bs_tilde = NULL, *bs_b = NULL;
+    ST_double *center_means = NULL;
     ST_double *conley_c = NULL;  /* vce(conley): N x conley_nvars */
     ST_int bs_endo_in_z = 0;
 
@@ -1523,6 +1524,8 @@ static ST_retcode do_iv_regression(void)
         } else if (weight_type == 2) {
             /* fweight: N_eff = sum(fw) */
             N_eff = sum_w_c;
+            ST_double iw = 0;
+            if (!SF_scal_use("__civreghdfe_iweight", &iw) && iw == 1) N_eff = floor(N_eff);
         }
     }
 
@@ -2477,6 +2480,76 @@ static ST_retcode do_iv_regression(void)
     xb.ex.conley = conley_c;
     xb.ex.conley_nvars = conley_c ? conley_nvars : 0;
 
+    /* Translate ill-conditioned models with an explicit constant before
+     * cross-products. A translation is exact model algebra; retain the
+     * ordinary path when means are small relative to variation. */
+    ST_int center_cons = -1;
+    ST_double center_y = 0;
+    if (!rc && G == 0 && has_cons_value != 0 && n_partial == 0 && K_exog > 0) {
+        ST_int c = K_exog - 1;
+        int is_one = 1, needs_center = 0;
+        for (ST_int i = 0; i < N; i++) if (X_exog_dem[(size_t)c * N + i] != 1.0) is_one = 0;
+        if (is_one) {
+            center_means = calloc((size_t)(K_total + K_iv), sizeof(ST_double));
+            if (!center_means) rc = 920;
+            ST_double sw = weights_c ? 0 : N;
+            if (weights_c) for (ST_int i = 0; i < N; i++) sw += weights_c[i];
+            for (ST_int k = 0; !rc && k < K_total + K_iv; k++) {
+                if (k == c || k == K_total + c) continue;
+                ST_double *x = k < K_exog ? X_exog_dem + (size_t)k * N :
+                    k < K_total ? X_endog_dem + (size_t)(k - K_exog) * N : Z_dem + (size_t)(k - K_total) * N;
+                ST_double m = 0;
+                for (ST_int i = 0; i < N; i++) m += (weights_c ? weights_c[i] : 1) * x[i];
+                m /= sw;
+                center_means[k] = m;
+                ST_double ss = civ_wss_dev(x, weights_c, N);
+                if (ss > 0 && fabs(m) > 100 * sqrt(ss / sw)) needs_center = 1;
+            }
+            if (!rc && needs_center) {
+                center_cons = c;
+                for (ST_int i = 0; i < N; i++) center_y += (weights_c ? weights_c[i] : 1) * y_dem[i];
+                center_y /= sw;
+                for (ST_int i = 0; i < N; i++) y_dem[i] -= center_y;
+                for (ST_int k = 0; k < K_total + K_iv; k++) {
+                    if (k == c || k == K_total + c) continue;
+                    ST_double *x = k < K_exog ? X_exog_dem + (size_t)k * N :
+                        k < K_total ? X_endog_dem + (size_t)(k - K_exog) * N : Z_dem + (size_t)(k - K_total) * N;
+                    for (ST_int i = 0; i < N; i++) x[i] -= center_means[k];
+                }
+                /* User-supplied moment matrices have the original units. */
+                for (int which = 0; which < 2; which++) {
+                    ST_double *dest = which ? xb.W0 : xb.S0;
+                    if (!dest) continue;
+                    ST_double *old = malloc((size_t)K_iv * K_iv * sizeof(ST_double));
+                    if (!old) { rc = 920; break; }
+                    memcpy(old, dest, (size_t)K_iv * K_iv * sizeof(ST_double));
+                    for (ST_int i = 0; i < K_iv; i++) for (ST_int j = 0; j < K_iv; j++) {
+                        ST_double value = old[i * K_iv + j];
+                        if (!which) {
+                            ST_double mi = center_means[K_total + i], mj = center_means[K_total + j];
+                            value += -mi * old[c * K_iv + j] - mj * old[i * K_iv + c] + mi * mj * old[c * K_iv + c];
+                        } else {
+                            if (i == c) for (ST_int k = 0; k < K_iv; k++) value += center_means[K_total + k] * old[k * K_iv + j];
+                            if (j == c) for (ST_int k = 0; k < K_iv; k++) value += center_means[K_total + k] * old[i * K_iv + k];
+                            if (i == c && j == c) for (ST_int k = 0; k < K_iv; k++) for (ST_int l = 0; l < K_iv; l++)
+                                value += center_means[K_total + k] * center_means[K_total + l] * old[k * K_iv + l];
+                        }
+                        dest[i * K_iv + j] = value;
+                    }
+                    free(old);
+                }
+                if (b0) {
+                    b0[c] -= center_y;
+                    for (ST_int k = 0; k < K_total; k++) if (k != c) b0[c] += center_means[k] * b0[k];
+                }
+            }
+        }
+    }
+    if (!rc && !(N_eff - K_total - n_abs_x_exog - n_abs_x_endog - sdof_extra - df_a - dofminus > 0)) {
+        SF_error("civreghdfe: insufficient residual degrees of freedom after absorbing fixed effects\n");
+        rc = 504;
+    }
+
     ST_double lambda = 1.0;
     if (!rc) rc = ivest_compute_2sls(
         y_dem, X_exog_dem, X_endog_dem, Z_dem,
@@ -2494,6 +2567,7 @@ static ST_retcode do_iv_regression(void)
         n_abs_x_exog + n_abs_x_endog, n_abs_x_exog + n_abs_z_excl, n_abs_exog_all,
         dofminus_vce, small, b0, K_excl_dropped, &xb.ex
     );
+    const int centered_first_system = center_cons >= 0 && xb.ex.ffirst;
     civ_extra_free(&xb);
     free(b0);
     free(test_idx);
@@ -2541,7 +2615,9 @@ static ST_retcode do_iv_regression(void)
         y_mean += w * y_dem[i];
         sum_w += w;
     }
-    y_mean = (G > 0 || has_cons_value != 0) ? y_mean / sum_w : 0.0;
+    ST_int absorbed_intercept = 0;
+    for (ST_int g = 0; g < G; g++) if (state->factors[g].has_intercept) absorbed_intercept = 1;
+    y_mean = (absorbed_intercept || (G == 0 && has_cons_value != 0)) ? y_mean / sum_w : 0.0;
 
     /* Compute TSS (centered) = sum(w * (y - ybar)^2) */
     for (ST_int i = 0; i < N; i++) {
@@ -2582,6 +2658,8 @@ static ST_retcode do_iv_regression(void)
     }
     free(fit);
 
+    if ((iv_rc = ctools_scal_save("__civreghdfe_tss_centered", civ_wss_dev(y_dem, weights_c, N))))
+        goto iv_cleanup;
     ST_double r2 = (tss > 0) ? 1.0 - rss / tss : 0.0;
 
     /* Compute df_r:
@@ -2620,6 +2698,93 @@ static ST_retcode do_iv_regression(void)
     /* End stats timing, start store timing */
     double t_stats = ctools_timer_seconds() - t_stats_start;
     double t_store_start = ctools_timer_seconds();
+
+    if (center_cons >= 0) {
+        const ST_int c = center_cons;
+        beta[c] += center_y;
+        for (ST_int k = 0; k < K_total; k++) if (k != c) beta[c] -= center_means[k] * beta[k];
+        ST_double *vc = calloc((size_t)K_total, sizeof(ST_double));
+        if (!vc) { iv_rc = 920; goto iv_cleanup; }
+        for (ST_int j = 0; j < K_total; j++) {
+            vc[j] = V[c * K_total + j];
+            for (ST_int k = 0; k < K_total; k++) if (k != c) vc[j] -= center_means[k] * V[k * K_total + j];
+        }
+        ST_double vv = vc[c];
+        for (ST_int k = 0; k < K_total; k++) if (k != c) vv -= center_means[k] * vc[k];
+        for (ST_int j = 0; j < K_total; j++) V[c * K_total + j] = V[j * K_total + c] = vc[j];
+        V[c * K_total + c] = vv;
+        free(vc);
+        /* S and W are moments in the original instrument coordinates. */
+        ST_double *M = calloc((size_t)K_iv * K_iv, sizeof(ST_double));
+        if (!M) { iv_rc = 920; goto iv_cleanup; }
+        for (ST_int which = 0; which < 2 && !iv_rc; which++) {
+            const char *name = which ? "__civreghdfe_W" : "__civreghdfe_S";
+            for (ST_int i = 0; i < K_iv && !iv_rc; i++) for (ST_int j = 0; j < K_iv && !iv_rc; j++)
+                iv_rc = SF_mat_el((char *)name, i + 1, j + 1, M + i * K_iv + j);
+            for (ST_int i = 0; i < K_iv && !iv_rc; i++) for (ST_int j = 0; j < K_iv && !iv_rc; j++) {
+                ST_double value = M[i * K_iv + j];
+                if (!which) {
+                    ST_double mi = center_means[K_total + i], mj = center_means[K_total + j];
+                    value += mi * M[c * K_iv + j] + mj * M[i * K_iv + c] + mi * mj * M[c * K_iv + c];
+                } else {
+                    if (i == c) for (ST_int k = 0; k < K_iv; k++) value -= center_means[K_total + k] * M[k * K_iv + j];
+                    if (j == c) for (ST_int k = 0; k < K_iv; k++) value -= center_means[K_total + k] * M[i * K_iv + k];
+                    if (i == c && j == c) for (ST_int k = 0; k < K_iv; k++) for (ST_int l = 0; l < K_iv; l++)
+                        value += center_means[K_total + k] * center_means[K_total + l] * M[k * K_iv + l];
+                }
+                iv_rc = ctools_mat_store(name, i + 1, j + 1, value);
+            }
+        }
+        free(M);
+        if (iv_rc) goto iv_cleanup;
+        /* The saved first-stage/reduced-form system uses instrument order
+         * [excluded, included], with the constant last in each equation.
+         * Its slopes and residuals are translation-invariant; map intercepts,
+         * their covariance rows, and moment covariances back as well. */
+        if (centered_first_system) {
+            const ST_int L = K_iv, Q = K_endog + 1, D = L * Q;
+            const ST_int L1 = K_iv - K_exog;
+            ST_double *means = calloc((size_t)L, sizeof(ST_double));
+            ST_double *system = calloc((size_t)D * D, sizeof(ST_double));
+            if (!means || !system) { free(means); free(system); iv_rc = 920; goto iv_cleanup; }
+            for (ST_int r = 0; r < L; r++) {
+                ST_int p = r < L1 ? K_exog + r : r - L1;
+                means[r] = center_means[K_total + p];
+            }
+            for (ST_int q = 0; q < Q && !iv_rc; q++) {
+                ST_double intercept = q ? center_means[K_exog + q - 1] : center_y;
+                for (ST_int r = 0; r < L && !iv_rc; r++) {
+                    ST_double b;
+                    iv_rc = SF_mat_el("__civreghdfe_sfb", 1, q * L + r + 1, &b);
+                    intercept += r == L - 1 ? b : -means[r] * b;
+                }
+                if (!iv_rc) iv_rc = ctools_mat_store("__civreghdfe_sfb", 1, (q + 1) * L, intercept);
+            }
+            for (ST_int which = 0; which < 2 && !iv_rc; which++) {
+                const char *name = which ? "__civreghdfe_sfS" : "__civreghdfe_sfV";
+                for (ST_int i = 0; i < D && !iv_rc; i++) for (ST_int j = 0; j < D && !iv_rc; j++)
+                    iv_rc = SF_mat_el((char *)name, i + 1, j + 1, system + (size_t)i * D + j);
+                for (ST_int i = 0; i < D && !iv_rc; i++) for (ST_int j = 0; j < D && !iv_rc; j++) {
+                    ST_int bi = i / L * L, bj = j / L * L;
+                    ST_int ci = bi + L - 1, cj = bj + L - 1;
+                    ST_double value = system[(size_t)i * D + j];
+                    if (which) {
+                        ST_double mi = means[i % L], mj = means[j % L];
+                        value += mi * system[(size_t)ci * D + j] + mj * system[(size_t)i * D + cj]
+                               + mi * mj * system[(size_t)ci * D + cj];
+                    } else {
+                        if (i == ci) for (ST_int k = 0; k < L; k++) value -= means[k] * system[(size_t)(bi + k) * D + j];
+                        if (j == cj) for (ST_int k = 0; k < L; k++) value -= means[k] * system[(size_t)i * D + bj + k];
+                        if (i == ci && j == cj) for (ST_int k = 0; k < L; k++) for (ST_int l = 0; l < L; l++)
+                            value += means[k] * means[l] * system[(size_t)(bi + k) * D + bj + l];
+                    }
+                    iv_rc = ctools_mat_store(name, i + 1, j + 1, value);
+                }
+            }
+            free(means); free(system);
+            if (iv_rc) goto iv_cleanup;
+        }
+    }
 
     const civreghdfe_result result = {
         .df_r_val = df_r_val,
@@ -2712,6 +2877,7 @@ static ST_retcode do_iv_regression(void)
     CTOOLS_SAVE_THREAD_INFO("_civreghdfe");
 
 iv_cleanup:
+    free(center_means);
     /* Single exit: releases whatever the stage reached had allocated,
        including after a failed result publication. The memory is returned
        by a helper thread after the plugin call (ctools_release.h): at 10M

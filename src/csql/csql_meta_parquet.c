@@ -90,7 +90,11 @@ int csql_pq_source(const char *origin, const char *schema, size_t sl, const char
                 char num[32], *endp;
                 snprintf(num, sizeof(num), "%.*s", (int)(cl2 < 31 ? cl2 : 31), code);
                 long v = strtol(num, &endp, 10);
-                if (*endp || v < -2147483647L || v > 2147483620L) continue; /* .a, ... */
+                if (num[0] == '.' && (!num[1] || (num[1] >= 'a' && num[1] <= 'z' && !num[2]))) {
+                    v = 2147483621L + (num[1] ? num[1] - 'a' + 1 : 0);
+                    endp = num + strlen(num);
+                }
+                if (*endp || v < -2147483647L || v > 2147483647L) continue;
                 char *t = malloc(tl2 + 1);
                 if (!t) {
                     rc = 920;

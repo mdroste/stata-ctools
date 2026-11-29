@@ -1,36 +1,36 @@
 | Stata command | ctools command | Case | Observations | Stata (s) | ctools (s) | Speedup |
 |---|---|---|---:|---:|---:|---:|
-| `export` | `cexport` |  | 1,000,000 | 4.252 | 0.071 | 59.89× |
-| `export` | `cexport` |  | 10,000,000 | 42.939 | 0.485 | 88.53× |
-| `export` | `cexport` |  | 25,000,000 | 106.518 | 1.327 | 80.27× |
-| `import` | `cimport` |  | 1,000,000 | 2.650 | 0.127 | 20.87× |
-| `import` | `cimport` |  | 10,000,000 | 20.047 | 0.960 | 20.88× |
-| `import` | `cimport` |  | 25,000,000 | 53.009 | 2.292 | 23.13× |
-| `export` | `cexport` | excel | 1,000,000 | 94.398 | 0.866 | 109.00× |
-| `export` | `cexport` | spss | 1,000,000 | 2.513 | 0.504 | 4.99× |
-| `export` | `cexport` | spss | 10,000,000 | 24.661 | 4.870 | 5.06× |
-| `export` | `cexport` | sasxport8 | 1,000,000 | 6.325 | 0.840 | 7.53× |
-| `export` | `cexport` | sasxport8 | 10,000,000 | 63.938 | 8.147 | 7.85× |
-| `export` | `cexport` | dbase | 1,000,000 | 9.777 | 7.665 | 1.28× |
-| `export` | `cexport` | dbase | 10,000,000 | 96.338 | 77.596 | 1.24× |
-| `pq save` | `cexport` | pq | 1,000,000 | 0.473 | 0.137 | 3.45× |
-| `pq save` | `cexport` | pq | 10,000,000 | 4.657 | 1.067 | 4.36× |
-| `pq save` | `cexport` | pq | 25,000,000 | 12.567 | 2.643 | 4.75× |
-| `import` | `cimport` | excel | 1,000,000 | 77.016 | 1.177 | 65.43× |
-| `import` | `cimport` | spss | 1,000,000 | 1.912 | 1.288 | 1.48× |
-| `import` | `cimport` | spss | 10,000,000 | 19.302 | 13.169 | 1.47× |
-| `import` | `cimport` | sas | 1,000,000 | 1.586 | 1.032 | 1.54× |
-| `import` | `cimport` | sas | 10,000,000 | 15.103 | 11.472 | 1.32× |
-| `import` | `cimport` | sasxport8 | 1,000,000 | 3.684 | 3.149 | 1.17× |
-| `import` | `cimport` | sasxport8 | 10,000,000 | 35.473 | 30.849 | 1.15× |
-| `import` | `cimport` | dbase | 1,000,000 | 4.498 | 4.283 | 1.05× |
-| `import` | `cimport` | dbase | 10,000,000 | 41.505 | 42.336 | 0.98× |
-| `import` | `cimport` | parquet | 1,000,000 | 0.714 | 0.131 | 5.45× |
-| `import` | `cimport` | parquet | 10,000,000 | 7.152 | 1.090 | 6.56× |
-| `import` | `cimport` | parquet | 25,000,000 | 14.112 | 2.477 | 5.70× |
-| `pq use` | `cimport` | pq | 1,000,000 | 0.128 | 0.127 | 1.01× |
-| `pq use` | `cimport` | pq | 10,000,000 | 1.000 | 0.976 | 1.02× |
-| `pq use` | `cimport` | pq | 25,000,000 | 2.829 | 2.458 | 1.15× |
+| `export` | `cexport` |  | 1,000,000 | 4.297 | 0.069 | 62.28× |
+| `export` | `cexport` |  | 10,000,000 | 43.256 | 0.537 | 80.55× |
+| `export` | `cexport` |  | 25,000,000 | 108.217 | 1.610 | 67.22× |
+| `export` | `cexport` | excel | 1,000,000 | 95.476 | 0.908 | 105.15× |
+| `export` | `cexport` | spss | 1,000,000 | 2.524 | 0.086 | 29.35× |
+| `export` | `cexport` | spss | 10,000,000 | 25.622 | 0.799 | 32.07× |
+| `export` | `cexport` | sasxport8 | 1,000,000 | 6.354 | 0.101 | 62.91× |
+| `export` | `cexport` | sasxport8 | 10,000,000 | 64.851 | 0.921 | 70.41× |
+| `export` | `cexport` | dbase | 1,000,000 | 9.743 | 0.149 | 65.39× |
+| `export` | `cexport` | dbase | 10,000,000 | 97.872 | 1.484 | 65.95× |
+| `pq save` | `cexport` | pq | 1,000,000 | 0.461 | 0.103 | 4.48× |
+| `pq save` | `cexport` | pq | 10,000,000 | 4.797 | 0.846 | 5.67× |
+| `pq save` | `cexport` | pq | 25,000,000 | 12.534 | 2.119 | 5.92× |
+| `import` | `cimport` |  | 1,000,000 | 2.440 | 0.126 | 19.37× |
+| `import` | `cimport` |  | 10,000,000 | 20.013 | 0.983 | 20.36× |
+| `import` | `cimport` |  | 25,000,000 | 51.152 | 2.369 | 21.59× |
+| `import` | `cimport` | excel | 1,000,000 | 76.449 | 1.085 | 70.46× |
+| `import` | `cimport` | spss | 1,000,000 | 1.971 | 0.168 | 11.73× |
+| `import` | `cimport` | spss | 10,000,000 | 18.961 | 1.392 | 13.62× |
+| `import` | `cimport` | sas | 1,000,000 | 1.610 | 0.141 | 11.42× |
+| `import` | `cimport` | sas | 10,000,000 | 15.457 | 1.263 | 12.24× |
+| `import` | `cimport` | sasxport8 | 1,000,000 | 3.719 | 0.135 | 27.55× |
+| `import` | `cimport` | sasxport8 | 10,000,000 | 35.590 | 1.165 | 30.55× |
+| `import` | `cimport` | dbase | 1,000,000 | 4.417 | 0.137 | 32.24× |
+| `import` | `cimport` | dbase | 10,000,000 | 41.543 | 1.190 | 34.91× |
+| `import` | `cimport` | parquet | 1,000,000 | 0.730 | 0.097 | 7.53× |
+| `import` | `cimport` | parquet | 10,000,000 | 7.314 | 0.759 | 9.64× |
+| `import` | `cimport` | parquet | 25,000,000 | 14.443 | 1.640 | 8.81× |
+| `pq use` | `cimport` | pq | 1,000,000 | 0.124 | 0.098 | 1.27× |
+| `pq use` | `cimport` | pq | 10,000,000 | 1.041 | 0.745 | 1.40× |
+| `pq use` | `cimport` | pq | 25,000,000 | 2.807 | 1.606 | 1.75× |
 | `sort` | `csort` |  | 1,000,000 | 0.115 | 0.057 | 2.02× |
 | `sort` | `csort` |  | 10,000,000 | 2.174 | 0.456 | 4.77× |
 | `sort` | `csort` |  | 25,000,000 | 6.260 | 1.150 | 5.44× |

@@ -831,14 +831,15 @@ static double crs_weighted_percentile(const crs_pair *a, size_t n, double W, int
         return fabs(cumulative - G) <= 1e-6 && i + 1 < n ? (a[i].x + a[i + 1].x) / 2.0 : a[i].x;
     }
     double P = W * (double)pct / 100.0;
+    const double tolerance = 1e-12 * fabs(W);
     size_t i = 0;
     double cumulative = a[0].w;
-    while (i + 1 < n && cumulative < P)
+    while (i + 1 < n && cumulative < P - tolerance)
         cumulative += a[++i].w;
-    if (cumulative == P && !negative)
+    if (fabs(cumulative - P) <= tolerance && !negative)
         while (i + 1 < n && cumulative + a[i + 1].w == P)
             cumulative += a[++i].w;
-    return cumulative == P && i + 1 < n ? (a[i].x + a[i + 1].x) / 2.0 : a[i].x;
+    return fabs(cumulative - P) <= tolerance && i + 1 < n ? (a[i].x + a[i + 1].x) / 2.0 : a[i].x;
 }
 
 /* Gather the kept values of source v (with their weights) into the scratch

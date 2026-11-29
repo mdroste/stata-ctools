@@ -381,7 +381,8 @@ program define _cegen_impl
             if "`paren'" == "(" & trim(`"`rest'"') == "" local e `"`inner'"'
             else continue, break
         }
-        capture unab srcvar : `e', max(1)
+        capture confirm name `e'
+        if !_rc capture unab srcvar : `e', max(1)
         if _rc == 0 {
             * egen generates a double from the expression
             capture confirm numeric variable `srcvar'
@@ -403,7 +404,8 @@ program define _cegen_impl
         * weights(): aweights, a numeric variable as it is or an expression
         * (the second source); they do not restrict the sample
         if inlist("`fcn'", "pctile", "xtile") & `"`weights'"' != "" {
-            capture unab wvar : `weights', max(1)
+            capture confirm name `weights'
+            if !_rc capture unab wvar : `weights', max(1)
             if _rc == 0 {
                 capture confirm numeric variable `wvar'
                 if _rc {
@@ -424,6 +426,9 @@ program define _cegen_impl
             local setlabel 1
         }
         if "`fcn'" == "rank" {
+            * Native rank first generates the requested integer storage (overflow
+            * becomes missing), then promotes only fractional tied ranks.
+            if inlist("`type0'", "byte", "int", "long") local needs_egen 1
             * egen's label holds the expression as its function received it,
             * blanks included: one before an if, two before an in, three
             * before the options, five when nothing follows
@@ -740,7 +745,8 @@ program define _cegen_impl
         }
         local fnopts "window=`t'"
         if "`miss'" != "" local fnopts "`fnopts' nomiss"
-        capture unab src : `args', max(1)
+        capture confirm name `args'
+        if !_rc capture unab src : `args', max(1)
         if _rc == 0 confirm numeric variable `src'
         else {
             tempvar x

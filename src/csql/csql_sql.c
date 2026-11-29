@@ -359,7 +359,15 @@ int csql_sql_copy(const char *sql, size_t start, size_t end, csql_copy_stmt *c)
     } else {
         return 0;
     }
-    if (copy_next(&x, &a, &b) != 6 || !word_is(sql, a, b, "TO")) return 0;
+    k = copy_next(&x, &a, &b);
+    if (k != 6 || !word_is(sql, a, b, "TO")) {
+        /* Recognize unsupported COPY table(column-list)/qualified-table
+         * forms far enough to reject .dta output before DuckDB writes CSV. */
+        c->bad_option = 1;
+        snprintf(c->bad, sizeof(c->bad), "table column list (use COPY (SELECT ...) instead)");
+        while (k && !(k == 6 && word_is(sql, a, b, "TO"))) k = copy_next(&x, &a, &b);
+        if (!k) return 0;
+    }
     if (copy_next(&x, &a, &b) != 1 || b < a + 2) return 0;
     {
         size_t o = 0;

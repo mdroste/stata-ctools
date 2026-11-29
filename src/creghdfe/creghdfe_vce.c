@@ -121,6 +121,7 @@ ST_retcode compute_vce_cluster(
 {
     /* Handle degenerate case: single cluster (VCE undefined, like reghdfe) */
     if (num_clusters <= 1) {
+        SF_error("creghdfe: cluster-robust standard errors require at least two clusters in each cluster variable\n");
         return 498;
     }
 

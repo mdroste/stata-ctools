@@ -5,6 +5,26 @@
 
 program define cimport, rclass
     version 14.1
+    nobreak {
+        capture noisily break {
+            version `=_caller()': _cimport_dispatch `macval(0)'
+        }
+        local rc = _rc
+        if `rc' {
+            * Release a scan interrupted between plugin calls, including Break.
+            capture _ctools_load
+            capture program ctools_plugin, plugin using("`__ctools_plugin'")
+            capture plugin call ctools_plugin, "cimport clear"
+            capture plugin call ctools_plugin, "cio clear"
+            capture plugin call ctools_plugin, "cparquet clear"
+        }
+    }
+    if `rc' exit `rc'
+    return add
+end
+
+program define _cimport_dispatch, rclass
+    version 14.1
 
     * Parse the subcommand
     gettoken subcmd 0 : 0, parse(" ,")
@@ -171,23 +191,21 @@ program define cimport, rclass
 
     * Set default delimiter (auto-detect if not specified, matching Stata behavior)
     local plugin_delim "auto"
-    if `"`delimiters'"' != "" {
-        local plugin_delim `"`delimiters'"'
+    if `: length local delimiters' {
+        local plugin_delim : copy local delimiters
     }
 
     local __cimport_delimiters ""
     local __cimport_collapse 0
     local __cimport_asstring 0
-    if `"`delimiters'"' != "" {
+    if `: length local delimiters' {
         _cimport_delimiters `macval(delimiters)'
-        local delimiters `"`r(delimiters)'"'
-        local __cimport_delimiters `"`r(delimiters)'"'
+        mata: st_local("delimiters", st_global("r(delimiters)"))
+        local __cimport_delimiters : copy local delimiters
         local __cimport_collapse = r(collapse)
         local __cimport_asstring = r(asstring)
-        if strlen(`"`delimiters'"') == 1 & !`__cimport_collapse' {
-            local plugin_delim `"`delimiters'"'
-            if `"`delimiters'"' == char(9) local plugin_delim "tab"
-            if `"`delimiters'"' == " " local plugin_delim "space"
+        if `: length local delimiters' == 1 & !`__cimport_collapse' {
+            mata: st_local("plugin_delim", "byte="+strofreal(ascii(st_local("delimiters"))))
         }
         else local plugin_delim "auto"
     }
@@ -294,6 +312,7 @@ program define cimport, rclass
             exit 198
         }
         local decimalsep `"`decimalseparator'"'
+        if "`decimalsep'" == " " local decimalsep "."
     }
 
     * Parse groupseparator - must be single character or empty
@@ -304,6 +323,7 @@ program define cimport, rclass
             exit 198
         }
         local groupsep `"`groupseparator'"'
+        if "`groupsep'" == " " local groupsep ""
     }
 
     * emptylines(): native accepts exactly skip or include. Its reader follows
@@ -321,6 +341,8 @@ program define cimport, rclass
     local __cimport_parselocale "`parselocale'"
     local __cimport_decimalseparator `"`decimalseparator'"'
     local __cimport_groupseparator `"`groupseparator'"'
+    if "`decimalseparator'" == " " local __cimport_decimalseparator ""
+    if "`groupseparator'" == " " local __cimport_groupseparator ""
 
     * Validate maxquotedrows
     if `maxquotedrows' < 0 {
@@ -391,6 +413,7 @@ program define cimport, rclass
         "cimport `threads_code' scan @filename `plugin_delim' `opt_noheader' `opt_headerrow' `opt_verbose' `opt_bindquotes' `opt_asfloat' `opt_asdouble' `opt_decimalsep' `opt_groupsep' `opt_emptylines' `opt_maxquotedrows' `encoding_opt'"
 
     local scan_rc = _rc
+    if !`scan_rc' & "$CTOOLS_cimport_fault" == "scan" exit 1
     if `__timing' {
         quietly _ctools_clock __ct_scanned
         * how the scan cached the rows, when not all of them in full (the
@@ -400,6 +423,7 @@ program define cimport, rclass
     }
     if `scan_rc' {
         di as error "Error scanning CSV file (rc=`scan_rc')"
+        capture plugin call ctools_plugin, "cimport clear"
         capture macro drop _cimport_label_*
         exit `scan_rc'
     }
@@ -940,13 +964,13 @@ program define _cimport_delimiters, rclass
         di as error "invalid {bf:delimiter()} argument"
         exit 198
     }
-    local quoted = strpos(`"`macval(delimiters)'"',char(34))>0
+    mata: st_local("quoted", strofreal(strpos(st_local("delimiters"), char(34))>0))
     gettoken delimiters extra : delimiters
-    if strtrim(`"`extra'"')!="" | `"`delimiters'"'=="" {
+    if `: length local extra' | !`: length local delimiters' {
         di as error "invalid {bf:delimiter()} argument"
         exit 198
     }
-    local delimiters = subinstr(`"`macval(delimiters)'"',"\t",char(9),.)
+    mata: st_local("delimiters", subinstr(st_local("delimiters"), "\t", char(9)))
     if !`quoted' {
         if !inlist("`delimiters'","tab","comma","space","whitespace",char(9),",") {
             di as error `"{bf:`delimiters'}: invalid {bf:delimiter()} shortcut"'
@@ -1040,7 +1064,7 @@ void _cimport_addvars(string scalar lettercase, real scalar mode)
         if (name == "") name = "v" + strofreal(i)
         if (lettercase == "lower") name = ustrlower(name)
         else if (lettercase == "upper") name = ustrupper(name)
-        if (asarray_contains(used, name) | !st_isvarname(name)) {
+        if (asarray_contains(used, name) | !st_isvarname(ustrlower(name))) {
             name = prefix + strofreal(i)
             for (suffix = 1; asarray_contains(used, name); suffix++) {
                 name = prefix + strofreal(i) + "_" + strofreal(suffix)
@@ -1664,6 +1688,7 @@ program define _cio_import, rclass
     capture noisily plugin call ctools_plugin, "cio scan `kind'"
     local rc = _rc
     if `rc' {
+        capture plugin call ctools_plugin, "cio clear"
         macro drop CTOOLS_CIO_*
         exit `rc'
     }
@@ -1800,7 +1825,6 @@ program define _cio_import_load
         mata: _cio_label_stub(st_local("__label_stub"),st_local("__data_label"))
         quietly use `"`__label_stub'"', clear
     }
-    mata: __ctools_cio_sets = J(1,0,"")
     if `nvar' {
     if inlist("`kind'","xls","xlsx") {
         * Resolve the entire header before creating variables: a later column's
@@ -1863,17 +1887,8 @@ program define _cio_import_load
     if `nobs' {
     foreach hdridx of local external {
         forvalues i=1/`nobs' {
-            local offset 0
-            mata: __ctools_cio_blob = ""
-            while 1 {
-                plugin call ctools_plugin, "cio blob `hdridx' `i' `offset'"
-                mata: __ctools_cio_blob = __ctools_cio_blob + _cio_hex_bytes(st_global("CTOOLS_CIO_blobhex"))
-                local offset = $CTOOLS_CIO_blobnext
-                if !`offset' continue, break
-            }
-            mata: st_sstore(`i',`hdridx',__ctools_cio_blob)
+            mata: _cio_blob_load(`hdridx', `i')
         }
-        mata: mata drop __ctools_cio_blob
     }
     }
     if "`kind'" == "shp" {
@@ -1964,10 +1979,22 @@ program define _cio_import_load
             rename `v' `name'
         }
     }
-    capture mata: mata drop __ctools_cio_sets
 end
 
 mata:
+void _cio_blob_load(real scalar j, real scalar i)
+{
+    real scalar offset
+    string scalar text
+    offset = 0
+    text = ""
+    do {
+        stata("plugin call ctools_plugin, " + char(34) + "cio blob " + strofreal(j) + " " + strofreal(i) + " " + strofreal(offset) + char(34))
+        text = text + _cio_hex_bytes(st_global("CTOOLS_CIO_blobhex"))
+        offset = strtoreal(st_global("CTOOLS_CIO_blobnext"))
+    } while (offset)
+    st_sstore(i, j, text)
+}
 real scalar _cio_excel_index(string scalar column) {
     real scalar j, n, code
     n=0
@@ -2065,7 +2092,7 @@ string scalar _cio_excel_name(string scalar source, string scalar fallback, stri
     cased=casing=="lower" ? ustrlower(name) : (casing=="upper" ? ustrupper(name) : name)
     /* Native does not replace _cons or str#: creating them fails. */
     if (cased=="_cons" || ustrregexm(cased,"^str[0-9]+$")) return(name)
-    if (name=="" || !st_isvarname(cased)) return(fallback)
+    if (name=="" || !st_isvarname(ustrlower(cased))) return(fallback)
     return(name)
 }
 /* Value-label name for a label set named in the file: for SPSS the reader's
@@ -2123,7 +2150,7 @@ program define _cimport_parquet, rclass
     gettoken filename rest : 0, parse(" ,")
     gettoken comma : rest, parse(" ,")
     if `"`filename'"' != "" & (trim(`"`comma'"') == "," | trim(`"`comma'"') == "") {
-        local 0 `"using `0'"'
+        local 0 `"using `macval(0)'"'
     }
     local __desc 0
     capture syntax using/, DESCribe

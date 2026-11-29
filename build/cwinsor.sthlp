@@ -248,12 +248,16 @@ unchanged. Unlike {cmd:gstats winsor}, {cmd:cwinsor} can replace the
 variables in place with weights, which is the default.
 
 {pstd}
-New variables from grouped winsorization use Stata's default numeric storage
-type. Other outputs retain the source storage type, except when a fractional
+New variables from grouped winsorization with {opt suffix()} alone use Stata's
+default numeric storage type, as in {cmd:winsor2}. With {opt generate()},
+{opt prefix()}, or weights, double sources retain double precision and long
+sources use double storage. Other outputs retain the source storage type,
+except when a fractional
 cutoff replaces values in an integer variable: its storage type changes from
 {cmd:byte} or {cmd:int} to {cmd:float}, or from {cmd:long} to {cmd:double},
-following Stata's {cmd:replace}. With {opt by()}, each group's cutoffs are
-first stored in the source's type, as {cmd:winsor2} stores them: truncated for
+following Stata's {cmd:replace}. Weighted grouped integer targets use double
+storage so fractional weighted cutoffs are retained. Without weights and with
+{opt by()}, each group's cutoffs are first stored in the source's type, as {cmd:winsor2} stores them: truncated for
 byte, int, and long, and rounded for float. New variables are system missing
 ({cmd:.}) where the source value is missing.
 

@@ -797,8 +797,12 @@ static ST_retcode ci_compute(const char *args)
     }
     if (status == STATA_OK && config.cluster)
     {
-        size_t col = c_cluster;
-        status = ci_subgroups(data, bycols, config.nby, &col, 1, G, threads, &clus, &cell_clus);
+        /* PSU identifiers are local to a stratum, not globally unique. */
+        size_t cols[65];
+        cols[0] = c_cluster;
+        for (size_t k = 0; k < config.nstrata; k++) cols[k + 1] = c_strata + k;
+        status = ci_subgroups(data, bycols, config.nby, cols, 1 + config.nstrata,
+                             G, threads, &clus, &cell_clus);
     }
     if (status == STATA_OK && config.nstrata)
     {

@@ -68,6 +68,17 @@ program define cexport, rclass
     syntax [anything] [using/] [if] [in], [Delimiter(string) NOVARnames Quote ///
         NOQUOTEif REPLACE DATAfmt DATEString(string) NOLabel Verbose ///
         MMAP NOFSYNC DIRECT PREFAULT CRLF NOPARALLEL THReads(integer 0)]
+    if `: length local datestring' {
+        if !regexm(`"`macval(datestring)'"', "^%-?(t[cdwmyqhCb]|d)") {
+            di as error "datestring() requires a Stata date or time display format"
+            exit 198
+        }
+        capture local __date_probe = string(0, `"`macval(datestring)'"')
+        if _rc {
+            di as error "invalid datestring() display format"
+            exit 198
+        }
+    }
     * The if is evaluated now, as export delimited does, before any helper
     * replaces the r() or e() results it may name.
     local iftouse ""
@@ -78,7 +89,7 @@ program define cexport, rclass
     }
 
     * Handle filename - can come from using/ or as last positional argument
-    if `"`using'"' == "" & `"`anything'"' != "" {
+    if `"`macval(using)'"' == "" & `"`anything'"' != "" {
         gettoken using extra : anything
         if trim(`"`extra'"') != "" {
             di as error "specify using before the filename when selecting variables"
@@ -86,7 +97,7 @@ program define cexport, rclass
         }
         local anything ""
     }
-    if `"`using'"' == "" {
+    if `"`macval(using)'"' == "" {
         di as error "cexport delimited: filename required"
         di as error "Syntax: cexport delimited [varlist] [using] filename [, options]"
         exit 198
@@ -94,7 +105,7 @@ program define cexport, rclass
     * ~ is the home directory, as for Stata's own file commands
     _ctools_home using `"`macval(using)'"'
     mata: st_local("__basename", pathbasename(st_local("using")))
-    if !strpos(`"`__basename'"', ".") local using `"`using'.csv"'
+    mata: st_local("using", st_local("using") + (strpos(st_local("__basename"), ".") ? "" : ".csv"))
     * Resolve varlist from anything, leaving out the sample marker.
     if strtrim(`"`anything'"') != "" {
         unab varlist : `anything'
@@ -107,9 +118,9 @@ program define cexport, rclass
 
     * Validate file
     if "`replace'" == "" {
-        capture confirm file `"`using'"'
+        capture confirm file `"`macval(using)'"'
         if !_rc {
-            di as error "file `using' already exists"
+            di as error "file `macval(using)' already exists"
             di as error "use the replace option to overwrite"
             exit 602
         }
@@ -170,7 +181,7 @@ program define cexport, rclass
             local __cx_ok 0
             if "`vallbl'" != "" & `__cx_cells' {
                 local labfmt : format `var'
-                if !(substr("`labfmt'",1,2) == "%t" | substr("`labfmt'",1,3) == "%-t") {
+                if !(substr("`labfmt'",1,2) == "%t" | substr("`labfmt'",1,3) == "%-t" | regexm("`labfmt'", "^%-?d")) {
                     mata: _cexport_pack_label(st_local("vallbl"), `__cx_i')
                 }
             }
@@ -196,7 +207,7 @@ program define cexport, rclass
                 * (%14.0g of the value rounded to float precision), whatever
                 * the display format; dates in their own format.
                 local labfloat 0
-                if !(substr("`labfmt'",1,2) == "%t" | substr("`labfmt'",1,3) == "%-t") {
+                if !(substr("`labfmt'",1,2) == "%t" | substr("`labfmt'",1,3) == "%-t" | regexm("`labfmt'", "^%-?d")) {
                     local labfmt "%18.0g"
                     if "`: type `var''" == "float" local labfloat 1
                 }
@@ -234,7 +245,7 @@ program define cexport, rclass
         local ++export_idx
         local origvar : word `export_idx' of `varlist'
         local fmt : format `origvar'
-        local is_time = substr("`fmt'",1,2) == "%t" | substr("`fmt'",1,3) == "%-t"
+        local is_time = substr("`fmt'",1,2) == "%t" | substr("`fmt'",1,3) == "%-t" | regexm("`fmt'", "^%-?d")
         capture confirm numeric variable `var'
         if !_rc & "`__cexport_cell_`export_idx''" == "2" {
             * its value label is displayed by the writer
@@ -406,12 +417,12 @@ program define cexport, rclass
         local __cexport_date_`metadata_i' : word `metadata_i' of `date_cols'
         if "`__cexport_date_`metadata_i''" == "" local __cexport_date_`metadata_i' 0
     }
-    local __cexport_filename `"`using'"'
-    local __cexport_filename_len = strlen(`"`__cexport_filename'"')
+    local __cexport_filename `"`macval(using)'"'
+    local __cexport_filename_len : length local __cexport_filename
     local __cexport_sheet `"`sheet'"'
-    local __cexport_sheet_len = strlen(`"`__cexport_sheet'"')
+    local __cexport_sheet_len : length local __cexport_sheet
     local __cexport_missing `"`missing'"'
-    local __cexport_missing_len = strlen(`"`__cexport_missing'"')
+    local __cexport_missing_len : length local __cexport_missing
     local opt_replace = cond("`replace'" != "", "replace", "")
 
     * Record start time
@@ -445,7 +456,7 @@ program define cexport, rclass
 
     * The plugin reports a write-protected destination as r(608)
     if `export_rc' == 608 {
-        di as error `"file `using' is read-only; cannot be modified or erased"'
+        di as error `"file `macval(using)' is read-only; cannot be modified or erased"'
         exit 603
     }
     if `export_rc' {
@@ -461,7 +472,7 @@ program define cexport, rclass
 
     * Display summary
     di as text ""
-    di as text "file " as result `"`using'"' as text " saved"
+    di as text "file " as result `"`macval(using)'"' as text " saved"
     di as text "(" as result %12.0fc `nobs' as text " observations written)"
 
     * Display timing if requested
@@ -522,7 +533,7 @@ program define cexport, rclass
     return scalar N = `nobs'
     return scalar k = `nvars'
     return scalar time = `elapsed'
-    return local filename `"`using'"'
+    return local filename `"`macval(using)'"'
 
     local __ct_elapsed99 = 0
 end
@@ -555,6 +566,17 @@ program define cexport_excel, rclass
         REPLACE DATAfmt DATEstring(string) NOLabel Verbose ///
         CELL(string) MISSing(string) KEEPCELLfmt THReads(integer 0) ///
         SHEETMODify SHEETREPlace LOCALE(string)]
+    if `: length local datestring' {
+        if !regexm(`"`macval(datestring)'"', "^%-?(t[cdwmyqhCb]|d)") {
+            di as error "datestring() requires a Stata date or time display format"
+            exit 198
+        }
+        capture local __date_probe = string(0, `"`macval(datestring)'"')
+        if _rc {
+            di as error "invalid datestring() display format"
+            exit 198
+        }
+    }
     * As export excel does, missing() holds at most 16 bytes
     if strlen(`"`macval(missing)'"') > 16 {
         di as error "invalid string in option {bf:missing()}"
@@ -693,7 +715,10 @@ program define cexport_excel, rclass
                 * written as text in %9.0g, whatever the storage type or
                 * display format, as native export excel does; only system
                 * missing is left empty
-                qui replace `dname' = string(`var',"%9.0g") if `dname'=="" & `var' != .
+                tempvar __haslabel
+                qui gen byte `__haslabel' = 0
+                if `__lblexists' mata: _cexport_label_present(st_local("var"), st_local("vallbl"), st_local("__haslabel"))
+                qui replace `dname' = string(`var',"%9.0g") if !`__haslabel' & `var' != .
                 local export_varlist `export_varlist' `dname'
                 local decoded_vars `decoded_vars' `dname'
             }
@@ -1302,10 +1327,10 @@ end
 program define _cio_shp_export, rclass
     version 14.1
     syntax [anything] [using/] [, REPLACE SHX ID(varname numeric)]
-    if `"`using'"'=="" gettoken using extra : anything
-    if `"`using'"'=="" exit 198
+    if `"`macval(using)'"'=="" gettoken using extra : anything
+    if `"`macval(using)'"'=="" exit 198
     mata: st_local("base",pathbasename(st_local("using")))
-    if !strpos(`"`base'"',".") local using `"`using'.shp"'
+    if !strpos(`"`base'"',".") local using `"`macval(using)'.shp"'
     if "`id'"=="" local id _ID
     confirm numeric variable `id' _X _Y
     confirm string variable rec_header
@@ -1318,7 +1343,7 @@ program define _cio_shp_export, rclass
     foreach field in xmin ymin xmax ymax zmin zmax mmin mmax {
         local __cio_shp_`field' : char _dta[shp_`field']
     }
-    local __cio_filename `"`using'"'
+    local __cio_filename `"`macval(using)'"'
     local __cio_replace = ("`replace'"!="")
     local __cio_shx = ("`shx'"!="")
     _ctools_load
@@ -1334,7 +1359,7 @@ program define _cio_shp_export, rclass
         exit 602
     }
     if _rc exit _rc
-    return local filename `"`using'"'
+    return local filename `"`macval(using)'"'
 end
 
 * cexport parquet: a native C Parquet writer (src/io/parquet_export.c).
@@ -1383,11 +1408,11 @@ program define _cexport_parquet, rclass
     * The file: ~ is the home directory; .parquet is added when the name has
     * no extension; the plugin gets an absolute path
     _ctools_home using `"`macval(using)'"'
-    local slash = max(strrpos(`"`macval(using)'"', "/"), strrpos(`"`macval(using)'"', "\"))
-    if !strpos(substr(`"`macval(using)'"', `slash' + 1, .), ".") local using `"`macval(using)'.parquet"'
-    if "`replace'" == "" confirm new file `"`macval(using)'"'
-    local cpq_file `"`macval(using)'"'
-    if !regexm(`"`macval(using)'"', "^([A-Za-z]:)?[/\\]") local cpq_file `"`c(pwd)'`c(dirsep)'`macval(using)'"'
+    mata: st_local("using", st_local("using") + (strpos(pathbasename(st_local("using")), ".") ? "" : ".parquet"))
+    if "`replace'" == "" {
+        confirm new file `"`macval(using)'"'
+    }
+    mata: st_local("cpq_file", pathisabs(st_local("using")) ? st_local("using") : pathjoin(pwd(), st_local("using")))
 
     * Rows: an if is marked and passed last, as a sample marker the plugin
     * reads in parallel; an in range goes to the plugin as it is
@@ -1416,7 +1441,7 @@ program define _cexport_parquet, rclass
     }
     if "`touse'" != "" local __ctools_strw "`__ctools_strw',0"
     local cpq_lblfile ""
-    local opts ""
+    local opts " `replace'"
     if "`nometadata'" != "" local opts "`opts' nometa"
     if "`nolabel'" != "" local opts "`opts' nolabel"
     if "`nolabel'`nometadata'" == "" & "`used'" != "" {
@@ -1426,8 +1451,8 @@ program define _cexport_parquet, rclass
         local used : list used & defined
         if "`used'" != "" {
             tempfile lbl
-            quietly label save `used' using `"`lbl'.do"', replace
-            local cpq_lblfile `"`lbl'.do"'
+            local cpq_lblfile `"`lbl'"'
+            mata: _cexport_parquet_labels(st_local("cpq_lblfile"), tokens(st_local("used")))
         }
     }
     local cpq_dtalabel : data label
@@ -1464,6 +1489,40 @@ program define _cexport_parquet, rclass
                  "Compression" "`cpq_codec'" "File size (MB)" "`=strtrim("`mb'")'") ///
             threads(`cpq_threads') openmp(`cpq_openmp')
     }
+end
+
+
+version 14.1
+mata:
+void _cexport_label_present(string scalar var, string scalar label, string scalar dest)
+{
+    real colvector codes, x, present
+    string colvector text
+    real scalar i
+    st_vlload(label, codes, text)
+    x = st_data(., var)
+    present = J(rows(x), 1, 0)
+    for (i=1; i<=rows(codes); i++) present = present :| (x :== codes[i])
+    st_store(., dest, present)
+}
+/* Length-prefixed bytes: label data are never interpreted as Stata source. */
+void _cexport_parquet_labels(string scalar path, string rowvector names)
+{
+    real scalar fh, i, j
+    real colvector codes
+    string colvector text
+    string scalar value
+    fh = fopen(path, "w")
+    for (i=1; i<=cols(names); i++) {
+        st_vlload(names[i], codes, text)
+        for (j=1; j<=rows(codes); j++) {
+            value = strtrim(strofreal(codes[j], "%21.0f"))
+            fput(fh, strofreal(strlen(names[i])) + " " + value + " " + strofreal(strlen(text[j])))
+            fwrite(fh, names[i] + text[j])
+        }
+    }
+    fclose(fh)
+}
 end
 
 * ctools-helpers:begin (generated by scripts/sync_release.py from src/ado; edit those files)

@@ -11,6 +11,7 @@
  * the map is patched last, inside the bytes already written.
  */
 #include "formats/ctools_dta.h"
+#include "formats/ctools_output.h"
 
 #include <errno.h>
 #include <float.h>
@@ -1280,6 +1281,7 @@ int ctools_dta_write(const char *path, const ctools_dta_spec *spec, ctools_dta_r
     dta_unit *units = NULL, *gso_units = NULL, *plan_units = NULL;
     dta_bytes b = {0};
     int opened = 0;
+    ctools_output output = {0};
     if (rc) goto done;
     const ctools_dta_producer *pr = spec->producer;
     const uint64_t N = spec->nobs;
@@ -1455,7 +1457,9 @@ int ctools_dta_write(const char *path, const ctools_dta_spec *spec, ctools_dta_r
         rc = dta_fail(msg, cap, 920, "out of memory");
         goto done;
     }
-    if (dta_file_open(&w.file, path, spec->temporary)) {
+    rc = ctools_output_prepare(&output, path, true);
+    if (rc) goto done;
+    if (dta_file_open(&w.file, output.temporary, spec->temporary)) {
         rc = dta_fail(msg, cap, 603, "cannot create %.200s", path);
         goto done;
     }
@@ -1545,7 +1549,8 @@ int ctools_dta_write(const char *path, const ctools_dta_spec *spec, ctools_dta_r
 
 done:
     if (opened && dta_file_close(&w.file) && !rc) rc = dta_fail(msg, cap, 693, "cannot close the file");
-    if (opened && rc) ctools_remove(path);
+    if (!rc && opened) rc = ctools_output_commit(&output);
+    ctools_output_cleanup(&output);
     dta_writer_free(&w);
     free(units);
     free(gso_units);

@@ -199,6 +199,10 @@ def run_groups(names, out, *, fixture_args=None, cwd=ROOT):
     available, _ = cases()
     expected = {name: available[name][1] for name in names}
     fixture_args = fixture_args or {}
+    if "audit_io" in names and "audit_io" not in fixture_args:
+        from validation.support.audit_io_fixtures import make
+
+        fixture_args = {**fixture_args, "audit_io": [make(out / "audit_io_fixtures")]}
     log = out / ("stata.log" if len(names) > 1 else names[0] + ".log")
     lines = [
         "clear all",

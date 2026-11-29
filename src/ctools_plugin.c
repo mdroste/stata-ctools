@@ -266,6 +266,7 @@ static ST_retcode thread_settings_call(const char *args)
 #include "cencode/cencode_impl.h"
 #include "cwinsor/cwinsor_impl.h"
 #include "cdestring/cdestring_impl.h"
+#include "creplace/creplace_impl.h"
 #include "cdecode/cdecode_impl.h"
 #include "csample/csample_impl.h"
 #include "cbsample/cbsample_impl.h"

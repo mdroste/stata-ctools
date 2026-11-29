@@ -2665,13 +2665,13 @@ quietly {
     gen str1 x = ""
     cencode x, gen(got)
     assert missing(got)
-    mata: assert(!st_vlexists("got"))
+    mata: assert(st_vlexists("got"))
     test_pass "all empty labels"
     drop got
     replace x = "x"
     cencode x if 0, gen(got)
     assert missing(got)
-    mata: assert(!st_vlexists("got"))
+    mata: assert(st_vlexists("got"))
     test_pass "empty selection"
 
     * Bad framing must fail before installing any part of the label map.

@@ -230,7 +230,7 @@ program define csql, rclass
         }
         local dlab : data label
         tempfile meta
-        mata: _csql_meta(st_local("meta"), "`label'" == "", tokens(st_local("plugvars")), ///
+        mata: _csql_meta(st_local("meta"), 1, tokens(st_local("plugvars")), ///
             tokens(st_local("vlnames")), st_local("dlab"))
     }
 
@@ -310,7 +310,7 @@ program define csql, rclass
     local __csql_vars "`varlist'"
     local __csql_copyopts `"`copyopts'"'
     local __csql_args
-    if `"`args'"' != "" {
+    if `: length local args' > 0 {
         tempfile argfile
         mata: _csql_args(st_local("args"), st_local("argfile"))
         local __csql_args `"`argfile'"'
@@ -362,6 +362,17 @@ program define csql, rclass
     local changed = scalar(__csql_changed)
     capture scalar drop __csql_N __csql_k __csql_changed
 
+    * Check host limits before use, clear can discard the current data.
+    * This avoids a full input-data snapshot on every successful query.
+    if "`clear'`frname'" != "" & `k' > c(maxvar) {
+        di as error "SQL result has more columns than allowed by this Stata; see help maxvar"
+        exit 900
+    }
+    if "`clear'`frname'" != "" & `N' > c(max_N_theory) {
+        di as error "SQL result has more observations than allowed by this Stata"
+        exit 901
+    }
+
     * =========================================================================
     * Results
     * =========================================================================
@@ -374,8 +385,19 @@ program define csql, rclass
     }
     else if "`frname'" != "" & "`frname'" != c(frame) {
         if `timing' quietly _ctools_clock __ct_use0
-        if !`frexists' version 16: frame create `frname'
-        version 16: frame `frname': quietly use `"`out'"', clear
+        tempname loadedframe
+        version 16: frame create `loadedframe'
+        capture noisily version 16: frame `loadedframe': quietly use `"`macval(out)'"', clear
+        if _rc {
+            local rc = _rc
+            version 16: frame drop `loadedframe'
+            exit `rc'
+        }
+        nobreak {
+            if `frexists' version 16: frame drop `frname'
+            version 16: frame rename `loadedframe' `frname'
+        }
+        version 16: frame `frname': mata: st_updata(1)
         if "`temporary'" != "" {
             capture erase `"`out'"'
             version 16: frame `frname': mata: st_global("S_FN", ""); st_global("S_FNDATE", "")
@@ -388,7 +410,8 @@ program define csql, rclass
         * use names the data after the file it read; a tempfile is no name
         mata: st_local("fn0", st_global("S_FN")); st_local("fndate0", st_global("S_FNDATE"))
         if `timing' quietly _ctools_clock __ct_use0
-        quietly use `"`out'"', clear
+        quietly use `"`macval(out)'"', clear
+        mata: st_updata(1)
         if `timing' quietly _ctools_clock __ct_use1
         if "`temporary'" != "" {
             capture erase `"`out'"'
@@ -444,7 +467,10 @@ program define csql, rclass
                 }
                 else {
                     if `N' == 0 c_local `name'
-                    else c_local `name' `"`macval(csql_t`j')'"'
+                    else {
+                        local value : copy local csql_t`j'
+                        c_local `name' `"`macval(value)'"'
+                    }
                 }
             }
         }
@@ -455,7 +481,10 @@ program define csql, rclass
             local name : word `j' of `csql_vnames'
             if `: list name in reserved' continue
             local kind : word `j' of `csql_vkinds'
-            if "`kind'" == "s" return local `name' `"`macval(csql_t`j')'"'
+            if "`kind'" == "s" {
+                local value : copy local csql_t`j'
+                return local `name' `"`macval(value)'"'
+            }
             else return scalar `name' = scalar(__csql_v`j')
         }
     }
@@ -497,7 +526,7 @@ program define _csql_frame_load
     quietly label dir
     local fvl `"`r(names)'"'
     local fdlab : data label
-    mata: _csql_meta(st_local("meta"), `labels', tokens(st_local("fvars")), tokens(st_local("fvl")), ///
+    mata: _csql_meta(st_local("meta"), 1, tokens(st_local("fvars")), tokens(st_local("fvl")), ///
         st_local("fdlab"))
     local __csql_lib `lib'
     local __csql_meta `"`meta'"'
@@ -505,7 +534,7 @@ program define _csql_frame_load
     local __csql_memory `memory'
     local __csql_tempdir `tempdir'
     local __csql_tempdef `tempdef'
-    plugin call ctools_plugin _all, "csql `threadopt'frame labels=`labels' datetime=`datetime' `first'"
+    plugin call ctools_plugin _all, "csql `threadopt' frame labels=`labels' datetime=`datetime' `first'"
 end
 
 * generate, replace: the plan the query wrote becomes variables (Mata), the
@@ -541,7 +570,7 @@ program define _csql_store
             tempfile strls
             local __csql_strlfile `"`strls'"'
             local csql_nstrl 0
-            capture noisily plugin call ctools_plugin `__csql_targets', "csql `threadopt'store"
+            capture noisily plugin call ctools_plugin `__csql_targets', "csql `threadopt' store"
             local rc = _rc
             if !`rc' & `csql_nstrl' > 0 {
                 capture noisily mata: _csql_strls(st_local("strls"), st_local("__csql_targets"))
@@ -865,8 +894,12 @@ void _csql_meta(string scalar path, real scalar labels, string rowvector vars,
             if (!st_vlexists(vl)) continue
             st_vlload(vl, vals, txt)
             for (i = 1; i <= rows(vals); i++) {
-                if (vals[i] >= .) continue
-                fwrite(fh, "L " + _csql_field(vl) + _csql_field(strofreal(vals[i], "%12.0f")) +
+                v = vals[i]
+                if (v >= .) {
+                    line = strofreal(v)
+                    v = 2147483621 + (line == "." ? 0 : ascii(substr(line, 2, 1)) - 96)
+                }
+                fwrite(fh, "L " + _csql_field(vl) + _csql_field(strofreal(v, "%12.0f")) +
                     _csql_field(txt[i]) + char(10))
             }
         }

@@ -1580,6 +1580,14 @@ ST_retcode creghdfe_full_regression(int retain)
         output_rc = 920;
         goto cleanup;
     }
+    for (k = 0; k < K; k++) {
+        if (!isfinite(tss[k]) || !isfinite(stdevs[k]) || !isfinite(norm2[k])) {
+            SF_error("creghdfe: nonfinite column scale or sum of squares; rescale the input variables\n");
+            output_rc = 498;
+            goto cleanup;
+        }
+    }
+
     /* y's sum of squares (tss_within) is taken beside the columns' */
     ST_double tss_pre = 0.0;
     output_rc = creghdfe_collinear_tss(data, N, K, norm2, NULL, has_weights ? g_state->weights : NULL,

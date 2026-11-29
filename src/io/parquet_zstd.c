@@ -50,6 +50,17 @@ static uint64_t zback_read(zback *b, int n)
     return v;
 }
 
+/* Eight bytes as a little-endian word */
+static inline uint64_t zload64(const uint8_t *p)
+{
+    uint64_t w;
+    memcpy(&w, p, 8);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    w = __builtin_bswap64(w);
+#endif
+    return w;
+}
+
 /* Faster path when the requested bits are all inside the stream */
 static inline uint64_t zback_bits(zback *b, int n)
 {
@@ -63,13 +74,8 @@ static inline uint64_t zback_bits(zback *b, int n)
     int shift = (int)(lo & 7);
     uint64_t w = 0;
     if (byte + 8 <= b->n)
-    {
         /* One little-endian word: every bit asked for lies in it (n <= 56) */
-        const uint8_t *q = b->s + byte;
-        w = (uint64_t)q[0] | (uint64_t)q[1] << 8 | (uint64_t)q[2] << 16 | (uint64_t)q[3] << 24 |
-            (uint64_t)q[4] << 32 | (uint64_t)q[5] << 40 | (uint64_t)q[6] << 48 |
-            (uint64_t)q[7] << 56;
-    }
+        w = zload64(b->s + byte);
     else
     {
         int need = (shift + n + 7) >> 3;
@@ -91,13 +97,7 @@ typedef struct
 
 static int highbit(uint32_t v)
 {
-    int n = -1;
-    while (v)
-    {
-        v >>= 1;
-        n++;
-    }
-    return n;
+    return v ? 31 - __builtin_clz(v) : -1;
 }
 
 static int fse_build(zfse *t, const int16_t *norm, int nsym, int log)
@@ -230,8 +230,7 @@ static void fse_rle(zfse *t, uint8_t sym)
 typedef struct
 {
     int maxbits;
-    uint8_t sym[1 << 11];
-    uint8_t nbits[1 << 11];
+    uint16_t entry[1 << 11]; /* symbol | code length << 8 */
 } zhuf;
 
 static int huf_from_weights(zhuf *h, const uint8_t *w, int n)
@@ -265,18 +264,16 @@ static int huf_from_weights(zhuf *h, const uint8_t *w, int n)
         rank[bits[i]]++;
     idx[maxbits] = 0;
     for (int b = maxbits; b >= 1; b--)
-    {
         idx[b - 1] = idx[b] + rank[b] * (1 << (maxbits - b));
-        for (int k = idx[b]; k < idx[b - 1]; k++)
-            h->nbits[k] = (uint8_t)b;
-    }
     if (idx[0] != (1 << maxbits))
         return 1;
     for (int i = 0; i < count; i++)
         if (bits[i])
         {
             int len = 1 << (maxbits - bits[i]);
-            memset(&h->sym[idx[bits[i]]], i, (size_t)len);
+            uint16_t e = (uint16_t)((unsigned)i | (unsigned)bits[i] << 8);
+            for (int k = 0; k < len; k++)
+                h->entry[idx[bits[i]] + k] = e;
             idx[bits[i]] += len;
         }
     h->maxbits = maxbits;
@@ -345,21 +342,95 @@ static size_t huf_header(zhuf *h, const uint8_t *s, size_t n)
     return used;
 }
 
-static int huf_stream(const zhuf *h, const uint8_t *s, size_t n, uint8_t *out, size_t count)
+/* One symbol from a stream's window w, r bits of it not yet consumed */
+#define HUF_SYMBOL(w, r, out)                                                                      \
+    do                                                                                             \
+    {                                                                                              \
+        uint16_t e_ = entry[((w) >> ((r)-mb)) & mask];                                             \
+        (out) = (uint8_t)e_;                                                                       \
+        (r) -= e_ >> 8;                                                                            \
+    } while (0)
+
+/* Five symbols per 8-byte load: a load at the byte holding bit - 1 keeps at
+ * least 56 of the unconsumed bits, and codes are at most 11 bits long. */
+#define HUF_LOAD(k)                                                                                \
+    const size_t at##k = (size_t)(bit##k >> 3) - 7;                                                \
+    const uint64_t w##k = zload64(src[k] + at##k);                                                 \
+    int r##k = (int)(bit##k - (int64_t)at##k * 8)
+
+/* Decodes count[k] symbols of stream k (one stream, or the four of a block).
+ * Four streams decode side by side while each holds 64 bits; every stream is
+ * then finished a symbol at a time, with the same end-of-stream check. */
+static int huf_streams(const zhuf *h, int streams, const uint8_t *const *src, const size_t *len,
+                       uint8_t *const *dst, const size_t *count)
 {
-    zback b;
-    if (zback_init(&b, s, n))
-        return 1;
-    int mb = h->maxbits;
-    uint32_t mask = (1u << mb) - 1;
-    uint32_t state = (uint32_t)zback_bits(&b, mb);
-    for (size_t i = 0; i < count; i++)
+    zback b[4];
+    for (int k = 0; k < streams; k++)
+        if (zback_init(&b[k], src[k], len[k]))
+            return 1;
+    const int mb = h->maxbits;
+    const uint32_t mask = (1u << mb) - 1;
+    const uint16_t *const entry = h->entry;
+    size_t done[4] = {0, 0, 0, 0};
+    if (streams == 4)
     {
-        out[i] = h->sym[state];
-        int nb = h->nbits[state];
-        state = ((state << nb) | (uint32_t)zback_bits(&b, nb)) & mask;
+        size_t common = count[0];
+        for (int k = 1; k < 4; k++)
+            if (count[k] < common)
+                common = count[k];
+        int64_t bit0 = b[0].bit, bit1 = b[1].bit, bit2 = b[2].bit, bit3 = b[3].bit;
+        uint8_t *o0 = dst[0], *o1 = dst[1], *o2 = dst[2], *o3 = dst[3];
+        size_t i = 0;
+        while (i + 5 <= common && bit0 >= 64 && bit1 >= 64 && bit2 >= 64 && bit3 >= 64)
+        {
+            HUF_LOAD(0);
+            HUF_LOAD(1);
+            HUF_LOAD(2);
+            HUF_LOAD(3);
+            for (int q = 0; q < 5; q++, i++)
+            {
+                HUF_SYMBOL(w0, r0, o0[i]);
+                HUF_SYMBOL(w1, r1, o1[i]);
+                HUF_SYMBOL(w2, r2, o2[i]);
+                HUF_SYMBOL(w3, r3, o3[i]);
+            }
+            bit0 = (int64_t)at0 * 8 + r0;
+            bit1 = (int64_t)at1 * 8 + r1;
+            bit2 = (int64_t)at2 * 8 + r2;
+            bit3 = (int64_t)at3 * 8 + r3;
+        }
+        b[0].bit = bit0, b[1].bit = bit1, b[2].bit = bit2, b[3].bit = bit3;
+        done[0] = done[1] = done[2] = done[3] = i;
     }
-    return b.bit != -mb;
+    else
+    {
+        int64_t bit0 = b[0].bit;
+        uint8_t *o0 = dst[0];
+        size_t i = 0;
+        while (i + 5 <= count[0] && bit0 >= 64)
+        {
+            HUF_LOAD(0);
+            for (int q = 0; q < 5; q++, i++)
+                HUF_SYMBOL(w0, r0, o0[i]);
+            bit0 = (int64_t)at0 * 8 + r0;
+        }
+        b[0].bit = bit0;
+        done[0] = i;
+    }
+    for (int k = 0; k < streams; k++)
+    {
+        uint32_t state = (uint32_t)zback_bits(&b[k], mb);
+        for (size_t i = done[k]; i < count[k]; i++)
+        {
+            uint16_t e = entry[state];
+            dst[k][i] = (uint8_t)e;
+            int nb = e >> 8;
+            state = ((state << nb) | (uint32_t)zback_bits(&b[k], nb)) & mask;
+        }
+        if (b[k].bit != -mb)
+            return 1;
+    }
+    return 0;
 }
 
 /* ---- Sequences ------------------------------------------------------------ */
@@ -422,6 +493,9 @@ static size_t seq_table(zfse *t, int *have, int mode, const uint8_t *s, size_t n
     return *have ? 0 : (size_t)-1;
 }
 
+/* The next n bits (n <= r) of the window w, r bits of which are unread */
+#define ZTAKE(n) ((r -= (n)), (w >> r) & ((1ull << (n)) - 1))
+
 static const char *block(zstate *z, const uint8_t *s, size_t n, uint8_t *dst, size_t *pos, size_t out)
 {
     /* Literals section */
@@ -430,6 +504,8 @@ static const char *block(zstate *z, const uint8_t *s, size_t n, uint8_t *dst, si
     int ltype = s[0] & 3, sf = (s[0] >> 2) & 3;
     size_t regen, csize = 0, hdr;
     const uint8_t *lit;
+    /* bytes readable from lit, for copies that run past a literal run */
+    size_t literal_room;
     if (ltype <= 1)
     {
         if (sf == 0 || sf == 2)
@@ -458,6 +534,7 @@ static const char *block(zstate *z, const uint8_t *s, size_t n, uint8_t *dst, si
             if (n - hdr < regen)
                 return ZBAD;
             lit = s + hdr;
+            literal_room = n - hdr;
             hdr += regen;
         }
         else
@@ -466,6 +543,7 @@ static const char *block(zstate *z, const uint8_t *s, size_t n, uint8_t *dst, si
                 return ZBAD;
             memset(z->lit, s[hdr], regen);
             lit = z->lit;
+            literal_room = sizeof(z->lit);
             hdr += 1;
         }
     }
@@ -517,7 +595,10 @@ static const char *block(zstate *z, const uint8_t *s, size_t n, uint8_t *dst, si
             return ZBAD;
         if (streams == 1)
         {
-            if (huf_stream(&z->huf, c, cn, z->lit, regen))
+            const uint8_t *src[1] = {c};
+            uint8_t *dsts[1] = {z->lit};
+            size_t lens[1] = {cn}, counts[1] = {regen};
+            if (huf_streams(&z->huf, 1, src, lens, dsts, counts))
                 return ZBAD;
         }
         else
@@ -532,13 +613,14 @@ static const char *block(zstate *z, const uint8_t *s, size_t n, uint8_t *dst, si
             if (regen < 3 * seg)
                 return ZBAD;
             const uint8_t *p = c + 6;
-            if (huf_stream(&z->huf, p, l1, z->lit, seg) ||
-                huf_stream(&z->huf, p + l1, l2, z->lit + seg, seg) ||
-                huf_stream(&z->huf, p + l1 + l2, l3, z->lit + 2 * seg, seg) ||
-                huf_stream(&z->huf, p + l1 + l2 + l3, l4, z->lit + 3 * seg, regen - 3 * seg))
+            const uint8_t *src[4] = {p, p + l1, p + l1 + l2, p + l1 + l2 + l3};
+            uint8_t *dsts[4] = {z->lit, z->lit + seg, z->lit + 2 * seg, z->lit + 3 * seg};
+            size_t lens[4] = {l1, l2, l3, l4}, counts[4] = {seg, seg, seg, regen - 3 * seg};
+            if (huf_streams(&z->huf, 4, src, lens, dsts, counts))
                 return ZBAD;
         }
         lit = z->lit;
+        literal_room = sizeof(z->lit);
         hdr += csize;
     }
     s += hdr;
@@ -602,9 +684,32 @@ static const char *block(zstate *z, const uint8_t *s, size_t n, uint8_t *dst, si
             int lc = z->ll.sym[sl], oc = z->of.sym[so], mc = z->ml.sym[sm];
             if (lc > 35 || mc > 52 || oc > 31)
                 return ZBAD;
-            uint64_t ofv = (1ull << oc) + zback_bits(&b, oc);
-            size_t ml = ML_BASE[mc] + (size_t)zback_bits(&b, ML_BITS[mc]);
-            size_t ll = LL_BASE[lc] + (size_t)zback_bits(&b, LL_BITS[lc]);
+            /* Away from the start of the stream, two 8-byte loads serve the
+             * whole sequence: offset and match bits (at most 47), then the
+             * literal bits and the three state updates (at most 42) */
+            const int fast = b.bit >= 128;
+            uint64_t ofv, w = 0;
+            size_t ml, ll, at = 0;
+            int r = 0;
+            if (fast)
+            {
+                at = (size_t)(b.bit >> 3) - 7;
+                w = zload64(b.s + at);
+                r = (int)(b.bit - (int64_t)at * 8);
+                ofv = (1ull << oc) + ZTAKE(oc);
+                ml = ML_BASE[mc] + (size_t)ZTAKE(ML_BITS[mc]);
+                b.bit = (int64_t)at * 8 + r;
+                at = (size_t)(b.bit >> 3) - 7;
+                w = zload64(b.s + at);
+                r = (int)(b.bit - (int64_t)at * 8);
+                ll = LL_BASE[lc] + (size_t)ZTAKE(LL_BITS[lc]);
+            }
+            else
+            {
+                ofv = (1ull << oc) + zback_bits(&b, oc);
+                ml = ML_BASE[mc] + (size_t)zback_bits(&b, ML_BITS[mc]);
+                ll = LL_BASE[lc] + (size_t)zback_bits(&b, LL_BITS[lc]);
+            }
             uint64_t offset;
             if (ofv > 3)
             {
@@ -627,7 +732,17 @@ static const char *block(zstate *z, const uint8_t *s, size_t n, uint8_t *dst, si
                     z->rep[0] = (uint32_t)offset;
                 }
             }
-            if (q + 1 < nseq)
+            if (fast)
+            {
+                if (q + 1 < nseq)
+                {
+                    sl = z->ll.base[sl] + (uint32_t)ZTAKE(z->ll.nbits[sl]);
+                    sm = z->ml.base[sm] + (uint32_t)ZTAKE(z->ml.nbits[sm]);
+                    so = z->of.base[so] + (uint32_t)ZTAKE(z->of.nbits[so]);
+                }
+                b.bit = (int64_t)at * 8 + r;
+            }
+            else if (q + 1 < nseq)
             {
                 sl = z->ll.base[sl] + (uint32_t)zback_bits(&b, z->ll.nbits[sl]);
                 sm = z->ml.base[sm] + (uint32_t)zback_bits(&b, z->ml.nbits[sm]);
@@ -635,14 +750,25 @@ static const char *block(zstate *z, const uint8_t *s, size_t n, uint8_t *dst, si
             }
             if (ll > regen - lp || ll > out - *pos)
                 return ZBAD;
-            memcpy(dst + *pos, lit + lp, ll);
+            /* Short runs copy 16 bytes, past their end when there is room:
+             * later output overwrites the excess */
+            if (ll <= 16 && lp + 16 <= literal_room && out - *pos >= 16)
+                memcpy(dst + *pos, lit + lp, 16);
+            else
+                memcpy(dst + *pos, lit + lp, ll);
             lp += ll;
             *pos += ll;
             if (offset == 0 || offset > *pos || ml > out - *pos)
                 return ZBAD;
             uint8_t *d = dst + *pos;
             const uint8_t *from = d - offset;
-            if (offset >= ml)
+            if (offset >= 16 && out - *pos >= ml + 16)
+                for (size_t i = 0; i < ml; i += 16)
+                    memcpy(d + i, from + i, 16);
+            else if (offset >= 8 && out - *pos >= ml + 8)
+                for (size_t i = 0; i < ml; i += 8)
+                    memcpy(d + i, from + i, 8);
+            else if (offset >= ml)
                 memcpy(d, from, ml);
             else
                 for (size_t i = 0; i < ml; i++)
@@ -661,11 +787,8 @@ static const char *block(zstate *z, const uint8_t *s, size_t n, uint8_t *dst, si
     return NULL;
 }
 
-const char *pq_zstd_decompress(const uint8_t *s, size_t n, uint8_t *dst, size_t out)
+static const char *decompress(zstate *z, const uint8_t *s, size_t n, uint8_t *dst, size_t out)
 {
-    zstate *z = malloc(sizeof(zstate));
-    if (!z)
-        return "ZSTD decompression failed: out of memory";
     size_t pos = 0;
     const char *message = NULL;
     while (n > 0 && !message)
@@ -821,8 +944,26 @@ const char *pq_zstd_decompress(const uint8_t *s, size_t n, uint8_t *dst, size_t 
             n -= 4;
         }
     }
-    free(z);
     if (!message && pos != out)
         message = ZBAD;
+    return message;
+}
+
+/* *state holds the decoder's tables and literal buffer from call to call
+ * (NULL at first); the caller frees it */
+const char *pq_zstd_decompress_with(const uint8_t *s, size_t n, uint8_t *dst, size_t out, void **state)
+{
+    if (!*state)
+        *state = malloc(sizeof(zstate));
+    if (!*state)
+        return "ZSTD decompression failed: out of memory";
+    return decompress(*state, s, n, dst, out);
+}
+
+const char *pq_zstd_decompress(const uint8_t *s, size_t n, uint8_t *dst, size_t out)
+{
+    void *state = NULL;
+    const char *message = pq_zstd_decompress_with(s, n, dst, out, &state);
+    free(state);
     return message;
 }

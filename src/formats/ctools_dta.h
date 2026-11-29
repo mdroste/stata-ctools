@@ -169,7 +169,7 @@ void ctools_dta_spec_init(ctools_dta_spec *spec);
 /* Write spec to path, replacing any file there. Returns 0, or 198 (invalid
  * spec), 459 (a value that does not fit its storage type), 603 (cannot open
  * the file), 693 (write failed), 920 (memory) or a producer's code. A failed
- * write removes the file. result may be NULL. */
+ * write leaves an existing destination unchanged. result may be NULL. */
 int ctools_dta_write(const char *path, const ctools_dta_spec *spec, ctools_dta_result *result);
 
 /* Internal plugin command "dta" (tests and tools; ctools_dta_plugin.c). */

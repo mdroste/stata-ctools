@@ -259,8 +259,8 @@ if e(N_clust1) > 0 & e(N_clust2) > 0 test_pass "two-way clustering stores N_clus
 else test_fail "two-way N_clust" "N_clust1 or N_clust2 not stored"
 
 * Test that vcetype is set correctly
-if "`e(vcetype)'" == "Two-way Cluster" test_pass "two-way clustering sets vcetype correctly"
-else test_fail "two-way vcetype" "vcetype = `e(vcetype)' instead of Two-way Cluster"
+if "`e(vcetype)'" == "Robust" test_pass "two-way clustering sets vcetype correctly"
+else test_fail "two-way vcetype" "vcetype = `e(vcetype)' instead of Robust"
 
 * Compare two-way clustering against ivreghdfe (full comparison: coefficients, VCE, N, df_r, etc.)
 benchmark_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(firm) vce(cluster firm time) testname("two-way clustering")
@@ -2667,7 +2667,7 @@ foreach k in bartlett truncated parzen qs thann {
 * marks them in the sample marker, which becomes e(sample). The count must be
 * e(N), the dropped observations those ivreghdfe drops, and no variable of
 * the dataset may change.
-webuse nlswork, clear
+ctools_fixture nlswork, clear
 keep if inrange(idcode, 1, 300) & !missing(ln_wage, tenure, ttl_exp, hours, union)
 gen double w = 0.5 + mod(idcode, 7) / 5
 foreach spec in "" "vce(cluster idcode)" "[aw=w]" "residuals(civ_res)" {

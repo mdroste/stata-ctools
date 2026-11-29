@@ -61,7 +61,7 @@ for qualifier in ["", "if id<451", "in 20/480"]:
             "generate label noextend threads verbose",
             f"encode s {qualifier}, gen(out) label(encoded) {opt}",
             f"cencode s {qualifier}, gen(out) label(encoded) {opt} threads(2) verbose",
-            setup="encode s, gen(__labelseed) label(encoded)\ndrop __labelseed",
+            setup="encode s, gen(__labelseed) label(encoded)",
         )
     for opt in ["", "maxlength(3)"]:
         case(
@@ -504,17 +504,17 @@ for selection in ["", "if id<451", "in 20/480"]:
             "csample",
             f"sample {percent} {selection}",
             "by threads verbose",
-            f'sample {percent} {selection.replace("in 20/480","if inrange(id,20,480)")}, by(group)',
+            f'sample {percent} {selection}, by(group)',
             f"csample {percent} {selection}, by(group) threads(2) verbose",
-            "sampling",
+            "byin_rejection" if selection.startswith("in ") and percent != 100 else "sampling",
         )
     case(
         "csample",
         "sample count " + selection,
         "count by",
-        f'sample 25 {selection.replace("in 20/480","if inrange(id,20,480)")}, count by(group)',
+        f'sample 25 {selection}, count by(group)',
         f"csample {selection}, count(25) by(group)",
-        "sampling",
+        "byin_rejection" if selection.startswith("in ") else "sampling",
     )
     for n in ["", "25"]:
         case(
@@ -912,6 +912,13 @@ case(
     "destring number, replace",
     "cdestring number, replace",
 )
+case(
+    "creplace",
+    "replace without storage promotion",
+    "nopromote",
+    "replace y = x / 3 if x < ., nopromote",
+    "creplace y = x / 3 if x < ., nopromote",
+)
 
 for cmd, ref in [("creghdfe", "reghdfe"), ("civreghdfe", "ivreghdfe")]:
     lhs = "y x z" if cmd == "creghdfe" else "y x (endog=z z2)"
@@ -1297,7 +1304,8 @@ def inventory(root=ROOT):
             # cgeonear parses its distance form (geodist's) in a program of its own
             elif path.stem == "cgeonear" and program == "_cgeonear_dist":
                 pass
-            elif program not in (path.stem, path.stem + "_excel", "_" + path.stem + "_impl"):
+            elif program not in (path.stem, path.stem + "_excel", "_" + path.stem + "_impl",
+                                 "_cimport_dispatch" if path.stem == "cimport" else ""):
                 continue
             m = re.match(r"\s*(?:capture noisily |capture )?syntax\b(.*)", line)
             if not m or "," not in m[1]:

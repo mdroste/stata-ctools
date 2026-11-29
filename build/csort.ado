@@ -15,6 +15,10 @@ program define csort, rclass
     * sort's in range and its stable option (csort is always stable, so
     * stable changes nothing)
     syntax varlist [in], [Verbose ALGorithm(string) STReam(integer 0) THReads(integer 0) NOSORTedby NOSTReam STABLE]
+    if `threads' < 0 | `stream' < 0 {
+        di as error "threads() and stream() must be nonnegative"
+        exit 198
+    }
 
     * verbose: wall-clock stamps for the timing breakdown, from as early as
     * possible (to match rmsg)
@@ -224,31 +228,11 @@ program define csort, rclass
         local threads_code "threads(`threads')"
     }
 
-    * The sort marker. Stata sets it only through sort, which passes over the
-    * keys of the whole dataset even when they are already in order. Instead
-    * the plugin can hold the sorted observations ("hold") while the dataset
-    * is emptied, sorted at zero observations (which sets the marker) and
-    * grown back with set obs (which keeps it), and then write them ("put").
-    * Growing back refills every byte of every observation, so this is
-    * faster only where Stata's pass costs more than that refill: measured
-    * (StataNow 19.5, 1,000 to 10 million observations, 64- to 1,024-byte
-    * observations) from 100,000 observations with a string key up to 1,024
-    * bytes per observation, two or more numeric keys up to 256 bytes, and
-    * one numeric key from 1 million observations up to 128 bytes.
+    * Keep the host observations allocated while setting the sort marker.
+    * The former held route emptied/re-grew the dataset and could lose the
+    * host copy when set obs failed. The ordinary marker path costs a key
+    * scan but needs no recovery copy and remains safe under allocation failure.
     local __hold ""
-    if "`nosortedby'" == "" & _N >= 100000 {
-        local __strkey 0
-        foreach __v of local sortkeys {
-            capture confirm string variable `__v'
-            if !_rc local __strkey 1
-        }
-        local __nkeys : word count `sortkeys'
-        if `__strkey' local __hold = c(width) <= 1024
-        else if `__nkeys' > 1 local __hold = c(width) <= 256
-        else local __hold = _N >= 1000000 & c(width) <= 128
-        local __hold = cond(`__hold', "hold", "")
-    }
-
     if `__do_timing' quietly _ctools_clock __ct_call
 
     * Call the C plugin with ALL variables (so it can sort the entire dataset).

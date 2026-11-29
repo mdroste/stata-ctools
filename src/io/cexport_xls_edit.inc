@@ -222,6 +222,17 @@ static int xe_sheet(FILE *f, const unsigned char *old, size_t oldlen,
     }
     if (r.id == 0x0a)
       break;
+    /* Shared/array formulas refer to an anchor and a rectangular range.
+       Refuse an overlapping edit rather than orphaning surviving cells. */
+    if (action == 1 && (r.id == 0x4bc || r.id == 0x221 || r.id == 0x236) && r.len >= 6) {
+      unsigned firstrow = xe16(r.data), lastrow = xe16(r.data + 2);
+      unsigned firstcol = r.data[4], lastcol = r.data[5];
+      if ((size_t)r0 <= lastrow && (size_t)r0 + n > firstrow &&
+          c0 <= (int)lastcol && c0 + k > (int)firstcol) {
+        SF_error("cexport excel: edit overlaps a shared or array formula; replace the worksheet instead\n");
+        return 198;
+      }
+    }
     if (r.id == 0x20b || r.id == 0xd7)
       continue; /* INDEX/DBCELL byte offsets */
     if (r.id == 0x200 && r.len >= 14) {

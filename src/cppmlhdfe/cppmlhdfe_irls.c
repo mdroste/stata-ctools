@@ -600,8 +600,17 @@ ST_retcode ppml_irls_loop(ppml_irls_io *io)
         if (irls_iter) memcpy(beta_prev, irls_beta, K_x * sizeof(ST_double));
         memset(irls_beta, 0, K_x * sizeof(ST_double));
 
-        if (options->exact_solver || !options->remove_collinear) {
-            output_rc=ppml_qrsolve(aug_copy+N,aug_copy,irls_w,N,K_x,irls_beta,NULL);
+        if ((options->exact_solver || !options->remove_collinear) && K_irls > 0) {
+            if (irls_keep_idx && K_irls < K_x) {
+                ST_double *compact = (ST_double *)malloc((size_t)N * K_irls * sizeof(ST_double));
+                if (!compact) { output_rc = 920; goto ppml_cleanup; }
+                for (ST_int ki = 0; ki < K_irls; ki++)
+                    memcpy(compact + (size_t)ki * N, aug_copy + (size_t)(irls_keep_idx[ki] + 1) * N,
+                           (size_t)N * sizeof(ST_double));
+                output_rc = ppml_qrsolve(compact, aug_copy, irls_w, N, K_irls, beta_k, NULL);
+                free(compact);
+                if (!output_rc) for (ST_int ki = 0; ki < K_irls; ki++) irls_beta[irls_keep_idx[ki]] = beta_k[ki];
+            } else output_rc=ppml_qrsolve(aug_copy+N,aug_copy,irls_w,N,K_x,irls_beta,NULL);
             if(output_rc)goto ppml_cleanup;
         } else if (irls_keep_idx && K_irls < K_x && xtx_k && xty_k && beta_k && inv_xx_k) {
             /* Compact solve: only non-collinear columns.
@@ -1070,7 +1079,7 @@ ST_retcode ppml_final_solve(ppml_irls_io *io)
 
             /* Solve with iterative refinement for maximum beta precision. */
             memcpy(inv_xx_final, xtx_keep, K_keep * K_keep * sizeof(ST_double));
-            if (ctools_cholesky(inv_xx_final, K_keep) != 0) { output_rc = 498; goto ppml_cleanup; }
+            if (ctools_cholesky(inv_xx_final, K_keep) != 0) { SF_error("cppmlhdfe: final normal equations are singular; rescale or remove collinear regressors\n"); output_rc = 498; goto ppml_cleanup; }
             {
                 output_rc = ctools_stata_rc(ctools_invert_from_cholesky(inv_xx_final, K_keep, inv_xx_final));
                 if (output_rc) goto ppml_cleanup;
@@ -1859,7 +1868,7 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
     t_setup = get_time_sec();
     if(options->check_simplex) {
         int nsep=ppml_simplex(options, g_ppml_state,y,X,w_user_compact,weight_type,NULL,N,K_x,sep_m);
-        if(nsep<0){output_rc=-nsep;goto ppml_cleanup;}
+        if(nsep<0){SF_error("cppmlhdfe: simplex separation detection failed\n");output_rc=-nsep;goto ppml_cleanup;}
         if(nsep) {
             if (verbose > -1) {
                 char msg[128];
@@ -1882,7 +1891,7 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
     ST_int relu_iterations = 0;
     ST_int relu_separated = check_relu ? ppml_relu_ex2(options, g_ppml_state, y, X, N, K_x, sep_m, num_threads,separation_certificate, &relu_iterations) : 0;
     t_relu = get_time_sec();
-    if (relu_separated < 0) { output_rc = -relu_separated; goto ppml_cleanup; }
+    if (relu_separated < 0) { SF_error("cppmlhdfe: ReLU separation detection failed\n"); output_rc = -relu_separated; goto ppml_cleanup; }
     if (relu_separated > 0 && verbose > -1) {
         char msg[160];
         snprintf(msg, sizeof(msg), "(ReLU method dropped %d separated observation%s in %d iterations)\n",
@@ -1986,7 +1995,7 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
      * aug_copy at these weights (0: none); the loop's first iteration, which
      * has the same weights, takes them when it asks for no more accuracy */
     ST_double x_partialled_tol = 0.0;
-    if(options->remove_collinear && K_x > 0) {
+    if(K_x > 0) {
         /* The regressors only: the working variable's column is not needed
          * here and is written by the loop */
         #pragma omp parallel for schedule(static) if ((size_t)N * (size_t)K_x > 200000)
@@ -2593,7 +2602,7 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
     if (stdev_x && keep_idx && V_keep) {
         for (i = 0; i < K_keep; i++)
             for (j = 0; j < K_keep; j++)
-                V_keep[i * K_keep + j] /= stdev_x[keep_idx[i]] * stdev_x[keep_idx[j]];
+                V_keep[i * K_keep + j] = (V_keep[i * K_keep + j] / stdev_x[keep_idx[i]]) / stdev_x[keep_idx[j]];
     }
 
     /* The null model (intercept only) has eta = log of the mean of y (a
@@ -2606,7 +2615,7 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
         w_sum += w_u;
     }
     y_mean /= w_sum;
-    if (y_mean < 1e-18) y_mean = 1e-18;
+    if (y_mean < DBL_MIN) y_mean = DBL_MIN;
     /* ll and ll_0 in one pass, with the same evaluation, so that
      * 1 - ll/ll_0 cancels consistently */
     ST_double ll, ll_0;

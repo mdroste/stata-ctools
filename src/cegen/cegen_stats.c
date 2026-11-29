@@ -130,7 +130,10 @@ double cegen_percentile(double *work, size_t n, double p, int by_formula)
     }
     /* _pctile: with h = (n*p)/100, x[floor(h) + 1] unless h is an integer,
      * when it is the mean of x[h] and x[h+1] */
-    const double h = ((double)n * p) / 100.0;
+    const double np = (double)n * p;
+    double h = np / 100.0;
+    const double nearest = floor(h + 0.5);
+    if (nearest >= 1.0 && fabs(np - 100.0 * nearest) < 1e-15 * np) h = nearest;
     const size_t j = (size_t)floor(h);
     if (j >= n)
         return ctools_quickselect_double(work, n, n - 1);

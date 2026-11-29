@@ -32,7 +32,8 @@ ST_retcode ctools_mat_store(const char *name, ST_int row, ST_int col, ST_double 
 /*
  * NOTE: No wrappers for SF_vstore/SF_sstore - these are called O(N) times
  * in tight loops where per-call overhead is unacceptable. Use SF_vstore
- * and SF_sstore directly for variable data storage.
+ * and SF_sstore directly for variable data storage. SF_vstore always uses
+ * safestore: unlike store, it maps plugin-varlist positions in SD_FASTMODE.
  */
 
 #endif /* CTOOLS_SPI_H */

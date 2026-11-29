@@ -118,6 +118,8 @@ static stata_retcode csample_compact(size_t kept, int *done)
     } else {
         /* put the overwritten observations (and their flags) back */
         rc = ctools_data_store(&saved.data, first);
+        if (rc != STATA_OK)
+            SF_error("csample: could not restore overwritten observations; data may be inconsistent\n");
     }
     ctools_filtered_data_free(&rows);
     ctools_filtered_data_free(&saved);

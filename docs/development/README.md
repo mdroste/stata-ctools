@@ -1330,6 +1330,72 @@ helper and help file in `build/ctools.pkg`. Set the version in
 
 ## Performance Guidelines
 
+### Exploratory replace
+
+`creplace` accepts `replace` syntax and forwards unrecognized cases unchanged
+to native `replace`, using the caller's version. Its closed C grammar accelerates
+row-local numeric arithmetic/comparisons, eleven common numeric functions and
+fixed-string literal assignments. Subscripts, other functions, user scalar
+references, by groups, promotions, strL and other string expressions retain
+native evaluation. Decimal/exponent literals are parsed once by Stata into
+temporary scalars and bound to C constants on the calling thread, avoiding a
+second implementation of Stata's number parser. Only numeric literal tokens
+are evaluated during binding; arbitrary user expressions are never evaluated.
+See `help creplace` for the precise accelerated subset and size thresholds.
+
+The implementation streams disjoint observations, uses checked numeric stores,
+counts actual changes in the write loop, and holds Break during the write.
+It creates no sample column, dataset copy or observation map. Only referenced
+columns enter the plugin. A recognized expression must neither promote the
+target nor change another observation's input; unsupported syntax is rejected
+before any write. Never retry native replace after a streaming write error.
+Sorted targets stay native so sort metadata is invalidated as Stata expects.
+Common assignments fuse evaluation and stores. Other expressions use a
+topologically ordered, 256-row tiled evaluator with one read per unique source
+per expression, rather than recursive interpretation per row. Each worker has
+256 KiB of fixed scratch, independent of dataset size. Conditions select rows
+before evaluating the replacement. Arithmetic order, missing propagation and
+checked stores are preserved; compilation must disable fast-math and FMA
+contraction. Float expressions use double intermediates and round only at the
+store. Ordinary values and canonical missing codes have an inline conversion;
+rare underflow/range/noncanonical encodings use a checked store/readback, so
+actual stored values determine change counts. Float and double loops are
+specialized outside the row loop, and numeric store bookkeeping is inlined.
+Unchecked stores remain prohibited: the shared transfer implementation records
+real Stata corruption with concurrent unchecked stores.
+
+The four-thread crossover is 500k rows for floats, integers and fixed strings,
+and 1M for doubles. Smaller datasets take a short native path before parsing.
+Literal binding skips ordinary integers, function scans run only when needed,
+and an already-loaded plugin verifies its protocol directly before dispatch;
+missing or incompatible plugins still use the shared loader and diagnostics.
+
+Run `python validation/run.py creplace creplace_numeric creplace_float` for exact
+differential checks. The three cases are in `validation/stata/creplace.do`:
+`creplace` compares values, storage types, output, errors, sort metadata, RNG
+state and saved results; `creplace_numeric` adds decimal rounding, all missing
+codes, function nesting/arity, extreme finite values and direct C tile-boundary
+checks; `creplace_float` checks float sources/targets, exact rounded change
+counts, all missing codes, extreme encodings, underflow and no-op metadata.
+Extreme float comparisons stay in memory because cf reports a mismatch for
+some noncanonical encodings even when comparing native output with its own saved file.
+`validation/native_creplace_paths.py` tests the recognizer, boundary conditions,
+parallel row coverage and injected store failures. Run
+`do validation/performance/creplace.do` from the repository root for repeated
+AB/BA timings at 1,000 through 10 million rows; it writes
+`temp/creplace/timings.csv` and checks values and types outside timed regions.
+The fourth argument sets ctools workers; compare both the default and Stata's
+licensed core count. Optional fifth/sixth arguments select an ado build directory
+and case list, allowing old/new implementations to use identical fixtures.
+This is an exploration, not a claim that every replace
+statement is faster. Rebuild the plugin from the current sources before use.
+`validation/performance/creplace_numeric.do` measures the four-thread float/double
+crossover on compact and padded layouts, from 1k to 10M rows. The default is six
+alternating measured trials plus a warm-up, with identical physical target
+columns, resets and comparisons outside timing, and exact value/type assertions.
+
+### Measuring changes
+
 Measure changes with the same data and options in both builds. The
 three-command benchmark compares `cinterpolate`, `csplit` and `crangejoin` with
 Stata or SSC commands at 1M, 5M and 20M rows. Use

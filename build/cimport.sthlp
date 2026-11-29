@@ -317,6 +317,14 @@ names are numbered within the range, and {opt numericcols()} and
 observation with all values missing. As in {cmd:import delimited},
 {opt include} acts as {opt skip} under {help version} 16 or earlier.
 
+{pstd}
+Automatic delimiter and header detection can differ from {cmd:import delimited}
+when a file mixes several potential separators or has only reserved words in its
+first row. Specify {opt delimiters()} and {opt varnames()} for an unambiguous
+interpretation. Malformed UTF-16 surrogate sequences are rejected with r(459)
+before the data in memory change; native Stata may consume the following
+delimiter in such files.
+
 {dlgtab:Number formats}
 
 {phang}

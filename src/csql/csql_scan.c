@@ -171,6 +171,7 @@ static void decode_one(const csql_scan_def *def, const scan_global *g, csql_pre 
         pre->copy[c] = 0;
     }
     pre->arena.len = 0;
+    pre->error[0] = 0;
     pre->rc = def->decode(def->bind, g->proj, g->nproj, pre);
     for (size_t c = 0; c < g->nproj; c++) {
         size_t valid = 0;
@@ -297,11 +298,12 @@ void csql_scan_function(duckdb_function_info info, duckdb_data_chunk output)
         }
         for (size_t i = 0; i < k; i++)
             if (l->pre[i].rc) {
-                DK(function_set_error)(info, l->pre[i].rc == 920 ? "out of memory" : "could not read the data");
+                DK(function_set_error)(info, l->pre[i].error[0] ? l->pre[i].error :
+                                       l->pre[i].rc == 920 ? "out of memory" : "could not read the data");
                 return;
             }
         l->npre = k;
     }
     int rc = serve(def, g, &l->pre[l->serve++], output);
-    if (rc) DK(function_set_error)(info, rc == 1 ? "cancelled" : "could not read a strL value");
+    if (rc) DK(function_set_error)(info, ctx->error[0] ? ctx->error : rc == 1 ? "cancelled" : "could not read a strL value");
 }

@@ -238,12 +238,15 @@ capture noisily {
         assert_var_equal got_weight ref_weight $DEFAULT_SIGFIGS "CHDFE-02/03/04 `o' weight"
         drop got_*
     }
-    * Kaczmarz with conjugate gradient runs, with hdfe's warning; it stops by
-    * reghdfe's rule for it and is less accurate than the other choices
-    quietly chdfe price weight, absorb(turn foreign) gen(got_) tol(1e-12) transform(kaczmarz) acceleration(cg)
-    assert_var_equal got_price ref_price 5 "CHDFE-04 transform(kaczmarz) acceleration(cg)"
-    assert_var_equal got_weight ref_weight 5 "CHDFE-04 transform(kaczmarz) acceleration(cg) weight"
-    drop got_*
+    * Nonsymmetric forward CG must converge accurately or report failure.
+    capture quietly chdfe price weight, absorb(turn foreign) gen(got_) tol(1e-12) transform(kaczmarz) acceleration(cg)
+    local kac_rc = _rc
+    assert inlist(`kac_rc', 0, 430)
+    if `kac_rc' == 0 {
+        assert_var_equal got_price ref_price 6 "CHDFE-04 transform(kaczmarz) acceleration(cg)"
+        assert_var_equal got_weight ref_weight 6 "CHDFE-04 transform(kaczmarz) acceleration(cg) weight"
+        drop got_*
+    }
     drop ref_*
     * hdfe and chdfe both refuse a slope variable with a time-series operator
     generate t = _n

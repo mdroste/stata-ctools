@@ -6,7 +6,7 @@ by the package and validation inventories.
 
 | Wire command | State owner | Handler | Cleanup |
 |---|---|---|---|
-| `csort` | `CTOOLS_CMD_CSORT` | `csort_main` | `NULL` |
+| `csort` | `CTOOLS_CMD_CSORT` | `csort_main` | `csort_cleanup_state` |
 | `cmerge` | `CTOOLS_CMD_CMERGE` | `cmerge_main` | `cmerge_cleanup_cache` |
 | `cimport` | `CTOOLS_CMD_CIMPORT` | `cimport_main` | `cimport_cleanup_cache` |
 | `cio` | `CTOOLS_CMD_CIO` | `cio_main` | `cio_cleanup` |
@@ -20,6 +20,7 @@ by the package and validation inventories.
 | `cdecode` | `CTOOLS_CMD_CDECODE` | `cdecode_main` | `NULL` |
 | `cwinsor` | `CTOOLS_CMD_CWINSOR` | `cwinsor_main` | `cwinsor_cleanup_state` |
 | `cdestring` | `CTOOLS_CMD_CDESTRING` | `cdestring_main` | `cdestring_cleanup_state` |
+| `creplace` | `CTOOLS_CMD_OTHER` | `creplace_main` | `NULL` |
 | `csample` | `CTOOLS_CMD_CSAMPLE` | `csample_main` | `NULL` |
 | `cbsample` | `CTOOLS_CMD_CBSAMPLE` | `cbsample_main` | `NULL` |
 | `crangestat` | `CTOOLS_CMD_CRANGESTAT` | `crangestat_main` | `NULL` |

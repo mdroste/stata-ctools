@@ -466,7 +466,7 @@ static int cutpoints_by_selection(const ST_double *x, const ST_double *w, ST_int
             /* First value whose cumulative weight reaches W * q / nq */
             ST_double target = total_weight * q / nq;
             targets_w[q] = target;
-            while (r < nr && !(tot[r] > 0 && cum_w[r + 1] >= target)) r++;
+            while (r < nr && !(tot[r] > 0 && cum_w[r + 1] >= target - 1e-12 * total_weight)) r++;
             if (r == nr) {
                 cut[q] = xmax;
                 r = nr - 1;
@@ -554,7 +554,7 @@ static int cutpoints_by_selection(const ST_double *x, const ST_double *w, ST_int
                 int64_t added = 0;
                 for (ST_int q = 1; q < nq; q++) {
                     if (region_of[q] != rr) continue;
-                    while (added < len && (added == 0 || kahan_sum < targets_w[q])) {
+                    while (added < len && (added == 0 || kahan_sum < targets_w[q] - 1e-12 * total_weight)) {
                         ST_double y_val = ws[added] - kahan_c;
                         ST_double t = kahan_sum + y_val;
                         kahan_c = (t - kahan_sum) - y_val;
@@ -1088,7 +1088,7 @@ ST_retcode compute_quantile_cutpoints(
                 ST_int lo = 0, hi = N - 1;
                 while (lo < hi) {
                     ST_int mid = lo + (hi - lo) / 2;
-                    if (cum_w[mid] < target) {
+                    if (cum_w[mid] < target - 1e-12 * total_weight) {
                         lo = mid + 1;
                     } else {
                         hi = mid;
@@ -1104,7 +1104,7 @@ ST_retcode compute_quantile_cutpoints(
                 ST_double cum_weight = 0.0;
                 for (idx = 0; idx < N; idx++) {
                     cum_weight += w_sorted[idx];
-                    if (cum_weight >= target_weight) {
+                    if (cum_weight >= target_weight - 1e-12 * total_weight) {
                         cutpoints[q] = x_sorted[idx];
                         break;
                     }

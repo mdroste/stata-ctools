@@ -330,15 +330,19 @@ int ctools_command_begin(const ctools_command_descriptor *cmd, const char *args)
         else if (!strcmp(op, "link_store")) required = 13;
         break;
     case CTOOLS_CMD_CPARQUET:
-        /* scan keeps the decoded columns for load and blobfile */
+        /* scan keeps the decoded columns for load and blobfile; clear hands
+         * them to the release helper, so they are not freed here first */
         if (!strcmp(op, "scan")) next_phase = 1;
         else if (!strcmp(op, "load") || !strcmp(op, "blobfile") || !strcmp(op, "dictfile")) { required = 1; next_phase = 1; }
+        else if (!strcmp(op, "clear")) preserve = 1;
         break;
     case CTOOLS_CMD_CIO:
         if (!strcmp(op, "scan")) next_phase = 1;
         else if (!strcmp(op, "column") || !strcmp(op, "label") ||
                  !strcmp(op, "blob") || !strcmp(op, "textnumbers") ||
                  !strcmp(op, "load")) { required = 1; next_phase = 1; }
+        /* clear frees the data itself, on the release helper */
+        else if (!strcmp(op, "clear")) preserve = 1;
         break;
     default: break;
     }

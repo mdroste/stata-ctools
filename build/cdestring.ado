@@ -129,6 +129,8 @@ program define cdestring
 
     * If no string variables remain, exit successfully (like destring)
     if `nvars' == 0 {
+        scalar _cdestring_n_converted = 0
+        scalar _cdestring_n_failed = 0
         foreach v of local msg_vars {
             di as text "`v' already numeric; no " as result "`genrep'"
         }
@@ -272,7 +274,7 @@ program define cdestring
     nobreak {
         if `plugin_nvars' {
             capture noisily plugin call ctools_plugin `plugin_vars' `marker' `ifcond' `in', ///
-                "cdestring parse `threads_code' nvars=`plugin_nvars' `force_code' `percent_code' `dpcomma_code' `float_code' `verbose_code' `select_code' `ignore_flags' `ignore_code'"
+                "cdestring `threads_code' parse nvars=`plugin_nvars' `force_code' `percent_code' `dpcomma_code' `float_code' `verbose_code' `select_code' `ignore_flags' `ignore_code'"
             local plugin_rc = _rc
             if `plugin_rc' exit `plugin_rc'
             if "`cdestring_ignore_read'" != "1" {
@@ -331,7 +333,7 @@ program define cdestring
             exit `create_rc'
         }
         if "`plugin_publish'" != "" {
-            capture noisily plugin call ctools_plugin `plugin_publish', "cdestring store `threads_code'"
+            capture noisily plugin call ctools_plugin `plugin_publish', "cdestring `threads_code' store"
             if _rc exit _rc
         }
         else if `plugin_nvars' {
@@ -420,6 +422,8 @@ program define cdestring
     * As destring does, asbytes lists bytes and illegal is shown by name.
     local asbytes = strpos("`ignore_flags'", "asbytes") > 0
     local aswhat = cond(`asbytes', "byte", "character")
+    scalar _cdestring_n_converted = `n_converted'
+    scalar _cdestring_n_failed = `n_failed'
     local n_ignore = cond(`asbytes', length(`"`ignore_chars'"'), ustrlen(`"`ignore_chars'"'))
     local publish
     local final_names

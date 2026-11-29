@@ -23,6 +23,16 @@ the generated format parser rejects two-character names such as `YN`. A
 version 5 member name is checked only for its eight-byte length, because Stata
 names the member after the file name as written.
 
+The SAV, XPORT and SAS7BDAT readers can hand their data rows to the caller
+(`readstat_set_ctools_rows_handler` in `readstat.h`), which decodes them in
+parallel with the readers' own per-row code. Without a handler they read as
+upstream does. A SAS7BDAT reader with a handler records each row's position
+and reads data pages only as far as their headers, copying pages from the
+caller's view of the file when it is given one
+(`readstat_set_ctools_view`). `cio_readstat.c` reads a file again without the
+handler after any error, so messages and return codes come from the ordinary
+path.
+
 `zlib/zlib.h` maps the zlib functions used by ReadStat's SPSS `.zsav` reader to
 miniz, the MIT-licensed library in `miniz/` also used for XLSX files. zlib
 itself is not bundled.
