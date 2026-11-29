@@ -63,6 +63,17 @@ One statement takes milliseconds at 1M observations, so each of these cases
 times ten identical statements in a row. Afterwards every variable is checked
 against the result of `replace`.
 
+Measured speedups at 1M to 25M observations (Ryzen 9 9950X, StataNow/MP 19.5
+with 4 processors):
+
+| Case | Speedup |
+|---|---:|
+| `replace` | 1.4 to 1.6 |
+| `replace_if` | 2.2 to 3.1 |
+| `replace_float` | 2.0 to 2.3 |
+| `replace_int` | 7.0 to 8.7 |
+| `replace_str` | 8.5 to 18 |
+
 ## How it works
 
 The ado file checks the statement and hands only the target and the referenced

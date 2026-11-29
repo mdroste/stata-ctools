@@ -127,5 +127,7 @@ On the 10-million-observation data, randomly ordered data take 0.48 seconds
 sort. With nothing to add, data already sorted by panel and time take 0.04
 seconds. The staged copy is no larger than the data (one million observations
 of 150 `byte` variables: peak memory 437 MB, against 302 MB for `tsfill`), and
-20,000 observations of 3,000 variables take 0.03 seconds (`tsfill` 0.07). Not yet part of the [README benchmark
-profile](../benchmarks/readme_profile/results.md).
+20,000 observations of 3,000 variables take 0.03 seconds (`tsfill` 0.07). The [README benchmark
+profile](../benchmarks/readme_profile/results.md) also times `tsfill`,
+`tsfill, full` and a single time series on its 20-variable data: `ctsfill` was
+17 to 44 times as fast at 1M, 10M and 25M observations.
