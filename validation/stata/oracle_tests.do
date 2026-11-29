@@ -334,8 +334,10 @@ test_pass "ctools version and environment identity"
 
 /* Exercise update dispatch without network or installation. A copy of ctools
    reads GitHub's release reply from a local file and calls a net stub; PLUS
-   points at an empty folder so no installed package record is touched. */
-tempfile update_copy release_reply update_plus
+   points at an empty folder so no installed package record is touched. The
+   stub "installs" by writing a ctools.ado of the release's version into a
+   folder at the front of the adopath, where ctools looks after installing. */
+tempfile update_copy release_reply update_plus installed
 tempname source_file target_file
 local release_api "https://api.github.com/repos/mdroste/stata-ctools/releases/latest"
 file open `source_file' using "build/ctools.ado", read text
@@ -375,6 +377,13 @@ program define coverage_net
     assert strpos(`"`0'"',"https://raw.githubusercontent.com/mdroste/stata-ctools/$COVERAGE_NET_TAG/build")>0
     assert strpos(`"`0'"',"replace")>0
     global COVERAGE_NET_CALLED 1
+    if $COVERAGE_NET_RC == 0 & "$COVERAGE_NET_DIR" != "" {
+        local version = substr("$COVERAGE_NET_TAG", 2, .)
+        tempname fh
+        file open `fh' using "$COVERAGE_NET_DIR/ctools.ado", write text replace
+        file write `fh' "*! version `version' written by the update test" _n
+        file close `fh'
+    }
     exit $COVERAGE_NET_RC
 end
 * The reply names the release after an escaped "tag_name" in the notes, which
@@ -391,49 +400,66 @@ global COVERAGE_RELEASE_REPLY "`release_reply'"
 local plus_saved "`c(sysdir_plus)'"
 capture mkdir "`update_plus'"
 sysdir set PLUS "`update_plus'"
-global COVERAGE_NET_PROBED 0
-coverage_net __coverage_probe
-assert $COVERAGE_NET_PROBED==1
-global COVERAGE_NET_TAG "v9.9.9"
-coverage_release v9.9.9
-foreach rc in 0 631 198 {
-    global COVERAGE_NET_CALLED 0
-    global COVERAGE_NET_RC `rc'
-    * A failed update exits with net's return code
+capture mkdir "`installed'"
+adopath ++ "`installed'"
+global COVERAGE_NET_DIR "`installed'"
+capture noisily {
+    global COVERAGE_NET_PROBED 0
+    coverage_net __coverage_probe
+    assert $COVERAGE_NET_PROBED==1
+    global COVERAGE_NET_TAG "v9.9.9"
+    coverage_release v9.9.9
+    foreach rc in 0 631 198 {
+        global COVERAGE_NET_CALLED 0
+        global COVERAGE_NET_RC `rc'
+        * A failed update exits with net's return code
+        capture coverage_ctools, update
+        assert _rc==`rc'
+        assert $COVERAGE_NET_CALLED==1
+        if `rc'==0 assert r(updated)==1 & "`r(latest_version)'"=="9.9.9" & "`r(version)'"=="`version'"
+        test_pass "ctools update dispatch mocked status `rc'"
+    }
+    * Installed, but the copy found first is still the old one
+    global COVERAGE_NET_RC 0
+    global COVERAGE_NET_DIR ""
+    capture erase "`installed'/ctools.ado"
     capture coverage_ctools, update
-    assert _rc==`rc'
-    assert $COVERAGE_NET_CALLED==1
-    if `rc'==0 assert r(updated)==1 & "`r(latest_version)'"=="9.9.9" & "`r(version)'"=="`version'"
-    test_pass "ctools update dispatch mocked status `rc'"
+    assert _rc==498
+    test_pass "ctools update reports an older copy that takes precedence"
+    global COVERAGE_NET_DIR "`installed'"
+    global COVERAGE_NET_RC 0
+    global COVERAGE_NET_TAG "v`version'"
+    coverage_release v`version'
+    global COVERAGE_NET_CALLED 0
+    coverage_ctools, update
+    assert $COVERAGE_NET_CALLED==0 & r(updated)==0 & "`r(latest_version)'"=="`version'"
+    test_pass "ctools update installs nothing when up to date"
+    coverage_ctools, update force
+    assert $COVERAGE_NET_CALLED==1 & r(updated)==1
+    test_pass "ctools update force reinstalls the latest release"
+    global COVERAGE_NET_TAG "v0.0.1"
+    coverage_release v0.0.1
+    global COVERAGE_NET_CALLED 0
+    coverage_ctools, update
+    assert $COVERAGE_NET_CALLED==0 & r(updated)==0 & "`r(latest_version)'"=="0.0.1"
+    test_pass "ctools update keeps a newer installed version"
+    coverage_release
+    capture coverage_ctools, update
+    assert _rc==672 & $COVERAGE_NET_CALLED==0
+    capture erase "`release_reply'"
+    capture coverage_ctools, update
+    assert _rc!=0 & $COVERAGE_NET_CALLED==0
+    capture coverage_ctools, force
+    assert _rc==198 & $COVERAGE_NET_CALLED==0
+    test_pass "ctools update stops without a release in GitHub's reply"
 }
-global COVERAGE_NET_RC 0
-global COVERAGE_NET_TAG "v`version'"
-coverage_release v`version'
-global COVERAGE_NET_CALLED 0
-coverage_ctools, update
-assert $COVERAGE_NET_CALLED==0 & r(updated)==0 & "`r(latest_version)'"=="`version'"
-test_pass "ctools update installs nothing when up to date"
-coverage_ctools, update force
-assert $COVERAGE_NET_CALLED==1 & r(updated)==1
-test_pass "ctools update force reinstalls the latest release"
-global COVERAGE_NET_TAG "v0.0.1"
-coverage_release v0.0.1
-global COVERAGE_NET_CALLED 0
-coverage_ctools, update
-assert $COVERAGE_NET_CALLED==0 & r(updated)==0 & "`r(latest_version)'"=="0.0.1"
-test_pass "ctools update keeps a newer installed version"
-coverage_release
-capture coverage_ctools, update
-assert _rc==672 & $COVERAGE_NET_CALLED==0
-capture erase "`release_reply'"
-capture coverage_ctools, update
-assert _rc!=0 & $COVERAGE_NET_CALLED==0
-capture coverage_ctools, force
-assert _rc==198 & $COVERAGE_NET_CALLED==0
-test_pass "ctools update stops without a release in GitHub's reply"
+local update_rc = _rc
+capture adopath - "`installed'"
+capture erase "`installed'/ctools.ado"
 sysdir set PLUS "`plus_saved'"
 program drop coverage_net coverage_ctools coverage_release
-macro drop COVERAGE_NET_PROBED COVERAGE_NET_CALLED COVERAGE_NET_RC COVERAGE_NET_TAG COVERAGE_RELEASE_REPLY
+macro drop COVERAGE_NET_PROBED COVERAGE_NET_CALLED COVERAGE_NET_RC COVERAGE_NET_TAG COVERAGE_NET_DIR COVERAGE_RELEASE_REPLY
+if `update_rc' exit `update_rc'
 
 /* No-return is a timing extension: it must not publish a new estimation result. */
 coverage_fixture 1
