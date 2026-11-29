@@ -42,11 +42,7 @@ ctools, update
 ```
 
 
-### Commands
-
-<p align="center"><img src="docs/benchmarks/readme_profile/speedups.svg" alt="Speedup of each ctools command over the commands it replaces" width="760"></p>
-
-<sub>Your mileage may vary. See [benchmark details and results](docs/performance/README.md).</sub>
+## Commands
 
 Each ctools command reimplements the commands next to it, except where marked †. See [Attribution](docs/ATTRIBUTION.md) for authors and pinned versions.
 
@@ -88,7 +84,7 @@ Each ctools command reimplements the commands next to it, except where marked �
 † Alternative command that ctools doesn't reimplement, but is benchmarked for comparison.
 
 
-### Speed Improvements
+## Speed Improvements
 
 <p align="center"><img src="docs/benchmarks/readme_profile/speedups.svg" alt="Speedup of each ctools command over the commands it replaces" width="760"></p>
 
