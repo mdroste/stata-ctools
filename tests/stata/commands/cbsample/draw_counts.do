@@ -1,0 +1,41 @@
+/* Regression contracts for SEP22_ASTRA_AUDIT.md. No network data required. */
+do tests/stata/lib/validate_setup.do
+
+set seed 922
+capture noisily {
+    clear
+    set obs 40
+    gen cl = ceil(_n/10)
+    gen str3 st = cond(cl<=2,"a","b")
+    gen freq = 0
+    cbsample 1, cluster(cl) weight(freq)
+    summarize freq, meanonly
+    assert r(sum) == 10
+    cbsample 2, strata(cl) weight(freq)
+    summarize freq, meanonly
+    assert r(sum) == 8
+    cbsample, strata(cl) weight(freq)
+    summarize freq, meanonly
+    assert r(sum) == 40
+    cbsample 1, strata(st) cluster(cl) weight(freq)
+    bysort st: egen drawn = total(freq)
+    assert drawn == 10
+    capture cbsample 3, strata(st) cluster(cl) weight(freq)
+    assert _rc == 498
+    assert _N == 40
+    drop drawn
+    * Repeated cluster labels in different strata are separate sampling units.
+    replace cl = mod(cl,2)
+    cbsample 1, strata(st) cluster(cl) weight(freq)
+    bysort st: egen drawn = total(freq)
+    assert drawn == 10
+    cbsample 2, strata(st)
+    assert _N == 4
+}
+if _rc test_fail "S08 bootstrap draw counts" "r(`=_rc')"
+else test_pass "S08 bootstrap draw counts"
+print_summary "draw_counts"
+if $TESTS_FAILED > 0 exit 9
+
+* Reached only after the complete component script.
+    global CTOOLS_TEST_COMPLETE "checks"

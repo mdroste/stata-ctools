@@ -35,7 +35,7 @@ Linux distribution CI compiles inside the `quay.io/pypa/manylinux2014_x86_64` co
 
 `make linux-docker-load` loads the plugin with every symbol bound (`RTLD_NOW`) and a clean environment in manylinux2014, plain `centos:7` and `rockylinux:8`, and fails if `ldd` resolves an OpenMP runtime. A plugin built directly on a newer distribution (`make linux`, without `LIBOMP_LINUX`) links that host's `libgomp.so.1` and fails the dependency check. `USE_OPENBLAS=yes` enables detection for custom builds.
 
-Windows distribution CI uses MSYS2 GCC; dependency validation rejects external compiler DLLs. MinGW's `exp()` and `log()` run on the x87 unit, and winpthreads resets each new thread's x87 precision to 64 bits, while Stata's thread runs at 53. `src/ctools_fpenv.c` starts every thread at Stata's precision, so results do not depend on which thread computes them or on `threads()`. A change of Windows toolchain or C runtime must keep this; `tests/stata/bootstrap_reference.do` compares `draws(fast)` bootstrap results with `threads(1)` exactly.
+Windows distribution CI uses MSYS2 GCC; dependency validation rejects external compiler DLLs. MinGW's `exp()` and `log()` run on the x87 unit, and winpthreads resets each new thread's x87 precision to 64 bits, while Stata's thread runs at 53. `src/ctools_fpenv.c` starts every thread at Stata's precision, so results do not depend on which thread computes them or on `threads()`. A change of Windows toolchain or C runtime must keep this; `tests/stata/` compares `draws(fast)` bootstrap results with `threads(1)` exactly.
 
 macOS branch and release builds require Developer ID Application signing and
 Apple notarization before packaging; see [macOS signing](MACOS_SIGNING.md) for

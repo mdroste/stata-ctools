@@ -292,7 +292,7 @@ allocation faults, cleanup and a bounded byte-mutation/truncation corpus.
 definition-level, Snappy and Gzip encoders against the reader's decoders, and
 whole files (every column type, nulls, several row groups, dictionary pages and
 the fallback past 1 MiB, each codec) read back by the same reader, with
-identical bytes at 1 and 4 threads. the `cexport_parquet` case of `tests/stata/cexport.do` reads
+identical bytes at 1 and 4 threads. the `cexport_parquet` case of `tests/stata/commands/cexport/` reads
 the files back with `cimport parquet`, StataNow's `import parquet` and `csql`.
 The Linux runner selects ASan/UBSan; `CTOOLS_SANITIZERS` can select an explicitly
 supported sanitizer combination. Check that the sanitizer runtime is active; a

@@ -1,0 +1,197 @@
+do "tests/stata/lib/validate_setup.do"
+set seed 58291
+
+do "tests/stata/lib/creplace_compare.do"
+
+foreach n in 0 1 31 100000 500000 1000000 {
+    clear
+    if `n' quietly set obs `n'
+    quietly gen double x = _n / 7
+    quietly gen double y = _n - 20
+    quietly gen double z = mod(_n, 3)
+    quietly gen long group = ceil(_n / 10)
+    quietly gen str20 s = "before"
+    quietly gen strL large = "long string"
+    if `n' > 30 {
+        quietly replace y = . in 1
+        quietly replace y = .a in 2
+        quietly replace y = .z in 3
+    }
+    foreach expr in "42" "x" "y" "_n" "_N" "x + 2" "y * 3 + z / 2" "(y + z) * 2" "-y" "!y" "~y" "x / z" "y == .a" "y != .z" "y < ." "y <= 0 | z > 1 & x >= 2" "y ~= ." "y + .z" "." ".a" ".z" "0" "-17" "1.25" "1e300" "x * 1000000000" "sqrt(abs(y))" "cond(z, y, x)" "sum(y)" "runiform()" {
+        _cr_compare `"x = `expr'"'
+    }
+    foreach condition in "z" "!z" "y < ." "y == .a" "z >= 1 & y != ." "y < 0 | z == 2" "mod(_n, 7) == 0" "s == char(98)" "0" "." {
+        _cr_compare `"x = y + 1 if `condition'"'
+    }
+    _cr_compare `"s = "after""'
+    _cr_compare `"s = "" if z == 1"'
+    _cr_compare `"s = "café 東京" if y < ."'
+    _cr_compare `"s = "a longer string that requires widening""'
+    _cr_compare `"s = s + "!""'
+    _cr_compare `"s = string(y) if z"'
+    _cr_compare `"large = large + "!""'
+    _cr_compare `"large = "" if z"'
+    _cr_compare `"x = "bad""' "" "error"
+    _cr_compare `"s = 1"' "" "error"
+    _cr_compare "x = does_not_exist" "" "error"
+    _cr_compare "x = 1, invalidoption" "" "error"
+    _cr_compare "x == 1" "" "error"
+    _cr_compare "x = (y +" "" "error"
+    _cr_compare `""x" = 1"' "" "error"
+    _cr_compare "x = x + 1 if x < 123"
+    if `n' >= 1000000 {
+        _cr_compare "x = y if z in f/l"
+        _cr_compare "x = y + 1 in -1000000/l"
+    }
+    if `n' > 1 {
+        _cr_compare "x = 7 in 1/2"
+        _cr_compare "x = y + 1 if z in 2/l"
+        _cr_compare "x = 8 in -2/l"
+        _cr_compare "x = x[_n-1] + 1 in 2/l"
+        _cr_compare "x = x[_n+1] in 1/2"
+        _cr_compare `"s = "last" in -1"'
+        _cr_compare "x = 0 in 0" "" "error"
+        _cr_compare "x = 0 in 2/1" "" "error"
+        sort group
+        _cr_compare "x = _n + _N" "by group:"
+        _cr_compare "x = x[_n-1] if _n > 1" "by group:"
+        sort x
+        _cr_compare "x = 1"
+    }
+}
+
+* All storage types, automatic widening and nopromote.
+foreach type in byte int long float double {
+    clear
+    quietly set obs 500001
+    quietly gen `type' x = 0
+    quietly gen double y = _n / 11
+    foreach expr in "100" "101" "32740" "32741" "2147483620" "2147483621" "16777217" "-128" "0.1" "1e40" "1e300" "." ".a" ".z" "y" {
+        _cr_compare "x = `expr'"
+        quietly recast `type' x, force
+        _cr_compare "x = `expr', nopromote"
+        quietly recast `type' x, force
+    }
+}
+
+* Exact arithmetic over extreme magnitudes and every extended missing code.
+clear
+quietly set obs 1000000
+quietly gen double y = (runiform() - 0.5) * 10^(floor(runiform() * 600) - 300)
+quietly gen double z = (runiform() - 0.5) * 10^(floor(runiform() * 600) - 300)
+quietly gen double x = 0
+foreach expr in "y + z" "y - z" "y * z" "y / z" "y / 0" "-y" "y * 0" "(y + z) - y" "y / 3" "y + z - y" "y * z / 3" "0 == 2 < 3" "y == z < 0" "y > z != 1" "y >= z <= 0" "16 / 4 / 2" "--y" {
+    _cr_compare "x = `expr'"
+}
+foreach missing in . .a .b .c .d .e .f .g .h .i .j .k .l .m .n .o .p .q .r .s .t .u .v .w .x .y .z {
+    _cr_compare "x = `missing'"
+    _cr_compare "x = x + 0"
+}
+
+* str1/str2045/strL, binary strL, quotes, max width and Unicode byte widths.
+foreach type in str1 str8 str2045 strL {
+    clear
+    quietly set obs 100001
+    quietly gen `type' s = "a"
+    quietly gen double x = _n
+    _cr_compare `"s = "b" if x > 10"'
+    _cr_compare `"s = """'
+    _cr_compare `"s = "東京""'
+    _cr_compare `"s = char(0) + "binary""'
+    _cr_compare `"s = "a" * 2045"'
+    _cr_compare `"s = "b" * 3000"'
+}
+
+* Cross-row, time-series, caller version, abbreviations, scalar and r() inputs.
+clear
+quietly set obs 1000001
+quietly gen long time = _n
+quietly gen double x = _n
+quietly gen double source = _n / 3
+tsset time
+_cr_compare "x = L.x"
+_cr_compare "x = F.source"
+_cr_compare "x = sour"
+scalar cr_scalar = 17
+_cr_compare "x = cr_scalar"
+_cr_compare "x = 1.25" "version 12:"
+_cr_compare "x = .z if source >= 10"
+quietly summarize source
+local mean = r(mean)
+creplace x = r(mean)
+assert x == `mean'
+assert r(mean) == `mean'
+test_pass "r() expression and preservation"
+
+* Dataset and estimation metadata are not collateral writes.
+quietly replace x = source * 2 + mod(time, 7)
+label variable x "Keep this label"
+char x[custom] "keep this characteristic"
+quietly regress x source if time > 100
+local estimation_n = e(N)
+quietly gen byte sample = e(sample)
+creplace x = x + 2 if time > 200
+assert e(N) == `estimation_n'
+assert e(sample) == sample
+assert "`: variable label x'" == "Keep this label"
+assert "`: char x[custom]'" == "keep this characteristic"
+test_pass "estimation sample, labels and characteristics retained"
+drop sample
+tempfile unchanged
+quietly save "`unchanged'"
+creplace x = x
+assert c(changed) == 0
+creplace x = 1 if 0
+assert c(changed) == 0
+test_pass "no-op does not mark data changed"
+
+* Prove that the plugin recognizes and executes the acceleration path.
+local __cr_vars "time x source"
+local __cr_target "2"
+local __cr_type "double"
+local __cr_expr "source * 2 + 1"
+local __cr_if "source < ."
+local __cr_done 0
+_ctools_load
+program _cr_plugin, plugin using("`__ctools_plugin'")
+plugin call _cr_plugin time x source, "creplace"
+assert `__cr_done' == 1
+assert x == source * 2 + 1
+test_pass "streaming path executed"
+local __cr_expr "x[_n-1]"
+local __cr_done 0
+plugin call _cr_plugin time x source, "creplace"
+assert `__cr_done' == 0
+assert x == source * 2 + 1
+test_pass "unsupported grammar rejected before writes"
+
+* Exhaustive operator-pair precedence. Direct calls deliberately exercise C
+* on a small fixture instead of taking the public small-dataset fallback.
+clear
+quietly set obs 1001
+quietly gen double y = (_n - 500) / 3
+quietly gen double z = mod(_n, 7) - 3
+quietly replace y = .a in 1
+quietly replace z = .z in 2
+quietly gen double x = 0
+quietly gen double reference = 0
+local __cr_vars "x y z"
+local __cr_target "1"
+local __cr_type "double"
+local __cr_if ""
+foreach op1 in + - * / == != ~= > < >= <= & | {
+    foreach op2 in + - * / == != ~= > < >= <= & | {
+        local __cr_expr "y `op1' z `op2' 3"
+        quietly replace reference = `__cr_expr'
+        local __cr_done 0
+        plugin call _cr_plugin x y z, "creplace"
+        assert `__cr_done' == 1
+        assert x == reference
+        test_pass "operator pair `op1' `op2'"
+    }
+}
+
+global CTOOLS_TEST_COMPLETE "asserts"
+di "CREPLACE_PARITY_OK passed=$TESTS_PASSED"
+di "CREPLACE_PARITY_OK"
+exit

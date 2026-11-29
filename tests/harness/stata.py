@@ -150,33 +150,33 @@ def write_workload(name, destination):
 
 
 def cases():
-    """Discover named do-file sections and their completion/counter contracts."""
+    """{name: (path, counted)} for every test file under tests/stata.
+
+    A test's name is its path there without .do. It ends by setting
+    CTOOLS_TEST_COMPLETE to "checks" (at least one check must pass) or
+    "asserts" (it stops at its first failed assertion).
+    """
     found = {}
-    called = set()
-    pattern = re.compile(r'^if "`__case\'" == "([a-z0-9_]+)" \{\n', re.M)
-    for path in sorted((ROOT / "tests/stata").glob("*.do")):
-        source = path.read_text(encoding="utf-8")
-        sections = list(pattern.finditer(source))
-        for i, match in enumerate(sections):
-            name = match[1]
-            body = source[
-                match.end() : sections[i + 1].start() if i + 1 < len(sections) else len(source)
-            ]
-            if name in found:
-                raise ValueError("Duplicate Stata case: " + name)
-            if f'global CTOOLS_CASE_COMPLETE "{name}"' not in body:
-                raise ValueError("Missing completion assignment: " + name)
-            found[name] = (path, f'global CTOOLS_COMPONENT_COMPLETE "{name}"' in body)
-        called.update(re.findall(r'do "?tests/stata/\w+\.do"? (\w+)', source))
+    folder = ROOT / "tests/stata"
+    for path in sorted(folder.rglob("*.do")):
+        relative = path.relative_to(folder)
+        if relative.parts[0] == "lib":
+            continue
+        kinds = set(
+            re.findall(r'^[ \t]*global CTOOLS_TEST_COMPLETE "(\w*)"', path.read_text(encoding="utf-8"), re.M)
+        )
+        if len(kinds) != 1 or not kinds <= {"checks", "asserts"}:
+            raise ValueError(f"{relative}: end with one kind of CTOOLS_TEST_COMPLETE, not {sorted(kinds)}")
+        found[relative.with_suffix("").as_posix()] = (path, kinds == {"checks"})
     public = {p.stem for p in (ROOT / "build").glob("*.sthlp")} - {"ctools", "ctools_licenses"}
-    missing = public - found.keys()
+    missing = public - {name.split("/")[1] for name in found if name.startswith("commands/")}
     if missing:
         raise ValueError(f"Missing public-command tests: {sorted(missing)}")
-    return found, called
+    return found
 
 
 RESULT = re.compile(
-    r"^TEST_RESULT (\w+) PASSED=(\d+) FAILED=(\d+) SKIPPED=(\d+) RC=(\d+) COMPLETE=(\w*)$", re.M
+    r"^TEST_RESULT ([\w/.-]+) PASSED=(\d+) FAILED=(\d+) SKIPPED=(\d+) RC=(\d+) COMPLETE=(\w*)$", re.M
 )
 
 
@@ -189,11 +189,12 @@ def parse_results(text):
     return found
 
 
-def case_failed(name, record, counted):
+def case_failed(record, counted):
     """A case fails on a bad rc, an unfinished body, any failed or skipped
     check, or, when it counts its checks, none that passed."""
     passed, failed, skipped, rc, complete = record
-    return bool(rc or complete != name or failed or skipped or (counted and not passed))
+    kind = "checks" if counted else "asserts"
+    return bool(rc or complete != kind or failed or skipped or (counted and not passed))
 
 
 def validate_results(text, expected):
@@ -203,7 +204,7 @@ def validate_results(text, expected):
             f"Incomplete results: missing={set(expected)-found.keys()}, extra={found.keys()-set(expected)}"
         )
     for name, counted in expected.items():
-        if case_failed(name, found[name], counted):
+        if case_failed(found[name], counted):
             raise ValueError(f"Failed or incomplete {name}: {found[name]}")
     return found
 
@@ -214,7 +215,7 @@ def case_problems(text, expected):
     lines = text.splitlines()
     problems = {}
     for name, counted in expected.items():
-        if name in found and not case_failed(name, found[name], counted):
+        if name in found and not case_failed(found[name], counted):
             problems[name] = None
             continue
         if name not in found:
@@ -230,20 +231,20 @@ def case_problems(text, expected):
         segment = [x for x in lines[begin:end] if x.strip() and not x.startswith("r; t=")]
         problems[name] = (
             f"passed={passed} failed={failed} skipped={skipped} rc={rc} "
-            f"completed={complete == name}\n" + "\n".join(segment[-60:])
+            f"completed={complete or 'no'}\n" + "\n".join(segment[-60:])
         )
     return problems
 
 
 def run_groups(names, out, *, fixture_args=None, cwd=ROOT, check=True):
-    available, _ = cases()
+    available = cases()
     expected = {name: available[name][1] for name in names}
     fixture_args = fixture_args or {}
-    if "audit_io" in names and "audit_io" not in fixture_args:
+    if "shared/io_encoding" in names and "shared/io_encoding" not in fixture_args:
         from tests.harness.audit_io_fixtures import make
 
-        fixture_args = {**fixture_args, "audit_io": [make(out / "audit_io_fixtures")]}
-    log = out / ("stata.log" if len(names) > 1 else names[0] + ".log")
+        fixture_args = {**fixture_args, "shared/io_encoding": [make(out / "audit_io_fixtures")]}
+    log = out / ("stata.log" if len(names) > 1 else names[0].replace("/", "_") + ".log")
     lines = [
         "clear all",
         "set more off",
@@ -294,20 +295,20 @@ def run_groups(names, out, *, fixture_args=None, cwd=ROOT, check=True):
     lines += ["if !`rc' {"]
     for name in names:
         path, counted = available[name]
-        args = [name, *fixture_args.get(name, ())]
+        args = list(fixture_args.get(name, ()))
         lines += [
             "global TESTS_PASSED = 0",
             "global TESTS_FAILED = 0",
             "global TESTS_SKIPPED = 0",
-            'global CTOOLS_CASE_COMPLETE ""',
+            'global CTOOLS_TEST_COMPLETE ""',
             f"capture noisily do {quote(path)} " + " ".join(map(quote, args)),
             "local case_rc = _rc",
             "sysdir set PLUS `\"`__plus'\"'",
             "sysdir set PERSONAL `\"`__personal'\"'",
             "global S_ADO : copy local __path",
             "quietly cd `\"`__pwd'\"'",
-            f'di "TEST_RESULT {name} PASSED=$TESTS_PASSED FAILED=$TESTS_FAILED SKIPPED=$TESTS_SKIPPED RC=`case_rc\' COMPLETE=$CTOOLS_CASE_COMPLETE"',
-            f'if `case_rc\' | "$CTOOLS_CASE_COMPLETE" != "{name}" local rc = 9',
+            f'di "TEST_RESULT {name} PASSED=$TESTS_PASSED FAILED=$TESTS_FAILED SKIPPED=$TESTS_SKIPPED RC=`case_rc\' COMPLETE=$CTOOLS_TEST_COMPLETE"',
+            f'if `case_rc\' | "$CTOOLS_TEST_COMPLETE" != "{"checks" if counted else "asserts"}" local rc = 9',
         ]
         lines += ["if $TESTS_FAILED | $TESTS_SKIPPED local rc = 9"]
         if counted:
@@ -330,17 +331,31 @@ def run_groups(names, out, *, fixture_args=None, cwd=ROOT, check=True):
     return results
 
 
+# Tests that read files built for them, in a disposable working directory, and
+# which set of files each needs.
+FIXTURE_CASES = {
+    "commands/cimport/malformed_files": "oct22",
+    "shared/io_delimited_options": "io_delimited_options",
+    "shared/io_excel_options": "io_excel_options",
+    "shared/io_formats": "io_formats",
+    "shared/io_integrity": "oct21",
+    "shared/io_parity": "io_parity",
+    "shared/xlsx_text_nodes": "oct22",
+}
+
+
 def run_fixture(name, out, *, check=True):
     from tests.harness import fixtures
 
+    kind = FIXTURE_CASES[name]
     with io_workspace() as workspace:
-        folder = workspace / "temp" / {"io_formats": "io_allformats"}.get(name, name)
+        folder = workspace / "temp" / {"io_formats": "io_allformats"}.get(kind, kind)
         folder.mkdir(parents=True, exist_ok=True)
         plugin = os.environ.get("CTOOLS_TEST_PLUGIN_DIR", "")
-        if name == "io_parity":
+        if kind == "io_parity":
             fixtures.parity_fixtures(folder)
             args = [plugin]
-        elif name == "io_formats":
+        elif kind == "io_formats":
             for sub in ("native", "result"):
                 (folder / sub).mkdir(exist_ok=True)
             fixtures.shapefiles(folder)
@@ -348,11 +363,11 @@ def run_fixture(name, out, *, check=True):
             fixtures.failure_fixtures(folder)
             fixtures.injection_fixtures(folder)
             args = [plugin]
-        elif name == "io_delimited_options":
+        elif kind == "io_delimited_options":
             fixtures.delimited_fixtures(folder)
             fixtures.delimited_parity_fixtures(folder)
             args = [folder]
-        elif name == "io_excel_options":
+        elif kind == "io_excel_options":
             fixtures.excel_fixtures(folder)
             fixtures.formula_fixtures(folder)
             fixtures.excel_import_fixtures(folder)
@@ -362,31 +377,20 @@ def run_fixture(name, out, *, check=True):
                     (folder / f"display_formats.{ext}").read_bytes()[:16]
                 )
             args = [folder]
-        elif name == "oct21":
+        elif kind == "oct21":
             fixtures.integrity_fixtures(folder)
             args = [folder, plugin]
-        elif name == "oct22":
+        elif kind == "oct22":
             fixtures.regression_fixtures(folder)
             args = [folder]
         else:
             raise ValueError("Unknown fixture case: " + name)
         result = run_groups([name], out, fixture_args={name: args}, cwd=workspace, check=check)
-        if name == "io_excel_options" and (check or result[name] is None):
+        if kind == "io_excel_options" and (check or result[name] is None):
             print(
                 f"PASS {fixtures.compare_formula_outputs(folder)} formula/calculation-chain comparisons"
             )
         return result
-
-
-# Cases that read files built for them, from a disposable working directory.
-FIXTURE_CASES = (
-    "io_parity",
-    "io_formats",
-    "io_delimited_options",
-    "io_excel_options",
-    "oct21",
-    "oct22",
-)
 
 
 def run_session(names, out):
@@ -396,7 +400,7 @@ def run_session(names, out):
     ones that need files made for them, get their own. A problem in one case,
     including in preparing its files, does not stop the rest.
     """
-    available, _ = cases()
+    available = cases()
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     # Check offline inputs before launching anything.
@@ -413,7 +417,7 @@ def run_session(names, out):
                 problems.update(run_fixture(first, out, check=False))
                 continue
             fixture_args = {}
-            if first == "transport_strl":
+            if first == "shared/strl_transfer":
                 from benchmarks.bench import transport_fixture
 
                 fixture_args = {first: [transport_fixture(out)]}

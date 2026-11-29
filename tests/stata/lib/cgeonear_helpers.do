@@ -1,5 +1,5 @@
 /*******************************************************************************
- * cgeonear_helpers.do - Mata helpers of tests/stata/cgeonear.do
+ * cgeonear_helpers.do - Mata helpers of tests/stata/commands/cgeonear/
  ******************************************************************************/
 
 * Metadata signature of the data in memory: data label, dataset and variable

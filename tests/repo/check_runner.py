@@ -530,7 +530,7 @@ def test_runner():
         with patch.object(native_harness, "ROOT", root), patch.object(Path, "open", legacy_open):
             source = native_harness.unit(root, "encoding")
             assert "CTOOLS_CASE_encoding" in source.read_text(encoding="utf-8")
-    available, _ = launcher.cases()
+    available = launcher.cases()
     # The Linux ASan selection must reach the shared native compiler recipe.
     with tempfile.TemporaryDirectory() as tmp:
         for sanitizers in ("undefined", "address,undefined"):
@@ -541,7 +541,7 @@ def test_runner():
             ), contextlib.redirect_stdout(io.StringIO()):
                 native_harness.run_test(Path(tmp), "sanitizer_recipe", "int main(void) { return 0; }")
             assert "-fsanitize=" + sanitizers in compile_call.call_args.args[0]
-    assert "memory_safety" in available
+    assert "shared/memory_safety" in available
     for marker in (
         "",
         "\nCTOOLS_LAUNCH=stale RC=0\n",
@@ -552,11 +552,12 @@ def test_runner():
     launcher.validate_completion("\nCTOOLS_LAUNCH=now RC=0\n", "now")
     expected = {"csort": True, "cmerge": True}
     log = "\n".join(
-        f"TEST_RESULT {n} PASSED=100 FAILED=0 SKIPPED=0 RC=0 COMPLETE={n}" for n in expected
+        f"TEST_RESULT {n} PASSED=100 FAILED=0 SKIPPED=0 RC=0 COMPLETE=checks" for n in expected
     )
     assert len(launcher.validate_results(log, expected)) == 2
     for bad in (
-        log.replace("COMPLETE=cmerge", "COMPLETE="),
+        log.replace("COMPLETE=checks", "COMPLETE=", 1),
+        log.replace("COMPLETE=checks", "COMPLETE=asserts", 1),
         log.replace("RC=0", "RC=679"),
         log.replace("FAILED=0", "FAILED=1"),
         log.replace("SKIPPED=0", "SKIPPED=1"),
@@ -568,7 +569,7 @@ def test_runner():
         reject(lambda: launcher.validate_results(bad, expected))
     # Assertion-only cases need no test_pass counter, but any recorded failure
     # or skip is still a failure. Previously counted=False ignored both.
-    assertion_only = "TEST_RESULT raw PASSED=0 FAILED=0 SKIPPED=0 RC=0 COMPLETE=raw"
+    assertion_only = "TEST_RESULT raw PASSED=0 FAILED=0 SKIPPED=0 RC=0 COMPLETE=asserts"
     launcher.validate_results(assertion_only, {"raw": False})
     for bad in (
         assertion_only.replace("FAILED=0", "FAILED=1"),
@@ -577,19 +578,23 @@ def test_runner():
         reject(lambda: launcher.validate_results(bad, {"raw": False}))
     with tempfile.TemporaryDirectory(prefix="ctools runner spaces ") as tmp:
         root = Path(tmp)
-        folder = root / "tests/stata"
+        folder = root / "tests/stata/commands/csort"
         folder.mkdir(parents=True)
+        (root / "tests/stata/lib").mkdir()
         (root / "build").mkdir()
         (root / "build/csort.sthlp").touch()
         with patch.object(launcher, "ROOT", root):
             reject(launcher.cases)  # A public command without any tests.
-            path = folder / "csort.do"
-            path.write_text('if "`__case\'" == "csort" {\n}\n')
-            reject(launcher.cases)  # A selected case that can never finish.
-            path.write_text('if "`__case\'" == "csort" {\nglobal CTOOLS_CASE_COMPLETE "csort"\n}\n')
-            assert set(launcher.cases()[0]) == {"csort"}
-            (folder / "duplicate.do").write_text(path.read_text())
-            reject(launcher.cases)
+            path = folder / "parity.do"
+            path.write_text("clear\n")
+            reject(launcher.cases)  # A test that can never finish.
+            path.write_text('global CTOOLS_TEST_COMPLETE "nonsense"\n')
+            reject(launcher.cases)  # An unknown kind of completion.
+            path.write_text('global CTOOLS_TEST_COMPLETE "checks"\nglobal CTOOLS_TEST_COMPLETE "asserts"\n')
+            reject(launcher.cases)  # Two kinds in one test.
+            path.write_text('global CTOOLS_TEST_COMPLETE "checks"\n')
+            (root / "tests/stata/lib/helper.do").write_text("clear\n")
+            assert set(launcher.cases()) == {"commands/csort/parity"}
         driver = root / "driver with spaces.do"
         logpath = root / "out.log"
         driver.write_text(

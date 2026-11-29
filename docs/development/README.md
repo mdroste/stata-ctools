@@ -347,7 +347,7 @@ source rows share one stored value, as in Stata's own files. Read strL
 values through the SPI on the calling thread only: reading one strL variable
 from several threads corrupts Stata's heap. The internal plugin command `dta`
 (`src/formats/ctools_dta_plugin.c`) drives the tests in
-`tests/stata/dta.do`.
+`tests/stata/shared/dta_writer.do`.
 
 ### Moving Whole Observations
 
@@ -1370,12 +1370,12 @@ Literal binding skips ordinary integers, function scans run only when needed,
 and an already-loaded plugin verifies its protocol directly before dispatch;
 missing or incompatible plugins still use the shared loader and diagnostics.
 
-Run `pytest -k "creplace or creplace_numeric or creplace_float"` for exact
-differential checks. The three cases are in `tests/stata/creplace.do`:
-`creplace` compares values, storage types, output, errors, sort metadata, RNG
-state and saved results; `creplace_numeric` adds decimal rounding, all missing
+Run `pytest tests/stata/commands/creplace` for exact
+differential checks. The three tests are in `tests/stata/commands/creplace/`:
+`parity` compares values, storage types, output, errors, sort metadata, RNG
+state and saved results; `numerics` adds decimal rounding, all missing
 codes, function nesting/arity, extreme finite values and direct C tile-boundary
-checks; `creplace_float` checks float sources/targets, exact rounded change
+checks; `float_rounding` checks float sources/targets, exact rounded change
 counts, all missing codes, extreme encodings, underflow and no-op metadata.
 Extreme float comparisons stay in memory because cf reports a mismatch for
 some noncanonical encodings even when comparing native output with its own saved file.
@@ -1583,7 +1583,7 @@ the plugin reports another protocol, or none, the loader stops with r(9) before
 the caller changes data or files, and asks the user to reinstall ctools and
 restart Stata. Change the protocol in `config/release.json` whenever an ado-to-plugin
 argument or result format changes. The `loader` case in
-`tests/stata/contracts.do` covers mismatched, missing and damaged plugins.
+`tests/stata/shared/ctools_loader.do` covers mismatched, missing and damaged plugins.
 The loader is not rclass and leaves the caller's `r()` in place; it returns the
 plugin file and identity in the caller's locals `__ctools_plugin`,
 `__ctools_plugin_version`, `__ctools_plugin_revision` and
@@ -1646,7 +1646,7 @@ Its IRLS weights fall without bound for zero outcomes whose mean tends to
 zero. An effect linked to the others only through such rows then has a pivot
 below rounding that a coefficient solve cannot place, so the weight-span rule
 sends those iterations to the row iteration. Related rules in `cppmlhdfe`,
-tested on low-mobility panels in `tests/stata/cppmlhdfe.do`:
+tested on low-mobility panels in `tests/stata/commands/cppmlhdfe/`:
 
 - The refit of eta after the loop (`ppml_refit_fixed_effects()`) projects its
   residual a second time when the weights span more than 1e4. One projection
@@ -1776,7 +1776,7 @@ the pthread count or CPU count. OpenMP loops must cover every row even when the
 runtime supplies fewer threads than requested. Sorting runs with one worker
 when OpenMP is disabled.
 
-`tests/stata/regressions.do` and
+The tests under `tests/stata/shared/` and
 `tests/c/native_contracts.py` check these behaviors. The C test
 accepts `CTOOLS_TEST_OPENMP_PREFIX` to test a limited number of OpenMP workers
 and `CTOOLS_SANITIZERS` (see [Testing data transfers](#testing-data-transfers)).
@@ -1787,7 +1787,7 @@ The Stata tests are included in the full correctness run.
 `creghdfe`, `cppmlhdfe` and `civreghdfe` offer a pairs bootstrap of the
 coefficients (`vce(bootstrap)`) and of the saved fixed effects
 (`fevce(bootstrap)`), and a wild bootstrap of the coefficients
-(`wildbootstrap()`). `tests/stata/bootstrap_reference.do` checks the conventions of Stata's
+(`wildbootstrap()`). `tests/stata/shared/bootstrap_conventions.do` checks the conventions of Stata's
 `bootstrap` and of boottest that they follow.
 
 ### Where the code lives
@@ -2047,20 +2047,20 @@ once:
 
 ### Validation
 
-Each case of `tests/stata/bootstrap_reference.do` compares the commands
-with an independent reference on the same draws:
+Each bootstrap test compares the commands with an independent reference on
+the same draws:
 
-| Case | Reference |
+| Test under `tests/stata/` | Reference |
 |------|-----------|
-| `bootstrap_reference` | Stata only: the Mata `bsample` emulation and the prefix's conventions |
-| `bootstrap_helpers` | `_ctools_hdfe_boot` parsing, seeds, and uniforms that reproduce `bsample` and its final RNG state |
-| `creghdfe_bootstrap`, `cppmlhdfe_bootstrap` | `bootstrap _b:` around reghdfe or cppmlhdfe with `draws(stata)` and the same seed: summaries, N_reps, N_misreps, final RNG state |
-| `civreghdfe_bootstrap` | ivreghdfe on each replicate's expanded data (ivreghdfe cannot run under the prefix), with copy ids for clustered GMM2S |
-| `*_fe_bootstrap` | the command or reghdfe with `absorb(fe=...)` on each expanded replicate |
-| `wild_draws` | boottest's per-replicate statistics and p-value from the `wilddraw` weights, for every weight type and enumeration |
-| `creghdfe_wild`, `cppmlhdfe_wild`, `civreghdfe_wild` | boottest 4.5.5 p-values (after reghdfe/areg, after poisson with dummies, after ivreg2 with dummies), bounds through boottest's p just inside and outside, and Mata oracles where boottest cannot run |
-| `civreghdfe_savefe` | reghdfe and ivreghdfe saved effects |
-| `bootstrap_options` | `saving()` against the prefix's file and `bstat`; strata and fweighted `draws(stata)` against the prefix (and the RNG state); `_bsdraws()`; `ci` bounds against reghdfe, ppmlhdfe and civreghdfe on the same draws; slopes against reghdfe and ppmlhdfe, and the wild bootstrap against the slopes as regressors; civreghdfe `partial()` against the model without it |
+| `shared/bootstrap_conventions` | Stata only: the Mata `bsample` emulation and the prefix's conventions |
+| `shared/bootstrap_helpers` | `_ctools_hdfe_boot` parsing, seeds, and uniforms that reproduce `bsample` and its final RNG state |
+| `commands/creghdfe/bootstrap`, `commands/cppmlhdfe/bootstrap` | `bootstrap _b:` around reghdfe or cppmlhdfe with `draws(stata)` and the same seed: summaries, N_reps, N_misreps, final RNG state |
+| `commands/civreghdfe/bootstrap` | ivreghdfe on each replicate's expanded data (ivreghdfe cannot run under the prefix), with copy ids for clustered GMM2S |
+| `commands/*/bootstrap_fixed_effects` | the command or reghdfe with `absorb(fe=...)` on each expanded replicate |
+| `shared/wild_draws` | boottest's per-replicate statistics and p-value from the `wilddraw` weights, for every weight type and enumeration |
+| `commands/*/wild_bootstrap` | boottest 4.5.5 p-values (after reghdfe/areg, after poisson with dummies, after ivreg2 with dummies), bounds through boottest's p just inside and outside, and Mata oracles where boottest cannot run |
+| `commands/civreghdfe/savefe` | reghdfe and ivreghdfe saved effects |
+| `shared/bootstrap_options` | `saving()` against the prefix's file and `bstat`; strata and fweighted `draws(stata)` against the prefix (and the RNG state); `_bsdraws()`; `ci` bounds against reghdfe, ppmlhdfe and civreghdfe on the same draws; slopes against reghdfe and ppmlhdfe, and the wild bootstrap against the slopes as regressors; civreghdfe `partial()` against the model without it |
 
 `tests/stata/lib/bootstrap_reference.do` holds the oracles:
 
@@ -2069,9 +2069,9 @@ with an independent reference on the same draws:
 - `_bsref_wre_t`: the Mata WRE;
 - `_bsref_packed`: reads the packed variables.
 
-To run a case, use `pytest -k creghdfe_bootstrap`. Without the
-runner, from the repository root in Stata, run
-`do "tests/stata/bootstrap_reference.do" creghdfe_bootstrap`.
+To run one, use `pytest tests/stata/commands/creghdfe/bootstrap.do`. Without
+pytest, from the repository root in Stata, run
+`do "tests/stata/commands/creghdfe/bootstrap.do"`.
 `validate_setup.do` puts `build/` and `$CTOOLS_TEST_PLUGIN_DIR` on the adopath.
 The references need reghdfe, ppmlhdfe, ivreghdfe, ivreg2 and boottest.
 
@@ -2134,7 +2134,7 @@ of four distinct anchors, and evaluates a Lagrange polynomial only in the
 middle interval. Gaps without two anchors on each side remain missing;
 `cubic epolate` is rejected. Ratio products avoid cubing large x differences.
 The cubic scan needs only four anchor indices per worker, with no extra
-per-observation allocation. `tests/stata/cinterpolate.do` checks known
+per-observation allocation. `tests/stata/commands/cinterpolate/parity.do` checks known
 polynomials, edge cases, grouped results, and SSC `cipolate` comparisons on
 unique x values (install SSC `cipolate` to run these comparisons). `csplit`
 first determines output sizes, then writes temporary variables. `crangejoin` keeps the using columns, finds matches, checks output
@@ -2160,9 +2160,9 @@ with `pytest -k test_order_parallel`. On macOS, set
 
 `pytest -k test_split_tokens_native` checks in-place
 string storage, using test substitutes for SPI and allocation functions. It also
-accepts `CTOOLS_SANITIZERS`. `tests/stata/contracts.do`
-compares results with the original Stata or community commands; run it through
-`pytest -k contracts` to capture errors.
+accepts `CTOOLS_SANITIZERS`. The command's tests under `tests/stata/commands/`
+compare results with the original Stata or community commands; run it through
+`pytest tests/stata` to capture errors.
 
 For repeated timings, use `python3 benchmarks/bench.py commands` and
 `python3 benchmarks/bench.py summarize-commands`.
@@ -2250,7 +2250,7 @@ brute force (the same exact distances, every neighbor) for both models and
 forms, `nearcount()`, `within()` (also 0), `limit()`, `ignoreself`,
 co-located points, grids with many equal distances, the poles and the date
 line, trees built in parallel and one or four threads, and pins the kernels
-to `geodist`'s results. `tests/stata/cgeonear.do` compares the two
+to `geodist`'s results. `tests/stata/commands/cgeonear/` compares the two
 forms with `geonear` and `geodist` in its cases `cgeonear` and
 `cgeonear_dist` (results, metadata, sort order, return codes, `e(sample)`,
 messages); `tests/options.py` has a differential case for every option.
@@ -2372,8 +2372,7 @@ closes the session first (its handles belong to the old library's functions).
   `enable_progress_bar`; the database config does not take it) every five
   seconds. `explain` runs `EXPLAIN ANALYZE` and lists the plan text.
 
-The suite is `tests/stata/csql.do` (cases `csql`, `csql_extra`,
-`csql_session` and `csql_features`); it is skipped where no DuckDB library is
+The tests are in `tests/stata/commands/csql/`; they are skipped where no DuckDB library is
 found (set `CSQL_DUCKDB` to the library file to run it).
 
 ## Maintaining shared code
@@ -2474,8 +2473,8 @@ effects, the symmetric Kaczmarz/conjugate-gradient iteration otherwise);
 
 Each call frees its C allocations before returning. Result variables are
 added only after all projections succeed. With `clear`, the original dataset is
-retained until the replacement dataset is ready. `tests/stata/cdistinct.do` and
-`tests/stata/chdfe.do` compare results with the reference commands and check outputs and error codes.
+retained until the replacement dataset is ready. `tests/stata/commands/cdistinct/parity.do` and
+`tests/stata/commands/chdfe/parity.do` compare results with the reference commands and check outputs and error codes.
 
 ## Reshaping
 
@@ -2578,8 +2577,8 @@ Ryzen 9 9950X under Windows 11 (November 26, 2026).
 
 `$CTOOLS_creshape_fault` fails the wrapper after the observations are dropped
 (`template`), after the description is written (`schema`) or after the new
-form is loaded and sized (`store`); `tests/stata/creshape.do` checks with
+form is loaded and sized (`store`); `tests/stata/commands/creshape/` checks with
 `_ctools_rb_case` that the data come back exactly, and compares `creshape`
 with `reshape` in both directions on labelled, random and large datasets.
-`tests/stata/contracts.do` checks that `schema` and `store` are refused
+`tests/stata/shared/plugin_contracts.do` checks that `schema` and `store` are refused
 without a plan and that `clear` can be repeated.

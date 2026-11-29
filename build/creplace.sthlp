@@ -68,8 +68,8 @@ speedups depend on statement, data shape, hardware and Stata edition.
 
 {title:Validation}
 {p 4 4 2}
-See {cmd:tests/stata/creplace.do} (cases {cmd:creplace},
-{cmd:creplace_numeric} and {cmd:creplace_float}) for exact native comparisons and
+See {cmd:tests/stata/commands/creplace/} ({cmd:parity}, {cmd:numerics}
+and {cmd:float_rounding}) for exact native comparisons and
 {cmd:benchmarks/creplace.do} for repeated, alternating benchmarks
 that check results outside the timed region.
 {cmd:benchmarks/creplace_numeric.do} compares float and double

@@ -1,6 +1,6 @@
 """pytest setup for the ctools tests.
 
-Stata: every case in tests/stata/*.do is a test item. The selected items run
+Stata: every .do file under tests/stata (outside lib/) is a test. The selected items run
 together the first time one of them is needed (tests/harness/stata.py), then
 each reports its own result. C tests are the test_* functions in tests/c, and
 repository checks the tests in tests/repo.
@@ -58,18 +58,17 @@ def stata_cases():
 
 
 def pytest_collect_file(file_path, parent):
-    if file_path.suffix == ".do" and file_path.parent == ROOT / "tests" / "stata":
-        return StataFile.from_parent(parent, path=file_path)
+    folder = ROOT / "tests" / "stata"
+    if file_path.suffix == ".do" and folder in file_path.parents:
+        if file_path.relative_to(folder).parts[0] != "lib":
+            return StataFile.from_parent(parent, path=file_path)
     return None
 
 
 class StataFile(pytest.File):
     def collect(self):
-        available, called = stata_cases()
-        # Cases that other cases run are not run again on their own.
-        for name, (path, _) in available.items():
-            if path == self.path and name not in called:
-                yield StataCase.from_parent(self, name=name)
+        stata_cases()  # every file must declare how it completes
+        yield StataCase.from_parent(self, name=self.path.stem)
 
 
 class StataFailure(Exception):
@@ -79,10 +78,11 @@ class StataFailure(Exception):
 class StataCase(pytest.Item):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
+        self.case = self.path.relative_to(ROOT / "tests" / "stata").with_suffix("").as_posix()
         self.add_marker(pytest.mark.stata)
 
     def runtest(self):
-        problem = session_results(self.session)[self.name]
+        problem = session_results(self.session)[self.case]
         if problem:
             raise StataFailure(problem)
 
@@ -92,7 +92,7 @@ class StataCase(pytest.Item):
         return super().repr_failure(excinfo, style)
 
     def reportinfo(self):
-        return self.path, None, "stata: " + self.name
+        return self.path, None, "stata: " + self.case
 
 
 RESULTS = pytest.StashKey()
@@ -101,7 +101,7 @@ RESULTS = pytest.StashKey()
 def session_results(session):
     """Run every selected Stata case once, the first time one is reported."""
     if RESULTS not in session.config.stash:
-        names = [item.name for item in session.items if isinstance(item, StataCase)]
+        names = [item.case for item in session.items if isinstance(item, StataCase)]
         out = ROOT / "temp" / "tests" / time.strftime("stata-%Y%m%d-%H%M%S")
         print(f"\nStata logs: {out}", flush=True)
         try:

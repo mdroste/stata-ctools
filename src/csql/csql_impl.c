@@ -139,7 +139,7 @@ int csql_break_requested(const csql_ctx *ctx)
 }
 
 /* The test deadline of this call: global CTOOLS_csql_test_break, in
- * milliseconds from now (tests/stata/csql.do, case csql_break) */
+ * milliseconds from now (tests/stata/commands/csql/break_handling.do) */
 static void csql_test_break_begin(csql_ctx *ctx)
 {
     char buf[64] = "";

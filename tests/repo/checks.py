@@ -260,9 +260,8 @@ def package_packages():
 
 def package_inventory():
     public = {p.stem for p in (ROOT / "build").glob("*.sthlp")} - {"ctools", "ctools_licenses"}
-    registered = {p.stem for p in (ROOT / "tests/stata").glob("c*.do")} - {"contracts"}
-    available, _ = stata.cases()
-    assert public <= available.keys()
+    registered = {p.name for p in (ROOT / "tests/stata/commands").iterdir() if p.is_dir()}
+    stata.cases()
     assert public == registered, (public - registered, registered - public)
     manifest = (ROOT / "build/ctools.pkg").read_text().splitlines()
     for name in public:
@@ -547,15 +546,18 @@ def seeds_findings(root):
     """Return 'path:line [case] statement' for each case that draws before seeding."""
     root = Path(root)
     cases = {}
-    for folder, marker in (
-        ("tests/stata", "__case"),
-        ("benchmarks", "__workload"),
-    ):
-        for path in sorted((root / folder).glob("*.do")):
-            for name, statements in seeds_blocks(path.read_text(errors="replace"), marker):
-                cases[(path.relative_to(root).as_posix(), name)] = seeds_split(statements)
+    stata_folder = root / "tests/stata"
+    for path in sorted(stata_folder.rglob("*.do")):
+        relative = path.relative_to(stata_folder)
+        if relative.parts[0] != "lib":
+            name = relative.with_suffix("").as_posix()
+            statements = seeds_statements(path.read_text(errors="replace"))
+            cases[(path.relative_to(root).as_posix(), name)] = seeds_split(statements)
+    for path in sorted((root / "benchmarks").glob("*.do")):
+        for name, statements in seeds_blocks(path.read_text(errors="replace"), "__workload"):
+            cases[(path.relative_to(root).as_posix(), name)] = seeds_split(statements)
     files = {}
-    for path in sorted((root / "tests/stata/lib").glob("*.do")):
+    for path in sorted((root / "tests/stata/lib").rglob("*.do")):
         files[path.relative_to(root).as_posix()] = seeds_split(
             seeds_statements(path.read_text(errors="replace"))
         )
@@ -635,7 +637,6 @@ def seeds_selftest():
             "program seeded_data\n    args s\n    set seed `s'\n    gen x = runiform()\nend\n"
         )
         (root / "tests/stata/lib/setup.do").write_text("program quiet_helper\nend\n")
-        case = 'if "`__case\'" == "{}" {{\n{}\n}}\n'
         clean = {
             "seeded": "do tests/stata/lib/setup.do\nset seed 1\ngen x = runiform()",
             "helper_seeds": "seeded_data 4\nmake_data",
@@ -643,7 +644,7 @@ def seeds_selftest():
             "set seed 2\ncsample 5",
             "mata_seed": "mata: rseed(3)\ngen x = rnormal()",
             "drawnorm": "drawnorm x, n(10) seed(5)\ngen y = runiform()",
-            "subcase": "do tests/stata/other.do seeded\ngen y = runiform()",
+            "subcase": "do tests/stata/lib/seeded.do\ngen y = runiform()",
             "program_after_seed": "set seed 6\nprogram local_draw\n    gen x = runiform()\nend",
             "strings": 'di "runiform values"\nforeach sample in a b {\n    di "`sample\'"\n}',
             "boot_seeded": "creghdfe y x, absorb(g) vce(bootstrap, reps(5) seed(3))\ngen x = rnormal()",
@@ -657,16 +658,16 @@ def seeds_selftest():
             "sampling": "quietly capture noisily bysort g: csample 10",
             "mata_block": "mata:\nx = runiform(2, 2)\nend",
             "program_before_seed": "program p_draw\n    bsample\nend\nset seed 1\np_`which'",
-            "unseeded_subcase": "do tests/stata/other.do unseeded",
+            "unseeded_subcase": "do tests/stata/lib/unseeded.do",
             "plugin_declaration": 'program p_io, plugin using("x.plugin")\ngen x = runiform()',
             "boot_unseeded": "creghdfe y x, absorb(g) vce(bootstrap, reps(5))\nset seed 1",
             "wild_unseeded": "creghdfe y x, absorb(g) vce(cluster g) wildbootstrap(reps(99))",
         }
         blocks = {**clean, **dirty}
-        (root / "tests/stata/other.do").write_text(
-            "gettoken __case 0 : 0\n"
-            + "".join(case.format(name, body) for name, body in blocks.items())
-        )
+        (root / "tests/stata/lib/seeded.do").write_text("set seed 8\ngen x = runiform()\n")
+        (root / "tests/stata/lib/unseeded.do").write_text("gen x = runiform()\n")
+        for name, body in blocks.items():
+            (root / "tests/stata" / (name + ".do")).write_text(body + "\n")
         (root / "benchmarks/work.do").write_text(
             'if "`__workload\'" == "bench" {\n    set obs 10\n    gen x = rnormal()\n}\n'
         )
