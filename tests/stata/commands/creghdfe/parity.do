@@ -2,7 +2,7 @@
 * Comprehensive validation tests for creghdfe vs reghdfe
 * Tests all options: absorb, vce, weights, tolerance, maxiter, resid
 * VERIFICATION: All tests compare e() scalars, e(b), and e(V) between
-* reghdfe and creghdfe using the benchmark_reghdfe helper
+* reghdfe and creghdfe using the assert_same_reghdfe helper
 
 * Load setup (works from project root or tests dir)
 do "tests/stata/lib/validate_setup.do"
@@ -24,53 +24,53 @@ test_pass "creghdfe plugin loads and runs"
 print_section "Basic Fixed Effects (auto)"
 
 sysuse auto, clear
-benchmark_reghdfe price mpg weight, absorb(foreign) testname("single FE")
-benchmark_reghdfe price mpg weight, absorb(foreign rep78) testname("two-way FE")
-benchmark_reghdfe price mpg, absorb(foreign) testname("single covariate")
-benchmark_reghdfe price mpg weight length, absorb(foreign) testname("three covariates")
-benchmark_reghdfe price mpg weight length turn displacement, absorb(foreign) testname("many covariates")
+assert_same_reghdfe price mpg weight, absorb(foreign) testname("single FE")
+assert_same_reghdfe price mpg weight, absorb(foreign rep78) testname("two-way FE")
+assert_same_reghdfe price mpg, absorb(foreign) testname("single covariate")
+assert_same_reghdfe price mpg weight length, absorb(foreign) testname("three covariates")
+assert_same_reghdfe price mpg weight length turn displacement, absorb(foreign) testname("many covariates")
 
 * SECTION 3: VCE options
 print_section "VCE Options"
 
 sysuse auto, clear
-benchmark_reghdfe price mpg weight, absorb(foreign) vce(robust) testname("vce(robust)")
-benchmark_reghdfe price mpg weight, absorb(foreign) vce(cluster foreign) testname("vce(cluster)")
-benchmark_reghdfe price mpg weight, absorb(foreign rep78) vce(robust) testname("two-way + robust")
-benchmark_reghdfe price mpg weight, absorb(foreign rep78) vce(cluster foreign) testname("two-way + cluster")
+assert_same_reghdfe price mpg weight, absorb(foreign) vce(robust) testname("vce(robust)")
+assert_same_reghdfe price mpg weight, absorb(foreign) vce(cluster foreign) testname("vce(cluster)")
+assert_same_reghdfe price mpg weight, absorb(foreign rep78) vce(robust) testname("two-way + robust")
+assert_same_reghdfe price mpg weight, absorb(foreign rep78) vce(cluster foreign) testname("two-way + cluster")
 
 * SECTION 4: Weight tests
 print_section "Weights"
 
 sysuse auto, clear
-benchmark_reghdfe price mpg weight [aw=weight], absorb(foreign) testname("aweight")
+assert_same_reghdfe price mpg weight [aw=weight], absorb(foreign) testname("aweight")
 
 sysuse auto, clear
 gen int fw = ceil(mpg/5)
-benchmark_reghdfe price mpg weight [fw=fw], absorb(foreign) testname("fweight")
+assert_same_reghdfe price mpg weight [fw=fw], absorb(foreign) testname("fweight")
 
 sysuse auto, clear
-benchmark_reghdfe price mpg weight [pw=weight], absorb(foreign) testname("pweight")
+assert_same_reghdfe price mpg weight [pw=weight], absorb(foreign) testname("pweight")
 
 * SECTION 5: Census dataset
 print_section "Census Dataset"
 
 sysuse census, clear
-benchmark_reghdfe pop medage, absorb(region) testname("single FE")
-benchmark_reghdfe pop medage death, absorb(region) testname("two covariates")
-benchmark_reghdfe pop medage death marriage divorce, absorb(region) testname("many covariates")
-benchmark_reghdfe pop medage, absorb(region) vce(robust) testname("robust")
+assert_same_reghdfe pop medage, absorb(region) testname("single FE")
+assert_same_reghdfe pop medage death, absorb(region) testname("two covariates")
+assert_same_reghdfe pop medage death marriage divorce, absorb(region) testname("many covariates")
+assert_same_reghdfe pop medage, absorb(region) vce(robust) testname("robust")
 
 * SECTION 6: nlswork panel data
 print_section "Panel Data (nlswork)"
 
 ctools_fixture nlswork, clear
 keep in 1/10000
-benchmark_reghdfe ln_wage age tenure, absorb(idcode) testname("individual FE")
-benchmark_reghdfe ln_wage age tenure, absorb(idcode year) testname("two-way FE")
-benchmark_reghdfe ln_wage age tenure ttl_exp, absorb(idcode) testname("three covariates")
-benchmark_reghdfe ln_wage age tenure, absorb(idcode) vce(robust) testname("robust")
-benchmark_reghdfe ln_wage age tenure, absorb(idcode) vce(cluster idcode) testname("cluster idcode")
+assert_same_reghdfe ln_wage age tenure, absorb(idcode) testname("individual FE")
+assert_same_reghdfe ln_wage age tenure, absorb(idcode year) testname("two-way FE")
+assert_same_reghdfe ln_wage age tenure ttl_exp, absorb(idcode) testname("three covariates")
+assert_same_reghdfe ln_wage age tenure, absorb(idcode) vce(robust) testname("robust")
+assert_same_reghdfe ln_wage age tenure, absorb(idcode) vce(cluster idcode) testname("cluster idcode")
 
 * SECTION 7: Large dataset
 print_section "Large Dataset"
@@ -85,18 +85,18 @@ gen x2 = rnormal()
 gen x3 = runiformint(1, 100)
 gen y = 2*x1 + 3*x2 - 0.5*x3 + rnormal()
 
-benchmark_reghdfe y x1 x2 x3, absorb(id) testname("50K single FE")
+assert_same_reghdfe y x1 x2 x3, absorb(id) testname("50K single FE")
 
-benchmark_reghdfe y x1 x2 x3, absorb(id year) testname("50K two-way FE")
+assert_same_reghdfe y x1 x2 x3, absorb(id year) testname("50K two-way FE")
 
-benchmark_reghdfe y x1 x2 x3, absorb(id) vce(robust) testname("50K robust")
+assert_same_reghdfe y x1 x2 x3, absorb(id) vce(robust) testname("50K robust")
 
 * SECTION 8: tolerance/maxiter options
 print_section "tolerance/maxiter Options"
 
 sysuse auto, clear
-benchmark_reghdfe_opts price mpg weight, absorb(foreign) creghdfe_opts(tolerance(1e-10)) testname("[syntax] tolerance(1e-10)")
-benchmark_reghdfe_opts price mpg weight, absorb(foreign) creghdfe_opts(iterate(1000)) testname("[syntax] iterate(1000)")
+assert_same_reghdfe_opts price mpg weight, absorb(foreign) creghdfe_opts(tolerance(1e-10)) testname("[syntax] tolerance(1e-10)")
+assert_same_reghdfe_opts price mpg weight, absorb(foreign) creghdfe_opts(iterate(1000)) testname("[syntax] iterate(1000)")
 
 * SECTION 9: resid option
 print_section "resid Option"
@@ -132,19 +132,19 @@ else test_fail "verbose option" "returned error `=_rc'"
 * SECTION 11: if/in conditions
 print_section "if/in Conditions"
 
-* if condition - use benchmark_reghdfe for full comparison (N, coefficients, VCE)
+* if condition - use assert_same_reghdfe for full comparison (N, coefficients, VCE)
 sysuse auto, clear
-benchmark_reghdfe price mpg weight if price > 5000, absorb(foreign) testname("if condition")
+assert_same_reghdfe price mpg weight if price > 5000, absorb(foreign) testname("if condition")
 
-* in condition - use benchmark_reghdfe for full comparison
+* in condition - use assert_same_reghdfe for full comparison
 sysuse auto, clear
-benchmark_reghdfe price mpg weight in 1/50, absorb(foreign) testname("in condition")
+assert_same_reghdfe price mpg weight in 1/50, absorb(foreign) testname("in condition")
 
 * SECTION 12: nostandardize option
 print_section "nostandardize Option"
 
 sysuse auto, clear
-benchmark_reghdfe price mpg weight, absorb(foreign) testname("nostandardize results match reghdfe")
+assert_same_reghdfe price mpg weight, absorb(foreign) testname("nostandardize results match reghdfe")
 
 * SECTION 13: Edge cases - Singletons
 print_section "Edge Cases - Singletons"
@@ -197,7 +197,7 @@ gen x1 = runiform()
 gen x2 = rnormal()
 gen y = x1 + x2 + rnormal()
 
-benchmark_reghdfe y x1 x2, absorb(id) testname("many FE levels (1000)")
+assert_same_reghdfe y x1 x2, absorb(id) testname("many FE levels (1000)")
 
 * Very high-dimensional two-way FE
 clear
@@ -208,7 +208,7 @@ gen id2 = runiformint(1, 400)
 gen x = runiform()
 gen y = x + rnormal()
 
-benchmark_reghdfe y x, absorb(id1 id2) testname("high-dim two-way (500x400)")
+assert_same_reghdfe y x, absorb(id1 id2) testname("high-dim two-way (500x400)")
 
 * Three-way FE
 clear
@@ -220,7 +220,7 @@ gen id3 = runiformint(1, 20)
 gen x = runiform()
 gen y = x + rnormal()
 
-benchmark_reghdfe y x, absorb(id1 id2 id3) testname("three-way FE (100x50x20)")
+assert_same_reghdfe y x, absorb(id1 id2 id3) testname("three-way FE (100x50x20)")
 
 * SECTION 15: Edge cases - Unbalanced panels
 print_section "Edge Cases - Unbalanced Panels"
@@ -245,9 +245,9 @@ gen year = runiformint(2000, 2020)
 gen x = runiform()
 gen y = x + rnormal()
 
-benchmark_reghdfe y x, absorb(id) testname("unbalanced panel (varying group sizes)")
+assert_same_reghdfe y x, absorb(id) testname("unbalanced panel (varying group sizes)")
 
-benchmark_reghdfe y x, absorb(id year) testname("unbalanced two-way FE")
+assert_same_reghdfe y x, absorb(id year) testname("unbalanced two-way FE")
 
 * Extreme unbalance: one huge group, many small groups
 clear
@@ -275,7 +275,7 @@ gen x = runiform()
 gen y = x + rnormal()
 replace y = . if runiform() < 0.1  // 10% missing
 
-benchmark_reghdfe y x, absorb(id) testname("missing in depvar")
+assert_same_reghdfe y x, absorb(id) testname("missing in depvar")
 
 * Missing values in independent variable
 clear
@@ -286,7 +286,7 @@ gen x = runiform()
 replace x = . if runiform() < 0.1
 gen y = x + rnormal()
 
-benchmark_reghdfe y x, absorb(id) testname("missing in indepvar")
+assert_same_reghdfe y x, absorb(id) testname("missing in indepvar")
 
 * Missing values in FE variable
 clear
@@ -297,7 +297,7 @@ replace id = . if runiform() < 0.05
 gen x = runiform()
 gen y = x + rnormal()
 
-benchmark_reghdfe y x, absorb(id) testname("missing in FE var")
+assert_same_reghdfe y x, absorb(id) testname("missing in FE var")
 
 * Many missing values (50% missing)
 clear
@@ -308,7 +308,7 @@ gen x = runiform()
 gen y = x + rnormal()
 replace y = . if runiform() < 0.5
 
-benchmark_reghdfe y x, absorb(id) testname("50% missing")
+assert_same_reghdfe y x, absorb(id) testname("50% missing")
 
 * SECTION 17: Edge cases - Perfect collinearity
 print_section "Edge Cases - Perfect Collinearity"
@@ -391,12 +391,12 @@ print_section "VCE Options - Comprehensive"
 * Large clusters
 ctools_fixture nlswork, clear
 keep in 1/15000
-benchmark_reghdfe ln_wage age tenure, absorb(idcode) vce(cluster idcode) testname("large clusters (many)")
+assert_same_reghdfe ln_wage age tenure, absorb(idcode) vce(cluster idcode) testname("large clusters (many)")
 
 * Small clusters
 sysuse auto, clear
 gen cluster_var = ceil(_n / 10)  // ~7-8 clusters
-benchmark_reghdfe price mpg weight, absorb(foreign) vce(cluster cluster_var) testname("small clusters (few)")
+assert_same_reghdfe price mpg weight, absorb(foreign) vce(cluster cluster_var) testname("small clusters (few)")
 
 * A one-cluster covariance is undefined: reject it explicitly.
 sysuse auto, clear
@@ -407,19 +407,19 @@ else test_fail "single cluster rejection" "expected 498, got `=_rc'"
 
 * Two clusters
 sysuse auto, clear
-benchmark_reghdfe price mpg weight, absorb(foreign) vce(cluster foreign) testname("two clusters (foreign)")
+assert_same_reghdfe price mpg weight, absorb(foreign) vce(cluster foreign) testname("two clusters (foreign)")
 
 * Robust with weights
 sysuse auto, clear
-benchmark_reghdfe price mpg weight [aw=weight], absorb(foreign) vce(robust) testname("robust + aweight")
+assert_same_reghdfe price mpg weight [aw=weight], absorb(foreign) vce(robust) testname("robust + aweight")
 
 sysuse auto, clear
 gen fw = ceil(mpg/5)
-benchmark_reghdfe price mpg weight [fw=fw], absorb(foreign) vce(robust) testname("robust + fweight")
+assert_same_reghdfe price mpg weight [fw=fw], absorb(foreign) vce(robust) testname("robust + fweight")
 
 * Cluster with weights
 sysuse auto, clear
-benchmark_reghdfe price mpg weight [aw=weight], absorb(foreign) vce(cluster foreign) testname("cluster + aweight")
+assert_same_reghdfe price mpg weight [aw=weight], absorb(foreign) vce(cluster foreign) testname("cluster + aweight")
 
 * SECTION 19: Weight tests - comprehensive
 print_section "Weight Tests - Comprehensive"
@@ -429,17 +429,17 @@ ctools_fixture nlswork, clear
 keep in 1/5000
 gen aw_var = hours if !missing(hours)
 replace aw_var = 40 if missing(aw_var)
-benchmark_reghdfe ln_wage age tenure [aw=aw_var], absorb(idcode) testname("aweight panel")
+assert_same_reghdfe ln_wage age tenure [aw=aw_var], absorb(idcode) testname("aweight panel")
 
 * fweight with various values
 sysuse auto, clear
 gen fw_varied = ceil(price/1000)
-benchmark_reghdfe price mpg weight [fw=fw_varied], absorb(foreign) testname("fweight varied")
+assert_same_reghdfe price mpg weight [fw=fw_varied], absorb(foreign) testname("fweight varied")
 
 * pweight (survey weights)
 sysuse auto, clear
 gen pw_var = runiform() * 10 + 1
-benchmark_reghdfe price mpg weight [pw=pw_var], absorb(foreign) testname("pweight random")
+assert_same_reghdfe price mpg weight [pw=pw_var], absorb(foreign) testname("pweight random")
 
 * Large fweights
 clear
@@ -450,26 +450,26 @@ gen x = runiform()
 gen y = x + rnormal()
 gen fw = runiformint(1, 100)
 
-benchmark_reghdfe y x [fw=fw], absorb(id) testname("large fweights")
+assert_same_reghdfe y x [fw=fw], absorb(id) testname("large fweights")
 
 * SECTION 20: Covariate variations
 print_section "Covariate Variations"
 
 * Single covariate
 sysuse auto, clear
-benchmark_reghdfe price mpg, absorb(foreign) testname("1 covariate")
+assert_same_reghdfe price mpg, absorb(foreign) testname("1 covariate")
 
 * Two covariates
 sysuse auto, clear
-benchmark_reghdfe price mpg weight, absorb(foreign) testname("2 covariates")
+assert_same_reghdfe price mpg weight, absorb(foreign) testname("2 covariates")
 
 * Five covariates
 sysuse auto, clear
-benchmark_reghdfe price mpg weight length turn displacement, absorb(foreign) testname("5 covariates")
+assert_same_reghdfe price mpg weight length turn displacement, absorb(foreign) testname("5 covariates")
 
 * Many covariates
 sysuse auto, clear
-benchmark_reghdfe price mpg weight length turn displacement headroom trunk, absorb(foreign) testname("8 covariates")
+assert_same_reghdfe price mpg weight length turn displacement headroom trunk, absorb(foreign) testname("8 covariates")
 
 * Covariates with different scales
 clear
@@ -481,7 +481,7 @@ gen x_medium = runiform() * 100
 gen x_large = runiform() * 1000000
 gen y = x_small + x_medium + x_large + rnormal()
 
-benchmark_reghdfe y x_small x_medium x_large, absorb(id) testname("covariates different scales")
+assert_same_reghdfe y x_small x_medium x_large, absorb(id) testname("covariates different scales")
 
 * SECTION 21: Additional sysuse/webuse datasets
 print_section "Additional Built-in Datasets"
@@ -489,10 +489,10 @@ print_section "Additional Built-in Datasets"
 * Grunfeld panel data
 capture ctools_fixture grunfeld, clear
 if _rc == 0 {
-    benchmark_reghdfe invest mvalue kstock, absorb(company) testname("grunfeld: company FE")
-    benchmark_reghdfe invest mvalue kstock, absorb(company year) testname("grunfeld: two-way FE")
-    benchmark_reghdfe invest mvalue kstock, absorb(company) vce(robust) testname("grunfeld: robust")
-    benchmark_reghdfe invest mvalue kstock, absorb(company) vce(cluster company) testname("grunfeld: cluster company")
+    assert_same_reghdfe invest mvalue kstock, absorb(company) testname("grunfeld: company FE")
+    assert_same_reghdfe invest mvalue kstock, absorb(company year) testname("grunfeld: two-way FE")
+    assert_same_reghdfe invest mvalue kstock, absorb(company) vce(robust) testname("grunfeld: robust")
+    assert_same_reghdfe invest mvalue kstock, absorb(company) vce(cluster company) testname("grunfeld: cluster company")
 }
 else {
     test_fail "grunfeld dataset fixture" "required validation fixture could not be loaded"
@@ -501,8 +501,8 @@ else {
 * Pig dataset
 capture ctools_fixture pig, clear
 if _rc == 0 {
-    benchmark_reghdfe weight week, absorb(id) testname("pig: individual FE")
-    benchmark_reghdfe weight week, absorb(id) vce(robust) testname("pig: robust")
+    assert_same_reghdfe weight week, absorb(id) testname("pig: individual FE")
+    assert_same_reghdfe weight week, absorb(id) vce(robust) testname("pig: robust")
 }
 else {
     test_fail "pig dataset fixture" "required validation fixture could not be loaded"
@@ -511,8 +511,8 @@ else {
 * bplong - blood pressure data
 capture ctools_fixture bplong, clear
 if _rc == 0 {
-    benchmark_reghdfe bp when, absorb(patient) testname("bplong: patient FE")
-    benchmark_reghdfe bp when sex, absorb(patient) testname("bplong: with sex covariate")
+    assert_same_reghdfe bp when, absorb(patient) testname("bplong: patient FE")
+    assert_same_reghdfe bp when sex, absorb(patient) testname("bplong: with sex covariate")
 }
 else {
     test_fail "bplong dataset fixture" "required validation fixture could not be loaded"
@@ -522,7 +522,7 @@ else {
 capture ctools_fixture cancer, clear
 if _rc == 0 {
     gen age_group = ceil(age / 10)
-    benchmark_reghdfe studytime age, absorb(drug) testname("cancer: drug FE")
+    assert_same_reghdfe studytime age, absorb(drug) testname("cancer: drug FE")
 }
 else {
     test_fail "cancer dataset fixture" "required validation fixture could not be loaded"
@@ -531,8 +531,8 @@ else {
 * lifeexp - life expectancy
 capture ctools_fixture lifeexp, clear
 if _rc == 0 {
-    benchmark_reghdfe lexp gnppc, absorb(region) testname("lifeexp: region FE")
-    benchmark_reghdfe lexp gnppc safewater, absorb(region) testname("lifeexp: two covariates")
+    assert_same_reghdfe lexp gnppc, absorb(region) testname("lifeexp: region FE")
+    assert_same_reghdfe lexp gnppc safewater, absorb(region) testname("lifeexp: two covariates")
 }
 else {
     test_fail "lifeexp dataset fixture" "required validation fixture could not be loaded"
@@ -552,13 +552,13 @@ gen x2 = rnormal()
 gen x3 = runiform() * 100
 gen y = 2*x1 + 3*x2 - 0.5*x3 + rnormal()
 
-benchmark_reghdfe y x1 x2 x3, absorb(id) testname("50K obs, single FE")
+assert_same_reghdfe y x1 x2 x3, absorb(id) testname("50K obs, single FE")
 
-benchmark_reghdfe y x1 x2 x3, absorb(id year) testname("50K obs, two-way FE")
+assert_same_reghdfe y x1 x2 x3, absorb(id year) testname("50K obs, two-way FE")
 
-benchmark_reghdfe y x1 x2 x3, absorb(id) vce(robust) testname("50K obs, robust")
+assert_same_reghdfe y x1 x2 x3, absorb(id) vce(robust) testname("50K obs, robust")
 
-benchmark_reghdfe y x1 x2 x3, absorb(id) vce(cluster id) testname("50K obs, clustered")
+assert_same_reghdfe y x1 x2 x3, absorb(id) vce(cluster id) testname("50K obs, clustered")
 
 * 100K observations
 clear
@@ -570,9 +570,9 @@ gen x1 = runiform()
 gen x2 = rnormal()
 gen y = x1 + x2 + rnormal()
 
-benchmark_reghdfe y x1 x2, absorb(id) testname("100K obs, single FE")
+assert_same_reghdfe y x1 x2, absorb(id) testname("100K obs, single FE")
 
-benchmark_reghdfe y x1 x2, absorb(id year) testname("100K obs, two-way FE")
+assert_same_reghdfe y x1 x2, absorb(id year) testname("100K obs, two-way FE")
 
 * SECTION 23: Pathological numeric values
 print_section "Pathological - Numeric Values"
@@ -585,7 +585,7 @@ gen id = runiformint(1, 50)
 gen x = runiform() / 1e6
 gen y = x * 1e6 + rnormal() / 1e6
 
-benchmark_reghdfe y x, absorb(id) testname("very small values")
+assert_same_reghdfe y x, absorb(id) testname("very small values")
 
 * Very large values - compare against reghdfe
 clear
@@ -595,7 +595,7 @@ gen id = runiformint(1, 50)
 gen x = runiform() * 1e9
 gen y = x / 1e6 + rnormal() * 1e3
 
-benchmark_reghdfe y x, absorb(id) testname("very large values")
+assert_same_reghdfe y x, absorb(id) testname("very large values")
 
 * Mixed scale - compare against reghdfe
 clear
@@ -606,7 +606,7 @@ gen x_tiny = runiform() / 1e9
 gen x_huge = runiform() * 1e9
 gen y = x_tiny * 1e9 + x_huge / 1e9 + rnormal()
 
-benchmark_reghdfe y x_tiny x_huge, absorb(id) testname("mixed scale (tiny and huge)")
+assert_same_reghdfe y x_tiny x_huge, absorb(id) testname("mixed scale (tiny and huge)")
 
 * All zeros in X - compare against reghdfe, which omits the regressor and
 * reports the constant
@@ -617,7 +617,7 @@ gen id = runiformint(1, 50)
 gen x = 0
 gen y = rnormal()
 
-benchmark_reghdfe y x, absorb(id) testname("all zeros in X")
+assert_same_reghdfe y x, absorb(id) testname("all zeros in X")
 
 * Constant Y - compare against reghdfe
 clear
@@ -627,7 +627,7 @@ gen id = runiformint(1, 50)
 gen x = runiform()
 gen y = 100  // Constant
 
-benchmark_reghdfe y x, absorb(id) testname("constant Y")
+assert_same_reghdfe y x, absorb(id) testname("constant Y")
 
 * SECTION 24: Sparse FE patterns
 print_section "Pathological - Sparse FE Patterns"
@@ -641,7 +641,7 @@ gen id2 = runiformint(1, 200)  // 200 possible values
 gen x = runiform()
 gen y = x + rnormal()
 
-benchmark_reghdfe y x, absorb(id1 id2) testname("sparse two-way (500x200, 1K obs)")
+assert_same_reghdfe y x, absorb(id1 id2) testname("sparse two-way (500x200, 1K obs)")
 
 * Nested FE (id2 perfectly nested within id1)
 clear
@@ -669,47 +669,47 @@ gen id3 = runiformint(1, 20)
 gen x = runiform()
 gen y = x + rnormal()
 
-benchmark_reghdfe y x, absorb(id1 id2 id3) testname("three-way FE basic")
-benchmark_reghdfe y x, absorb(id1 id2 id3) vce(robust) testname("three-way FE robust")
-benchmark_reghdfe y x, absorb(id1 id2 id3) vce(cluster id1) testname("three-way FE clustered")
+assert_same_reghdfe y x, absorb(id1 id2 id3) testname("three-way FE basic")
+assert_same_reghdfe y x, absorb(id1 id2 id3) vce(robust) testname("three-way FE robust")
+assert_same_reghdfe y x, absorb(id1 id2 id3) vce(cluster id1) testname("three-way FE clustered")
 
 * SECTION 26: Panel data variations from nlswork
 print_section "Panel Data Variations (nlswork)"
 
 * Full nlswork dataset
 ctools_fixture nlswork, clear
-benchmark_reghdfe ln_wage age tenure ttl_exp, absorb(idcode) testname("nlswork full: individual FE")
-benchmark_reghdfe ln_wage age tenure ttl_exp, absorb(idcode year) testname("nlswork full: two-way FE")
-benchmark_reghdfe ln_wage age tenure ttl_exp, absorb(idcode) vce(robust) testname("nlswork full: robust")
-benchmark_reghdfe ln_wage age tenure ttl_exp, absorb(idcode) vce(cluster idcode) testname("nlswork full: cluster idcode")
+assert_same_reghdfe ln_wage age tenure ttl_exp, absorb(idcode) testname("nlswork full: individual FE")
+assert_same_reghdfe ln_wage age tenure ttl_exp, absorb(idcode year) testname("nlswork full: two-way FE")
+assert_same_reghdfe ln_wage age tenure ttl_exp, absorb(idcode) vce(robust) testname("nlswork full: robust")
+assert_same_reghdfe ln_wage age tenure ttl_exp, absorb(idcode) vce(cluster idcode) testname("nlswork full: cluster idcode")
 
 * nlswork with industry FE
 ctools_fixture nlswork, clear
 keep if !missing(ind_code)
-benchmark_reghdfe ln_wage age tenure, absorb(ind_code) testname("nlswork: industry FE")
-benchmark_reghdfe ln_wage age tenure, absorb(idcode ind_code) testname("nlswork: individual + industry FE")
+assert_same_reghdfe ln_wage age tenure, absorb(ind_code) testname("nlswork: industry FE")
+assert_same_reghdfe ln_wage age tenure, absorb(idcode ind_code) testname("nlswork: individual + industry FE")
 
 * SECTION 27: Combinations of options
 print_section "Option Combinations"
 
 * Two-way FE + robust + weights
 sysuse auto, clear
-benchmark_reghdfe price mpg weight [aw=weight], absorb(foreign rep78) vce(robust) testname("two-way + robust + aweight")
+assert_same_reghdfe price mpg weight [aw=weight], absorb(foreign rep78) vce(robust) testname("two-way + robust + aweight")
 
 * Two-way FE + cluster + weights
 ctools_fixture nlswork, clear
 keep in 1/5000
 gen aw_var = hours if !missing(hours)
 replace aw_var = 40 if missing(aw_var)
-benchmark_reghdfe ln_wage age tenure [aw=aw_var], absorb(idcode year) vce(cluster idcode) testname("two-way + cluster + aweight")
+assert_same_reghdfe ln_wage age tenure [aw=aw_var], absorb(idcode year) vce(cluster idcode) testname("two-way + cluster + aweight")
 
 * if condition + weights
 sysuse auto, clear
-benchmark_reghdfe price mpg weight [aw=weight] if price > 5000, absorb(foreign) testname("if + aweight")
+assert_same_reghdfe price mpg weight [aw=weight] if price > 5000, absorb(foreign) testname("if + aweight")
 
 * in condition + robust
 sysuse auto, clear
-benchmark_reghdfe price mpg weight in 1/50, absorb(foreign) vce(robust) testname("in + robust")
+assert_same_reghdfe price mpg weight in 1/50, absorb(foreign) vce(robust) testname("in + robust")
 
 * SECTION 28: Stress tests - extreme cases
 print_section "Stress Tests"
@@ -722,7 +722,7 @@ gen id = runiformint(1, 10000)  // 10K FE levels
 gen x = runiform()
 gen y = x + rnormal()
 
-benchmark_reghdfe y x, absorb(id) testname("10K FE levels (50K obs)")
+assert_same_reghdfe y x, absorb(id) testname("10K FE levels (50K obs)")
 
 * Many covariates (10)
 clear
@@ -734,7 +734,7 @@ forvalues i = 1/10 {
 }
 gen y = x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x9 + x10 + rnormal()
 
-benchmark_reghdfe y x1 x2 x3 x4 x5 x6 x7 x8 x9 x10, absorb(id) testname("10 covariates")
+assert_same_reghdfe y x1 x2 x3 x4 x5 x6 x7 x8 x9 x10, absorb(id) testname("10 covariates")
 
 * Highly imbalanced clusters
 clear
@@ -747,38 +747,38 @@ gen id = runiformint(1, 200)
 gen x = runiform()
 gen y = x + rnormal()
 
-benchmark_reghdfe y x, absorb(id) vce(cluster cluster_id) testname("highly imbalanced clusters")
+assert_same_reghdfe y x, absorb(id) vce(cluster cluster_id) testname("highly imbalanced clusters")
 
 * SECTION 29: Factor variables (i.varname)
 print_section "Factor Variables"
 
 * Basic factor variable tests (auto dataset)
 sysuse auto, clear
-benchmark_reghdfe price mpg weight i.foreign, absorb(rep78) testname("i.foreign (2 levels)")
-benchmark_reghdfe price mpg weight i.rep78, absorb(foreign) testname("i.rep78 (5 levels)")
-benchmark_reghdfe price mpg weight i.foreign, absorb(rep78) vce(robust) testname("i.foreign + robust")
-benchmark_reghdfe price mpg weight i.rep78, absorb(foreign) vce(cluster foreign) testname("i.rep78 + cluster")
-benchmark_reghdfe price c.mpg#i.foreign weight, absorb(rep78) testname("c.mpg#i.foreign interaction")
+assert_same_reghdfe price mpg weight i.foreign, absorb(rep78) testname("i.foreign (2 levels)")
+assert_same_reghdfe price mpg weight i.rep78, absorb(foreign) testname("i.rep78 (5 levels)")
+assert_same_reghdfe price mpg weight i.foreign, absorb(rep78) vce(robust) testname("i.foreign + robust")
+assert_same_reghdfe price mpg weight i.rep78, absorb(foreign) vce(cluster foreign) testname("i.rep78 + cluster")
+assert_same_reghdfe price c.mpg#i.foreign weight, absorb(rep78) testname("c.mpg#i.foreign interaction")
 
 * Factor variable with panel data
 ctools_fixture nlswork, clear
 keep in 1/5000
-benchmark_reghdfe ln_wage age tenure i.race, absorb(idcode) testname("i.race panel")
-benchmark_reghdfe ln_wage age tenure i.race, absorb(idcode year) testname("i.race two-way FE")
+assert_same_reghdfe ln_wage age tenure i.race, absorb(idcode) testname("i.race panel")
+assert_same_reghdfe ln_wage age tenure i.race, absorb(idcode year) testname("i.race two-way FE")
 
 * Factor-by-factor interaction (i.var#i.var)
 sysuse nlsw88, clear
-benchmark_reghdfe wage i.race#i.married age, absorb(industry) testname("i.race#i.married interaction")
+assert_same_reghdfe wage i.race#i.married age, absorb(industry) testname("i.race#i.married interaction")
 
 * Base level specification and full factorial (auto dataset)
 sysuse auto, clear
-benchmark_reghdfe price mpg ib3.rep78, absorb(foreign) testname("ib3.rep78 (custom base level)")
-benchmark_reghdfe price i.foreign##c.mpg weight, absorb(rep78) testname("i.foreign##c.mpg full factorial")
+assert_same_reghdfe price mpg ib3.rep78, absorb(foreign) testname("ib3.rep78 (custom base level)")
+assert_same_reghdfe price i.foreign##c.mpg weight, absorb(rep78) testname("i.foreign##c.mpg full factorial")
 
 * Multiple separate factor variables
 ctools_fixture nlswork, clear
 keep in 1/5000
-benchmark_reghdfe ln_wage age i.race i.union, absorb(idcode) testname("i.race i.union (multiple factors)")
+assert_same_reghdfe ln_wage age i.race i.union, absorb(idcode) testname("i.race i.union (multiple factors)")
 
 * SECTION 30: Time series operators (L., D., F.)
 * NOTE: creghdfe does not currently support direct time series operators
@@ -793,58 +793,58 @@ ctools_fixture grunfeld, clear
 xtset company year
 gen L_mvalue = L.mvalue
 gen L2_mvalue = L2.mvalue
-benchmark_reghdfe invest L_mvalue kstock, absorb(company) testname("manual lag (L.mvalue equivalent)")
+assert_same_reghdfe invest L_mvalue kstock, absorb(company) testname("manual lag (L.mvalue equivalent)")
 
 * Test with multiple manually created lags
 ctools_fixture grunfeld, clear
 xtset company year
 gen L_mvalue = L.mvalue
 gen L2_mvalue = L2.mvalue
-benchmark_reghdfe invest L_mvalue L2_mvalue kstock, absorb(company) testname("manual multiple lags (L. L2. equivalent)")
+assert_same_reghdfe invest L_mvalue L2_mvalue kstock, absorb(company) testname("manual multiple lags (L. L2. equivalent)")
 
 * Test with manually created difference variable (workaround for D.)
 ctools_fixture grunfeld, clear
 xtset company year
 gen D_mvalue = D.mvalue
-benchmark_reghdfe invest D_mvalue kstock, absorb(company) testname("manual difference (D.mvalue equivalent)")
+assert_same_reghdfe invest D_mvalue kstock, absorb(company) testname("manual difference (D.mvalue equivalent)")
 
 * Test with manually created lead variable (workaround for F.)
 ctools_fixture grunfeld, clear
 xtset company year
 gen F_mvalue = F.mvalue
-benchmark_reghdfe invest F_mvalue kstock, absorb(company) testname("manual lead (F.mvalue equivalent)")
+assert_same_reghdfe invest F_mvalue kstock, absorb(company) testname("manual lead (F.mvalue equivalent)")
 
 * Test with manually created lag + two-way FE
 ctools_fixture grunfeld, clear
 xtset company year
 gen L_mvalue = L.mvalue
-benchmark_reghdfe invest L_mvalue kstock, absorb(company year) testname("manual lag + two-way FE")
+assert_same_reghdfe invest L_mvalue kstock, absorb(company year) testname("manual lag + two-way FE")
 
 * Test with manually created lag + robust SE
 ctools_fixture grunfeld, clear
 xtset company year
 gen L_mvalue = L.mvalue
-benchmark_reghdfe invest L_mvalue kstock, absorb(company) vce(robust) testname("manual lag + robust")
+assert_same_reghdfe invest L_mvalue kstock, absorb(company) vce(robust) testname("manual lag + robust")
 
 * Test with manually created lag + clustering
 ctools_fixture grunfeld, clear
 xtset company year
 gen L_mvalue = L.mvalue
-benchmark_reghdfe invest L_mvalue kstock, absorb(company) vce(cluster company) testname("manual lag + cluster")
+assert_same_reghdfe invest L_mvalue kstock, absorb(company) vce(cluster company) testname("manual lag + cluster")
 
 * nlswork panel with manually created lag
 ctools_fixture nlswork, clear
 keep in 1/10000
 xtset idcode year
 gen L_tenure = L.tenure
-benchmark_reghdfe ln_wage L_tenure age, absorb(idcode) testname("nlswork manual lag")
+assert_same_reghdfe ln_wage L_tenure age, absorb(idcode) testname("nlswork manual lag")
 
 * nlswork panel with manually created difference
 ctools_fixture nlswork, clear
 keep in 1/10000
 xtset idcode year
 gen D_tenure = D.tenure
-benchmark_reghdfe ln_wage D_tenure age, absorb(idcode) testname("nlswork manual difference")
+assert_same_reghdfe ln_wage D_tenure age, absorb(idcode) testname("nlswork manual difference")
 
 * Direct L. operator error handling - verify behavior matches reghdfe
 ctools_fixture grunfeld, clear
@@ -881,13 +881,13 @@ ctools_fixture grunfeld, clear
 xtset company year
 gen L_mvalue = L.mvalue
 gen F_mvalue = F.mvalue
-benchmark_reghdfe invest L_mvalue F_mvalue kstock, absorb(company) testname("lead and lag together")
+assert_same_reghdfe invest L_mvalue F_mvalue kstock, absorb(company) testname("lead and lag together")
 
 * Time series with factor variables
 ctools_fixture grunfeld, clear
 xtset company year
 gen L_mvalue = L.mvalue
-benchmark_reghdfe invest L_mvalue kstock i.company, absorb(year) testname("manual lag + i.company factor")
+assert_same_reghdfe invest L_mvalue kstock i.company, absorb(year) testname("manual lag + i.company factor")
 
 * SECTION 31: reghdfe-compatible options (groupvar, savefe, dofadjustments)
 print_section "reghdfe-compatible Options"
@@ -1144,7 +1144,7 @@ else {
 
 * String cluster with panel data
 sysuse nlsw88, clear
-benchmark_reghdfe wage tenure hours age, absorb(industry) vce(cluster occupation) testname("nlsw88: cluster on occupation")
+assert_same_reghdfe wage tenure hours age, absorb(industry) vce(cluster occupation) testname("nlsw88: cluster on occupation")
 
 * SECTION 34: Quad precision option
 * Test that the quad option produces correct results (should still match
@@ -1225,7 +1225,7 @@ else test_fail "quad precision: auto basic" "`=trim("`all_diffs'")'"
 
 * Quad with two-way FE
 sysuse auto, clear
-benchmark_reghdfe price mpg weight, absorb(foreign rep78) testname("quad: two-way FE (no quad baseline)")
+assert_same_reghdfe price mpg weight, absorb(foreign rep78) testname("quad: two-way FE (no quad baseline)")
 
 sysuse auto, clear
 reghdfe price mpg weight, absorb(foreign rep78)
@@ -1733,7 +1733,7 @@ gen id = runiformint(1, 100)
 gen x = runiform()
 gen y = x + rnormal()
 
-benchmark_reghdfe y x, absorb(id) testname("no singletons: full comparison")
+assert_same_reghdfe y x, absorb(id) testname("no singletons: full comparison")
 
 * SECTION 39: DOF adjustments comparison vs reghdfe
 * Compare degrees of freedom calculations across different dof settings.
@@ -2299,24 +2299,24 @@ print_section "Cluster Same as FE"
 * Cluster on same variable as absorb
 ctools_fixture nlswork, clear
 keep in 1/10000
-benchmark_reghdfe ln_wage age tenure, absorb(idcode) vce(cluster idcode) testname("cluster=FE: idcode")
+assert_same_reghdfe ln_wage age tenure, absorb(idcode) vce(cluster idcode) testname("cluster=FE: idcode")
 
 * Two-way FE, cluster on one of the FE vars
 ctools_fixture nlswork, clear
 keep in 1/10000
-benchmark_reghdfe ln_wage age tenure, absorb(idcode year) vce(cluster idcode) testname("two-way FE, cluster on idcode")
+assert_same_reghdfe ln_wage age tenure, absorb(idcode year) vce(cluster idcode) testname("two-way FE, cluster on idcode")
 
 ctools_fixture nlswork, clear
 keep in 1/10000
-benchmark_reghdfe ln_wage age tenure, absorb(idcode year) vce(cluster year) testname("two-way FE, cluster on year")
+assert_same_reghdfe ln_wage age tenure, absorb(idcode year) vce(cluster year) testname("two-way FE, cluster on year")
 
 * Grunfeld: cluster on company (same as FE)
 ctools_fixture grunfeld, clear
-benchmark_reghdfe invest mvalue kstock, absorb(company) vce(cluster company) testname("grunfeld: cluster=company FE")
+assert_same_reghdfe invest mvalue kstock, absorb(company) vce(cluster company) testname("grunfeld: cluster=company FE")
 
 * Grunfeld: two-way FE, cluster on year
 ctools_fixture grunfeld, clear
-benchmark_reghdfe invest mvalue kstock, absorb(company year) vce(cluster year) testname("grunfeld: two-way cluster=year")
+assert_same_reghdfe invest mvalue kstock, absorb(company year) vce(cluster year) testname("grunfeld: two-way cluster=year")
 
 * SECTION 42: Weight + VCE comprehensive combinations
 * Test all combinations of weight types with VCE options.
@@ -2325,22 +2325,22 @@ print_section "Weight + VCE Combinations"
 * pweight + cluster (pweight implies robust, clustering overrides)
 sysuse auto, clear
 gen pw_var = weight / 100
-benchmark_reghdfe price mpg length [pw=pw_var], absorb(foreign) vce(cluster foreign) testname("pweight + cluster")
+assert_same_reghdfe price mpg length [pw=pw_var], absorb(foreign) vce(cluster foreign) testname("pweight + cluster")
 
 * fweight + cluster
 sysuse auto, clear
 gen int fw = ceil(mpg / 5)
-benchmark_reghdfe price mpg weight [fw=fw], absorb(foreign) vce(cluster foreign) testname("fweight + cluster")
+assert_same_reghdfe price mpg weight [fw=fw], absorb(foreign) vce(cluster foreign) testname("fweight + cluster")
 
 * aweight + robust + two-way FE
 ctools_fixture grunfeld, clear
 gen aw_var = abs(mvalue) / 100
-benchmark_reghdfe invest mvalue kstock [aw=aw_var], absorb(company year) vce(robust) testname("aweight + robust + two-way")
+assert_same_reghdfe invest mvalue kstock [aw=aw_var], absorb(company year) vce(robust) testname("aweight + robust + two-way")
 
 * pweight + two-way FE (pweight implies robust)
 ctools_fixture grunfeld, clear
 gen pw_var = abs(mvalue) / 100 + 1
-benchmark_reghdfe invest mvalue kstock [pw=pw_var], absorb(company year) testname("pweight + two-way FE")
+assert_same_reghdfe invest mvalue kstock [pw=pw_var], absorb(company year) testname("pweight + two-way FE")
 
 * fweight + robust + panel (synthetic to avoid singleton differences)
 clear
@@ -2352,71 +2352,71 @@ gen x2 = rnormal()
 gen y = x1 + x2 + rnormal()
 gen int fw = runiformint(1, 5)
 
-benchmark_reghdfe y x1 x2 [fw=fw], absorb(id) vce(robust) testname("fweight + robust + panel")
+assert_same_reghdfe y x1 x2 [fw=fw], absorb(id) vce(robust) testname("fweight + robust + panel")
 
 * aweight + cluster + panel
 ctools_fixture nlswork, clear
 keep in 1/5000
 gen aw_var = hours if !missing(hours)
 replace aw_var = 40 if missing(aw_var)
-benchmark_reghdfe ln_wage age tenure [aw=aw_var], absorb(idcode) vce(cluster idcode) testname("aweight + cluster + panel")
+assert_same_reghdfe ln_wage age tenure [aw=aw_var], absorb(idcode) vce(cluster idcode) testname("aweight + cluster + panel")
 
 * SECTION 43: Factor variables with weights
 print_section "Factor Variables + Weights"
 
 * i.foreign with aweight
 sysuse auto, clear
-benchmark_reghdfe price mpg i.foreign [aw=weight], absorb(rep78) testname("i.foreign + aweight")
+assert_same_reghdfe price mpg i.foreign [aw=weight], absorb(rep78) testname("i.foreign + aweight")
 
 * i.rep78 with fweight
 sysuse auto, clear
 gen int fw = ceil(mpg / 5)
-benchmark_reghdfe price mpg i.rep78 [fw=fw], absorb(foreign) testname("i.rep78 + fweight")
+assert_same_reghdfe price mpg i.rep78 [fw=fw], absorb(foreign) testname("i.rep78 + fweight")
 
 * Interaction + pweight + robust
 sysuse auto, clear
 gen pw_var = weight / 100
-benchmark_reghdfe price c.mpg#i.foreign weight [pw=pw_var], absorb(rep78) vce(robust) testname("interaction + pweight + robust")
+assert_same_reghdfe price c.mpg#i.foreign weight [pw=pw_var], absorb(rep78) vce(robust) testname("interaction + pweight + robust")
 
 * SECTION 44: Factor variables with if/in
 print_section "Factor Variables + if/in"
 
 * i.foreign with if condition
 sysuse auto, clear
-benchmark_reghdfe price mpg weight i.foreign if price > 5000, absorb(rep78) testname("i.foreign + if condition")
+assert_same_reghdfe price mpg weight i.foreign if price > 5000, absorb(rep78) testname("i.foreign + if condition")
 
 * i.rep78 with in condition
 sysuse auto, clear
-benchmark_reghdfe price mpg i.rep78 in 1/50, absorb(foreign) testname("i.rep78 + in condition")
+assert_same_reghdfe price mpg i.rep78 in 1/50, absorb(foreign) testname("i.rep78 + in condition")
 
 * Factor + if + cluster
 sysuse auto, clear
-benchmark_reghdfe price mpg i.rep78 if foreign == 0, absorb(turn) vce(cluster turn) testname("factor + if + cluster")
+assert_same_reghdfe price mpg i.rep78 if foreign == 0, absorb(turn) vce(cluster turn) testname("factor + if + cluster")
 
 * SECTION 45: Complex factor variable specifications
 print_section "Complex Factor Variables"
 
 * i.var1##i.var2 full factorial of two factors
 sysuse nlsw88, clear
-benchmark_reghdfe wage i.race##i.married, absorb(industry) testname("i.race##i.married full factorial")
+assert_same_reghdfe wage i.race##i.married, absorb(industry) testname("i.race##i.married full factorial")
 
 * c.var##i.var (continuous x factor full factorial)
 sysuse auto, clear
-benchmark_reghdfe price c.weight##i.foreign, absorb(rep78) testname("c.weight##i.foreign")
+assert_same_reghdfe price c.weight##i.foreign, absorb(rep78) testname("c.weight##i.foreign")
 
 * ibn.var (no base level)
 sysuse auto, clear
-benchmark_reghdfe price mpg ibn.foreign, absorb(rep78) testname("ibn.foreign (no base)")
+assert_same_reghdfe price mpg ibn.foreign, absorb(rep78) testname("ibn.foreign (no base)")
 
 * Multiple continuous-by-factor interactions
 sysuse auto, clear
-benchmark_reghdfe price c.mpg#i.foreign c.weight#i.foreign, absorb(rep78) testname("multiple c.var#i.var interactions")
+assert_same_reghdfe price c.mpg#i.foreign c.weight#i.foreign, absorb(rep78) testname("multiple c.var#i.var interactions")
 
 * Factor with panel data and two-way FE
 ctools_fixture nlswork, clear
 keep in 1/5000
 keep if !missing(union)
-benchmark_reghdfe ln_wage age i.union c.tenure#i.union, absorb(idcode year) testname("factor + interaction + two-way FE panel")
+assert_same_reghdfe ln_wage age i.union c.tenure#i.union, absorb(idcode year) testname("factor + interaction + two-way FE panel")
 
 * SECTION 46: Convergence edge cases
 * Test behavior under different tolerance and iteration settings.
@@ -2663,7 +2663,7 @@ gen id2 = runiformint(1, 50)
 gen x = runiform()
 gen y = x + rnormal()
 
-benchmark_reghdfe_opts y x, absorb(id1 id2) creghdfe_opts(iterate(5)) ///
+assert_same_reghdfe_opts y x, absorb(id1 id2) creghdfe_opts(iterate(5)) ///
     testname("iterate(5): converged estimates match reference")
 
 * Nostandardize with tight tolerance
@@ -2754,7 +2754,7 @@ gen id4 = runiformint(1, 10)
 gen x = runiform()
 gen y = x + rnormal()
 
-benchmark_reghdfe y x, absorb(id1 id2 id3 id4) testname("four-way FE")
+assert_same_reghdfe y x, absorb(id1 id2 id3 id4) testname("four-way FE")
 
 * Four-way FE with robust
 clear
@@ -2767,7 +2767,7 @@ gen id4 = runiformint(1, 10)
 gen x = runiform()
 gen y = x + rnormal()
 
-benchmark_reghdfe y x, absorb(id1 id2 id3 id4) vce(robust) testname("four-way FE + robust")
+assert_same_reghdfe y x, absorb(id1 id2 id3 id4) vce(robust) testname("four-way FE + robust")
 
 * Four-way FE with clustering
 clear
@@ -2780,7 +2780,7 @@ gen id4 = runiformint(1, 10)
 gen x = runiform()
 gen y = x + rnormal()
 
-benchmark_reghdfe y x, absorb(id1 id2 id3 id4) vce(cluster id1) testname("four-way FE + cluster")
+assert_same_reghdfe y x, absorb(id1 id2 id3 id4) vce(cluster id1) testname("four-way FE + cluster")
 
 * SECTION 48: Sequential runs (ensure clean state)
 * Test that running creghdfe multiple times doesn't contaminate results.
@@ -2909,31 +2909,31 @@ else test_fail "creghdfe after reghdfe" "`=trim("`all_diffs'")'"
 print_section "R-squared and Fit Statistics"
 
 sysuse auto, clear
-benchmark_reghdfe price mpg weight length, absorb(foreign rep78) testname("fit statistics: all R² and F")
+assert_same_reghdfe price mpg weight length, absorb(foreign rep78) testname("fit statistics: all R² and F")
 
 sysuse auto, clear
-benchmark_reghdfe price mpg weight, absorb(foreign) vce(robust) testname("F-statistic (robust)")
+assert_same_reghdfe price mpg weight, absorb(foreign) vce(robust) testname("F-statistic (robust)")
 
 sysuse auto, clear
 gen cluster_var = ceil(_n / 5)
-benchmark_reghdfe price mpg weight, absorb(foreign) vce(cluster cluster_var) testname("F-statistic (cluster)")
+assert_same_reghdfe price mpg weight, absorb(foreign) vce(cluster cluster_var) testname("F-statistic (cluster)")
 
 * SECTION 50: Degree of freedom validation
 * Detailed comparison of all degrees-of-freedom related scalars.
 print_section "Degrees of Freedom Validation"
 
 sysuse auto, clear
-benchmark_reghdfe price mpg weight, absorb(foreign) testname("DOF: single FE")
+assert_same_reghdfe price mpg weight, absorb(foreign) testname("DOF: single FE")
 
 sysuse auto, clear
-benchmark_reghdfe price mpg weight, absorb(foreign rep78) testname("DOF: two-way FE")
+assert_same_reghdfe price mpg weight, absorb(foreign rep78) testname("DOF: two-way FE")
 
 ctools_fixture nlswork, clear
 keep in 1/10000
-benchmark_reghdfe ln_wage age tenure, absorb(idcode year) testname("DOF: nlswork panel")
+assert_same_reghdfe ln_wage age tenure, absorb(idcode year) testname("DOF: nlswork panel")
 
 sysuse auto, clear
-benchmark_reghdfe price mpg weight, absorb(foreign) vce(cluster foreign) testname("DOF: with cluster")
+assert_same_reghdfe price mpg weight, absorb(foreign) vce(cluster foreign) testname("DOF: with cluster")
 
 * SECTION 51: Additional dataset patterns
 * Test on more varied synthetic data patterns.
@@ -2948,8 +2948,8 @@ gen x1 = runiform()
 gen x2 = rnormal()
 gen y = (x1 + x2 + rnormal() > 0)
 
-benchmark_reghdfe y x1 x2, absorb(id) testname("binary depvar")
-benchmark_reghdfe y x1 x2, absorb(id) vce(robust) testname("binary depvar + robust")
+assert_same_reghdfe y x1 x2, absorb(id) testname("binary depvar")
+assert_same_reghdfe y x1 x2, absorb(id) vce(robust) testname("binary depvar + robust")
 
 * Count-like dependent variable
 clear
@@ -2959,7 +2959,7 @@ gen id = runiformint(1, 100)
 gen x = runiform()
 gen y = ceil(exp(x + rnormal()))
 
-benchmark_reghdfe y x, absorb(id) testname("count depvar")
+assert_same_reghdfe y x, absorb(id) testname("count depvar")
 
 * Negative dependent variable values
 clear
@@ -2969,7 +2969,7 @@ gen id = runiformint(1, 100)
 gen x = rnormal()
 gen y = -100 + 5*x + rnormal() * 50
 
-benchmark_reghdfe y x, absorb(id) testname("negative depvar")
+assert_same_reghdfe y x, absorb(id) testname("negative depvar")
 
 * Highly correlated regressors (near multicollinearity)
 clear
@@ -2980,7 +2980,7 @@ gen x1 = runiform()
 gen x2 = x1 + rnormal() * 0.01  // Very highly correlated with x1
 gen y = x1 + x2 + rnormal()
 
-benchmark_reghdfe y x1 x2, absorb(id) testname("near multicollinearity")
+assert_same_reghdfe y x1 x2, absorb(id) testname("near multicollinearity")
 
 * Balanced panel
 clear
@@ -2991,8 +2991,8 @@ gen time = mod(_n - 1, 50) + 1
 gen x = runiform()
 gen y = x + rnormal()
 
-benchmark_reghdfe y x, absorb(id) testname("balanced panel single FE")
-benchmark_reghdfe y x, absorb(id time) testname("balanced panel two-way FE")
+assert_same_reghdfe y x, absorb(id) testname("balanced panel single FE")
+assert_same_reghdfe y x, absorb(id time) testname("balanced panel two-way FE")
 
 * Unbalanced panel with gaps
 clear
@@ -3007,12 +3007,12 @@ drop keep
 gen x = runiform()
 gen y = x + rnormal()
 
-benchmark_reghdfe y x, absorb(id time) testname("unbalanced panel with gaps")
+assert_same_reghdfe y x, absorb(id time) testname("unbalanced panel with gaps")
 
 * Very few observations
 sysuse auto, clear
 keep in 1/20
-benchmark_reghdfe price mpg weight, absorb(foreign) testname("small sample (N=20)")
+assert_same_reghdfe price mpg weight, absorb(foreign) testname("small sample (N=20)")
 
 * Large number of regressors relative to observations
 clear
@@ -3024,38 +3024,38 @@ forvalues i = 1/15 {
 }
 gen y = x1 + x2 + x3 + rnormal()
 
-benchmark_reghdfe y x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15, absorb(id) testname("15 covariates (K=15)")
+assert_same_reghdfe y x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15, absorb(id) testname("15 covariates (K=15)")
 
 * SECTION 52: nlsw88 dataset tests
 * Additional tests using the nlsw88 dataset (different from nlswork).
 print_section "nlsw88 Dataset"
 
 sysuse nlsw88, clear
-benchmark_reghdfe wage tenure hours age, absorb(industry) testname("nlsw88: industry FE")
+assert_same_reghdfe wage tenure hours age, absorb(industry) testname("nlsw88: industry FE")
 
 sysuse nlsw88, clear
-benchmark_reghdfe wage tenure hours age, absorb(occupation) testname("nlsw88: occupation FE")
+assert_same_reghdfe wage tenure hours age, absorb(occupation) testname("nlsw88: occupation FE")
 
 sysuse nlsw88, clear
-benchmark_reghdfe wage tenure hours age, absorb(industry occupation) testname("nlsw88: two-way FE")
+assert_same_reghdfe wage tenure hours age, absorb(industry occupation) testname("nlsw88: two-way FE")
 
 sysuse nlsw88, clear
-benchmark_reghdfe wage tenure hours age, absorb(industry) vce(robust) testname("nlsw88: robust")
+assert_same_reghdfe wage tenure hours age, absorb(industry) vce(robust) testname("nlsw88: robust")
 
 sysuse nlsw88, clear
-benchmark_reghdfe wage tenure hours age, absorb(industry) vce(cluster occupation) testname("nlsw88: cluster occupation")
+assert_same_reghdfe wage tenure hours age, absorb(industry) vce(cluster occupation) testname("nlsw88: cluster occupation")
 
 sysuse nlsw88, clear
-benchmark_reghdfe wage tenure hours, absorb(industry occupation) vce(cluster industry) testname("nlsw88: two-way + cluster")
+assert_same_reghdfe wage tenure hours, absorb(industry occupation) vce(cluster industry) testname("nlsw88: two-way + cluster")
 
 sysuse nlsw88, clear
-benchmark_reghdfe wage tenure hours age grade, absorb(industry) testname("nlsw88: many covariates")
+assert_same_reghdfe wage tenure hours age grade, absorb(industry) testname("nlsw88: many covariates")
 
 sysuse nlsw88, clear
-benchmark_reghdfe wage tenure hours if married == 1, absorb(industry) testname("nlsw88: if married")
+assert_same_reghdfe wage tenure hours if married == 1, absorb(industry) testname("nlsw88: if married")
 
 sysuse nlsw88, clear
-benchmark_reghdfe wage tenure hours if race == 1, absorb(industry occupation) testname("nlsw88: if race==1 two-way")
+assert_same_reghdfe wage tenure hours if race == 1, absorb(industry occupation) testname("nlsw88: if race==1 two-way")
 
 * SECTION 53: Cluster with multi-way FE and weights
 * Comprehensive tests of the most complex option combinations.
@@ -3072,7 +3072,7 @@ gen x = runiform()
 gen y = x + rnormal()
 gen aw_var = runiform() * 10 + 1
 
-benchmark_reghdfe y x [aw=aw_var], absorb(id1 id2 id3) vce(robust) testname("three-way + robust + aweight")
+assert_same_reghdfe y x [aw=aw_var], absorb(id1 id2 id3) vce(robust) testname("three-way + robust + aweight")
 
 * Two-way FE + cluster + fweight
 clear
@@ -3085,16 +3085,16 @@ gen x = runiform()
 gen y = x + rnormal()
 gen int fw = runiformint(1, 5)
 
-benchmark_reghdfe y x [fw=fw], absorb(id1 id2) vce(cluster cluster_var) testname("two-way + cluster + fweight")
+assert_same_reghdfe y x [fw=fw], absorb(id1 id2) vce(cluster cluster_var) testname("two-way + cluster + fweight")
 
 * if + in combined with FE and VCE
 sysuse auto, clear
-benchmark_reghdfe price mpg weight in 10/60 if mpg > 15, absorb(foreign) vce(robust) testname("if + in + robust")
+assert_same_reghdfe price mpg weight in 10/60 if mpg > 15, absorb(foreign) vce(robust) testname("if + in + robust")
 
 * Factor + weight + cluster + two-way FE
 sysuse nlsw88, clear
 gen pw_var = wage / 10 + 1
-benchmark_reghdfe wage tenure i.race age [pw=pw_var], absorb(industry occupation) vce(cluster industry) testname("factor + pweight + cluster + two-way FE")
+assert_same_reghdfe wage tenure i.race age [pw=pw_var], absorb(industry occupation) vce(cluster industry) testname("factor + pweight + cluster + two-way FE")
 
 * SECTION 54: e() macro validation
 * Verify stored macros in e() match between reghdfe and creghdfe.
@@ -3162,7 +3162,7 @@ gen x = runiform()
 gen y = x + rnormal()
 replace y = .a if _n <= 20
 replace y = .b if _n > 980
-benchmark_reghdfe y x, absorb(id) testname("extended missing (.a .b) in depvar")
+assert_same_reghdfe y x, absorb(id) testname("extended missing (.a .b) in depvar")
 
 * Extended missing in indepvar
 clear
@@ -3172,7 +3172,7 @@ gen id = runiformint(1, 50)
 gen x = runiform()
 replace x = .c if _n <= 30
 gen y = x + rnormal()
-benchmark_reghdfe y x, absorb(id) testname("extended missing (.c) in indepvar")
+assert_same_reghdfe y x, absorb(id) testname("extended missing (.c) in indepvar")
 
 * Extended missing in FE variable
 clear
@@ -3182,7 +3182,7 @@ gen id = runiformint(1, 50)
 replace id = .z if _n <= 10
 gen x = runiform()
 gen y = x + rnormal()
-benchmark_reghdfe y x, absorb(id) testname("extended missing (.z) in FE var")
+assert_same_reghdfe y x, absorb(id) testname("extended missing (.z) in FE var")
 
 * SECTION 56: Stress test - many FE levels with various options
 * Push the limits with large numbers of FE levels combined with options.
@@ -3196,7 +3196,7 @@ gen id = runiformint(1, 5000)
 gen x = runiform()
 gen y = x + rnormal()
 
-benchmark_reghdfe y x, absorb(id) vce(robust) testname("5K FE levels + robust")
+assert_same_reghdfe y x, absorb(id) vce(robust) testname("5K FE levels + robust")
 
 * 5K FE levels with cluster
 clear
@@ -3207,7 +3207,7 @@ gen cluster_var = runiformint(1, 100)
 gen x = runiform()
 gen y = x + rnormal()
 
-benchmark_reghdfe y x, absorb(id) vce(cluster cluster_var) testname("5K FE levels + cluster")
+assert_same_reghdfe y x, absorb(id) vce(cluster cluster_var) testname("5K FE levels + cluster")
 
 * 5K FE levels with aweight
 clear
@@ -3218,7 +3218,7 @@ gen x = runiform()
 gen y = x + rnormal()
 gen aw_var = runiform() * 10 + 1
 
-benchmark_reghdfe y x [aw=aw_var], absorb(id) testname("5K FE levels + aweight")
+assert_same_reghdfe y x [aw=aw_var], absorb(id) testname("5K FE levels + aweight")
 
 * Two-way: 500x100 with multiple covariates
 clear
@@ -3232,9 +3232,9 @@ gen x3 = runiform() * 100
 gen x4 = rnormal() * 10
 gen y = x1 + 2*x2 - 0.5*x3 + x4 + rnormal()
 
-benchmark_reghdfe y x1 x2 x3 x4, absorb(id1 id2) testname("50K two-way + 4 covariates")
+assert_same_reghdfe y x1 x2 x3 x4, absorb(id1 id2) testname("50K two-way + 4 covariates")
 
-benchmark_reghdfe y x1 x2 x3 x4, absorb(id1 id2) vce(robust) testname("50K two-way + 4 covariates + robust")
+assert_same_reghdfe y x1 x2 x3 x4, absorb(id1 id2) vce(robust) testname("50K two-way + 4 covariates + robust")
 
 * SECTION 57: Additional error conditions
 * More comprehensive error handling tests.
@@ -3445,32 +3445,32 @@ gen x2 = rnormal() + 0.3 * x1
 gen y = x1 - x2 + id1 / 100 + id2 / 200 + rnormal()
 
 * Clustering on an absorbed effect, or on a variable an effect is nested in
-benchmark_reghdfe_dof y x1 x2, absorb(id1 id2)
-benchmark_reghdfe_dof y x1 x2, absorb(id1 id2) vce(cluster id1)
-benchmark_reghdfe_dof y x1 x2, absorb(id1 id2) vce(cluster id2)
-benchmark_reghdfe_dof y x1 x2, absorb(id1 id2) vce(cluster block)
-benchmark_reghdfe_dof y x1 x2, absorb(id1 id3) vce(cluster block)
+assert_same_reghdfe_dof y x1 x2, absorb(id1 id2)
+assert_same_reghdfe_dof y x1 x2, absorb(id1 id2) vce(cluster id1)
+assert_same_reghdfe_dof y x1 x2, absorb(id1 id2) vce(cluster id2)
+assert_same_reghdfe_dof y x1 x2, absorb(id1 id2) vce(cluster block)
+assert_same_reghdfe_dof y x1 x2, absorb(id1 id3) vce(cluster block)
 
 * Third and fourth effects
-benchmark_reghdfe_dof y x1 x2, absorb(id1 id2 id3)
-benchmark_reghdfe_dof y x1 x2, absorb(id1 id2 coarse)
-benchmark_reghdfe_dof y x1 x2, absorb(id1 coarse id2)
-benchmark_reghdfe_dof y x1 x2, absorb(id1 id2 id3 coarse)
-benchmark_reghdfe_dof y x1 x2, absorb(id1 id2 id3) vce(robust)
-benchmark_reghdfe_dof y x1 x2, absorb(id1 id2 id3) vce(cluster id1)
-benchmark_reghdfe_dof y x1 x2, absorb(id1 id2 id3) vce(cluster id3)
+assert_same_reghdfe_dof y x1 x2, absorb(id1 id2 id3)
+assert_same_reghdfe_dof y x1 x2, absorb(id1 id2 coarse)
+assert_same_reghdfe_dof y x1 x2, absorb(id1 coarse id2)
+assert_same_reghdfe_dof y x1 x2, absorb(id1 id2 id3 coarse)
+assert_same_reghdfe_dof y x1 x2, absorb(id1 id2 id3) vce(robust)
+assert_same_reghdfe_dof y x1 x2, absorb(id1 id2 id3) vce(cluster id1)
+assert_same_reghdfe_dof y x1 x2, absorb(id1 id2 id3) vce(cluster id3)
 * Six figures here: the covariance of x1 and the constant is 4.6e-7, a
 * correlation of 0.08, and reghdfe's own value moves by 1.4e-13 (its seventh
 * figure) between tolerance(1e-8) and tolerance(1e-13). Seven figures hold
 * only for a solver that repeats reghdfe's iterations step for step, which
 * technique(map) does and the default, a direct solve, does not.
-benchmark_reghdfe_dof y x1 x2, absorb(id1 id2 coarse) vce(cluster coarse) minsf(6)
-benchmark_reghdfe_dof y x1 x2, absorb(id1 id2 coarse) vce(cluster coarse) extra(technique(map))
+assert_same_reghdfe_dof y x1 x2, absorb(id1 id2 coarse) vce(cluster coarse) minsf(6)
+assert_same_reghdfe_dof y x1 x2, absorb(id1 id2 coarse) vce(cluster coarse) extra(technique(map))
 
 * Each dofadjustments() setting, with and without nesting
 foreach dof in all none firstpair pairwise clusters "pairwise clusters" "firstpair clusters" {
-    benchmark_reghdfe_dof y x1 x2, absorb(id1 id2 id3) dofadjustments(`dof')
-    benchmark_reghdfe_dof y x1 x2, absorb(id1 id2 id3) vce(cluster id1) dofadjustments(`dof')
+    assert_same_reghdfe_dof y x1 x2, absorb(id1 id2 id3) dofadjustments(`dof')
+    assert_same_reghdfe_dof y x1 x2, absorb(id1 id2 id3) vce(cluster id1) dofadjustments(`dof')
 }
 
 * Settings reghdfe rejects
@@ -3575,7 +3575,7 @@ foreach extra in "" "resid(fv_resid) groupvar(fv_group)" {
         "`ct_names' (N=`=e(N)', singletons=`=e(num_singletons)') vs `ref_names'"
     capture drop fv_resid fv_group
 }
-benchmark_reghdfe y x i.grp, absorb(id) testname("FV after singletons, base level on a singleton row")
+assert_same_reghdfe y x i.grp, absorb(id) testname("FV after singletons, base level on a singleton row")
 clear
 set seed 12345
 set obs 2000
@@ -3594,7 +3594,7 @@ quietly creghdfe y x i.grp, absorb(id)
 local ct_names : colfullnames e(b)
 if "`ct_names'" == "`ref_names'" test_pass "FV after singletons, level only on singleton rows: names"
 else test_fail "FV after singletons, level only on singleton rows: names" "`ct_names' vs `ref_names'"
-benchmark_reghdfe y x i.grp, absorb(id) vce(robust) testname("FV after singletons, level only on singleton rows")
+assert_same_reghdfe y x i.grp, absorb(id) vce(robust) testname("FV after singletons, level only on singleton rows")
 
 * creghdfe against reghdfe on the cases below: the e(b) column names, e(b)
 * and e(V) (unless skip() lists V), and the e() scalars reghdfe posts (equal

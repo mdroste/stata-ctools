@@ -85,76 +85,76 @@ test_pass "cexport plugin loads and runs"
 print_section "Basic Comma-Delimited Export"
 
 sysuse auto, clear
-benchmark_export, testname("basic export")
+assert_same_export, testname("basic export")
 
 * SECTION 3: Tab delimiter
 print_section "Tab Delimiter"
 
 sysuse auto, clear
-benchmark_export, testname("tab delimiter") exportopts(delimiter(tab)) importopts(delimiters(tab))
+assert_same_export, testname("tab delimiter") exportopts(delimiter(tab)) importopts(delimiters(tab))
 
 * SECTION 4: Semicolon delimiter
 print_section "Semicolon Delimiter"
 
 sysuse auto, clear
-benchmark_export, testname("semicolon delimiter") exportopts(delimiter(";")) importopts(delimiters(";"))
+assert_same_export, testname("semicolon delimiter") exportopts(delimiter(";")) importopts(delimiters(";"))
 
 * SECTION 5: novarnames option
 print_section "novarnames Option"
 
 sysuse auto, clear
-benchmark_export, testname("novarnames") exportopts(novarnames) importopts(varnames(nonames))
+assert_same_export, testname("novarnames") exportopts(novarnames) importopts(varnames(nonames))
 
 * SECTION 6: quote option
 print_section "quote Option"
 
 sysuse auto, clear
-benchmark_export, testname("quote option")  exportopts(quote)
+assert_same_export, testname("quote option")  exportopts(quote)
 
 * SECTION 7: nolabel option
 print_section "nolabel Option"
 
 sysuse auto, clear
-benchmark_export, testname("with labels")
+assert_same_export, testname("with labels")
 
 sysuse auto, clear
-benchmark_export, testname("nolabel") exportopts(nolabel)
+assert_same_export, testname("nolabel") exportopts(nolabel)
 
 * SECTION 8: Variable selection
 print_section "Variable Selection"
 
 sysuse auto, clear
-benchmark_export make price mpg, testname("variable selection (3 vars)")
+assert_same_export make price mpg, testname("variable selection (3 vars)")
 
 * SECTION 9: if condition
 print_section "if Condition"
 
 sysuse auto, clear
-benchmark_export, testname("if foreign==1") ifcond(foreign == 1)
+assert_same_export, testname("if foreign==1") ifcond(foreign == 1)
 
 sysuse auto, clear
-benchmark_export, testname("if price>10000") ifcond(price > 10000)
+assert_same_export, testname("if price>10000") ifcond(price > 10000)
 
 * SECTION 10: in condition
 print_section "in Condition"
 
 sysuse auto, clear
-benchmark_export, testname("in 1/20") incond(1/20)
+assert_same_export, testname("in 1/20") incond(1/20)
 
 sysuse auto, clear
-benchmark_export, testname("in 30/50") incond(30/50)
+assert_same_export, testname("in 30/50") incond(30/50)
 
 * SECTION 11: Combined if and in
 print_section "Combined if and in"
 
 sysuse auto, clear
-benchmark_export, testname("if and in combined") ifcond(price > 5000) incond(1/50)
+assert_same_export, testname("if and in combined") ifcond(price > 5000) incond(1/50)
 
 * SECTION 12: Census dataset
 print_section "Census Dataset"
 
 sysuse census, clear
-benchmark_export, testname("census")
+assert_same_export, testname("census")
 
 * SECTION 13: Large dataset export
 print_section "Large Dataset Export"
@@ -168,7 +168,7 @@ gen x = runiform()
 gen y = rnormal()
 gen str20 label = "item" + string(runiformint(1, 1000))
 
-benchmark_export, testname("large dataset (50K)")
+assert_same_export, testname("large dataset (50K)")
 
 * SECTION 14: Panel data (nlswork)
 print_section "Panel Data (nlswork)"
@@ -176,7 +176,7 @@ print_section "Panel Data (nlswork)"
 ctools_fixture nlswork, clear
 keep in 1/10000
 
-benchmark_export, testname("panel data")
+assert_same_export, testname("panel data")
 
 * SECTION 15: verbose option
 print_section "verbose Option"
@@ -209,13 +209,13 @@ clear
 set obs 1
 gen x = 42
 gen str5 s = "test"
-benchmark_export, testname("single observation")
+assert_same_export, testname("single observation")
 
 * Single variable
 clear
 set obs 100
 gen x = runiform()
-benchmark_export x, testname("single variable")
+assert_same_export x, testname("single variable")
 
 * String with commas
 clear
@@ -224,7 +224,7 @@ input id str40 name
 2 "Doe, Jane"
 3 "Regular Name"
 end
-benchmark_export, testname("strings with commas")
+assert_same_export, testname("strings with commas")
 
 * SECTION: Pathological Data - Empty/Minimal Datasets
 print_section "Pathological - Empty/Minimal Datasets"
@@ -248,7 +248,7 @@ else test_fail "empty dataset" "cexport rc=`cexport_rc' but Stata rc=`stata_rc'"
 clear
 set obs 1
 gen x = 1
-benchmark_export, testname("1x1 dataset")
+assert_same_export, testname("1x1 dataset")
 
 * Single observation, many variables
 clear
@@ -256,20 +256,20 @@ set obs 1
 forvalues i = 1/20 {
     gen v`i' = `i'
 }
-benchmark_export, testname("1 obs, 20 vars")
+assert_same_export, testname("1 obs, 20 vars")
 
 * Many observations, single variable
 clear
 set obs 1000
 gen x = _n
-benchmark_export, testname("1000 obs, 1 var")
+assert_same_export, testname("1000 obs, 1 var")
 
 * Two observations
 clear
 set obs 2
 gen x = _n
 gen str10 s = "row" + string(_n)
-benchmark_export, testname("2 observations")
+assert_same_export, testname("2 observations")
 
 * SECTION: Pathological Data - Missing Value Patterns
 print_section "Pathological - Missing Value Patterns"
@@ -280,14 +280,14 @@ set obs 100
 gen x = .
 gen y = .
 gen z = .
-benchmark_export, testname("all missing numeric")
+assert_same_export, testname("all missing numeric")
 
 * All missing string (empty)
 clear
 set obs 50
 gen str20 s1 = ""
 gen str20 s2 = ""
-benchmark_export, testname("all empty strings")
+assert_same_export, testname("all empty strings")
 
 * First column all missing
 clear
@@ -295,7 +295,7 @@ set obs 20
 gen missing_col = .
 gen value = _n
 gen str10 name = "item" + string(_n)
-benchmark_export, testname("first column all missing")
+assert_same_export, testname("first column all missing")
 
 * Last column all missing
 clear
@@ -303,7 +303,7 @@ set obs 20
 gen id = _n
 gen value = runiform()
 gen missing_col = .
-benchmark_export, testname("last column all missing")
+assert_same_export, testname("last column all missing")
 
 * Middle column all missing
 clear
@@ -311,7 +311,7 @@ set obs 20
 gen id = _n
 gen empty_middle = .
 gen value = runiform()
-benchmark_export, testname("middle column all missing")
+assert_same_export, testname("middle column all missing")
 
 * First row all missing
 clear
@@ -322,7 +322,7 @@ gen z = _n * 3
 replace x = . in 1
 replace y = . in 1
 replace z = . in 1
-benchmark_export, testname("first row all missing")
+assert_same_export, testname("first row all missing")
 
 * Last row all missing
 clear
@@ -333,7 +333,7 @@ gen z = _n * 3
 replace x = . in 20
 replace y = . in 20
 replace z = . in 20
-benchmark_export, testname("last row all missing")
+assert_same_export, testname("last row all missing")
 
 * Alternating missing pattern
 clear
@@ -344,7 +344,7 @@ gen z = _n * 3
 forvalues i = 1(2)20 {
     replace y = . in `i'
 }
-benchmark_export, testname("alternating missing")
+assert_same_export, testname("alternating missing")
 
 * Checkerboard missing pattern
 clear
@@ -361,7 +361,7 @@ forvalues i = 2(2)10 {
     replace b = . in `i'
     replace d = . in `i'
 }
-benchmark_export, testname("checkerboard missing")
+assert_same_export, testname("checkerboard missing")
 
 * Sparse data (mostly missing)
 clear
@@ -378,7 +378,7 @@ forvalues i = 3(7)100 {
 forvalues i = 1(11)100 {
     replace z = `i' in `i'
 }
-benchmark_export, testname("sparse data (mostly missing)")
+assert_same_export, testname("sparse data (mostly missing)")
 
 * Extended missing values - compare with Stata's behavior
 clear
@@ -405,21 +405,21 @@ clear
 set obs 10
 gen id = _n
 gen str20 name = ""
-benchmark_export, testname("empty strings")
+assert_same_export, testname("empty strings")
 
 * Very long strings
 clear
 set obs 5
 gen id = _n
 gen str244 long_text = "a" * 200
-benchmark_export, testname("very long strings (200 chars)")
+assert_same_export, testname("very long strings (200 chars)")
 
 * Maximum string length
 clear
 set obs 3
 gen id = _n
 gen strL very_long = "x" * 1000
-benchmark_export, testname("strL very long (1000 chars)")
+assert_same_export, testname("strL very long (1000 chars)")
 
 * Strings with special characters
 clear
@@ -431,7 +431,7 @@ input id str50 text
 5 "New
 line"
 end
-benchmark_export, testname("strings with special chars")
+assert_same_export, testname("strings with special chars")
 
 * Strings with leading/trailing spaces
 clear
@@ -441,7 +441,7 @@ input id str20 name
 3 " both "
 4 "   lots   "
 end
-benchmark_export, testname("strings with spaces")
+assert_same_export, testname("strings with spaces")
 
 * Numeric-looking strings (leading zeros)
 clear
@@ -450,7 +450,7 @@ input id str10 zipcode str15 phone
 2 "00501" "800-555-0000"
 3 "90210" "123-456-7890"
 end
-benchmark_export, testname("numeric-looking strings")
+assert_same_export, testname("numeric-looking strings")
 
 * Mixed string and numeric
 clear
@@ -459,7 +459,7 @@ gen id = _n
 gen double value = runiform() * 1000
 gen str30 category = "cat_" + string(mod(_n, 5))
 gen byte flag = mod(_n, 2)
-benchmark_export, testname("mixed string and numeric")
+assert_same_export, testname("mixed string and numeric")
 
 * Unicode characters (basic Latin extended)
 clear
@@ -469,7 +469,7 @@ input id str50 name
 3 "Soren Jensen"
 4 "Cafe Creme"
 end
-benchmark_export, testname("basic Latin extended chars")
+assert_same_export, testname("basic Latin extended chars")
 
 * SECTION: Pathological Data - Numeric Edge Cases
 print_section "Pathological - Numeric Edge Cases"
@@ -480,14 +480,14 @@ set obs 10
 gen x = 0
 gen y = 0.0
 gen double z = 0.00000000
-benchmark_export, testname("all zeros")
+assert_same_export, testname("all zeros")
 
 * Negative zeros
 clear
 set obs 5
 gen double x = -0.0
 gen y = 0
-benchmark_export, testname("negative zero")
+assert_same_export, testname("negative zero")
 
 * Very small numbers
 clear
@@ -497,7 +497,7 @@ replace tiny = 1e-100 in 2
 replace tiny = 1e-50 in 3
 replace tiny = 0.0000001 in 4
 replace tiny = 0 in 5
-benchmark_export, testname("very small numbers")
+assert_same_export, testname("very small numbers")
 
 * Very large numbers
 clear
@@ -507,7 +507,7 @@ replace huge = 1e100 in 2
 replace huge = 1e50 in 3
 replace huge = 999999999 in 4
 replace huge = 0 in 5
-benchmark_export, testname("very large numbers")
+assert_same_export, testname("very large numbers")
 
 * Extreme numeric range - compare behavior with Stata's export delimited
 clear
@@ -535,7 +535,7 @@ gen int i = _n * 100 - 1000
 gen long l = _n * 100000
 gen float f = runiform() - 0.5
 gen double d = runiform() * 1e10 - 5e9
-benchmark_export, testname("all numeric types (byte/int/long/float/double)")
+assert_same_export, testname("all numeric types (byte/int/long/float/double)")
 
 * Integers only
 clear
@@ -543,14 +543,14 @@ set obs 100
 gen long id = _n
 gen int value = _n * 10
 gen byte small = mod(_n, 100)
-benchmark_export, testname("integers only")
+assert_same_export, testname("integers only")
 
 * Floats with many decimal places
 clear
 set obs 10
 gen double precise = runiform()
 format precise %20.15f
-benchmark_export, testname("floats with many decimals")
+assert_same_export, testname("floats with many decimals")
 
 * Scientific notation range
 clear
@@ -564,7 +564,7 @@ replace sci = 1e-1 in 5
 replace sci = 0 in 6
 replace sci = . in 7
 replace sci = -0 in 8
-benchmark_export, testname("scientific notation values")
+assert_same_export, testname("scientific notation values")
 
 * SECTION: Pathological Data - Dimensions
 print_section "Pathological - Dimensions"
@@ -575,14 +575,14 @@ set obs 10
 forvalues i = 1/20 {
     gen v`i' = runiform()
 }
-benchmark_export, testname("very wide (20 columns)")
+assert_same_export, testname("very wide (20 columns)")
 
 * Very deep (many rows)
 clear
 set obs 100000
 gen id = _n
 gen value = runiform()
-benchmark_export, testname("very deep (100K rows)")
+assert_same_export, testname("very deep (100K rows)")
 
 * Square dataset
 clear
@@ -590,7 +590,7 @@ set obs 50
 forvalues i = 1/10 {
     gen v`i' = runiform()
 }
-benchmark_export, testname("square dataset (50x10)")
+assert_same_export, testname("square dataset (50x10)")
 
 * SECTION: Pathological Data - Data Patterns
 print_section "Pathological - Data Patterns"
@@ -601,13 +601,13 @@ set obs 100
 gen x = 42
 gen y = 42
 gen z = 42
-benchmark_export, testname("all same numeric value")
+assert_same_export, testname("all same numeric value")
 
 * All same value (string)
 clear
 set obs 100
 gen str10 s = "constant"
-benchmark_export, testname("all same string value")
+assert_same_export, testname("all same string value")
 
 * Monotonic increasing
 clear
@@ -615,28 +615,28 @@ set obs 100
 gen x = _n
 gen y = _n * 2
 gen z = _n * 3
-benchmark_export, testname("monotonic increasing")
+assert_same_export, testname("monotonic increasing")
 
 * Monotonic decreasing
 clear
 set obs 100
 gen x = 100 - _n
 gen y = 200 - _n * 2
-benchmark_export, testname("monotonic decreasing")
+assert_same_export, testname("monotonic decreasing")
 
 * Alternating pattern
 clear
 set obs 100
 gen x = mod(_n, 2)
 gen y = 1 - mod(_n, 2)
-benchmark_export, testname("alternating 0/1 pattern")
+assert_same_export, testname("alternating 0/1 pattern")
 
 * Repeating sequence
 clear
 set obs 100
 gen x = mod(_n - 1, 5) + 1
 gen str5 s = "cat" + string(mod(_n - 1, 3) + 1)
-benchmark_export, testname("repeating sequence")
+assert_same_export, testname("repeating sequence")
 
 * Random with seed (reproducible)
 clear
@@ -645,26 +645,26 @@ set obs 100
 gen x = runiform()
 gen y = rnormal()
 gen z = runiformint(1, 100)
-benchmark_export, testname("random with seed")
+assert_same_export, testname("random with seed")
 
 * SECTION: Option Combinations
 print_section "Option Combinations"
 
 * quote + tab delimiter
 sysuse auto, clear
-benchmark_export, testname("quote + tab") exportopts(quote delimiter(tab)) importopts(delimiters(tab))
+assert_same_export, testname("quote + tab") exportopts(quote delimiter(tab)) importopts(delimiters(tab))
 
 * novarnames + semicolon
 sysuse auto, clear
-benchmark_export, testname("novarnames + semicolon") exportopts(novarnames delimiter(";")) importopts(varnames(nonames) delimiters(";"))
+assert_same_export, testname("novarnames + semicolon") exportopts(novarnames delimiter(";")) importopts(varnames(nonames) delimiters(";"))
 
 * quote + nolabel
 sysuse auto, clear
-benchmark_export, testname("quote + nolabel") exportopts(quote nolabel)
+assert_same_export, testname("quote + nolabel") exportopts(quote nolabel)
 
 * All options combined
 sysuse auto, clear
-benchmark_export make price mpg, testname("varlist + if + quote + nolabel") ifcond(price > 5000) exportopts(quote nolabel)
+assert_same_export make price mpg, testname("varlist + if + quote + nolabel") ifcond(price > 5000) exportopts(quote nolabel)
 
 * SECTION: Date Formatting (datafmt and datestring)
 print_section "Date Formatting (datafmt/datestring)"
@@ -709,31 +709,31 @@ save `date_testdata', replace
 
 * Test 1: datafmt option - basic daily date
 use `date_testdata', clear
-benchmark_export id daily_date value, testname("datafmt: daily date") exportopts(datafmt)
+assert_same_export id daily_date value, testname("datafmt: daily date") exportopts(datafmt)
 
 * Test 2: datafmt option - datetime
 use `date_testdata', clear
-benchmark_export id datetime value, testname("datafmt: datetime") exportopts(datafmt)
+assert_same_export id datetime value, testname("datafmt: datetime") exportopts(datafmt)
 
 * Test 3: datafmt option - weekly date
 use `date_testdata', clear
-benchmark_export id weekly_date value, testname("datafmt: weekly date") exportopts(datafmt)
+assert_same_export id weekly_date value, testname("datafmt: weekly date") exportopts(datafmt)
 
 * Test 4: datafmt option - monthly date
 use `date_testdata', clear
-benchmark_export id monthly_date value, testname("datafmt: monthly date") exportopts(datafmt)
+assert_same_export id monthly_date value, testname("datafmt: monthly date") exportopts(datafmt)
 
 * Test 5: datafmt option - quarterly date
 use `date_testdata', clear
-benchmark_export id quarterly_date value, testname("datafmt: quarterly date") exportopts(datafmt)
+assert_same_export id quarterly_date value, testname("datafmt: quarterly date") exportopts(datafmt)
 
 * Test 6: datafmt option - yearly date
 use `date_testdata', clear
-benchmark_export id yearly_date value, testname("datafmt: yearly date") exportopts(datafmt)
+assert_same_export id yearly_date value, testname("datafmt: yearly date") exportopts(datafmt)
 
 * Test 7: datafmt option - all date types together
 use `date_testdata', clear
-benchmark_export, testname("datafmt: all date types") exportopts(datafmt)
+assert_same_export, testname("datafmt: all date types") exportopts(datafmt)
 
 * Test 8: datestring with custom format (ISO 8601) - cexport-specific option
 * Note: Stata's export delimited doesn't have datestring(), so we test cexport alone
@@ -804,23 +804,23 @@ format daily_date %td
 gen category = mod(_n, 2) + 1
 label define cat_lbl 1 "Type A" 2 "Type B"
 label values category cat_lbl
-benchmark_export, testname("datafmt with value labels") exportopts(datafmt)
+assert_same_export, testname("datafmt with value labels") exportopts(datafmt)
 
 * Test 12: datafmt combined with if condition
 use `date_testdata', clear
-benchmark_export, testname("datafmt with if condition") exportopts(datafmt) ifcond(id <= 5)
+assert_same_export, testname("datafmt with if condition") exportopts(datafmt) ifcond(id <= 5)
 
 * Test 13: datafmt combined with in condition
 use `date_testdata', clear
-benchmark_export, testname("datafmt with in range") exportopts(datafmt) incond(3/8)
+assert_same_export, testname("datafmt with in range") exportopts(datafmt) incond(3/8)
 
 * Test 14: datafmt combined with quote option
 use `date_testdata', clear
-benchmark_export, testname("datafmt with quote") exportopts(datafmt quote)
+assert_same_export, testname("datafmt with quote") exportopts(datafmt quote)
 
 * Test 15: datafmt combined with tab delimiter
 use `date_testdata', clear
-benchmark_export, testname("datafmt with tab delimiter") exportopts(datafmt delimiter(tab)) importopts(delimiters(tab))
+assert_same_export, testname("datafmt with tab delimiter") exportopts(datafmt delimiter(tab)) importopts(delimiters(tab))
 
 * Test 16: datestring with missing dates (cexport-specific)
 * Compare cexport datestring behavior against Stata's datafmt export for missing dates
@@ -878,7 +878,7 @@ set obs 5
 gen id = _n
 gen daily_date = mdy(1, _n, 2024)
 format daily_date %-td
-benchmark_export, testname("datafmt: negative format (%-td)") exportopts(datafmt)
+assert_same_export, testname("datafmt: negative format (%-td)") exportopts(datafmt)
 
 * Test 18: Real-world dataset with dates (nlswork)
 * Note: We only test the date variable since datafmt affects all numeric formatting
@@ -890,7 +890,7 @@ if _rc == 0 {
     * Create a date variable from year
     gen interview_date = mdy(6, 15, year)
     format interview_date %td
-    benchmark_export, testname("datafmt: nlswork with dates") exportopts(datafmt)
+    assert_same_export, testname("datafmt: nlswork with dates") exportopts(datafmt)
 }
 else {
     test_fail "required fixture: nlswork" "dataset could not be loaded"
@@ -906,7 +906,7 @@ replace x = . if mod(_n, 3) == 0
 gen str10 s = "val" + string(_n)
 replace s = "" if mod(_n, 4) == 0
 
-benchmark_export, testname("missing values - basic")
+assert_same_export, testname("missing values - basic")
 
 * Mixed missing patterns
 clear
@@ -918,7 +918,7 @@ gen z = _n * 3
 replace x = . if mod(_n, 2) == 0
 replace y = . if mod(_n, 3) == 0
 replace z = . if mod(_n, 5) == 0
-benchmark_export, testname("mixed missing patterns")
+assert_same_export, testname("mixed missing patterns")
 
 * First and last values missing
 clear
@@ -926,14 +926,14 @@ set obs 10
 gen x = _n
 replace x = . in 1
 replace x = . in 10
-benchmark_export, testname("first and last missing")
+assert_same_export, testname("first and last missing")
 
 * Consecutive missing values
 clear
 set obs 10
 gen x = _n
 replace x = . in 3/6
-benchmark_export, testname("consecutive missing (rows 3-6)")
+assert_same_export, testname("consecutive missing (rows 3-6)")
 
 * SECTION 19: Numeric precision
 print_section "Numeric Precision"
@@ -945,7 +945,7 @@ gen float approx = runiform()
 gen long bigint = runiformint(1, 2147483647)
 gen byte tinyint = runiformint(-127, 127)
 
-benchmark_export, testname("numeric precision")
+assert_same_export, testname("numeric precision")
 
 * SECTION 20: Special characters in strings
 print_section "Special Characters"
@@ -958,7 +958,7 @@ input id str50 text
 4 "Text with ""quotes"""
 end
 
-benchmark_export, testname("special characters")
+assert_same_export, testname("special characters")
 
 * SECTION: Large Dataset Tests
 print_section "Large Datasets"
@@ -971,7 +971,7 @@ gen id = _n
 gen value = runiform()
 gen str20 name = "item_" + string(_n)
 
-benchmark_export, testname("10K rows export")
+assert_same_export, testname("10K rows export")
 
 * 50K rows - full comparison
 clear
@@ -981,7 +981,7 @@ gen id = _n
 gen x = runiform()
 gen y = runiform()
 
-benchmark_export, testname("50K rows export")
+assert_same_export, testname("50K rows export")
 
 * Many columns (20) - full comparison
 clear
@@ -991,7 +991,7 @@ forvalues i = 1/20 {
     gen var`i' = runiform()
 }
 
-benchmark_export, testname("20 columns export")
+assert_same_export, testname("20 columns export")
 
 * SECTION: Pathological Data (Original)
 print_section "Pathological Data"
@@ -1068,14 +1068,14 @@ clear
 set obs 50
 gen x = .
 gen y = .
-benchmark_export, testname("all missing matches Stata")
+assert_same_export, testname("all missing matches Stata")
 
 * Empty strings vs Stata
 clear
 set obs 30
 gen str20 s = ""
 gen id = _n
-benchmark_export, testname("empty strings match Stata")
+assert_same_export, testname("empty strings match Stata")
 
 * Mixed empty and non-empty strings
 clear
@@ -1083,7 +1083,7 @@ set obs 20
 gen id = _n
 gen str20 name = ""
 replace name = "filled" if mod(_n, 3) == 0
-benchmark_export, testname("mixed empty/filled strings")
+assert_same_export, testname("mixed empty/filled strings")
 
 * Strings with only whitespace vs Stata
 clear
@@ -1093,7 +1093,7 @@ input id str20 name
 3 "   "
 4 "normal"
 end
-benchmark_export, testname("whitespace-only strings")
+assert_same_export, testname("whitespace-only strings")
 
 * Extreme values vs Stata
 clear
@@ -1107,20 +1107,20 @@ replace x = 0 in 5
 replace x = -0 in 6
 replace x = . in 7
 replace x = 999999999 in 8
-benchmark_export, testname("extreme values match Stata")
+assert_same_export, testname("extreme values match Stata")
 
 * Very long strings vs Stata
 clear
 set obs 5
 gen id = _n
 gen str244 text = "x" * 200
-benchmark_export, testname("long strings match Stata")
+assert_same_export, testname("long strings match Stata")
 
 * Single column vs Stata
 clear
 set obs 50
 gen x = runiform()
-benchmark_export, testname("single column matches Stata")
+assert_same_export, testname("single column matches Stata")
 
 * Single row vs Stata
 clear
@@ -1130,7 +1130,7 @@ gen b = 2
 gen c = 3
 gen d = 4
 gen e = 5
-benchmark_export, testname("single row matches Stata")
+assert_same_export, testname("single row matches Stata")
 
 * Many columns vs Stata
 clear
@@ -1138,32 +1138,32 @@ set obs 10
 forvalues i = 1/30 {
     gen v`i' = runiform()
 }
-benchmark_export, testname("30 columns matches Stata")
+assert_same_export, testname("30 columns matches Stata")
 
 * SECTION: Real-World Datasets
 print_section "Real-World Datasets"
 
 * auto dataset
 sysuse auto, clear
-benchmark_export, testname("auto dataset full")
+assert_same_export, testname("auto dataset full")
 
 * auto dataset subsets
 sysuse auto, clear
-benchmark_export make price mpg weight, testname("auto: select variables")
+assert_same_export make price mpg weight, testname("auto: select variables")
 
 sysuse auto, clear
-benchmark_export, testname("auto: domestic only") ifcond(foreign == 0)
+assert_same_export, testname("auto: domestic only") ifcond(foreign == 0)
 
 sysuse auto, clear
-benchmark_export, testname("auto: first 20 rows") incond(1/20)
+assert_same_export, testname("auto: first 20 rows") incond(1/20)
 
 * census dataset
 sysuse census, clear
-benchmark_export, testname("census dataset")
+assert_same_export, testname("census dataset")
 
 * census subsets
 sysuse census, clear
-benchmark_export state pop, testname("census: state and pop only")
+assert_same_export state pop, testname("census: state and pop only")
 
 * nlswork dataset
 ctools_fixture nlswork, clear
@@ -1174,16 +1174,16 @@ else test_fail "nlswork" "rc=`=_rc'"
 * nlswork first 5000 rows (benchmark comparison)
 ctools_fixture nlswork, clear
 keep in 1/5000
-benchmark_export, testname("nlswork: first 5K rows")
+assert_same_export, testname("nlswork: first 5K rows")
 
 * lifeexp dataset
 ctools_fixture lifeexp, clear
-benchmark_export, testname("lifeexp dataset")
+assert_same_export, testname("lifeexp dataset")
 
 * voter dataset
 capture ctools_fixture voter, clear
 if _rc == 0 {
-    benchmark_export, testname("voter dataset")
+    assert_same_export, testname("voter dataset")
 }
 else {
     test_fail "required fixture: voter" "dataset could not be loaded"
@@ -1192,7 +1192,7 @@ else {
 * bplong dataset (repeated measures)
 capture ctools_fixture bplong, clear
 if _rc == 0 {
-    benchmark_export, testname("bplong (repeated measures)")
+    assert_same_export, testname("bplong (repeated measures)")
 }
 else {
     test_fail "required fixture: bplong" "dataset could not be loaded"
@@ -1201,7 +1201,7 @@ else {
 * cancer dataset (survival)
 capture ctools_fixture cancer, clear
 if _rc == 0 {
-    benchmark_export, testname("cancer (survival data)")
+    assert_same_export, testname("cancer (survival data)")
 }
 else {
     test_fail "required fixture: cancer" "dataset could not be loaded"
@@ -1217,7 +1217,7 @@ gen id = ceil(_n / 5)
 bysort id: gen time = _n
 gen value = runiform()
 gen str10 grp = "g" + string(mod(id, 4))
-benchmark_export, testname("panel structure (100 ids x 5 times)")
+assert_same_export, testname("panel structure (100 ids x 5 times)")
 
 * Survey-like data
 clear
@@ -1227,7 +1227,7 @@ gen age = runiformint(18, 85)
 gen str10 gender = cond(runiform() < 0.5, "Male", "Female")
 gen income = runiformint(20000, 200000)
 gen satisfaction = runiformint(1, 5)
-benchmark_export, testname("survey-like data")
+assert_same_export, testname("survey-like data")
 
 * Cross-sectional data
 clear
@@ -1235,7 +1235,7 @@ set obs 100
 gen firm_id = _n
 gen revenue = runiform() * 1000000
 gen employees = runiformint(10, 1000)
-benchmark_export, testname("cross-sectional firm data")
+assert_same_export, testname("cross-sectional firm data")
 
 * Healthcare data
 clear
@@ -1248,7 +1248,7 @@ replace bmi = . if runiform() < 0.05
 gen systolic = rnormal(120, 15)
 gen diastolic = rnormal(80, 10)
 gen str30 diagnosis = cond(runiform() < 0.3, "Hypertension", cond(runiform() < 0.5, "Diabetes", cond(runiform() < 0.7, "None", "")))
-benchmark_export, testname("healthcare patient data")
+assert_same_export, testname("healthcare patient data")
 
 * E-commerce data
 clear
@@ -1260,7 +1260,7 @@ gen quantity = runiformint(1, 10)
 gen unit_price = round(runiform() * 100, 0.01)
 gen total = quantity * unit_price
 gen str20 status = cond(runiform() < 0.7, "Completed", cond(runiform() < 0.9, "Pending", "Cancelled"))
-benchmark_export, testname("e-commerce order data")
+assert_same_export, testname("e-commerce order data")
 
 * Education data
 clear
@@ -1271,7 +1271,7 @@ gen gpa = round(runiform() * 3 + 1, 0.01)
 gen credits = runiformint(0, 120)
 gen str20 major = cond(runiform() < 0.2, "Computer Science", cond(runiform() < 0.4, "Business", cond(runiform() < 0.6, "Engineering", cond(runiform() < 0.8, "Biology", "Arts"))))
 gen year = runiformint(1, 4)
-benchmark_export, testname("education student data")
+assert_same_export, testname("education student data")
 
 * SECTION: Comparison Tests
 print_section "Comparison with export delimited"
@@ -1346,9 +1346,9 @@ else test_fail "mixed types" "rc=`=_rc'"
 * SECTION: Excel Export Tests
 print_section "Excel Export Tests"
 
-* Helper: benchmark_export_excel - Export with both methods and compare
-capture program drop benchmark_export_excel
-program define benchmark_export_excel
+* Helper: assert_same_export_excel - Export with both methods and compare
+capture program drop assert_same_export_excel
+program define assert_same_export_excel
     syntax, testname(string) [EXPORTopts(string)]
 
     * Export with Stata's export excel
@@ -1517,7 +1517,7 @@ save `excel_numeric_data', replace
 
 * Basic Excel export tests
 use `excel_basic_data', clear
-benchmark_export_excel, testname("Excel basic export") exportopts(firstrow(variables))
+assert_same_export_excel, testname("Excel basic export") exportopts(firstrow(variables))
 
 * Export without firstrow
 use `excel_basic_data', clear
@@ -1543,10 +1543,10 @@ capture erase "temp/excel_varsel.xlsx"
 
 * Type handling tests
 use `excel_numeric_data', clear
-benchmark_export_excel, testname("Excel numeric types export") exportopts(firstrow(variables))
+assert_same_export_excel, testname("Excel numeric types export") exportopts(firstrow(variables))
 
 use `excel_missing_data', clear
-benchmark_export_excel, testname("Excel missing values export") exportopts(firstrow(variables))
+assert_same_export_excel, testname("Excel missing values export") exportopts(firstrow(variables))
 
 * Value label tests
 use `excel_labeled_data', clear
@@ -1775,8 +1775,8 @@ print_section "Comprehensive Excel Export Round-Trip Tests"
 
 * Enhanced helper: supports varlist, if/in conditions
 * Always exports with firstrow(variables) and re-imports with firstrow
-capture program drop benchmark_xlsx_export
-program define benchmark_xlsx_export
+capture program drop assert_same_xlsx_export
+program define assert_same_xlsx_export
     syntax [varlist], testname(string) [EXPORTopts(string) IFcond(string) INcond(string)]
 
     local ifin ""
@@ -1931,33 +1931,33 @@ end
 * --- Real-World Datasets ---
 
 sysuse auto, clear
-benchmark_xlsx_export, testname("xlsx export: auto full") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: auto full") exportopts(firstrow(variables))
 
 sysuse auto, clear
-benchmark_xlsx_export make price mpg weight, testname("xlsx export: auto select vars") exportopts(firstrow(variables))
+assert_same_xlsx_export make price mpg weight, testname("xlsx export: auto select vars") exportopts(firstrow(variables))
 
 sysuse auto, clear
-benchmark_xlsx_export, testname("xlsx export: auto domestic") exportopts(firstrow(variables)) ifcond(foreign == 0)
+assert_same_xlsx_export, testname("xlsx export: auto domestic") exportopts(firstrow(variables)) ifcond(foreign == 0)
 
 sysuse auto, clear
-benchmark_xlsx_export, testname("xlsx export: auto foreign") exportopts(firstrow(variables)) ifcond(foreign == 1)
+assert_same_xlsx_export, testname("xlsx export: auto foreign") exportopts(firstrow(variables)) ifcond(foreign == 1)
 
 sysuse auto, clear
-benchmark_xlsx_export, testname("xlsx export: auto first 20") exportopts(firstrow(variables)) incond(1/20)
+assert_same_xlsx_export, testname("xlsx export: auto first 20") exportopts(firstrow(variables)) incond(1/20)
 
 sysuse auto, clear
-benchmark_xlsx_export, testname("xlsx export: auto if+in") exportopts(firstrow(variables)) ifcond(price > 5000) incond(1/50)
+assert_same_xlsx_export, testname("xlsx export: auto if+in") exportopts(firstrow(variables)) ifcond(price > 5000) incond(1/50)
 
 sysuse census, clear
-benchmark_xlsx_export, testname("xlsx export: census full") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: census full") exportopts(firstrow(variables))
 
 sysuse census, clear
-benchmark_xlsx_export state pop, testname("xlsx export: census select") exportopts(firstrow(variables))
+assert_same_xlsx_export state pop, testname("xlsx export: census select") exportopts(firstrow(variables))
 
 capture ctools_fixture nlswork, clear
 if _rc == 0 {
     keep in 1/2000
-    benchmark_xlsx_export, testname("xlsx export: nlswork 2K") exportopts(firstrow(variables))
+    assert_same_xlsx_export, testname("xlsx export: nlswork 2K") exportopts(firstrow(variables))
 }
 else {
     test_fail "required fixture: nlswork" "dataset could not be loaded"
@@ -1965,7 +1965,7 @@ else {
 
 capture ctools_fixture lifeexp, clear
 if _rc == 0 {
-    benchmark_xlsx_export, testname("xlsx export: lifeexp") exportopts(firstrow(variables))
+    assert_same_xlsx_export, testname("xlsx export: lifeexp") exportopts(firstrow(variables))
 }
 else {
     test_fail "required fixture: lifeexp" "dataset could not be loaded"
@@ -1973,7 +1973,7 @@ else {
 
 capture ctools_fixture bplong, clear
 if _rc == 0 {
-    benchmark_xlsx_export, testname("xlsx export: bplong") exportopts(firstrow(variables))
+    assert_same_xlsx_export, testname("xlsx export: bplong") exportopts(firstrow(variables))
 }
 else {
     test_fail "required fixture: bplong" "dataset could not be loaded"
@@ -1988,20 +1988,20 @@ gen int i = _n * 100 - 1000
 gen long l = _n * 100000
 gen float f = runiform() - 0.5
 gen double d = runiform() * 1e10 - 5e9
-benchmark_xlsx_export, testname("xlsx export: all numeric types") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: all numeric types") exportopts(firstrow(variables))
 
 clear
 set obs 100
 gen long id = _n
 gen int val = _n * 10
 gen byte small = mod(_n, 100)
-benchmark_xlsx_export, testname("xlsx export: integers only") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: integers only") exportopts(firstrow(variables))
 
 clear
 set obs 10
 gen double precise = runiform()
 format precise %20.15f
-benchmark_xlsx_export, testname("xlsx export: double precision") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: double precision") exportopts(firstrow(variables))
 
 clear
 set obs 5
@@ -2010,7 +2010,7 @@ replace tiny = 1e-100 in 2
 replace tiny = 1e-50 in 3
 replace tiny = 0.0000001 in 4
 replace tiny = 0 in 5
-benchmark_xlsx_export, testname("xlsx export: very small numbers") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: very small numbers") exportopts(firstrow(variables))
 
 clear
 set obs 5
@@ -2019,14 +2019,14 @@ replace huge = 1e50 in 2
 replace huge = 999999999 in 3
 replace huge = 0 in 4
 replace huge = -1e100 in 5
-benchmark_xlsx_export, testname("xlsx export: very large numbers") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: very large numbers") exportopts(firstrow(variables))
 
 clear
 set obs 10
 gen x = 0
 gen y = 0.0
 gen double z = 0.00000000
-benchmark_xlsx_export, testname("xlsx export: all zeros") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: all zeros") exportopts(firstrow(variables))
 
 * --- Missing Value Patterns ---
 
@@ -2038,14 +2038,14 @@ gen z = _n * 3
 replace x = . if mod(_n, 2) == 0
 replace y = . if mod(_n, 3) == 0
 replace z = . if mod(_n, 5) == 0
-benchmark_xlsx_export, testname("xlsx export: mixed missing") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: mixed missing") exportopts(firstrow(variables))
 
 clear
 set obs 50
 gen x = .
 gen y = .
 gen z = .
-benchmark_xlsx_export, testname("xlsx export: all missing") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: all missing") exportopts(firstrow(variables))
 
 clear
 set obs 10
@@ -2055,20 +2055,20 @@ replace x = .b in 2
 replace x = .c in 3
 replace x = .z in 4
 replace x = 100 in 5
-benchmark_xlsx_export, testname("xlsx export: extended missing") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: extended missing") exportopts(firstrow(variables))
 
 clear
 set obs 10
 gen x = _n
 replace x = . in 1
 replace x = . in 10
-benchmark_xlsx_export, testname("xlsx export: first+last missing") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: first+last missing") exportopts(firstrow(variables))
 
 clear
 set obs 10
 gen x = _n
 replace x = . in 3/6
-benchmark_xlsx_export, testname("xlsx export: consecutive missing") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: consecutive missing") exportopts(firstrow(variables))
 
 clear
 set obs 100
@@ -2080,7 +2080,7 @@ forvalues i = 1(5)100 {
 forvalues i = 3(7)100 {
     replace y = `i' in `i'
 }
-benchmark_xlsx_export, testname("xlsx export: sparse data") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: sparse data") exportopts(firstrow(variables))
 
 * --- String Edge Cases ---
 
@@ -2090,19 +2090,19 @@ gen id = _n
 gen str20 name = "item_" + string(_n)
 replace name = "" in 3
 replace name = "" in 7
-benchmark_xlsx_export, testname("xlsx export: strings with empties") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: strings with empties") exportopts(firstrow(variables))
 
 clear
 set obs 50
 gen str20 s = ""
 gen id = _n
-benchmark_xlsx_export, testname("xlsx export: all empty strings") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: all empty strings") exportopts(firstrow(variables))
 
 clear
 set obs 5
 gen id = _n
 gen str244 long_text = "a" * 200
-benchmark_xlsx_export, testname("xlsx export: long strings (200)") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: long strings (200)") exportopts(firstrow(variables))
 
 clear
 input id str50 text
@@ -2111,7 +2111,7 @@ input id str50 text
 3 "Semi;colon here"
 4 "Text with ""quotes"""
 end
-benchmark_xlsx_export, testname("xlsx export: special chars") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: special chars") exportopts(firstrow(variables))
 
 clear
 input id str20 name
@@ -2120,7 +2120,7 @@ input id str20 name
 3 " both "
 4 "normal"
 end
-benchmark_xlsx_export, testname("xlsx export: leading/trailing spaces") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: leading/trailing spaces") exportopts(firstrow(variables))
 
 clear
 input id str10 zipcode str15 phone
@@ -2128,7 +2128,7 @@ input id str10 zipcode str15 phone
 2 "00501" "800-555-0000"
 3 "90210" "123-456-7890"
 end
-benchmark_xlsx_export, testname("xlsx export: numeric-looking strings") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: numeric-looking strings") exportopts(firstrow(variables))
 
 * --- Mixed Types ---
 
@@ -2138,7 +2138,7 @@ gen id = _n
 gen double value = runiform() * 1000
 gen str30 category = "cat_" + string(mod(_n, 5))
 gen byte flag = mod(_n, 2)
-benchmark_xlsx_export, testname("xlsx export: mixed types") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: mixed types") exportopts(firstrow(variables))
 
 * --- Value Labels ---
 
@@ -2151,7 +2151,7 @@ label values status xlbl_status
 gen category = mod(_n, 2) + 1
 label define xlbl_cat 1 "Type A" 2 "Type B"
 label values category xlbl_cat
-benchmark_xlsx_export, testname("xlsx export: value labels") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: value labels") exportopts(firstrow(variables))
 
 clear
 set obs 10
@@ -2159,7 +2159,7 @@ gen id = _n
 gen status = mod(_n, 3) + 1
 label define xlbl_st2 1 "Active" 2 "Pending" 3 "Inactive"
 label values status xlbl_st2
-benchmark_xlsx_export, testname("xlsx export: nolabel") exportopts(firstrow(variables) nolabel)
+assert_same_xlsx_export, testname("xlsx export: nolabel") exportopts(firstrow(variables) nolabel)
 
 * --- Date Variables ---
 
@@ -2171,7 +2171,7 @@ format daily %td
 gen monthly = ym(2024, _n)
 format monthly %tm
 gen value = _n * 100
-benchmark_xlsx_export, testname("xlsx export: date variables") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: date variables") exportopts(firstrow(variables))
 
 clear
 set obs 10
@@ -2181,7 +2181,7 @@ format daily %td
 replace daily = . in 3
 replace daily = . in 7
 gen value = _n * 10
-benchmark_xlsx_export, testname("xlsx export: dates with missing") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: dates with missing") exportopts(firstrow(variables))
 
 * --- Dimension Edge Cases ---
 
@@ -2189,32 +2189,32 @@ clear
 set obs 1
 gen x = 42
 gen str5 s = "test"
-benchmark_xlsx_export, testname("xlsx export: single obs") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: single obs") exportopts(firstrow(variables))
 
 clear
 set obs 100
 gen x = runiform()
-benchmark_xlsx_export x, testname("xlsx export: single var") exportopts(firstrow(variables))
+assert_same_xlsx_export x, testname("xlsx export: single var") exportopts(firstrow(variables))
 
 clear
 set obs 2
 gen x = _n
 gen str10 s = "row" + string(_n)
-benchmark_xlsx_export, testname("xlsx export: two obs") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: two obs") exportopts(firstrow(variables))
 
 clear
 set obs 1
 forvalues i = 1/20 {
     gen v`i' = `i'
 }
-benchmark_xlsx_export, testname("xlsx export: 1 obs 20 vars") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: 1 obs 20 vars") exportopts(firstrow(variables))
 
 clear
 set obs 10
 forvalues i = 1/30 {
     gen v`i' = runiform()
 }
-benchmark_xlsx_export, testname("xlsx export: 30 columns") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: 30 columns") exportopts(firstrow(variables))
 
 * --- Large Dataset ---
 
@@ -2226,7 +2226,7 @@ gen group = runiformint(1, 100)
 gen x = runiform()
 gen y = rnormal()
 gen str20 label = "item" + string(runiformint(1, 1000))
-benchmark_xlsx_export, testname("xlsx export: 10K rows") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: 10K rows") exportopts(firstrow(variables))
 
 * --- Data Patterns ---
 
@@ -2234,19 +2234,19 @@ clear
 set obs 100
 gen x = 42
 gen y = 42
-benchmark_xlsx_export, testname("xlsx export: constant values") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: constant values") exportopts(firstrow(variables))
 
 clear
 set obs 100
 gen x = _n
 gen y = _n * 2
-benchmark_xlsx_export, testname("xlsx export: monotonic") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: monotonic") exportopts(firstrow(variables))
 
 clear
 set obs 100
 gen x = mod(_n, 2)
 gen y = 1 - mod(_n, 2)
-benchmark_xlsx_export, testname("xlsx export: alternating 0/1") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: alternating 0/1") exportopts(firstrow(variables))
 
 clear
 set seed 99999
@@ -2254,12 +2254,12 @@ set obs 100
 gen x = runiform()
 gen y = rnormal()
 gen z = runiformint(1, 100)
-benchmark_xlsx_export, testname("xlsx export: random seeded") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: random seeded") exportopts(firstrow(variables))
 
 * --- Sheet Name ---
 
 sysuse auto, clear
-benchmark_xlsx_export, testname("xlsx export: sheet name") exportopts(firstrow(variables) sheet("MyData"))
+assert_same_xlsx_export, testname("xlsx export: sheet name") exportopts(firstrow(variables) sheet("MyData"))
 
 * --- firstrow(nonames) - cexport-specific test ---
 * Note: Stata's export excel does not support firstrow(nonames), so we compare
@@ -2369,7 +2369,7 @@ gen id = ceil(_n / 5)
 bysort id: gen time = _n
 gen value = runiform()
 gen str10 grp = "g" + string(mod(id, 4))
-benchmark_xlsx_export, testname("xlsx export: panel 100x5") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: panel 100x5") exportopts(firstrow(variables))
 
 clear
 set obs 200
@@ -2377,7 +2377,7 @@ gen respondent = _n
 gen age = runiformint(18, 85)
 gen str10 gender = cond(runiform() < 0.5, "Male", "Female")
 gen income = runiformint(20000, 200000)
-benchmark_xlsx_export, testname("xlsx export: survey data") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: survey data") exportopts(firstrow(variables))
 
 clear
 set obs 1000
@@ -2386,7 +2386,7 @@ gen customer = runiformint(1, 200)
 gen quantity = runiformint(1, 10)
 gen price = round(runiform() * 100, 0.01)
 gen str15 status = cond(runiform() < 0.7, "Completed", cond(runiform() < 0.9, "Pending", "Cancelled"))
-benchmark_xlsx_export, testname("xlsx export: ecommerce data") exportopts(firstrow(variables))
+assert_same_xlsx_export, testname("xlsx export: ecommerce data") exportopts(firstrow(variables))
 
 * SECTION: Intentional Error Tests
 * These tests verify that cexport returns the same error codes as export delimited
@@ -3025,16 +3025,16 @@ foreach u in w m q h y {
     format p`u'2 %t`u'CCYY!/NN
 }
 drop d c
-benchmark_export, testname("plugin dates: every format")
-benchmark_export, testname("plugin dates: quote") exportopts(quote)
-benchmark_export, testname("plugin dates: tab delimiter") exportopts(delimiter(tab)) importopts(delimiters(tab))
-benchmark_export, testname("plugin dates: if") ifcond(mod(id, 3) == 0)
-benchmark_export, testname("plugin dates: in") incond(3/350)
-benchmark_export d1 c1 pm, testname("plugin dates: variable selection")
+assert_same_export, testname("plugin dates: every format")
+assert_same_export, testname("plugin dates: quote") exportopts(quote)
+assert_same_export, testname("plugin dates: tab delimiter") exportopts(delimiter(tab)) importopts(delimiters(tab))
+assert_same_export, testname("plugin dates: if") ifcond(mod(id, 3) == 0)
+assert_same_export, testname("plugin dates: in") incond(3/350)
+assert_same_export d1 c1 pm, testname("plugin dates: variable selection")
 * values outside the years 100 to 9999 are shown as numbers: Stata formats
 gen double dbig = cond(_n == 10, 3000000, cond(_n == 11, -700000, 20000 + _n))
 format dbig %td
-benchmark_export id dbig d1, testname("plugin dates: values Stata shows as numbers")
+assert_same_export id dbig d1, testname("plugin dates: values Stata shows as numbers")
 
 clear
 set obs 300
@@ -3064,12 +3064,12 @@ format lab_date %td
 label define cx_date 20001 "day one"
 label values lab_date cx_date
 gen str5 s = "s" + string(mod(_n, 9))
-benchmark_export, testname("plugin labels: default")
-benchmark_export, testname("plugin labels: quote") exportopts(quote)
-benchmark_export, testname("plugin labels: nolabel") exportopts(nolabel)
-benchmark_export, testname("plugin labels: semicolon delimiter") exportopts(delimiter(";")) importopts(delimiters(";"))
-benchmark_export, testname("plugin labels: if") ifcond(mod(id, 2) == 0)
-benchmark_export lab_part lab_full, testname("plugin labels: variable selection")
+assert_same_export, testname("plugin labels: default")
+assert_same_export, testname("plugin labels: quote") exportopts(quote)
+assert_same_export, testname("plugin labels: nolabel") exportopts(nolabel)
+assert_same_export, testname("plugin labels: semicolon delimiter") exportopts(delimiter(";")) importopts(delimiters(";"))
+assert_same_export, testname("plugin labels: if") ifcond(mod(id, 2) == 0)
+assert_same_export lab_part lab_full, testname("plugin labels: variable selection")
 * the plugin writes exactly what Stata's own formatting gave before it
 tempfile cx_plugin cx_stata
 cexport delimited id lab_full lab_part using "`cx_plugin'", replace

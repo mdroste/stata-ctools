@@ -293,7 +293,7 @@ foreach wt in "" "[aw=w]" {
     drop got_*
 }
 test_pass "constant slopes retain exact redundancy at extreme scale"
-do "tests/stata/lib/audit_four_regressions.do" chdfe
+do "tests/stata/lib/numerics_oracles.do" chdfe
 * Rejected options say why
 do "tests/stata/lib/message_helpers.do"
 sysuse auto, clear

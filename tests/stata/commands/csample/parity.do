@@ -694,7 +694,7 @@ capture assert id > id[_n - 1] in 2/l
 if !_rc & "`sorted'" == "id" & scalar(_csample_compacted) == 1 test_pass "compact: order and sort marker kept"
 else test_fail "compact: order and sort marker kept" "sortedby=`sorted' compacted=`=scalar(_csample_compacted)'"
 
-do "tests/stata/lib/six_release_regressions.do" csample
+do "tests/stata/lib/command_edge_cases.do" csample
 noi print_summary "csample"
 }
 

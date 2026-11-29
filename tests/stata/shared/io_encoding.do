@@ -30,7 +30,7 @@ foreach command in ccollapse cgeonear {
         save `neighbors'
         cgeonear audit_id audit_lat audit_lon using `neighbors', neighbors(audit_neighbor_id audit_lat audit_lon) long nearcount(1)
     }
-    import spss using "tests/data/audit_frame_user_missing.sav", clear
+    import spss using "tests/data/frame_user_missing.sav", clear
     assert _N == 5
     assert strmiss[1] == ""
     assert strmiss == "abc" in 2/5

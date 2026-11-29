@@ -1,21 +1,21 @@
 * Helpers for tests that read a command's output back from a log, and an
 * instrumental-variables panel. Load with do, after validate_setup.do, which defines _ct_loud.
-* nov04_log <file> : <command> runs the command with its output also written
+* run_logged <file> : <command> runs the command with its output also written
 * to a text log, and returns the command's return code
-program nov04_log
-    _ct_loud nov04_log
+program run_logged
+    _ct_loud run_logged
     gettoken file 0 : 0
     gettoken colon 0 : 0
-    quietly log using `"`file'"', text replace name(nov04)
+    quietly log using `"`file'"', text replace name(logged)
     capture noisily `0'
     local rc = _rc
-    quietly log close nov04
+    quietly log close logged
     exit `rc'
 end
 
-* nov04_grep <file> <text>: r(n) lines of the log containing text, and
+* log_lines <file> <text>: r(n) lines of the log containing text, and
 * r(lines) those lines (trimmed, joined by |)
-program nov04_grep, rclass
+program log_lines, rclass
     args file text
     tempname fh
     local n = 0
@@ -35,8 +35,8 @@ program nov04_grep, rclass
     return local lines `"`macval(lines)'"'
 end
 
-* nov04_ivdata: a panel with five instruments, clusters and weights
-program nov04_ivdata
+* make_iv_panel: a panel with five instruments, clusters and weights
+program make_iv_panel
     clear
     set obs 400
     gen id = ceil(_n / 20)

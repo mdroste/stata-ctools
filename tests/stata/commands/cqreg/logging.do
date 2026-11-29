@@ -11,22 +11,22 @@ tempfile out1 out2
 * -------------------------------------------------------------------------
 capture noisily {
     sysuse auto, clear
-    nov04_log `"`out1'"' : cqreg price weight
+    run_logged `"`out1'"' : cqreg price weight
     local adev = e(sum_adev)
-    nov04_grep `"`out1'"' "Sum of abs. weighted deviations"
+    log_lines `"`out1'"' "Sum of abs. weighted deviations"
     assert r(n) == 1
-    nov04_log `"`out1'"' : cqreg price weight, nolog
+    run_logged `"`out1'"' : cqreg price weight, nolog
     assert e(sum_adev) == `adev'
-    nov04_grep `"`out1'"' "Sum of abs. weighted deviations"
+    log_lines `"`out1'"' "Sum of abs. weighted deviations"
     assert r(n) == 0
     if c(stata_version) >= 16 {
         set iterlog off
-        nov04_log `"`out1'"' : cqreg price weight
+        run_logged `"`out1'"' : cqreg price weight
         set iterlog on
-        nov04_grep `"`out1'"' "Sum of abs. weighted deviations"
+        log_lines `"`out1'"' "Sum of abs. weighted deviations"
         assert r(n) == 0
-        nov04_log `"`out1'"' : cqreg price weight, log
-        nov04_grep `"`out1'"' "Sum of abs. weighted deviations"
+        run_logged `"`out1'"' : cqreg price weight, log
+        log_lines `"`out1'"' "Sum of abs. weighted deviations"
         assert r(n) == 1
     }
 }

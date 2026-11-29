@@ -15,7 +15,7 @@ def test_command_failure_paths_native():
     """Host errors and allocation failures propagate from the Parquet page decoder,
     cmerge, csort's stream, cencode, the samplers, cpsmatch and the interpolate,
     split and range-join commands (no Stata license needed)."""
-    compiler = shlex.split(os.environ.get('CTOOLS_AUDIT_CC', os.environ.get('CC', 'cc')))
+    compiler = shlex.split(os.environ.get('CTOOLS_TEST_CC', os.environ.get('CC', 'cc')))
     with tempfile.TemporaryDirectory(prefix='ctools-command-failures-') as tmp:
         folder = Path(tmp)
         flags = ['-std=gnu11', '-O1', '-UNDEBUG', '-fno-sanitize-recover=all', '-fno-fast-math', '-ffp-contract=off',
@@ -30,7 +30,7 @@ def test_command_failure_paths_native():
         for name in ('parquet_page_bounds', 'cmerge_keepusing_failures', 'csort_stream_faults',
                      'encode_scalar_failures'):
             binary = folder / (name + ('.exe' if os.name == 'nt' else ''))
-            subprocess.run([*compiler, *flags, str(unit(folder, name)), *shlex.split(os.environ.get('CTOOLS_AUDIT_LDFLAGS', '')), '-lm', '-o', str(binary)], check=True)
+            subprocess.run([*compiler, *flags, str(unit(folder, name)), *shlex.split(os.environ.get('CTOOLS_TEST_LDFLAGS', '')), '-lm', '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True, timeout=60)
             print('PASS ' + name, flush=True)
             if name == 'csort_stream_faults' and platform.system() == 'Linux':
@@ -60,8 +60,18 @@ def test_command_failure_paths_native():
 
 
 def test_cbsample_rangestat_failures_native():
-    """cbsample's id pass and crangestat under failed allocations, reads, stores
-    and publications, serial and OpenMP."""
+    """cbsample's id pass and crangestat under failed allocations, reads, stores and publications,
+    serial and OpenMP.
+
+    Checks malformed range-bound source indices, every range-statistic scalar publication, and
+    bootstrap id-pass allocation/read/store/Break failures in serial and OpenMP builds. The
+    cbsample, cdecode, cdestring, cencode, crangestat and csample suites also run
+    tests/stata/lib/command_edge_cases.do: quoted ignore characters, scalar-name collisions,
+    excluded outliers, exact and overflowing interval bounds, cluster-sorted size expressions,
+    and bootstrap rollback after a real maxvar failure or injected drop/expand/id-pass/Break
+    errors. The destring native fixture additionally checks long-decimal allocation failure and
+    aggregate counts above INT_MAX without allocating billion-row datasets.
+    """
     source = (ROOT / "tests/c/commands/cbsample_idpass.c").read_text(encoding="utf-8")
     source = source.replace(
         '#include "../support/newcommands_mock.h"',
@@ -76,7 +86,12 @@ def test_cbsample_rangestat_failures_native():
 
 
 def test_bins_paths_native():
-    """Binscatter transformation, prediction and allocation sanitizer coverage."""
+    """Binscatter transformation, prediction and allocation sanitizer coverage.
+
+    Covers external bin labels beyond the signed-int range, weighted median ties, sampled
+    quantiles, few-value polynomials, collinear controls, absorbed effects, allocation failures,
+    and parallel block reductions.
+    """
     source=(ROOT/'tests/c/commands/bins_paths.c').read_text(encoding='utf-8')
     source=source.replace('#include "../support/newcommands_mock.h"',
         '#include "'+(ROOT/'tests/c/support/newcommands_mock.h').as_posix()+'"')
@@ -145,7 +160,11 @@ def test_csql_paths_native():
 
 
 def test_destring_paths_native():
-    """Destring production conversion and failure-path sanitizer coverage."""
+    """Destring production conversion and failure-path sanitizer coverage.
+
+    Exercises the production converter and numeric parser with independent expected values,
+    serial/OpenMP execution, and allocation/store/result-publication failures.
+    """
     source=(ROOT/'tests/c/commands/destring_paths.c').read_text(encoding='utf-8')
     source=source.replace('#include "../support/newcommands_mock.h"',
         '#include "'+(ROOT/'tests/c/support/newcommands_mock.h').as_posix()+'"')
@@ -171,7 +190,17 @@ def test_group_windows_native():
 
 
 def test_labels_paths_native():
-    """Full encoder/decoder protocol and failure-path native coverage."""
+    """Full encoder/decoder protocol and failure-path native coverage.
+
+    Exercises the production encoder and decoder, including 200,001-row worker paths, existing-
+    label mappings, malformed protocols and allocation/transfer/publication failures. The label-
+    file writer has its own framing tests; this one checks what the encoder passes to the writer
+    and how it handles a writer failure. For licensed wrapper checks, include
+    publication_fault.h in cencode_impl.c and cdecode_impl.c in a separate serial plugin and run
+    tests/stata/lib/labels_publication.do with the fault-plugin environment variables above. It
+    checks encoding rollback and decoding's complete Stata fallback after each result-save
+    failure.
+    """
     source=(ROOT/'tests/c/commands/labels_paths.c').read_text(encoding='utf-8')
     source=source.replace('#include "../support/newcommands_mock.h"',
         '#include "'+(ROOT/'tests/c/support/newcommands_mock.h').as_posix()+'"')
@@ -230,7 +259,16 @@ def test_newcommands_native():
 
 
 def test_newcommands_paths_native():
-    """Grouped/parallel correctness and publication/allocator failure coverage."""
+    """Grouped/parallel correctness and publication/allocator failure coverage.
+
+    Checks grouped linear/cubic interpolation, split token bytes, ordered range joins,
+    allocation and publication failures, and the join output-size boundary. It runs serial and
+    OpenMP variants with independent expected results. For the corresponding licensed rollback
+    fixture, build a separate **serial** plugin with tests/c/support/publication_fault.h
+    included after the normal headers in cinterpolate_impl.c, csplit_impl.c and
+    crangejoin_impl.c; set CTOOLS_TEST_PUBLICATION_PLUGIN=1 and point CTOOLS_TEST_PLUGIN_DIR at
+    that plugin before running tests/stata/lib/newcommands_publication.do.
+    """
     source=(ROOT/'tests/c/commands/newcommands_paths.c').read_text(encoding='utf-8')
     source=source.replace('#include "../support/newcommands_mock.h"',
         '#include "'+(ROOT/'tests/c/support/newcommands_mock.h').as_posix()+'"')

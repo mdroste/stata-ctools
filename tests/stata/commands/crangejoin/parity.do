@@ -259,6 +259,6 @@ save `msg_using'
 _ct_says "threads() may not be negative" 198 : crangejoin mpg -1 1 using `msg_using', threads(-1)
 _ct_says "the interval must be a key variable and two bounds" 198 : crangejoin mpg -1 using `msg_using'
 _ct_says "a bound must be a numeric variable, a number, or ." 198 : crangejoin mpg nosuchbound 1 using `msg_using'
-do "tests/stata/lib/audit_four_regressions.do" crangejoin
+do "tests/stata/lib/numerics_oracles.do" crangejoin
 print_summary "crangejoin"
     global CTOOLS_TEST_COMPLETE "checks"

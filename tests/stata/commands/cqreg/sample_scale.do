@@ -37,7 +37,7 @@ foreach vce in iid robust "cluster scale_cluster" {
         * Use qreg in ordinary response units as the reference. Its own
         * robust VCE and numerical rank can change at extreme response scales.
         if "`vce'" != "cluster scale_cluster" ///
-            benchmark_qreg y x, vce(`vce') denmethod(`density') ///
+            assert_same_qreg y x, vce(`vce') denmethod(`density') ///
                 testname("scale reference `vce' `density'")
         quietly cqreg y x, vce(`vce') denmethod(`density')
         matrix scale_b = e(b)
@@ -86,7 +86,7 @@ foreach case in "outlier 999999999" "outlier 1e13" "level 1e9" {
     if "`kind'" == "outlier" replace range_y = `value' in 1
     else replace range_y = `value' + wage
     foreach vce in iid robust {
-        benchmark_qreg range_y x, vce(`vce') testname("dynamic range `kind'`value' `vce'")
+        assert_same_qreg range_y x, vce(`vce') testname("dynamic range `kind'`value' `vce'")
     }
     * At a level of 1e9, qreg's own excluster VCE is wrong in its leading
     * digit (up to 20%), while its iid and robust VCEs keep seven figures.
@@ -114,7 +114,7 @@ set obs 1200
 generate double x = rnormal()
 generate double range_y = 1e4 + x + rnormal()
 foreach vce in iid robust {
-    benchmark_qreg range_y x, vce(`vce') testname("auxiliary accuracy at level 1e4 `vce'")
+    assert_same_qreg range_y x, vce(`vce') testname("auxiliary accuracy at level 1e4 `vce'")
 }
 restore
 
@@ -185,6 +185,6 @@ foreach vce in iid robust {
         else test_fail "reject unrepresentable covariance `vce' `factor'" "rc `scale_rc'"
     }
 }
-do "tests/stata/lib/audit_four_regressions.do" cqreg
+do "tests/stata/lib/numerics_oracles.do" cqreg
 print_summary "cqreg sample and response scales"
 global CTOOLS_TEST_COMPLETE "checks"

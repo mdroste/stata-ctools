@@ -495,7 +495,7 @@ exit, clear
         abba_summarize(out, kind)
 
 
-audit_CASES = (
+timing_CASES = (
     "export import sort merge sample bsample encode decode destring ipolate split "
     "rangejoin winsor rangestat binscatter reghdfe ivreghdfe ppmlhdfe psmatch2 qreg "
     "group_numeric group_mixed group_count group_label winsor_by reghdfe_strcluster "
@@ -503,21 +503,21 @@ audit_CASES = (
 ).split()
 
 
-def audit_summarize(out):
+def timing_summarize(out):
     records = []
     checks = {}
     for manifest_path in sorted(out.glob("*.manifest.json")):
         plan = json.loads(manifest_path.read_text())
         label = plan["label"]
         log = (out / (label + ".log")).read_text()
-        if f"\nAUDIT_COMPLETE label={label}\n" not in log or not re.search(
+        if f"\nTIMING_COMPLETE label={label}\n" not in log or not re.search(
             r"^CTOOLS_LAUNCH=[0-9a-f]+ RC=0$", log, re.M
         ):
             raise ValueError("incomplete run: " + label)
         seen = set()
         checked = set()
         for line in log.splitlines():
-            if line.startswith("AUDIT,"):
+            if line.startswith("TIMING,"):
                 _, lab, n, case, threads, rep, seconds, rc, rows, columns = line.split(",")
                 key = (int(n), case, int(rep))
                 if lab != label or key in seen or int(threads) != plan["threads"]:
@@ -538,7 +538,7 @@ def audit_summarize(out):
                         output_columns=int(columns),
                     )
                 )
-            elif line.startswith("AUDIT_CHECK,"):
+            elif line.startswith("TIMING_CHECK,"):
                 _, lab, n, case, threads, signature, groups = line.split(",")
                 key = (int(n), case, int(threads))
                 if lab != label or int(threads) != plan["threads"] or key in checked:
@@ -593,7 +593,7 @@ def audit_summarize(out):
     print(f"PASS: {len(records)} calls, {len(checks)} matching output signatures")
 
 
-def audit_main(argv=None):
+def all_commands_main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path)
     parser.add_argument("--output", type=Path, required=True)
@@ -601,13 +601,13 @@ def audit_main(argv=None):
     parser.add_argument("--sizes", type=int, nargs="+", default=[2000000, 5000000])
     parser.add_argument("--threads", type=int, default=12)
     parser.add_argument("--reps", type=int, default=3)
-    parser.add_argument("--cases", nargs="+", choices=audit_CASES, default=audit_CASES)
+    parser.add_argument("--cases", nargs="+", choices=timing_CASES, default=timing_CASES)
     parser.add_argument("--summarize", action="store_true")
     args = parser.parse_args(argv)
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     if args.summarize:
-        audit_summarize(out)
+        timing_summarize(out)
         return
     if (
         args.build is None
@@ -639,7 +639,7 @@ def audit_main(argv=None):
         if not (frozen / path.name).exists():
             shutil.copy2(path, frozen / path.name)
     harness = out / (args.label + ".do")
-    write_workload("audit", harness)
+    write_workload("all_commands", harness)
     clock = out / "clock.plugin"
     if not clock.exists():
         flags = (
@@ -689,7 +689,7 @@ def audit_main(argv=None):
             args.reps,
             " ".join(args.cases),
         ],
-        markers=[f"AUDIT_COMPLETE label={args.label}"],
+        markers=[f"TIMING_COMPLETE label={args.label}"],
     )
     print("PASS " + args.label)
 
@@ -725,7 +725,7 @@ def main(argv=None):
         "io": io_main,
         "encode": partial(abba_main, kind="encode"),
         "group": partial(abba_main, kind="group"),
-        "audit": audit_main,
+        "all-commands": all_commands_main,
         "sort": bench_paths.sort_main,
         "matching": bench_paths.matching_main,
         "transport": bench_transport.transport_main,

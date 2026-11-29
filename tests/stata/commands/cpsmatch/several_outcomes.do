@@ -3,7 +3,7 @@
    command ctools replaces. */
 do tests/stata/lib/validate_setup.do
 set seed 20261105
-capture mata: mata drop nov04_colsum()
+capture mata: mata drop colsum_and_rows()
 
 * -------------------------------------------------------------------------
 * PSM-01: several outcomes share one match, as in psmatch2

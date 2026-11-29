@@ -60,7 +60,7 @@ forvalues seed = 1/40 {
         foreach vc in robust "cluster g" "cluster c" {
             ppml_default_check y x z `wt', absorb(`fes') offset(off) ///
                 vce(`vc') name("seed `seed' `w' `vc'")
-            benchmark_ppmlhdfe y x z `wt', absorb(`fes') offset(off) ///
+            assert_same_ppmlhdfe y x z `wt', absorb(`fes') offset(off) ///
                 vce(`vc') tolerance(1e-14) ///
                 referenceopts("use_exact_partial(1) use_exact_solver(1) min_ok(2)") ///
                 testname("precision seed `seed' `w' `vc'")
@@ -98,7 +98,7 @@ forvalues seed = 1/10 {
         local wt
         if "`w'"!="none" local wt [`w'=`w']
         foreach vc in "cluster g h" "cluster c sh" "cluster g h t" {
-            benchmark_ppmlhdfe y x z `wt', absorb(sg t) offset(off) ///
+            assert_same_ppmlhdfe y x z `wt', absorb(sg t) offset(off) ///
                 vce(`vc') tolerance(1e-14) ///
                 referenceopts("use_exact_partial(1) use_exact_solver(1) min_ok(2) accel(none)") ///
                 testname("multiway seed `seed' `w' `vc'")

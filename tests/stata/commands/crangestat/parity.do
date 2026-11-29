@@ -131,7 +131,7 @@ clear
 set obs 100
 gen obs = _n
 gen x = obs
-benchmark_range_pctile iqr x, interval(obs -4 4) testname("iqr statistic")
+assert_same_range_pctile iqr x, interval(obs -4 4) testname("iqr statistic")
 
 * Test 2.10: First statistic
 clear
@@ -157,14 +157,14 @@ clear
 set obs 100
 gen obs = _n
 gen x = obs
-benchmark_range_pctile p25 x, interval(obs -4 4) testname("p25 statistic")
+assert_same_range_pctile p25 x, interval(obs -4 4) testname("p25 statistic")
 
 * Test 2.13: P75 statistic
 clear
 set obs 100
 gen obs = _n
 gen x = obs
-benchmark_range_pctile p75 x, interval(obs -4 4) testname("p75 statistic")
+assert_same_range_pctile p75 x, interval(obs -4 4) testname("p75 statistic")
 
 * Test 2.14: Multiple statistics
 clear
@@ -204,28 +204,28 @@ clear
 set obs 100
 gen obs = _n
 gen x = obs
-benchmark_rangestat skewness x, interval(obs -4 4) testname("skewness statistic")
+assert_same_rangestat skewness x, interval(obs -4 4) testname("skewness statistic")
 
 * Test 2.18: Kurtosis statistic
 clear
 set obs 100
 gen obs = _n
 gen x = obs
-benchmark_rangestat kurtosis x, interval(obs -4 4) testname("kurtosis statistic")
+assert_same_rangestat kurtosis x, interval(obs -4 4) testname("kurtosis statistic")
 
 * Test 2.19: P1 statistic
 clear
 set obs 100
 gen obs = _n
 gen x = obs
-benchmark_range_pctile p1 x, interval(obs -10 10) testname("p1 statistic")
+assert_same_range_pctile p1 x, interval(obs -10 10) testname("p1 statistic")
 
 * Test 2.20: P99 statistic
 clear
 set obs 100
 gen obs = _n
 gen x = obs
-benchmark_range_pctile p99 x, interval(obs -10 10) testname("p99 statistic")
+assert_same_range_pctile p99 x, interval(obs -10 10) testname("p99 statistic")
 
 * Fixed unequal-spacing fixture: guard the percentile definition as well
 * as the moving-window checks above. Values are calculated independently with
@@ -494,7 +494,7 @@ gen g2 = mod(floor((_n - 1) / 2), 2)
 gen t = ceil(_n / 4)
 gen x = 1
 sort g1 g2 t
-benchmark_rangestat sum x, interval(t . 0) by(g1 g2) testname("multiple by-variables")
+assert_same_rangestat sum x, interval(t . 0) by(g1 g2) testname("multiple by-variables")
 
 * Test 5.4: By-group with excludeself
 clear
@@ -841,21 +841,21 @@ clear
 set obs 10000
 gen t = _n
 gen x = runiform()
-benchmark_rangestat mean x, interval(t -10 10) testname("10K observations")
+assert_same_rangestat mean x, interval(t -10 10) testname("10K observations")
 
 * Test 8.2: 50K observations
 clear
 set obs 50000
 gen t = _n
 gen x = runiform()
-benchmark_rangestat mean x, interval(t -5 5) testname("50K observations")
+assert_same_rangestat mean x, interval(t -5 5) testname("50K observations")
 
 * Test 8.3: 100K observations
 clear
 set obs 100000
 gen t = _n
 gen x = runiform()
-benchmark_rangestat mean x, interval(t -5 5) testname("100K observations")
+assert_same_rangestat mean x, interval(t -5 5) testname("100K observations")
 
 * Test 8.4: Large with by-groups
 clear
@@ -864,17 +864,17 @@ gen group = mod(_n - 1, 100)
 gen t = ceil(_n / 100)
 gen x = runiform()
 sort group t
-benchmark_rangestat mean x, interval(t -5 5) by(group) testname("large with by-groups")
+assert_same_rangestat mean x, interval(t -5 5) by(group) testname("large with by-groups")
 
 * Test 8.5: Large with multiple stats
 clear
 set obs 50000
 gen t = _n
 gen x = runiform()
-benchmark_rangestat mean x, interval(t -5 5) testname("large multi-stat: mean")
-benchmark_rangestat sd x, interval(t -5 5) testname("large multi-stat: sd")
-benchmark_rangestat min x, interval(t -5 5) testname("large multi-stat: min")
-benchmark_rangestat max x, interval(t -5 5) testname("large multi-stat: max")
+assert_same_rangestat mean x, interval(t -5 5) testname("large multi-stat: mean")
+assert_same_rangestat sd x, interval(t -5 5) testname("large multi-stat: sd")
+assert_same_rangestat min x, interval(t -5 5) testname("large multi-stat: min")
+assert_same_rangestat max x, interval(t -5 5) testname("large multi-stat: max")
 
 * Test 8.6: Path B with duplicate keys (run optimization)
 * 10K obs, 200 unique keys → 50 obs per key. Enters Path B (!excludeself, g_count>=1000)
@@ -884,10 +884,10 @@ set obs 10000
 set seed 88888
 gen t = ceil(_n / 50)
 gen x = rnormal()
-benchmark_rangestat mean x, interval(t -5 5) testname("Path B: dup keys, mean")
-benchmark_rangestat min x, interval(t -5 5) testname("Path B: dup keys, min")
-benchmark_rangestat max x, interval(t -5 5) testname("Path B: dup keys, max")
-benchmark_rangestat sd x, interval(t -5 5) testname("Path B: dup keys, sd")
+assert_same_rangestat mean x, interval(t -5 5) testname("Path B: dup keys, mean")
+assert_same_rangestat min x, interval(t -5 5) testname("Path B: dup keys, min")
+assert_same_rangestat max x, interval(t -5 5) testname("Path B: dup keys, max")
+assert_same_rangestat sd x, interval(t -5 5) testname("Path B: dup keys, sd")
 
 * Test 8.7: Path C parallel sliding window (large + excludeself)
 * 20K obs, 1 group, excludeself → Path C since excludeself prevents Path B.
@@ -897,10 +897,10 @@ set obs 20000
 set seed 99988
 gen t = _n
 gen x = rnormal()
-benchmark_rangestat mean x, interval(t -10 10) excludeself testname("Path C: parallel sliding, mean")
-benchmark_rangestat count x, interval(t -10 10) excludeself testname("Path C: parallel sliding, count")
-benchmark_rangestat min x, interval(t -10 10) excludeself testname("Path C: parallel sliding, min")
-benchmark_rangestat sd x, interval(t -10 10) excludeself testname("Path C: parallel sliding, sd")
+assert_same_rangestat mean x, interval(t -10 10) excludeself testname("Path C: parallel sliding, mean")
+assert_same_rangestat count x, interval(t -10 10) excludeself testname("Path C: parallel sliding, count")
+assert_same_rangestat min x, interval(t -10 10) excludeself testname("Path C: parallel sliding, min")
+assert_same_rangestat sd x, interval(t -10 10) excludeself testname("Path C: parallel sliding, sd")
 
 * Test 8.8: Path A cross-group parallel with rangestat comparison
 * 500 groups × 100 obs = 50K obs. avg_group_size=100 < 500 and ngroups=500 >= 8.
@@ -911,9 +911,9 @@ gen group = mod(_n - 1, 500)
 gen t = ceil(_n / 500)
 gen x = rnormal()
 sort group t
-benchmark_rangestat mean x, interval(t -5 5) by(group) testname("Path A: cross-group, mean")
-benchmark_rangestat min x, interval(t -5 5) by(group) testname("Path A: cross-group, min")
-benchmark_rangestat sd x, interval(t -5 5) by(group) testname("Path A: cross-group, sd")
+assert_same_rangestat mean x, interval(t -5 5) by(group) testname("Path A: cross-group, mean")
+assert_same_rangestat min x, interval(t -5 5) by(group) testname("Path A: cross-group, min")
+assert_same_rangestat sd x, interval(t -5 5) by(group) testname("Path A: cross-group, sd")
 
 * SECTION 9: Real-world scenarios (5 tests)
 print_section "Real-World Scenarios"
@@ -924,17 +924,17 @@ clear
 set obs 252
 gen date = _n
 gen price = 100 + runiform() * 10
-benchmark_rangestat mean price, interval(date -4 0) testname("rolling mean (time series)")
+assert_same_rangestat mean price, interval(date -4 0) testname("rolling mean (time series)")
 
 * Test 9.2: Panel data rolling window
 ctools_fixture grunfeld, clear
 sort company year
-benchmark_rangestat mean invest, interval(year -2 0) by(company) testname("panel data rolling window")
+assert_same_rangestat mean invest, interval(year -2 0) by(company) testname("panel data rolling window")
 
 * Test 9.3: Age-based similar observations
 ctools_fixture nlswork, clear
 keep if !missing(ln_wage) & !missing(age)
-benchmark_rangestat mean ln_wage, interval(age -1 1) testname("age-based similar observations")
+assert_same_rangestat mean ln_wage, interval(age -1 1) testname("age-based similar observations")
 
 * Test 9.4: Leave-one-out cross-validation
 clear
@@ -1060,35 +1060,35 @@ clear
 set obs 200
 gen obs = _n
 gen x = obs
-benchmark_range_pctile p5 x, interval(obs -20 20) testname("p5 statistic")
+assert_same_range_pctile p5 x, interval(obs -20 20) testname("p5 statistic")
 
 * Test 10.2: P10 statistic
 clear
 set obs 200
 gen obs = _n
 gen x = obs
-benchmark_range_pctile p10 x, interval(obs -20 20) testname("p10 statistic")
+assert_same_range_pctile p10 x, interval(obs -20 20) testname("p10 statistic")
 
 * Test 10.3: P90 statistic
 clear
 set obs 200
 gen obs = _n
 gen x = obs
-benchmark_range_pctile p90 x, interval(obs -20 20) testname("p90 statistic")
+assert_same_range_pctile p90 x, interval(obs -20 20) testname("p90 statistic")
 
 * Test 10.4: P95 statistic
 clear
 set obs 200
 gen obs = _n
 gen x = obs
-benchmark_range_pctile p95 x, interval(obs -20 20) testname("p95 statistic")
+assert_same_range_pctile p95 x, interval(obs -20 20) testname("p95 statistic")
 
 * Test 10.5: All percentiles at once
 clear
 set obs 200
 gen obs = _n
 gen x = obs
-benchmark_rangestat median x, interval(obs -20 20) testname("all percentiles: median vs rangestat")
+assert_same_rangestat median x, interval(obs -20 20) testname("all percentiles: median vs rangestat")
 * Also verify ordering: p1 <= p5 <= p10 <= p25 <= p50 <= p75 <= p90 <= p95 <= p99
 crangestat (p1) xp1=x (p5) xp5=x (p10) xp10=x (p25) xp25=x (median) xp50=x (p75) xp75=x (p90) xp90=x (p95) xp95=x (p99) xp99=x, interval(obs -20 20)
 local ordered = 1
@@ -1106,15 +1106,15 @@ print_section "Rangestat Head-to-Head (real data)"
 * Test 11.1: Rolling stats on Grunfeld panel
 ctools_fixture grunfeld, clear
 sort company year
-benchmark_rangestat mean invest, interval(year -2 2) by(company) testname("grunfeld: rolling mean")
-benchmark_rangestat sd invest, interval(year -2 2) by(company) testname("grunfeld: rolling sd")
-benchmark_rangestat count invest, interval(year -2 2) by(company) testname("grunfeld: rolling count")
+assert_same_rangestat mean invest, interval(year -2 2) by(company) testname("grunfeld: rolling mean")
+assert_same_rangestat sd invest, interval(year -2 2) by(company) testname("grunfeld: rolling sd")
+assert_same_rangestat count invest, interval(year -2 2) by(company) testname("grunfeld: rolling count")
 
 * Test 11.2: nlswork age-based stats
 ctools_fixture nlswork, clear
 keep if !missing(ln_wage) & !missing(age)
-benchmark_rangestat mean ln_wage, interval(age -2 2) testname("nlswork: mean by age")
-benchmark_rangestat min ln_wage, interval(age -2 2) testname("nlswork: min by age")
+assert_same_rangestat mean ln_wage, interval(age -2 2) testname("nlswork: mean by age")
+assert_same_rangestat min ln_wage, interval(age -2 2) testname("nlswork: min by age")
 
 * SECTION 12: Negative and mixed values (5 tests)
 print_section "Negative and Mixed Values"
@@ -1155,8 +1155,8 @@ set obs 200
 set seed 54321
 gen t = _n
 gen x = rnormal()
-benchmark_rangestat mean x, interval(t -5 5) testname("mixed values: mean")
-benchmark_rangestat sd x, interval(t -5 5) testname("mixed values: sd")
+assert_same_rangestat mean x, interval(t -5 5) testname("mixed values: mean")
+assert_same_rangestat sd x, interval(t -5 5) testname("mixed values: sd")
 
 * Test 12.5: Large magnitude values (numerical stability)
 clear
@@ -1183,15 +1183,15 @@ set obs 500
 set seed 99999
 gen t = runiform() * 500
 gen x = rnormal()
-benchmark_rangestat mean x, interval(t -5 5) testname("random order: mean")
-benchmark_rangestat count x, interval(t -5 5) testname("random order: count")
+assert_same_rangestat mean x, interval(t -5 5) testname("random order: mean")
+assert_same_rangestat count x, interval(t -5 5) testname("random order: count")
 
 * Test 13.2: Float precision data
 clear
 set obs 100
 gen t = _n
 gen float x = _n + 0.1
-benchmark_rangestat mean x, interval(t -2 2) testname("float precision data")
+assert_same_rangestat mean x, interval(t -2 2) testname("float precision data")
 
 * Test 13.3: An existing result is protected, as in rangestat.
 clear
@@ -1210,7 +1210,7 @@ clear
 set obs 10000
 gen t = _n / 100
 gen x = rnormal()
-benchmark_rangestat count x, interval(t -0.01 0.01) testname("small interval dense data")
+assert_same_rangestat count x, interval(t -0.01 0.01) testname("small interval dense data")
 
 * Test 13.5: Multiple source variables, different stats
 clear
@@ -1238,8 +1238,8 @@ gen group = mod(_n - 1, 2)
 gen t = ceil(_n / 2)
 gen x = rnormal()
 sort group t
-benchmark_rangestat mean x, interval(t -3 3) by(group) excludeself testname("by + excludeself: mean")
-benchmark_rangestat count x, interval(t -3 3) by(group) excludeself testname("by + excludeself: count")
+assert_same_rangestat mean x, interval(t -3 3) by(group) excludeself testname("by + excludeself: mean")
+assert_same_rangestat count x, interval(t -3 3) by(group) excludeself testname("by + excludeself: count")
 
 * Test 14.2: Many by-groups (100 groups)
 clear
@@ -1273,8 +1273,8 @@ gen t = ceil(_n / 4)
 set seed 11111
 gen x = rnormal()
 sort group t
-benchmark_rangestat mean x, interval(t . .) by(group) testname("by infinite: mean")
-benchmark_rangestat sd x, interval(t . .) by(group) testname("by infinite: sd")
+assert_same_rangestat mean x, interval(t . .) by(group) testname("by infinite: mean")
+assert_same_rangestat sd x, interval(t . .) by(group) testname("by infinite: sd")
 
 * Test 14.5: by-group where groups have different t ranges
 clear
@@ -1297,19 +1297,19 @@ print_section "Auto Dataset"
 sysuse auto, clear
 keep if !missing(rep78) & !missing(price) & !missing(mpg)
 sort rep78 price
-benchmark_rangestat mean mpg, interval(price -500 500) by(rep78) testname("auto: rolling mean mpg by rep78")
-benchmark_rangestat count mpg, interval(price -500 500) by(rep78) testname("auto: rolling count mpg by rep78")
+assert_same_rangestat mean mpg, interval(price -500 500) by(rep78) testname("auto: rolling mean mpg by rep78")
+assert_same_rangestat count mpg, interval(price -500 500) by(rep78) testname("auto: rolling count mpg by rep78")
 
 * Test 15.2: Min/max on weight within price range
 sysuse auto, clear
 keep if !missing(weight) & !missing(price)
-benchmark_rangestat min weight, interval(price -1000 1000) testname("auto: min weight by price")
-benchmark_rangestat max weight, interval(price -1000 1000) testname("auto: max weight by price")
+assert_same_rangestat min weight, interval(price -1000 1000) testname("auto: min weight by price")
+assert_same_rangestat max weight, interval(price -1000 1000) testname("auto: max weight by price")
 
 * Test 15.3: Median and IQR on mpg within weight range
 sysuse auto, clear
 keep if !missing(mpg) & !missing(weight)
-benchmark_rangestat median mpg, interval(weight -300 300) testname("auto: median mpg by weight")
+assert_same_rangestat median mpg, interval(weight -300 300) testname("auto: median mpg by weight")
 
 * Test 15.4: Excludeself on auto data
 sysuse auto, clear
@@ -1332,7 +1332,7 @@ else {
 sysuse auto, clear
 keep if !missing(mpg) & !missing(price) & !missing(weight)
 sort foreign price
-benchmark_rangestat mean mpg, interval(price -2000 2000) by(foreign) testname("auto: multi-stat by foreign")
+assert_same_rangestat mean mpg, interval(price -2000 2000) by(foreign) testname("auto: multi-stat by foreign")
 
 * SECTION 16: Non-uniform key spacing
 print_section "Non-Uniform Key Spacing"
@@ -1344,14 +1344,14 @@ gen t = _n
 * Introduce gaps: remove every 5th observation's key
 replace t = t + 10 * floor((_n - 1) / 5)
 gen x = 1
-benchmark_rangestat count x, interval(t -2 2) testname("gaps in time series")
+assert_same_rangestat count x, interval(t -2 2) testname("gaps in time series")
 
 * Test 16.2: Exponential spacing (log-scale data)
 clear
 set obs 50
 gen t = exp(_n / 10)
 gen x = _n
-benchmark_rangestat mean x, interval(t -0.5 0.5) testname("exponential spacing")
+assert_same_rangestat mean x, interval(t -0.5 0.5) testname("exponential spacing")
 
 * Test 16.3: Clustered keys (many ties with gaps)
 clear
@@ -1377,8 +1377,8 @@ set obs 200
 set seed 77777
 gen t = runiform() * 100
 gen x = rnormal()
-benchmark_rangestat mean x, interval(t -2.5 2.5) testname("non-integer key: mean")
-benchmark_rangestat sd x, interval(t -2.5 2.5) testname("non-integer key: sd")
+assert_same_rangestat mean x, interval(t -2.5 2.5) testname("non-integer key: mean")
+assert_same_rangestat sd x, interval(t -2.5 2.5) testname("non-integer key: sd")
 
 * Test 16.5: Date-like key with weekly gaps
 clear
@@ -1388,7 +1388,7 @@ gen day = _n
 gen dow = mod(_n - 1, 7)
 keep if dow < 5
 gen x = rnormal()
-benchmark_rangestat mean x, interval(day -7 7) testname("weekday-only keys")
+assert_same_rangestat mean x, interval(day -7 7) testname("weekday-only keys")
 
 * SECTION 17: Combined features stress tests
 print_section "Combined Features"
@@ -1403,13 +1403,13 @@ gen x = rnormal()
 * Sprinkle missing values
 replace x = . if mod(_n, 7) == 0
 sort group t
-benchmark_rangestat mean x, interval(t -4 4) by(group) excludeself testname("combined: mean (by+excl+miss)")
-benchmark_rangestat count x, interval(t -4 4) by(group) excludeself testname("combined: count (by+excl+miss)")
+assert_same_rangestat mean x, interval(t -4 4) by(group) excludeself testname("combined: mean (by+excl+miss)")
+assert_same_rangestat count x, interval(t -4 4) by(group) excludeself testname("combined: count (by+excl+miss)")
 
 * Test 17.2: All percentiles with by-group on real data
 ctools_fixture grunfeld, clear
 sort company year
-benchmark_rangestat median invest, interval(year -3 3) by(company) testname("grunfeld: median by company")
+assert_same_rangestat median invest, interval(year -3 3) by(company) testname("grunfeld: median by company")
 crangestat (p10) c_p10=invest (p25) c_p25=invest (median) c_p50=invest (p75) c_p75=invest (p90) c_p90=invest, interval(year -3 3) by(company)
 * Verify percentile ordering within each observation
 local ordered = 1
@@ -1428,8 +1428,8 @@ else test_fail "grunfeld: percentiles by company" "percentile ordering violated"
 ctools_fixture nlswork, clear
 keep if !missing(ln_wage) & !missing(age) & !missing(race)
 sort race age
-benchmark_rangestat skewness ln_wage, interval(age -3 3) by(race) testname("nlswork: skewness by race")
-benchmark_rangestat kurtosis ln_wage, interval(age -3 3) by(race) testname("nlswork: kurtosis by race")
+assert_same_rangestat skewness ln_wage, interval(age -3 3) by(race) testname("nlswork: skewness by race")
+assert_same_rangestat kurtosis ln_wage, interval(age -3 3) by(race) testname("nlswork: kurtosis by race")
 
 * Test 17.4: first/last/firstnm/lastnm comprehensive
 clear
@@ -1454,7 +1454,7 @@ gen x = rnormal() * 100
 gen y = runiform() * 50
 replace x = . if mod(_n, 13) == 0
 sort group t
-benchmark_rangestat mean x, interval(t -5 5) by(group) excludeself testname("large combined: mean")
+assert_same_rangestat mean x, interval(t -5 5) by(group) excludeself testname("large combined: mean")
 
 * SECTION 18: Auto-naming convention
 print_section "Auto-Naming Convention"
@@ -1621,7 +1621,7 @@ set obs 1000
 set seed 55555
 gen t = _n
 gen x = exp(rnormal())
-benchmark_rangestat mean x, interval(t -50 50) testname("lognormal: mean")
+assert_same_rangestat mean x, interval(t -50 50) testname("lognormal: mean")
 
 * Test 20.2: Data with outliers
 clear
@@ -1663,13 +1663,13 @@ clear
 set obs 20
 gen t = _n
 gen x = cond(mod(_n, 2) == 0, 1e6, 1e-6)
-benchmark_rangestat mean x, interval(t -2 2) testname("mixed magnitude")
+assert_same_rangestat mean x, interval(t -2 2) testname("mixed magnitude")
 
 * Test 20.5: Census dataset — population-based range stats
 capture ctools_fixture census, clear
 if _rc == 0 {
     keep if !missing(pop) & !missing(medage)
-    benchmark_rangestat mean pop, interval(medage -1 1) testname("census: mean pop by medage")
+    assert_same_rangestat mean pop, interval(medage -1 1) testname("census: mean pop by medage")
 }
 else {
     test_fail "census: mean pop by medage [dataset not available]" "required validation fixture could not be loaded"
@@ -1682,13 +1682,13 @@ print_section "By-group Identity and Long Windows"
 sysuse auto, clear
 gen str8 grp = cond(foreign, "foreign", "domestic")
 gen long t = _n
-benchmark_rangestat mean price, interval(t -5 5) by(grp) testname("string by-variable")
+assert_same_rangestat mean price, interval(t -5 5) by(grp) testname("string by-variable")
 
 * Test 21.2: . and .a are separate by-groups, interleaved in data order
 sysuse auto, clear
 gen double g = cond(mod(_n, 3) == 0, ., cond(mod(_n, 3) == 1, .a, 1))
 gen long t = _n
-benchmark_rangestat sum price, interval(t -10 10) by(g) testname("by-groups . and .a kept distinct")
+assert_same_rangestat sum price, interval(t -10 10) by(g) testname("by-groups . and .a kept distinct")
 
 * Test 21.3: min/max over windows of 2^20+ observations (sparse-table levels
 * are capped, so long ranges span several blocks)
@@ -1878,8 +1878,8 @@ gen double t = floor(_n / 3)
 gen double x = round(rnormal() * 10, 0.5)
 replace x = . if mod(_n, 11) == 0
 foreach stat in p1 p5 p10 p25 median p75 p90 p95 p99 iqr {
-    benchmark_range_pctile `stat' x, interval(t -10 9) by(g) testname("_pctile windows: `stat'")
-    benchmark_range_pctile `stat' x, interval(t -4 4) by(g) excludeself testname("_pctile windows excludeself: `stat'")
+    assert_same_range_pctile `stat' x, interval(t -10 9) by(g) testname("_pctile windows: `stat'")
+    assert_same_range_pctile `stat' x, interval(t -4 4) by(g) excludeself testname("_pctile windows excludeself: `stat'")
 }
 * One 40-row window: n*p/100 is an integer for p5, p10, p25, median, p75, p90
 * and p95, and not for p1 and p99.
@@ -1888,7 +1888,7 @@ set obs 40
 gen double t = 1
 gen double x = (41 - _n)^2
 foreach stat in p1 p5 p10 p25 median p75 p90 p95 p99 iqr {
-    benchmark_range_pctile `stat' x, interval(t 0 0) testname("_pctile integer h: `stat'")
+    assert_same_range_pctile `stat' x, interval(t 0 0) testname("_pctile integer h: `stat'")
 }
 * collapse on the same values (40 rows) is the reference for the definition.
 clear
@@ -1943,7 +1943,7 @@ assert_var_equal got_m ref_m $DEFAULT_SIGFIGS "if/in mean against rangestat"
 assert_var_equal got_c ref_c $DEFAULT_SIGFIGS "if/in count against rangestat"
 drop ref_* got_*
 gen double t_if = t if y < 0 in 10/250
-benchmark_range_pctile p75 x, interval(t_if -2 2) by(g) testname("if/in reference window")
+assert_same_range_pctile p75 x, interval(t_if -2 2) by(g) testname("if/in reference window")
 crangestat (p75) got=x if y < 0 in 10/250, interval(t -2 2) by(g)
 crangestat (p75) ref=x, interval(t_if -2 2) by(g)
 assert_var_equal got ref $DEFAULT_SIGFIGS "if/in p75 equals the restricted key"
@@ -2084,7 +2084,7 @@ if !_rc {
 }
 
 * End of crangestat validation
-do "tests/stata/lib/six_release_regressions.do" crangestat
+do "tests/stata/lib/command_edge_cases.do" crangestat
 noi print_summary "crangestat"
 }
 

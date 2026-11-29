@@ -7,8 +7,8 @@ set seed 20261105
 * RSTAT-01/02/03: variable interval bounds, (cov), (corr), (reg) and a
 * user-written Mata function, against rangestat
 * -------------------------------------------------------------------------
-capture mata: mata drop nov04_colsum()
-mata: real rowvector nov04_colsum(real matrix X) return((colsum(X), rows(X)))
+capture mata: mata drop colsum_and_rows()
+mata: real rowvector colsum_and_rows(real matrix X) return((colsum(X), rows(X)))
 capture program drop nov04_rs
 program nov04_rs
     syntax anything(equalok), opts(string) [ifin(string)]
@@ -39,9 +39,9 @@ foreach spec in ///
     `"(corr) ln_wage hours|interval(year -3 0) by(idcode) excludeself|"' ///
     `"(reg) ln_wage tenure hours|interval(year -4 0) by(idcode)|"' ///
     `"(reg) ln_wage tenure hours (mean) age|interval(year lo hi) by(idcode)|"' ///
-    `"(nov04_colsum) ln_wage hours|interval(year -2 0) by(idcode)|"' ///
-    `"(nov04_colsum) ln_wage hours|interval(year -2 0) by(idcode) casewise|"' ///
-    `"(nov04_colsum) ln_wage hours|interval(year lo hi)|if age > 25"' {
+    `"(colsum_and_rows) ln_wage hours|interval(year -2 0) by(idcode)|"' ///
+    `"(colsum_and_rows) ln_wage hours|interval(year -2 0) by(idcode) casewise|"' ///
+    `"(colsum_and_rows) ln_wage hours|interval(year lo hi)|if age > 25"' {
     gettoken stats spec : spec, parse("|")
     gettoken bar spec : spec, parse("|")
     gettoken opts spec : spec, parse("|")

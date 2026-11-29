@@ -186,7 +186,7 @@ gen x2 = rnormal()
 gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
 gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 
-benchmark_psmatch2 treat x1 x2, outcome(y) testname("NN: vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) testname("NN: vs psmatch2")
 
 * SECTION 4: psmatch2 comparison - Multiple Neighbors
 print_section "Multiple Neighbors (vs psmatch2)"
@@ -199,7 +199,7 @@ gen x2 = rnormal()
 gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
 gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 
-benchmark_psmatch2 treat x1 x2, outcome(y) neighbor(3) testname("NN(3): vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) neighbor(3) testname("NN(3): vs psmatch2")
 
 * SECTION 5: psmatch2 comparison - Kernel Matching
 print_section "Kernel Matching (vs psmatch2)"
@@ -212,7 +212,7 @@ gen x2 = rnormal()
 gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
 gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 
-benchmark_psmatch2 treat x1 x2, outcome(y) kernel testname("Kernel: vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) kernel testname("Kernel: vs psmatch2")
 
 * SECTION 6: psmatch2 comparison - Radius Matching
 print_section "Radius Matching (vs psmatch2)"
@@ -225,7 +225,7 @@ gen x2 = rnormal()
 gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
 gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 
-benchmark_psmatch2 treat x1 x2, outcome(y) radius caliper(0.1) testname("Radius: vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) radius caliper(0.1) testname("Radius: vs psmatch2")
 
 * SECTION 7: psmatch2 comparison - Common Support
 print_section "Common Support (vs psmatch2)"
@@ -238,7 +238,7 @@ gen x2 = rnormal()
 gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
 gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 
-benchmark_psmatch2 treat x1 x2, outcome(y) common testname("Common support: vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) common testname("Common support: vs psmatch2")
 
 * SECTION 8: psmatch2 comparison - Without Replacement
 print_section "Without Replacement (vs psmatch2)"
@@ -251,7 +251,7 @@ gen x2 = rnormal()
 gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
 gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 
-benchmark_psmatch2 treat x1 x2, outcome(y) noreplacement testname("Noreplacement: vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) noreplacement testname("Noreplacement: vs psmatch2")
 
 * SECTION 9: psmatch2 comparison - Logit
 print_section "Logit Estimation (vs psmatch2)"
@@ -264,7 +264,7 @@ gen x2 = rnormal()
 gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
 gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 
-benchmark_psmatch2 treat x1 x2, outcome(y) logit testname("Logit: vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) logit testname("Logit: vs psmatch2")
 
 * SECTION 10: Large datasets
 print_section "Large Datasets"
@@ -277,7 +277,7 @@ gen x2 = rnormal()
 gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
 gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 
-benchmark_psmatch2 treat x1 x2, outcome(y) testname("10K obs: vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) testname("10K obs: vs psmatch2")
 
 * SECTION 11: if/in Conditions
 print_section "if/in Conditions"
@@ -291,9 +291,9 @@ gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
 gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 gen group = mod(_n, 2)
 
-benchmark_psmatch2 treat x1 x2 if group == 1, outcome(y) testname("if condition: vs psmatch2")
-benchmark_psmatch2 treat x1 x2 in 1/400, outcome(y) testname("in condition: vs psmatch2")
-benchmark_psmatch2 treat x1 x2 if group == 1 in 1/600, outcome(y) testname("if/in combined: vs psmatch2")
+assert_same_psmatch2 treat x1 x2 if group == 1, outcome(y) testname("if condition: vs psmatch2")
+assert_same_psmatch2 treat x1 x2 in 1/400, outcome(y) testname("in condition: vs psmatch2")
+assert_same_psmatch2 treat x1 x2 if group == 1 in 1/600, outcome(y) testname("if/in combined: vs psmatch2")
 
 * SECTION 13: Pre-estimated Propensity Score
 print_section "Pre-estimated Propensity Score"
@@ -310,7 +310,7 @@ gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 probit treat x1 x2
 predict double pscore_ext, pr
 
-benchmark_psmatch2 treat, pscore(pscore_ext) outcome(y) testname("pscore(): vs psmatch2")
+assert_same_psmatch2 treat, pscore(pscore_ext) outcome(y) testname("pscore(): vs psmatch2")
 
 * SECTION 14: Kernel Types
 print_section "Kernel Types"
@@ -323,10 +323,10 @@ gen x2 = rnormal()
 gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
 gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 
-benchmark_psmatch2 treat x1 x2, outcome(y) kernel kerneltype(normal) testname("kernel(normal): vs psmatch2")
-benchmark_psmatch2 treat x1 x2, outcome(y) kernel kerneltype(biweight) testname("kernel(biweight): vs psmatch2")
-benchmark_psmatch2 treat x1 x2, outcome(y) kernel kerneltype(uniform) testname("kernel(uniform): vs psmatch2")
-benchmark_psmatch2 treat x1 x2, outcome(y) kernel kerneltype(tricube) testname("kernel(tricube): vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) kernel kerneltype(normal) testname("kernel(normal): vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) kernel kerneltype(biweight) testname("kernel(biweight): vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) kernel kerneltype(uniform) testname("kernel(uniform): vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) kernel kerneltype(tricube) testname("kernel(tricube): vs psmatch2")
 
 * SECTION 15: Bandwidth
 print_section "Bandwidth"
@@ -339,8 +339,8 @@ gen x2 = rnormal()
 gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
 gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 
-benchmark_psmatch2 treat x1 x2, outcome(y) kernel bwidth(0.08) testname("bwidth(0.08): vs psmatch2")
-benchmark_psmatch2 treat x1 x2, outcome(y) kernel bwidth(0.03) testname("bwidth(0.03): vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) kernel bwidth(0.08) testname("bwidth(0.08): vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) kernel bwidth(0.03) testname("bwidth(0.03): vs psmatch2")
 
 * SECTION 16: Ties
 print_section "Ties"
@@ -353,7 +353,7 @@ gen x2 = rnormal()
 gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
 gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 
-benchmark_psmatch2 treat x1 x2, outcome(y) ties testname("ties: vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) ties testname("ties: vs psmatch2")
 
 * SECTION 17: Descending
 print_section "Descending"
@@ -366,7 +366,7 @@ gen x2 = rnormal()
 gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
 gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 
-benchmark_psmatch2 treat x1 x2, outcome(y) noreplacement descending testname("descending: vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) noreplacement descending testname("descending: vs psmatch2")
 
 * SECTION 18: Combined Options
 print_section "Combined Options"
@@ -379,9 +379,9 @@ gen x2 = rnormal()
 gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
 gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 
-benchmark_psmatch2 treat x1 x2, outcome(y) neighbor(3) common logit testname("neighbor(3) common logit: vs psmatch2")
-benchmark_psmatch2 treat x1 x2, outcome(y) kernel common testname("kernel common: vs psmatch2")
-benchmark_psmatch2 treat x1 x2, outcome(y) radius caliper(0.05) common testname("radius caliper(0.05) common: vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) neighbor(3) common logit testname("neighbor(3) common logit: vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) kernel common testname("kernel common: vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) radius caliper(0.05) common testname("radius caliper(0.05) common: vs psmatch2")
 
 * SECTION 19: cpsmatch-only Features
 print_section "cpsmatch-only Features"
@@ -413,7 +413,7 @@ gen x2 = rnormal()
 gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
 gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 
-benchmark_psmatch2 treat x1 x2, outcome(y) kernel kerneltype(epan) testname("kernel(epan): vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) kernel kerneltype(epan) testname("kernel(epan): vs psmatch2")
 
 * SECTION 21: NN with Caliper (vs psmatch2)
 print_section "NN with Caliper (vs psmatch2)"
@@ -426,8 +426,8 @@ gen x2 = rnormal()
 gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
 gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 
-benchmark_psmatch2 treat x1 x2, outcome(y) caliper(0.1) testname("NN caliper(0.1): vs psmatch2")
-benchmark_psmatch2 treat x1 x2, outcome(y) caliper(0.01) testname("NN caliper(0.01): vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) caliper(0.1) testname("NN caliper(0.1): vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) caliper(0.01) testname("NN caliper(0.01): vs psmatch2")
 
 * SECTION 22: Multiple Covariates (vs psmatch2)
 print_section "Multiple Covariates (vs psmatch2)"
@@ -443,8 +443,8 @@ gen x5 = rnormal() * 2
 gen treat = (0.2*x1 + 0.15*x2 + 0.1*x3 - 0.1*x4 + 0.05*x5 + rnormal() > 0)
 gen y = 3*treat + x1 + 0.5*x2 - 0.3*x3 + x4 + rnormal()
 
-benchmark_psmatch2 treat x1 x2 x3 x4 x5, outcome(y) testname("5 covariates: vs psmatch2")
-benchmark_psmatch2 treat x1 x2 x3 x4 x5, outcome(y) kernel testname("5 covariates kernel: vs psmatch2")
+assert_same_psmatch2 treat x1 x2 x3 x4 x5, outcome(y) testname("5 covariates: vs psmatch2")
+assert_same_psmatch2 treat x1 x2 x3 x4 x5, outcome(y) kernel testname("5 covariates kernel: vs psmatch2")
 
 * SECTION 23: Many Neighbors (vs psmatch2)
 print_section "Many Neighbors (vs psmatch2)"
@@ -457,8 +457,8 @@ gen x2 = rnormal()
 gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
 gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 
-benchmark_psmatch2 treat x1 x2, outcome(y) neighbor(5) testname("NN(5): vs psmatch2")
-benchmark_psmatch2 treat x1 x2, outcome(y) neighbor(10) testname("NN(10): vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) neighbor(5) testname("NN(5): vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) neighbor(10) testname("NN(10): vs psmatch2")
 
 * SECTION 24: Unbalanced Treatment Groups (vs psmatch2)
 print_section "Unbalanced Treatment (vs psmatch2)"
@@ -472,7 +472,7 @@ gen x2 = rnormal()
 gen treat = (0.3*x1 + 0.2*x2 + rnormal() > -0.5)
 gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 
-benchmark_psmatch2 treat x1 x2, outcome(y) testname("unbalanced (many treated): vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) testname("unbalanced (many treated): vs psmatch2")
 
 * Few treated, many controls
 clear
@@ -483,7 +483,7 @@ gen x2 = rnormal()
 gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 1.0)
 gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 
-benchmark_psmatch2 treat x1 x2, outcome(y) testname("unbalanced (few treated): vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) testname("unbalanced (few treated): vs psmatch2")
 
 * SECTION 25: Weight Variable Comparison (vs psmatch2)
 print_section "Weight Variable Comparison (vs psmatch2)"
@@ -497,7 +497,7 @@ gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
 gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 
 * Comprehensive comparison via benchmark helper (checks _weight for controls too)
-benchmark_psmatch2 treat x1 x2, outcome(y) testname("NN: weight comparison via benchmark")
+assert_same_psmatch2 treat x1 x2, outcome(y) testname("NN: weight comparison via benchmark")
 
 * SECTION 26: pscore() with Different Methods (vs psmatch2)
 print_section "pscore() with Methods (vs psmatch2)"
@@ -514,8 +514,8 @@ gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 logit treat x1 x2
 predict double pscore_ext, pr
 
-benchmark_psmatch2 treat, pscore(pscore_ext) outcome(y) kernel testname("pscore() kernel: vs psmatch2")
-benchmark_psmatch2 treat, pscore(pscore_ext) outcome(y) radius caliper(0.1) testname("pscore() radius: vs psmatch2")
+assert_same_psmatch2 treat, pscore(pscore_ext) outcome(y) kernel testname("pscore() kernel: vs psmatch2")
+assert_same_psmatch2 treat, pscore(pscore_ext) outcome(y) radius caliper(0.1) testname("pscore() radius: vs psmatch2")
 
 * SECTION 27: Larger Dataset (vs psmatch2)
 print_section "Larger Dataset (vs psmatch2)"
@@ -529,13 +529,13 @@ gen x3 = rnormal()
 gen treat = (0.3*x1 + 0.2*x2 + 0.1*x3 + rnormal() > 0)
 gen y = 2*treat + x1 + 0.5*x2 - 0.3*x3 + rnormal()
 
-benchmark_psmatch2 treat x1 x2 x3, outcome(y) testname("25K obs: vs psmatch2")
-benchmark_psmatch2 treat x1 x2 x3, outcome(y) kernel testname("25K kernel: vs psmatch2")
+assert_same_psmatch2 treat x1 x2 x3, outcome(y) testname("25K obs: vs psmatch2")
+assert_same_psmatch2 treat x1 x2 x3, outcome(y) kernel testname("25K kernel: vs psmatch2")
 
-* SECTION 28: benchmark_psmatch2 Helper Tests
-print_section "benchmark_psmatch2 Helper"
+* SECTION 28: assert_same_psmatch2 Helper Tests
+print_section "assert_same_psmatch2 Helper"
 
-* Use the benchmark_psmatch2 helper for comprehensive comparison
+* Use the assert_same_psmatch2 helper for comprehensive comparison
 
 clear
 set obs 500
@@ -545,25 +545,25 @@ gen x2 = rnormal()
 gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
 gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 
-benchmark_psmatch2 treat x1 x2, outcome(y) testname("benchmark: NN default")
+assert_same_psmatch2 treat x1 x2, outcome(y) testname("benchmark: NN default")
 
 preserve
-benchmark_psmatch2 treat x1 x2, outcome(y) neighbor(3) testname("benchmark: NN(3)")
+assert_same_psmatch2 treat x1 x2, outcome(y) neighbor(3) testname("benchmark: NN(3)")
 restore
 capture drop _pscore _weight _treated _support _nn _id _n1 _pdif
 
 preserve
-benchmark_psmatch2 treat x1 x2, outcome(y) kernel testname("benchmark: kernel default")
+assert_same_psmatch2 treat x1 x2, outcome(y) kernel testname("benchmark: kernel default")
 restore
 capture drop _pscore _weight _treated _support _nn _id _n1 _pdif
 
 preserve
-benchmark_psmatch2 treat x1 x2, outcome(y) radius caliper(0.1) testname("benchmark: radius 0.1")
+assert_same_psmatch2 treat x1 x2, outcome(y) radius caliper(0.1) testname("benchmark: radius 0.1")
 restore
 capture drop _pscore _weight _treated _support _nn _id _n1 _pdif
 
 preserve
-benchmark_psmatch2 treat x1 x2, outcome(y) logit testname("benchmark: logit")
+assert_same_psmatch2 treat x1 x2, outcome(y) logit testname("benchmark: logit")
 restore
 capture drop _pscore _weight _treated _support _nn _id _n1 _pdif
 
@@ -578,7 +578,7 @@ gen x1 = rnormal()
 gen treat = (_n > 15)
 gen y = 2*treat + x1 + rnormal()
 
-benchmark_psmatch2 treat x1, outcome(y) testname("small sample (N=30): vs psmatch2")
+assert_same_psmatch2 treat x1, outcome(y) testname("small sample (N=30): vs psmatch2")
 
 * Single covariate
 clear
@@ -588,9 +588,9 @@ gen x1 = rnormal()
 gen treat = (0.5*x1 + rnormal() > 0)
 gen y = 2*treat + x1 + rnormal()
 
-benchmark_psmatch2 treat x1, outcome(y) testname("single covariate: vs psmatch2")
+assert_same_psmatch2 treat x1, outcome(y) testname("single covariate: vs psmatch2")
 
-* SECTION 30: Combined Options with benchmark_psmatch2
+* SECTION 30: Combined Options with assert_same_psmatch2
 print_section "Additional Combined Options"
 
 clear
@@ -601,10 +601,10 @@ gen x2 = rnormal()
 gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
 gen y = 2*treat + x1 + 0.5*x2 + rnormal()
 
-benchmark_psmatch2 treat x1 x2, outcome(y) noreplacement ties testname("noreplacement ties: vs psmatch2")
-benchmark_psmatch2 treat x1 x2, outcome(y) kernel bwidth(0.2) testname("kernel bwidth(0.2): vs psmatch2")
-benchmark_psmatch2 treat x1 x2, outcome(y) radius caliper(0.1) common logit testname("radius common logit: vs psmatch2")
-benchmark_psmatch2 treat x1 x2, outcome(y) noreplacement descending common ties testname("descending common ties: vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) noreplacement ties testname("noreplacement ties: vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) kernel bwidth(0.2) testname("kernel bwidth(0.2): vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) radius caliper(0.1) common logit testname("radius common logit: vs psmatch2")
+assert_same_psmatch2 treat x1 x2, outcome(y) noreplacement descending common ties testname("descending common ties: vs psmatch2")
 
 * SECTION: Intentional Error Tests
 * These tests verify that cpsmatch returns the same error codes as psmatch2
@@ -751,7 +751,7 @@ if _rc test_fail "inference with reused control" "r(`=_rc')"
 else test_pass "inference with reused control"
 foreach scale in 1e-12 1e12 {
     gen double scaled_y = y*`scale'
-    benchmark_psmatch2 treat, pscore(ps) outcome(scaled_y) ///
+    assert_same_psmatch2 treat, pscore(ps) outcome(scaled_y) ///
         testname("inference outcome scale `scale'")
     drop scaled_y
 }
@@ -790,7 +790,7 @@ capture noisily {
 }
 if _rc test_fail "inference with fractional control weights" "r(`=_rc')"
 else test_pass "inference with fractional control weights"
-benchmark_psmatch2 treat, pscore(ps) outcome(y) neighbor(2) ///
+assert_same_psmatch2 treat, pscore(ps) outcome(y) neighbor(2) ///
     testname("fractional-weight inference vs psmatch2")
 
 /* psmatch2's Unmatched row uses regress, including for unequal group sizes
@@ -1212,7 +1212,7 @@ if _rc test_fail "P3-10 negative code: generated variables" "rows coded -1"
 else test_pass "P3-10 negative code: generated variables"
 
 * SUMMARY
-do "tests/stata/lib/audit_four_regressions.do" cpsmatch
+do "tests/stata/lib/numerics_oracles.do" cpsmatch
 noi print_summary "cpsmatch"
 }
 

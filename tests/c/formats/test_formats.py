@@ -561,7 +561,13 @@ def parquet_paths_source(folder):
 
 
 def test_parquet_paths_native():
-    """Complete native Parquet parser/decoder corpus and failure injection."""
+    """Complete native Parquet parser/decoder corpus and failure injection.
+
+    Reads complete Parquet files from the repository writer and checked-in independent
+    producers. It checks exact cells, row ranges, codecs, v1/v2 pages, dictionaries/nulls,
+    malformed metadata and page bodies, allocation faults, cleanup and a bounded byte-
+    mutation/truncation corpus.
+    """
     with tempfile.TemporaryDirectory(prefix='ctools-parquet-paths-') as tmp:
         folder=corpus(Path(tmp)/'corpus')
         run_test(Path(tmp),'parquet_paths',parquet_paths_source(folder),modules=PARQUET_READ_MODULES)
@@ -579,7 +585,17 @@ def parquet_write_source(folder):
 
 
 def test_parquet_write_native():
-    """cexport parquet's writer: encoders and whole files read back by the reader."""
+    """cexport parquet's writer: encoders and whole files read back by the reader.
+
+    Checks cexport parquet's writer: its RLE, definition-level, Snappy and Gzip encoders against
+    the reader's decoders, and whole files (every column type, nulls, several row groups,
+    dictionary pages and the fallback past 1 MiB, each codec) read back by the same reader, with
+    identical bytes at 1 and 4 threads. the cexport_parquet case of
+    tests/stata/commands/cexport/ reads the files back with cimport parquet, StataNow's import
+    parquet and csql. The Linux runner selects ASan/UBSan; CTOOLS_SANITIZERS can select an
+    explicitly supported sanitizer combination. Check that the sanitizer runtime is active; a
+    compiler can accept the flag without it.
+    """
     with tempfile.TemporaryDirectory(prefix='ctools-parquet-write-') as tmp:
         run_test(Path(tmp), 'parquet_write', parquet_write_source(Path(tmp)), modules=PARQUET_WRITE_MODULES, openmp=True)
 

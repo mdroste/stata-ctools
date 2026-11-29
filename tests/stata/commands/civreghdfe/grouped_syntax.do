@@ -13,10 +13,10 @@ generate double y = 1 + d + x1 + x2 + rnormal()
 foreach position in before after {
     if "`position'" == "before" local spec y c.(x1 x2) (d=z)
     else local spec y (d=z) c.(x1 x2)
-    benchmark_ivreghdfe `spec', absorb(g) testname("grouped FV `position' IV equation")
+    assert_same_ivreghdfe `spec', absorb(g) testname("grouped FV `position' IV equation")
     if "`position'" == "before" local spec y L(1/2).x1 (d=z) x2
     else local spec y (d=z) L(1/2).x1 x2
-    benchmark_ivreghdfe `spec', absorb(g) testname("lag range `position' IV equation")
+    assert_same_ivreghdfe `spec', absorb(g) testname("lag range `position' IV equation")
 }
 foreach terms in "c.(x1 x2)" "L(1/2).x1 x2" {
     quietly civreghdfe y `terms'
@@ -28,12 +28,12 @@ foreach terms in "c.(x1 x2)" "L(1/2).x1 x2" {
     assert mreldif(e(b),grouped_b) == 0 & mreldif(e(V),grouped_V) == 0
     test_pass "OLS grouped syntax: `terms'"
 }
-benchmark_ivreghdfe y c.(x1 x2) (d=L(1/2).z), absorb(g) testname("nested lag ranges in IV equation")
+assert_same_ivreghdfe y c.(x1 x2) (d=L(1/2).z), absorb(g) testname("nested lag ranges in IV equation")
 * (=z) adds an excluded instrument without endogenous regressors.
-benchmark_ivreghdfe y (=z) x1, absorb(g) testname("instruments without endogenous regressors")
+assert_same_ivreghdfe y (=z) x1, absorb(g) testname("instruments without endogenous regressors")
 generate byte group_a = mod(_n, 2)
 generate byte group_b = mod(_n, 3)
-benchmark_ivreghdfe y i.group_a#i.(group_b) (d=z) x1, absorb(g) testname("FV group after an interaction")
+assert_same_ivreghdfe y i.group_a#i.(group_b) (d=z) x1, absorb(g) testname("FV group after an interaction")
 * A group without "=" that no operator owns is an IV equation missing its equals sign.
 foreach invalid in "y (d=z) (x1=x2)" "y (d=) x1" "y (d=z=z) x1" "y (d=z" "y d=z" "y (d z) x1" "y x1 (d z)" "y (d) (d=z)" {
     capture civreghdfe `invalid'

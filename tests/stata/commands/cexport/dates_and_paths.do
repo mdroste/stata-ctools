@@ -25,13 +25,13 @@ capture noisily {
     assert day == _n-1
     assert note == "hello " + string(_n)
     assert abs(timestamp - (clock("24sep2026 12:34:56.789","DMYhms")+_n)) < .1
-    cimport excel using "tests/data/sep24_dates1900.xlsx", firstrow clear
+    cimport excel using "tests/data/excel_dates_1900.xlsx", firstrow clear
     assert day == td(28feb1900) in 1
     * Native Excel import maps fictitious 29feb1900 (serial 60) to 28feb1900.
     assert day == td(28feb1900) in 2
     assert day == td(01mar1900) in 3
     assert day == 0 in 4
-    cimport excel using "tests/data/sep24_dates1904.xlsx", firstrow clear
+    cimport excel using "tests/data/excel_dates_1904.xlsx", firstrow clear
     assert day == td(01jan1904) in 1
     assert day == 0 in 2
 }

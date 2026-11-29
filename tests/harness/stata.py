@@ -241,9 +241,9 @@ def run_groups(names, out, *, fixture_args=None, cwd=ROOT, check=True):
     expected = {name: available[name][1] for name in names}
     fixture_args = fixture_args or {}
     if "shared/io_encoding" in names and "shared/io_encoding" not in fixture_args:
-        from tests.harness.audit_io_fixtures import make
+        from tests.harness.io_encoding_fixtures import make
 
-        fixture_args = {**fixture_args, "shared/io_encoding": [make(out / "audit_io_fixtures")]}
+        fixture_args = {**fixture_args, "shared/io_encoding": [make(out / "io_encoding_fixtures")]}
     log = out / ("stata.log" if len(names) > 1 else names[0].replace("/", "_") + ".log")
     lines = [
         "clear all",
@@ -334,13 +334,13 @@ def run_groups(names, out, *, fixture_args=None, cwd=ROOT, check=True):
 # Tests that read files built for them, in a disposable working directory, and
 # which set of files each needs.
 FIXTURE_CASES = {
-    "commands/cimport/malformed_files": "oct22",
+    "commands/cimport/malformed_files": "office_files",
     "shared/io_delimited_options": "io_delimited_options",
     "shared/io_excel_options": "io_excel_options",
     "shared/io_formats": "io_formats",
-    "shared/io_integrity": "oct21",
+    "shared/io_integrity": "integrity_files",
     "shared/io_parity": "io_parity",
-    "shared/xlsx_text_nodes": "oct22",
+    "shared/xlsx_text_nodes": "office_files",
 }
 
 
@@ -377,10 +377,10 @@ def run_fixture(name, out, *, check=True):
                     (folder / f"display_formats.{ext}").read_bytes()[:16]
                 )
             args = [folder]
-        elif kind == "oct21":
+        elif kind == "integrity_files":
             fixtures.integrity_fixtures(folder)
             args = [folder, plugin]
-        elif kind == "oct22":
+        elif kind == "office_files":
             fixtures.regression_fixtures(folder)
             args = [folder]
         else:

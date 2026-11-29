@@ -36,7 +36,7 @@ if _rc == 0 test_pass "basic decoding creates string variable"
 else test_fail "basic decoding" "variable not string"
 
 * Test 2.2: Compare with decode
-benchmark_decode foreign, testname("vs decode: foreign")
+assert_same_decode foreign, testname("vs decode: foreign")
 
 * Test 2.3: Labels correctly decoded
 capture drop foreign_str
@@ -63,14 +63,14 @@ label define x_lbl 1 "one" 2 "two" 3 "three" 4 "four" 5 "five" ///
     6 "six" 7 "seven" 8 "eight" 9 "nine" 10 "ten" ///
     11 "eleven" 12 "twelve" 13 "thirteen" 14 "fourteen" 15 "fifteen"
 label values x x_lbl
-benchmark_decode x, testname("vs decode: var with missings")
+assert_same_decode x, testname("vs decode: var with missings")
 
 * Test 2.5: verbose option - verify correctness with verbose enabled
 sysuse auto, clear
-benchmark_decode foreign, testname("[syntax] verbose option") cdecodeopts(verbose)
+assert_same_decode foreign, testname("[syntax] verbose option") cdecodeopts(verbose)
 
 * Test 2.6: threads option - verify correctness with threads(2)
-benchmark_decode foreign, testname("[syntax] threads(2) option") cdecodeopts(threads(2))
+assert_same_decode foreign, testname("[syntax] threads(2) option") cdecodeopts(threads(2))
 
 * Test 2.7: Single observation
 clear
@@ -113,7 +113,7 @@ set obs 50
 gen byte category = mod(_n - 1, 5) + 1
 label define cat_lbl 1 "Alpha" 2 "Beta" 3 "Gamma" 4 "Delta" 5 "Epsilon"
 label values category cat_lbl
-benchmark_decode category, testname("vs decode: 5 categories")
+assert_same_decode category, testname("vs decode: 5 categories")
 
 * SECTION 3: Missing values (10 tests)
 print_section "Missing Values"
@@ -223,7 +223,7 @@ gen byte x = mod(_n, 5) + 1
 replace x = . if mod(_n, 6) == 0
 label define x_lbl 1 "A" 2 "B" 3 "C" 4 "D" 5 "E"
 label values x x_lbl
-benchmark_decode x, testname("vs decode: missing values")
+assert_same_decode x, testname("vs decode: missing values")
 
 * Test 3.9: 90% missing
 clear
@@ -279,7 +279,7 @@ set obs 10
 gen byte x = _n
 label define x_lbl 1 "one" 5 "five" 10 "ten"
 label values x x_lbl
-benchmark_decode x, testname("vs decode: sparse labels")
+assert_same_decode x, testname("vs decode: sparse labels")
 
 * Test 4.4: All values unlabeled
 clear
@@ -349,7 +349,7 @@ gen byte x = mod(_n, 5)
 replace x = . if mod(_n, 7) == 0
 label define x_lbl 0 "zero" 2 "two" 4 "four"
 label values x x_lbl
-benchmark_decode x, testname("vs decode: mixed labels")
+assert_same_decode x, testname("vs decode: mixed labels")
 
 * Test 4.10: Float values (non-integer)
 clear
@@ -413,10 +413,10 @@ else test_fail "combined if/in" "`=r(N)' values differ"
 drop foreign_str foreign_decode
 
 * Test 5.6: Compare if with decode
-benchmark_decode foreign, testname("vs decode: if price>8000") if2("price > 8000")
+assert_same_decode foreign, testname("vs decode: if price>8000") if2("price > 8000")
 
 * Test 5.7: Compare in with decode
-benchmark_decode foreign, testname("vs decode: in 1/30") in2("1/30")
+assert_same_decode foreign, testname("vs decode: in 1/30") in2("1/30")
 
 * Test 5.8: Single observation in
 cdecode foreign in 1/1, generate(foreign_str)
@@ -480,7 +480,7 @@ gen byte x = _n
 label define x_lbl 1 "very long label text here" 2 "another long one" ///
     3 "short" 4 "medium length" 5 "x"
 label values x x_lbl
-benchmark_decode x, testname("vs decode: maxlength(5)") maxlength(5)
+assert_same_decode x, testname("vs decode: maxlength(5)") maxlength(5)
 
 * Test 6.5: maxlength with exact length match
 clear
@@ -529,7 +529,7 @@ set obs 10
 gen byte x = mod(_n, 3) + 1
 label define x_lbl 1 "category_one" 2 "category_two" 3 "category_three"
 label values x x_lbl
-benchmark_decode x, testname("vs decode: maxlength(8)") maxlength(8)
+assert_same_decode x, testname("vs decode: maxlength(8)") maxlength(8)
 
 * Test 6.10: maxlength with empty strings (missing/unlabeled)
 clear
@@ -572,7 +572,7 @@ forvalues i = 1/10 {
     else label define cat_lbl `i' "`lbl'", add
 }
 label values category cat_lbl
-benchmark_decode category, testname("500k observations")
+assert_same_decode category, testname("500k observations")
 
 * Test 7.3: 1M observations - verify correctness on sample
 clear
@@ -580,7 +580,7 @@ set obs 1000000
 gen byte category = mod(_n, 3) + 1
 label define cat_lbl 1 "One" 2 "Two" 3 "Three"
 label values category cat_lbl
-benchmark_decode category, testname("1M observations")
+assert_same_decode category, testname("1M observations")
 
 * Test 7.4: Large with if condition
 clear
@@ -604,7 +604,7 @@ label define cat_lbl 1 "This is a fairly long label for category one" ///
     4 "Medium length label" ///
     5 "The fifth and final category with long text"
 label values category cat_lbl
-benchmark_decode category, testname("large with long labels")
+assert_same_decode category, testname("large with long labels")
 
 * Test 7.6: Large with threads(4)
 clear
@@ -612,7 +612,7 @@ set obs 500000
 gen byte category = mod(_n, 5) + 1
 label define cat_lbl 1 "A" 2 "B" 3 "C" 4 "D" 5 "E"
 label values category cat_lbl
-benchmark_decode category, testname("large with threads(4)") cdecodeopts(threads(4))
+assert_same_decode category, testname("large with threads(4)") cdecodeopts(threads(4))
 
 * Test 7.7: Large with many missing
 clear
@@ -667,7 +667,7 @@ set obs 50000
 gen byte category = mod(_n, 5) + 1
 label define cat_lbl 1 "One" 2 "Two" 3 "Three" 4 "Four" 5 "Five"
 label values category cat_lbl
-benchmark_decode category, testname("vs decode: 50k obs")
+assert_same_decode category, testname("vs decode: 50k obs")
 
 * SECTION 8: Special characters in labels (10 tests)
 print_section "Special Characters in Labels"
@@ -690,7 +690,7 @@ label define x_lbl 1 "  leading" 2 "trailing  " 3 "  both  "
 label values x x_lbl
 cdecode x, generate(x_str)
 * Note: Stata's decode may trim spaces
-benchmark_decode x, testname("vs decode: leading/trailing spaces")
+assert_same_decode x, testname("vs decode: leading/trailing spaces")
 
 * Test 8.3: Commas in labels
 clear
@@ -748,7 +748,7 @@ set obs 5
 gen byte x = _n
 label define x_lbl 1 "Hello!" 2 "#hashtag" 3 "$100" 4 "a+b=c" 5 "x*y"
 label values x x_lbl
-benchmark_decode x, testname("vs decode: special chars")
+assert_same_decode x, testname("vs decode: special chars")
 
 * Test 8.9: Dashes and underscores
 clear
@@ -767,48 +767,48 @@ gen byte x = _n
 label define x_lbl 1 "Item #1 (new)" 2 "50% off - sale!" 3 "A/B test: v2.0"
 label values x x_lbl
 cdecode x, generate(x_str)
-benchmark_decode x, testname("vs decode: mixed special")
+assert_same_decode x, testname("vs decode: mixed special")
 
 * SECTION 9: Real-world datasets (10 tests)
 print_section "Real-World Datasets"
 
 * Test 9.1: auto - foreign
 sysuse auto, clear
-benchmark_decode foreign, testname("auto: foreign")
+assert_same_decode foreign, testname("auto: foreign")
 
 * Test 9.2: citytemp - division
 sysuse citytemp, clear
-benchmark_decode division, testname("citytemp: division")
+assert_same_decode division, testname("citytemp: division")
 
 * Test 9.3: census - region
 sysuse census, clear
-benchmark_decode region, testname("census: region")
+assert_same_decode region, testname("census: region")
 
 * Test 9.4: nlswork - race
 ctools_fixture nlswork, clear
-benchmark_decode race, testname("nlswork: race")
+assert_same_decode race, testname("nlswork: race")
 
 * Test 9.5: nlswork - msp
-benchmark_decode msp, testname("nlswork: msp")
+assert_same_decode msp, testname("nlswork: msp")
 
 * Test 9.6: citytemp - region
 sysuse citytemp, clear
-benchmark_decode region, testname("citytemp: region")
+assert_same_decode region, testname("citytemp: region")
 
 * Test 9.7: pop2000 - agegrp
 sysuse pop2000, clear
-benchmark_decode agegrp, testname("pop2000: agegrp")
+assert_same_decode agegrp, testname("pop2000: agegrp")
 
 * Test 9.8: voter - candidat
 sysuse voter, clear
-benchmark_decode candidat, testname("voter: candidat")
+assert_same_decode candidat, testname("voter: candidat")
 
 * Test 9.9: voter - inc
-benchmark_decode inc, testname("voter: inc")
+assert_same_decode inc, testname("voter: inc")
 
 * Test 9.10: bpwide - agegrp
 sysuse bpwide, clear
-benchmark_decode agegrp, testname("bpwide: agegrp")
+assert_same_decode agegrp, testname("bpwide: agegrp")
 
 * SECTION 10: Pathological data (10 tests)
 print_section "Pathological Data"
@@ -889,7 +889,7 @@ forvalues i = 1/7 {
     else label define x_lbl `i' "`lbl'", add
 }
 label values x x_lbl
-benchmark_decode x, testname("cyclic pattern: every decoded label")
+assert_same_decode x, testname("cyclic pattern: every decoded label")
 
 * Test 10.7: Sparse data (mostly missing)
 clear
@@ -923,7 +923,7 @@ set obs 50
 gen byte x = cond(mod(_n, 10) == 0, 1, cond(mod(_n, 10) == 5, ., 2))
 label define x_lbl 1 "rare" 2 "common"
 label values x x_lbl
-benchmark_decode x, testname("vs decode: pathological")
+assert_same_decode x, testname("vs decode: pathological")
 
 * Test 10.10: Extreme value range
 clear
@@ -1025,64 +1025,64 @@ else test_fail "obs count" "changed"
 
 * Test 12.5: Full comparison on census
 sysuse census, clear
-benchmark_decode region, testname("full comparison: census region")
+assert_same_decode region, testname("full comparison: census region")
 
 * SECTION 13: Comprehensive sysuse/webuse dataset tests
 print_section "Comprehensive Dataset Tests (sysuse/webuse)"
 
 * auto dataset - foreign
 sysuse auto, clear
-benchmark_decode foreign, testname("auto: foreign (2 labels)")
+assert_same_decode foreign, testname("auto: foreign (2 labels)")
 
 * census dataset - region
 sysuse census, clear
-benchmark_decode region, testname("census: region (4 labels)")
+assert_same_decode region, testname("census: region (4 labels)")
 
 * citytemp dataset - division and region
 sysuse citytemp, clear
-benchmark_decode division, testname("citytemp: division (9 labels)")
-benchmark_decode region, testname("citytemp: region (4 labels)")
+assert_same_decode division, testname("citytemp: division (9 labels)")
+assert_same_decode region, testname("citytemp: region (4 labels)")
 
 * pop2000 dataset - agegrp
 sysuse pop2000, clear
-benchmark_decode agegrp, testname("pop2000: agegrp")
+assert_same_decode agegrp, testname("pop2000: agegrp")
 
 * voter dataset - candidat, inc
 sysuse voter, clear
-benchmark_decode candidat, testname("voter: candidat")
-benchmark_decode inc, testname("voter: inc")
+assert_same_decode candidat, testname("voter: candidat")
+assert_same_decode inc, testname("voter: inc")
 
 * bpwide dataset - agegrp
 sysuse bpwide, clear
-benchmark_decode agegrp, testname("bpwide: agegrp")
+assert_same_decode agegrp, testname("bpwide: agegrp")
 
 * educ99gdp dataset
 sysuse educ99gdp, clear
 capture confirm variable region
 if _rc == 0 {
-    benchmark_decode region, testname("educ99gdp: region")
+    assert_same_decode region, testname("educ99gdp: region")
 }
 
 * nlsw88 dataset - comprehensive labeled variables
 ctools_fixture nlsw88, clear
-benchmark_decode race, testname("nlsw88: race")
-benchmark_decode occupation, testname("nlsw88: occupation")
-benchmark_decode industry, testname("nlsw88: industry")
-benchmark_decode married, testname("nlsw88: married")
-benchmark_decode collgrad, testname("nlsw88: collgrad")
-benchmark_decode union, testname("nlsw88: union")
-benchmark_decode south, testname("nlsw88: south")
-benchmark_decode smsa, testname("nlsw88: smsa")
-benchmark_decode c_city, testname("nlsw88: c_city")
+assert_same_decode race, testname("nlsw88: race")
+assert_same_decode occupation, testname("nlsw88: occupation")
+assert_same_decode industry, testname("nlsw88: industry")
+assert_same_decode married, testname("nlsw88: married")
+assert_same_decode collgrad, testname("nlsw88: collgrad")
+assert_same_decode union, testname("nlsw88: union")
+assert_same_decode south, testname("nlsw88: south")
+assert_same_decode smsa, testname("nlsw88: smsa")
+assert_same_decode c_city, testname("nlsw88: c_city")
 
 * nlswork dataset - panel data with labels
 ctools_fixture nlswork, clear
-benchmark_decode race, testname("nlswork: race")
-benchmark_decode msp, testname("nlswork: msp")
-benchmark_decode nev_mar, testname("nlswork: nev_mar")
-benchmark_decode collgrad, testname("nlswork: collgrad")
-benchmark_decode union, testname("nlswork: union")
-benchmark_decode south, testname("nlswork: south")
+assert_same_decode race, testname("nlswork: race")
+assert_same_decode msp, testname("nlswork: msp")
+assert_same_decode nev_mar, testname("nlswork: nev_mar")
+assert_same_decode collgrad, testname("nlswork: collgrad")
+assert_same_decode union, testname("nlswork: union")
+assert_same_decode south, testname("nlswork: south")
 
 * grunfeld dataset
 ctools_fixture grunfeld, clear
@@ -1090,7 +1090,7 @@ capture confirm numeric variable company
 if _rc == 0 {
     capture local lbl : value label company
     if "`lbl'" != "" {
-        benchmark_decode company, testname("grunfeld: company")
+        assert_same_decode company, testname("grunfeld: company")
     }
 }
 
@@ -1100,7 +1100,7 @@ capture confirm numeric variable region
 if _rc == 0 {
     capture local lbl : value label region
     if "`lbl'" != "" {
-        benchmark_decode region, testname("lifeexp: region")
+        assert_same_decode region, testname("lifeexp: region")
     }
 }
 
@@ -1113,7 +1113,7 @@ set obs 3
 gen byte x = _n
 label define x_lbl 1 `"He said "hello""' 2 `"She's here"' 3 `"It's "fine""'
 label values x x_lbl
-benchmark_decode x, testname("labels with quotes")
+assert_same_decode x, testname("labels with quotes")
 
 * Labels with commas
 clear
@@ -1121,7 +1121,7 @@ set obs 3
 gen byte x = _n
 label define x_lbl 1 "Smith, John" 2 "Doe, Jane" 3 "one, two, three"
 label values x x_lbl
-benchmark_decode x, testname("labels with commas")
+assert_same_decode x, testname("labels with commas")
 
 * Labels with tabs
 clear
@@ -1129,7 +1129,7 @@ set obs 3
 gen byte x = _n
 label define x_lbl 1 "col1	col2" 2 "tab	here" 3 "no tab"
 label values x x_lbl
-benchmark_decode x, testname("labels with tabs")
+assert_same_decode x, testname("labels with tabs")
 
 * Labels with semicolons and colons
 clear
@@ -1137,7 +1137,7 @@ set obs 3
 gen byte x = _n
 label define x_lbl 1 "time: 12:30" 2 "list; item; another" 3 "a:b;c"
 label values x x_lbl
-benchmark_decode x, testname("labels with semicolons/colons")
+assert_same_decode x, testname("labels with semicolons/colons")
 
 * Labels with special symbols
 clear
@@ -1145,7 +1145,7 @@ set obs 5
 gen byte x = _n
 label define x_lbl 1 "100% done" 2 "A & B" 3 "$500" 4 "#hashtag" 5 "@mention"
 label values x x_lbl
-benchmark_decode x, testname("labels with special symbols")
+assert_same_decode x, testname("labels with special symbols")
 
 * Labels with parentheses and brackets
 clear
@@ -1153,7 +1153,7 @@ set obs 4
 gen byte x = _n
 label define x_lbl 1 "(parentheses)" 2 "[brackets]" 3 "{braces}" 4 "<angles>"
 label values x x_lbl
-benchmark_decode x, testname("labels with brackets")
+assert_same_decode x, testname("labels with brackets")
 
 * Labels with slashes
 clear
@@ -1161,7 +1161,7 @@ set obs 3
 gen byte x = _n
 label define x_lbl 1 "path/to/file" 2 "a\b\c" 3 "yes/no"
 label values x x_lbl
-benchmark_decode x, testname("labels with slashes")
+assert_same_decode x, testname("labels with slashes")
 
 * Labels with math operators
 clear
@@ -1169,7 +1169,7 @@ set obs 4
 gen byte x = _n
 label define x_lbl 1 "a+b=c" 2 "x-y" 3 "a*b" 4 "x/y"
 label values x x_lbl
-benchmark_decode x, testname("labels with math operators")
+assert_same_decode x, testname("labels with math operators")
 
 * SECTION 15: Pathological labels - Leading/trailing spaces
 print_section "Pathological Labels - Whitespace"
@@ -1180,7 +1180,7 @@ set obs 3
 gen byte x = _n
 label define x_lbl 1 " leading" 2 "  double leading" 3 "   triple leading"
 label values x x_lbl
-benchmark_decode x, testname("labels with leading spaces")
+assert_same_decode x, testname("labels with leading spaces")
 
 * Labels with trailing spaces
 clear
@@ -1188,7 +1188,7 @@ set obs 3
 gen byte x = _n
 label define x_lbl 1 "trailing " 2 "trailing  " 3 "trailing   "
 label values x x_lbl
-benchmark_decode x, testname("labels with trailing spaces")
+assert_same_decode x, testname("labels with trailing spaces")
 
 * Labels with both leading and trailing spaces
 clear
@@ -1196,7 +1196,7 @@ set obs 3
 gen byte x = _n
 label define x_lbl 1 " both " 2 "  both  " 3 "   both   "
 label values x x_lbl
-benchmark_decode x, testname("labels with both lead/trail spaces")
+assert_same_decode x, testname("labels with both lead/trail spaces")
 
 * Labels with multiple internal spaces
 clear
@@ -1204,7 +1204,7 @@ set obs 3
 gen byte x = _n
 label define x_lbl 1 "hello  world" 2 "a   b   c" 3 "lots    of    space"
 label values x x_lbl
-benchmark_decode x, testname("labels with internal spaces")
+assert_same_decode x, testname("labels with internal spaces")
 
 * Labels that are only whitespace
 clear
@@ -1212,7 +1212,7 @@ set obs 3
 gen byte x = _n
 label define x_lbl 1 " " 2 "  " 3 "   "
 label values x x_lbl
-benchmark_decode x, testname("labels with only whitespace")
+assert_same_decode x, testname("labels with only whitespace")
 
 * SECTION 16: Pathological labels - Long labels
 print_section "Pathological Labels - Long Labels"
@@ -1237,7 +1237,7 @@ gen byte x = _n
 local long70 = "x" * 70
 label define x_lbl 1 "a" 2 "`long70'" 3 "bc" 4 "longer label here"
 label values x x_lbl
-benchmark_decode x, testname("mixed short and long labels")
+assert_same_decode x, testname("mixed short and long labels")
 
 * Very long labels with special characters
 clear
@@ -1246,7 +1246,7 @@ gen byte x = _n
 local mixed_long = "a,b c:d;e" * 7
 label define x_lbl 1 "`mixed_long'" 2 "short"
 label values x x_lbl
-benchmark_decode x, testname("long labels with special chars")
+assert_same_decode x, testname("long labels with special chars")
 
 * SECTION 17: Pathological labels - Empty and unusual labels
 print_section "Pathological Labels - Empty and Unusual"
@@ -1267,7 +1267,7 @@ set obs 5
 gen byte x = _n
 label define x_lbl 1 "a" 2 "b" 3 "1" 4 " " 5 "."
 label values x x_lbl
-benchmark_decode x, testname("single character labels")
+assert_same_decode x, testname("single character labels")
 
 * Numeric-looking labels
 clear
@@ -1275,7 +1275,7 @@ set obs 4
 gen byte x = _n
 label define x_lbl 1 "123" 2 "45.67" 3 "-89" 4 "1e10"
 label values x x_lbl
-benchmark_decode x, testname("numeric-looking labels")
+assert_same_decode x, testname("numeric-looking labels")
 
 * SECTION 18: Pathological labels - Unicode/international characters
 print_section "Pathological Labels - Unicode/International"
@@ -1286,7 +1286,7 @@ set obs 4
 gen byte x = _n
 label define x_lbl 1 "Jose Garcia" 2 "Francois Muller" 3 "Soren Jensen" 4 "Cafe Creme"
 label values x x_lbl
-benchmark_decode x, testname("basic Latin extended")
+assert_same_decode x, testname("basic Latin extended")
 
 * German characters
 clear
@@ -1294,7 +1294,7 @@ set obs 3
 gen byte x = _n
 label define x_lbl 1 "Munchen" 2 "Dusseldorf" 3 "Strasse"
 label values x x_lbl
-benchmark_decode x, testname("German characters")
+assert_same_decode x, testname("German characters")
 
 * Mixed ASCII and extended
 clear
@@ -1302,7 +1302,7 @@ set obs 3
 gen byte x = _n
 label define x_lbl 1 "Mix: A-Z and cafe" 2 "123 strasse" 3 "Jose #1"
 label values x x_lbl
-benchmark_decode x, testname("mixed ASCII and extended")
+assert_same_decode x, testname("mixed ASCII and extended")
 
 * SECTION 19: Pathological labels - Gap values (non-consecutive)
 print_section "Pathological Labels - Non-Consecutive Values"
@@ -1330,7 +1330,7 @@ replace x = 1000 in 3
 replace x = 10000 in 4
 label define x_lbl 1 "tiny" 100 "hundred" 1000 "thousand" 10000 "ten thousand"
 label values x x_lbl
-benchmark_decode x, testname("large gaps in values")
+assert_same_decode x, testname("large gaps in values")
 
 * Random-looking value assignments
 clear
@@ -1342,7 +1342,7 @@ replace x = 99 in 4
 replace x = 137 in 5
 label define x_lbl 7 "lucky" 23 "jordan" 42 "answer" 99 "gretzky" 137 "fine structure"
 label values x x_lbl
-benchmark_decode x, testname("random value assignments")
+assert_same_decode x, testname("random value assignments")
 
 * SECTION 20: Pathological labels - Negative values
 print_section "Pathological Labels - Negative Values"
@@ -1357,7 +1357,7 @@ replace x = 1 in 4
 replace x = 2 in 5
 label define x_lbl -2 "minus two" -1 "minus one" 0 "zero" 1 "one" 2 "two"
 label values x x_lbl
-benchmark_decode x, testname("negative values labeled")
+assert_same_decode x, testname("negative values labeled")
 
 * Large negative values
 clear
@@ -1368,7 +1368,7 @@ replace x = -10 in 3
 replace x = -1 in 4
 label define x_lbl -1000 "neg thousand" -100 "neg hundred" -10 "neg ten" -1 "neg one"
 label values x x_lbl
-benchmark_decode x, testname("large negative values")
+assert_same_decode x, testname("large negative values")
 
 * Mix of negative and positive
 clear
@@ -1381,7 +1381,7 @@ replace x = 999 in 5
 replace x = . in 6
 label define x_lbl -999 "min" -1 "neg" 0 "zero" 1 "pos" 999 "max"
 label values x x_lbl
-benchmark_decode x, testname("mixed negative/positive with missing")
+assert_same_decode x, testname("mixed negative/positive with missing")
 
 * Only negative values
 clear
@@ -1389,7 +1389,7 @@ set obs 5
 gen int x = -1 * _n
 label define x_lbl -1 "one" -2 "two" -3 "three" -4 "four" -5 "five"
 label values x x_lbl
-benchmark_decode x, testname("only negative values")
+assert_same_decode x, testname("only negative values")
 
 * SECTION 21: Pathological labels - Very large number of labels
 print_section "Pathological Labels - Many Label Values"
@@ -1445,7 +1445,7 @@ forvalues i = 1/200 {
     else label define x_lbl `i' "`lbl'", add
 }
 label values x x_lbl
-benchmark_decode x, testname("vs decode: 200 unique labels")
+assert_same_decode x, testname("vs decode: 200 unique labels")
 
 * SECTION 22: Missing value handling - Extended missing
 print_section "Missing Values - Extended"
@@ -1501,7 +1501,7 @@ replace x = .z in 5
 replace x = . in 8
 label define x_lbl 1 "one" 3 "three" 4 "four" 6 "six" 7 "seven" 9 "nine" 10 "ten"
 label values x x_lbl
-benchmark_decode x, testname("vs decode: mixed extended missing")
+assert_same_decode x, testname("vs decode: mixed extended missing")
 
 * Alternating missing pattern
 clear
@@ -1517,7 +1517,7 @@ forvalues i = 1/10 {
     else label define x_lbl `val' "`lbl'", add
 }
 label values x x_lbl
-benchmark_decode x, testname("alternating missing pattern")
+assert_same_decode x, testname("alternating missing pattern")
 
 * All missing values (stress test)
 clear
@@ -1539,7 +1539,7 @@ set obs 10
 gen byte x = mod(_n - 1, 5) + 1
 label define x_lbl 1 "one" 2 "two" 3 "three" 4 "four" 5 "five"
 label values x x_lbl
-benchmark_decode x, testname("byte variable")
+assert_same_decode x, testname("byte variable")
 
 * int variable with labels
 clear
@@ -1547,7 +1547,7 @@ set obs 10
 gen int x = mod(_n - 1, 5) + 1000
 label define x_lbl 1000 "thousand" 1001 "thousand one" 1002 "thousand two" 1003 "thousand three" 1004 "thousand four"
 label values x x_lbl
-benchmark_decode x, testname("int variable")
+assert_same_decode x, testname("int variable")
 
 * long variable with labels
 clear
@@ -1555,7 +1555,7 @@ set obs 10
 gen long x = mod(_n - 1, 5) + 100000
 label define x_lbl 100000 "100k" 100001 "100k+1" 100002 "100k+2" 100003 "100k+3" 100004 "100k+4"
 label values x x_lbl
-benchmark_decode x, testname("long variable")
+assert_same_decode x, testname("long variable")
 
 * float variable (unusual but allowed)
 clear
@@ -1563,7 +1563,7 @@ set obs 5
 gen float x = _n
 label define x_lbl 1 "one" 2 "two" 3 "three" 4 "four" 5 "five"
 label values x x_lbl
-benchmark_decode x, testname("float variable (integer values)")
+assert_same_decode x, testname("float variable (integer values)")
 
 * double variable (unusual but allowed)
 clear
@@ -1571,7 +1571,7 @@ set obs 5
 gen double x = _n
 label define x_lbl 1 "one" 2 "two" 3 "three" 4 "four" 5 "five"
 label values x x_lbl
-benchmark_decode x, testname("double variable (integer values)")
+assert_same_decode x, testname("double variable (integer values)")
 
 * byte at boundaries
 clear
@@ -1581,7 +1581,7 @@ replace x = 0 in 2
 replace x = 100 in 3
 label define x_lbl -127 "min byte" 0 "zero" 100 "hundred"
 label values x x_lbl
-benchmark_decode x, testname("byte at boundaries")
+assert_same_decode x, testname("byte at boundaries")
 
 * int at boundaries
 clear
@@ -1591,7 +1591,7 @@ replace x = 0 in 2
 replace x = 32740 in 3
 label define x_lbl -32767 "min int" 0 "zero" 32740 "near max int"
 label values x x_lbl
-benchmark_decode x, testname("int at boundaries")
+assert_same_decode x, testname("int at boundaries")
 
 * SECTION 24: maxlength option comprehensive tests
 print_section "maxlength Option Comprehensive"
@@ -1612,7 +1612,7 @@ set obs 5
 gen byte x = _n
 label define x_lbl 1 "alpha" 2 "beta" 3 "gamma" 4 "delta" 5 "epsilon"
 label values x x_lbl
-benchmark_decode x, testname("vs decode: maxlength(2)") maxlength(2)
+assert_same_decode x, testname("vs decode: maxlength(2)") maxlength(2)
 
 * maxlength(3)
 clear
@@ -1620,7 +1620,7 @@ set obs 5
 gen byte x = _n
 label define x_lbl 1 "alpha" 2 "beta" 3 "gamma" 4 "delta" 5 "epsilon"
 label values x x_lbl
-benchmark_decode x, testname("vs decode: maxlength(3)") maxlength(3)
+assert_same_decode x, testname("vs decode: maxlength(3)") maxlength(3)
 
 * maxlength(10)
 clear
@@ -1628,7 +1628,7 @@ set obs 5
 gen byte x = _n
 label define x_lbl 1 "this is very long" 2 "short" 3 "medium text" 4 "another long one" 5 "tiny"
 label values x x_lbl
-benchmark_decode x, testname("vs decode: maxlength(10)") maxlength(10)
+assert_same_decode x, testname("vs decode: maxlength(10)") maxlength(10)
 
 * maxlength(20)
 clear
@@ -1637,7 +1637,7 @@ gen byte x = _n
 local long30 = "a" * 30
 label define x_lbl 1 "`long30'" 2 "short" 3 "medium" 4 "`long30'" 5 "x"
 label values x x_lbl
-benchmark_decode x, testname("vs decode: maxlength(20)") maxlength(20)
+assert_same_decode x, testname("vs decode: maxlength(20)") maxlength(20)
 
 * maxlength(50)
 clear
@@ -1646,7 +1646,7 @@ gen byte x = _n
 local long70 = "b" * 70
 label define x_lbl 1 "`long70'" 2 "short" 3 "`long70'"
 label values x x_lbl
-benchmark_decode x, testname("vs decode: maxlength(50)") maxlength(50)
+assert_same_decode x, testname("vs decode: maxlength(50)") maxlength(50)
 
 * maxlength exactly matching label length
 clear
@@ -1664,7 +1664,7 @@ set obs 4
 gen byte x = _n
 label define x_lbl 1 "" 2 "a" 3 "" 4 "test"
 label values x x_lbl
-benchmark_decode x, testname("vs decode: maxlength with empty") maxlength(2)
+assert_same_decode x, testname("vs decode: maxlength with empty") maxlength(2)
 
 * Large maxlength (no truncation)
 clear
@@ -1672,7 +1672,7 @@ set obs 3
 gen byte x = _n
 label define x_lbl 1 "short" 2 "medium length" 3 "this is a bit longer"
 label values x x_lbl
-benchmark_decode x, testname("vs decode: maxlength(100) no truncation") maxlength(100)
+assert_same_decode x, testname("vs decode: maxlength(100) no truncation") maxlength(100)
 
 * SECTION 25: Large datasets
 print_section "Large Datasets"
@@ -1770,7 +1770,7 @@ set obs 20000
 gen byte category = mod(_n, 5) + 1
 label define cat_lbl 1 "Alpha" 2 "Beta" 3 "Gamma" 4 "Delta" 5 "Epsilon"
 label values category cat_lbl
-benchmark_decode category, testname("vs decode: 20K observations")
+assert_same_decode category, testname("vs decode: 20K observations")
 
 * SECTION 26: if/in conditions comprehensive
 print_section "if/in Conditions Comprehensive"
@@ -1837,11 +1837,11 @@ else test_fail "in middle" "wrong count"
 
 * Combined if and in - compare with decode
 sysuse auto, clear
-benchmark_decode foreign, testname("vs decode: if mpg>20 in 1/50") if2("mpg > 20") in2("1/50")
+assert_same_decode foreign, testname("vs decode: if mpg>20 in 1/50") if2("mpg > 20") in2("1/50")
 
 * Complex if condition
 sysuse auto, clear
-benchmark_decode foreign, testname("vs decode: complex if") if2("price > 5000 & mpg < 25")
+assert_same_decode foreign, testname("vs decode: complex if") if2("price > 5000 & mpg < 25")
 
 * in with single observation
 clear
@@ -1876,7 +1876,7 @@ forvalues i = 1/10 {
     else label define x_lbl `i' "cat_`i'", add
 }
 label values x x_lbl
-benchmark_decode x, if2("value > 0.9") in2("1/25000") ///
+assert_same_decode x, if2("value > 0.9") in2("1/25000") ///
     testname("if and in on large dataset: exact rows and labels")
 
 * SECTION 27: Replace option tests
@@ -2103,7 +2103,7 @@ forvalues i = 1/10 {
     else label define x_lbl `i' "`lbl'", add
 }
 label values x x_lbl
-benchmark_decode x, testname("scattered extended missings")
+assert_same_decode x, testname("scattered extended missings")
 
 * Test 29.3: Only extended missing values
 clear
@@ -2424,7 +2424,7 @@ if `same' & "`before'" == "`after'" test_pass "P3-02 decode fallback between plu
 else test_fail "P3-02 decode fallback between plugin outputs" "values `same' order `after'"
 drop o_a o_b o_c
 * End of cdecode validation
-do "tests/stata/lib/six_release_regressions.do" cdecode
+do "tests/stata/lib/command_edge_cases.do" cdecode
 noi print_summary "cdecode"
 }
 

@@ -4,7 +4,7 @@
 * offset, exposure, factor variables, if/in, missing data,
 * collinearity, large datasets, pathological values, error handling
 * VERIFICATION: All tests compare e() scalars, e(b), and e(V) between
-* ppmlhdfe and cppmlhdfe using the benchmark_ppmlhdfe helper
+* ppmlhdfe and cppmlhdfe using the assert_same_ppmlhdfe helper
 
 do tests/stata/lib/validate_setup.do
 
@@ -43,16 +43,16 @@ noi di as text "--- Section 1: Basic Fixed Effects (ships) ---"
 
 load_ships_data
 
-benchmark_ppmlhdfe accident op_75_79 co_65_69 co_70_74 co_75_79, ///
+assert_same_ppmlhdfe accident op_75_79 co_65_69 co_70_74 co_75_79, ///
     absorb(ship) vce(robust) testname("ships: single FE robust")
 
-benchmark_ppmlhdfe accident op_75_79 co_65_69 co_70_74 co_75_79, ///
+assert_same_ppmlhdfe accident op_75_79 co_65_69 co_70_74 co_75_79, ///
     absorb(ship) testname("ships: single FE unadjusted")
 
-benchmark_ppmlhdfe accident op_75_79, ///
+assert_same_ppmlhdfe accident op_75_79, ///
     absorb(ship) vce(robust) testname("ships: single covariate")
 
-benchmark_ppmlhdfe accident co_65_69 co_70_74 co_75_79, ///
+assert_same_ppmlhdfe accident co_65_69 co_70_74 co_75_79, ///
     absorb(ship) vce(robust) testname("ships: three covariates")
 
 * SECTION 2: Exposure and offset
@@ -60,7 +60,7 @@ noi di as text "--- Section 2: Exposure and Offset ---"
 
 load_ships_data
 
-benchmark_ppmlhdfe accident op_75_79 co_65_69 co_70_74 co_75_79, ///
+assert_same_ppmlhdfe accident op_75_79 co_65_69 co_70_74 co_75_79, ///
     absorb(ship) exposure(service) vce(robust) testname("ships: exposure")
 
 * Offset with synthetic data
@@ -73,7 +73,7 @@ gen offset_var = rnormal() * 0.5
 gen mu = exp(0.3 * x + offset_var + 0.05 * fe1)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1) offset(offset_var) vce(robust) testname("synth: offset")
 
 * Exposure with synthetic data
@@ -86,7 +86,7 @@ gen exposure_var = 1 + runiform() * 10
 gen mu = exp(0.3 * x + 0.05 * fe1) * exposure_var
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1) exposure(exposure_var) vce(robust) testname("synth: exposure")
 
 * SECTION 3: Two-way FE
@@ -101,13 +101,13 @@ gen x = rnormal()
 gen mu = exp(0.3 * x + 0.05 * fe1 + 0.1 * fe2)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1 fe2) vce(robust) testname("synth: two-way FE robust")
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1 fe2) testname("synth: two-way FE unadjusted")
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1 fe2) vce(cluster fe1) testname("synth: two-way FE cluster")
 
 * SECTION 4: Three-way FE
@@ -123,10 +123,10 @@ gen x = rnormal()
 gen mu = exp(0.3 * x + 0.05 * fe1 + 0.1 * fe2 + 0.15 * fe3)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1 fe2 fe3) vce(robust) testname("synth: three-way FE robust")
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1 fe2 fe3) vce(cluster fe1) testname("synth: three-way FE cluster")
 
 * SECTION 5: VCE options
@@ -134,10 +134,10 @@ noi di as text "--- Section 5: VCE Options ---"
 
 load_ships_data
 
-benchmark_ppmlhdfe accident op_75_79 co_65_69 co_70_74 co_75_79, ///
+assert_same_ppmlhdfe accident op_75_79 co_65_69 co_70_74 co_75_79, ///
     absorb(ship) vce(robust) testname("ships: vce(robust)")
 
-benchmark_ppmlhdfe accident op_75_79 co_65_69 co_70_74 co_75_79, ///
+assert_same_ppmlhdfe accident op_75_79 co_65_69 co_70_74 co_75_79, ///
     absorb(ship) vce(cluster ship) testname("ships: vce(cluster ship)")
 
 * Cluster variable different from FE
@@ -150,7 +150,7 @@ gen x = rnormal()
 gen mu = exp(0.3 * x + 0.05 * fe1)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(cluster cluster_id) testname("synth: cluster != FE")
 
 * Many small clusters
@@ -163,7 +163,7 @@ gen x = rnormal()
 gen mu = exp(0.3 * x)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(cluster cluster_id) testname("synth: many small clusters (300)")
 
 * Few large clusters
@@ -176,7 +176,7 @@ gen x = rnormal()
 gen mu = exp(0.3 * x)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(cluster cluster_id) testname("synth: few large clusters (5)")
 
 * SECTION 6: Frequency weights
@@ -192,13 +192,13 @@ gen mu = exp(0.3 * x1 - 0.2 * x2)
 gen y = rpoisson(mu)
 gen fw = 1 + int(runiform()*3)
 
-benchmark_ppmlhdfe y x1 x2 [fw=fw], ///
+assert_same_ppmlhdfe y x1 x2 [fw=fw], ///
     absorb(fe1) vce(robust) testname("synth: fweight robust")
 
-benchmark_ppmlhdfe y x1 x2 [fw=fw], ///
+assert_same_ppmlhdfe y x1 x2 [fw=fw], ///
     absorb(fe1) testname("synth: fweight unadjusted")
 
-benchmark_ppmlhdfe y x1 x2 [fw=fw], ///
+assert_same_ppmlhdfe y x1 x2 [fw=fw], ///
     absorb(fe1) vce(cluster fe1) testname("synth: fweight cluster")
 
 * Large frequency weights
@@ -211,7 +211,7 @@ gen mu = exp(0.3 * x)
 gen y = rpoisson(mu)
 gen fw = 10 + int(runiform()*90)
 
-benchmark_ppmlhdfe y x [fw=fw], ///
+assert_same_ppmlhdfe y x [fw=fw], ///
     absorb(fe1) vce(robust) testname("synth: large fweights")
 
 * SECTION 7: Analytic weights
@@ -248,10 +248,10 @@ gen mu = exp(0.3 * x)
 gen y = rpoisson(mu)
 gen pw_var = 1 + runiform() * 5
 
-benchmark_ppmlhdfe y x [pw=pw_var], ///
+assert_same_ppmlhdfe y x [pw=pw_var], ///
     absorb(fe1) vce(robust) testname("synth: pweight robust")
 
-benchmark_ppmlhdfe y x [pw=pw_var], ///
+assert_same_ppmlhdfe y x [pw=pw_var], ///
     absorb(fe1) vce(cluster fe1) testname("synth: pweight cluster")
 
 * SECTION 9: Weight + VCE combinations
@@ -269,7 +269,7 @@ gen fw = 1 + int(runiform()*3)
 gen aw_var = 1 + runiform() * 5
 gen pw_var = 1 + runiform() * 5
 
-benchmark_ppmlhdfe y x [fw=fw], ///
+assert_same_ppmlhdfe y x [fw=fw], ///
     absorb(fe1) vce(cluster cluster_id) testname("synth: fweight + cluster")
 
 * aweight + cluster: ppmlhdfe doesn't support aw, smoke test only
@@ -277,7 +277,7 @@ capture cppmlhdfe y x [aw=aw_var], absorb(fe1) vce(cluster cluster_id)
 if _rc == 0 test_pass "synth: aweight + cluster (smoke test)"
 else test_fail "synth: aweight + cluster" "cppmlhdfe error rc=`=_rc'"
 
-benchmark_ppmlhdfe y x [pw=pw_var], ///
+assert_same_ppmlhdfe y x [pw=pw_var], ///
     absorb(fe1) vce(cluster cluster_id) testname("synth: pweight + cluster")
 
 * Weights + two-way FE + robust
@@ -291,7 +291,7 @@ gen mu = exp(0.3 * x)
 gen y = rpoisson(mu)
 gen fw = 1 + int(runiform()*3)
 
-benchmark_ppmlhdfe y x [fw=fw], ///
+assert_same_ppmlhdfe y x [fw=fw], ///
     absorb(fe1 fe2) vce(robust) testname("synth: fweight + two-way + robust")
 
 * SECTION 10: Factor variables
@@ -301,7 +301,7 @@ noi di as text "--- Section 10: Factor Variables ---"
 sysuse auto, clear
 replace mpg = int(mpg)
 
-benchmark_ppmlhdfe mpg i.foreign price weight, ///
+assert_same_ppmlhdfe mpg i.foreign price weight, ///
     absorb(rep78) vce(robust) testname("auto: i.foreign")
 
 * Synthetic data with multi-level factor
@@ -314,14 +314,14 @@ gen x = rnormal()
 gen mu = exp(0.3 * x + 0.2 * (cat1==2) + 0.4 * (cat1==3) + 0.6 * (cat1==4))
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y i.cat1 x, ///
+assert_same_ppmlhdfe y i.cat1 x, ///
     absorb(fe1) vce(robust) testname("synth: i.cat1 (4 levels)")
 
 * Factor with continuous interaction
 sysuse auto, clear
 replace mpg = int(mpg)
 
-benchmark_ppmlhdfe mpg i.foreign##c.weight, ///
+assert_same_ppmlhdfe mpg i.foreign##c.weight, ///
     absorb(rep78) vce(robust) testname("auto: i.foreign##c.weight")
 
 * SECTION 11: Multiple covariates
@@ -339,16 +339,16 @@ gen x5 = rnormal()
 gen mu = exp(0.3*x1 - 0.2*x2 + 0.1*x3)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x1, ///
+assert_same_ppmlhdfe y x1, ///
     absorb(fe1) vce(robust) testname("synth: 1 covariate")
 
-benchmark_ppmlhdfe y x1 x2, ///
+assert_same_ppmlhdfe y x1 x2, ///
     absorb(fe1) vce(robust) testname("synth: 2 covariates")
 
-benchmark_ppmlhdfe y x1 x2 x3, ///
+assert_same_ppmlhdfe y x1 x2 x3, ///
     absorb(fe1) vce(robust) testname("synth: 3 covariates")
 
-benchmark_ppmlhdfe y x1 x2 x3 x4 x5, ///
+assert_same_ppmlhdfe y x1 x2 x3 x4 x5, ///
     absorb(fe1) vce(robust) testname("synth: 5 covariates")
 
 * Covariates with different scales
@@ -362,7 +362,7 @@ gen x_large = rnormal() * 100000
 gen mu = exp(100 * x_small + 0.01 * x_medium + 0.000001 * x_large)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x_small x_medium x_large, ///
+assert_same_ppmlhdfe y x_small x_medium x_large, ///
     absorb(fe1) vce(robust) testname("synth: different covariate scales")
 
 * SECTION 12: if/in conditions
@@ -377,22 +377,22 @@ gen x = rnormal()
 gen mu = exp(0.3 * x + 0.05 * fe1)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x if group != 0, ///
+assert_same_ppmlhdfe y x if group != 0, ///
     absorb(fe1) vce(robust) testname("synth: if condition")
 
-benchmark_ppmlhdfe y x in 1/1000, ///
+assert_same_ppmlhdfe y x in 1/1000, ///
     absorb(fe1) vce(robust) testname("synth: in condition")
 
-benchmark_ppmlhdfe y x if y > 0, ///
+assert_same_ppmlhdfe y x if y > 0, ///
     absorb(fe1) vce(robust) testname("synth: if y > 0")
 
 * if + weights
 gen fw = 1 + int(runiform()*3)
-benchmark_ppmlhdfe y x [fw=fw] if group == 1, ///
+assert_same_ppmlhdfe y x [fw=fw] if group == 1, ///
     absorb(fe1) vce(robust) testname("synth: if + fweight")
 
 * in + cluster
-benchmark_ppmlhdfe y x in 1/1500, ///
+assert_same_ppmlhdfe y x in 1/1500, ///
     absorb(fe1) vce(cluster fe1) testname("synth: in + cluster")
 
 * SECTION 13: Separation detection
@@ -408,7 +408,7 @@ gen mu = exp(0.5 * x + 0.1 * fe1)
 gen y = rpoisson(mu)
 replace y = 0 if fe1 == 10
 
-benchmark_ppmlhdfe y x, absorb(fe1) vce(robust) tolerance(1e-12) ///
+assert_same_ppmlhdfe y x, absorb(fe1) vce(robust) tolerance(1e-12) ///
     testname("separation: single group, full results and sample")
 * The helper restores the input data, which invalidates e(sample). Refit to
 * test the exact retained observations as well as the reference comparison.
@@ -426,7 +426,7 @@ gen mu = exp(0.5 * x + 0.1 * fe1)
 gen y = rpoisson(mu)
 replace y = 0 if fe1 >= 9
 
-benchmark_ppmlhdfe y x, absorb(fe1) vce(robust) tolerance(1e-12) ///
+assert_same_ppmlhdfe y x, absorb(fe1) vce(robust) tolerance(1e-12) ///
     testname("separation: two groups, full results and sample")
 cppmlhdfe y x, absorb(fe1) vce(robust) tolerance(1e-12)
 assert e(N) == 800
@@ -445,7 +445,7 @@ gen mu = exp(0.3 * x)
 gen y = rpoisson(mu)
 replace y = . in 1/50
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(robust) testname("missing: in depvar (5%)")
 
 * Missing in independent variable
@@ -459,7 +459,7 @@ replace x2 = . in 51/100
 gen mu = exp(0.3 * x1)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x1 x2, ///
+assert_same_ppmlhdfe y x1 x2, ///
     absorb(fe1) vce(robust) testname("missing: in indepvar (5%)")
 
 * Missing in FE variable
@@ -472,7 +472,7 @@ gen x = rnormal()
 gen mu = exp(0.3 * x)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(robust) testname("missing: in FE var (5%)")
 
 * Heavy missingness (50%)
@@ -485,7 +485,7 @@ gen mu = exp(0.3 * x)
 gen y = rpoisson(mu)
 replace y = . in 1/1000
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(robust) testname("missing: 50% of depvar")
 
 * SECTION 15: Collinearity
@@ -508,7 +508,7 @@ capture cppmlhdfe y x1 x2 x3, absorb(fe1) vce(robust)
 local cppml_rc = _rc
 
 if `ppml_rc' == 0 & `cppml_rc' == 0 {
-    benchmark_ppmlhdfe y x1 x2 x3, absorb(fe1) vce(robust) tolerance(1e-12) ///
+    assert_same_ppmlhdfe y x1 x2 x3, absorb(fe1) vce(robust) tolerance(1e-12) ///
         testname("collinearity: perfect, full results")
 }
 else if `ppml_rc' == `cppml_rc' {
@@ -535,7 +535,7 @@ capture cppmlhdfe y x1 x2 x3, absorb(fe1) vce(robust)
 local cppml_rc = _rc
 
 if `ppml_rc' == 0 & `cppml_rc' == 0 {
-    benchmark_ppmlhdfe y x1 x2 x3, absorb(fe1) vce(robust) tolerance(1e-12) ///
+    assert_same_ppmlhdfe y x1 x2 x3, absorb(fe1) vce(robust) tolerance(1e-12) ///
         testname("collinearity: near-collinear, full results")
 }
 else if `ppml_rc' == `cppml_rc' {
@@ -558,10 +558,10 @@ gen x2 = rnormal()
 gen mu = exp(0.3*x1 - 0.2*x2 + 0.02*fe1)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x1 x2, ///
+assert_same_ppmlhdfe y x1 x2, ///
     absorb(fe1) vce(robust) testname("10K obs: single FE robust")
 
-benchmark_ppmlhdfe y x1 x2, ///
+assert_same_ppmlhdfe y x1 x2, ///
     absorb(fe1) vce(cluster fe1) testname("10K obs: single FE cluster")
 
 * 10K with two-way FE
@@ -574,7 +574,7 @@ gen x = rnormal()
 gen mu = exp(0.3*x)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1 fe2) vce(robust) testname("10K obs: two-way FE")
 
 * 50K observations
@@ -586,7 +586,7 @@ gen x = rnormal()
 gen mu = exp(0.3*x)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(robust) testname("50K obs: single FE")
 
 * SECTION 17: High-dimensional FE
@@ -601,7 +601,7 @@ gen x = rnormal()
 gen mu = exp(0.3 * x)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(robust) testname("1000 FE levels (10K obs)")
 
 * 500 x 200 two-way
@@ -614,7 +614,7 @@ gen x = rnormal()
 gen mu = exp(0.3 * x)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1 fe2) vce(robust) testname("500x200 two-way FE (10K obs)")
 
 * 100 x 50 x 20 three-way
@@ -628,7 +628,7 @@ gen x = rnormal()
 gen mu = exp(0.3 * x)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1 fe2 fe3) vce(robust) testname("100x50x20 three-way FE (10K obs)")
 
 * SECTION 18: Pathological numeric values
@@ -643,7 +643,7 @@ gen x = rnormal() * 100
 gen mu = exp(0.001 * x)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(robust) testname("small coefficients")
 
 * Large Y values (high mean)
@@ -655,7 +655,7 @@ gen x = rnormal()
 gen mu = exp(3 + 0.3 * x)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(robust) testname("large Y values (mean ~20)")
 
 * Zero-inflated Y (many zeros)
@@ -667,7 +667,7 @@ gen x = rnormal()
 gen mu = exp(-2 + 0.3 * x)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(robust) testname("zero-inflated Y")
 
 * Mixed covariate scales
@@ -680,7 +680,7 @@ gen x_huge = rnormal() * 1e6
 gen mu = exp(1e6 * x_tiny + 1e-6 * x_huge)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x_tiny x_huge, ///
+assert_same_ppmlhdfe y x_tiny x_huge, ///
     absorb(fe1) vce(robust) testname("mixed scale covariates")
 
 * Constant Y (all same positive value)
@@ -691,7 +691,7 @@ gen fe1 = mod(_n-1, 20) + 1
 gen x = rnormal()
 gen y = 5
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(robust) testname("constant Y = 5")
 
 * All Y = 0 (degenerate case — all obs separated)
@@ -712,7 +712,7 @@ if `ppml_rc' != 0 & `ppml_rc' == `cppml_rc' {
     test_pass "all Y=0: both error (ppml rc=`ppml_rc', cppml rc=`cppml_rc')"
 }
 else if `ppml_rc' == 0 & `cppml_rc' == 0 {
-    benchmark_ppmlhdfe y x, absorb(fe1) vce(robust) testname("all Y=0: full results")
+    assert_same_ppmlhdfe y x, absorb(fe1) vce(robust) testname("all Y=0: full results")
 }
 else {
     test_fail "all Y=0" "ppml rc=`ppml_rc', cppml rc=`cppml_rc'"
@@ -732,7 +732,7 @@ gen x = rnormal()
 gen mu = exp(0.3 * x + 0.05 * fe1)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(robust) testname("unbalanced groups (50% in group 1)")
 
 * Sparse two-way FE
@@ -745,7 +745,7 @@ gen x = rnormal()
 gen mu = exp(0.3 * x)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1 fe2) vce(robust) testname("sparse two-way (200x100, 1K obs)")
 
 * Extreme unbalance (one huge group, many tiny)
@@ -758,7 +758,7 @@ gen x = rnormal()
 gen mu = exp(0.3 * x)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(robust) testname("extreme unbalance")
 
 * SECTION 20: Singleton patterns
@@ -774,7 +774,7 @@ gen x = rnormal()
 gen mu = exp(0.3 * x)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(robust) testname("mixed singletons (100 of 500)")
 
 * All singletons
@@ -792,7 +792,7 @@ capture cppmlhdfe y x, absorb(fe1) vce(robust)
 local cppml_rc = _rc
 
 if `ppml_rc' == 0 & `cppml_rc' == 0 {
-    benchmark_ppmlhdfe y x, absorb(fe1) vce(robust) testname("all singletons: full results")
+    assert_same_ppmlhdfe y x, absorb(fe1) vce(robust) testname("all singletons: full results")
 }
 else if `ppml_rc' == `cppml_rc' {
     test_pass "all singletons: matching error r(`ppml_rc')"
@@ -812,7 +812,7 @@ gen x = rnormal()
 gen mu = exp(0.3 * x)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1 fe2) vce(robust) testname("two-way FE with singletons")
 
 * SECTION 21: Convergence and solver options
@@ -848,7 +848,7 @@ if _rc == 430 test_pass "irlsmaxiter(2): reports non-convergence"
 else test_fail "irlsmaxiter(2)" "expected non-convergence r(430), got r(`=_rc')"
 
 * Tight CG tolerance
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(robust) testname("default tolerance")
 
 * SECTION 22: Verbose option
@@ -944,25 +944,25 @@ noi di as text "--- Section 24: Additional Datasets ---"
 sysuse auto, clear
 replace mpg = int(mpg)
 
-benchmark_ppmlhdfe mpg weight length, ///
+assert_same_ppmlhdfe mpg weight length, ///
     absorb(foreign) vce(robust) testname("auto: basic")
 
-benchmark_ppmlhdfe mpg weight length, ///
+assert_same_ppmlhdfe mpg weight length, ///
     absorb(foreign rep78) vce(robust) testname("auto: two-way FE")
 
-benchmark_ppmlhdfe mpg weight length, ///
+assert_same_ppmlhdfe mpg weight length, ///
     absorb(foreign) vce(cluster foreign) testname("auto: cluster")
 
-benchmark_ppmlhdfe mpg weight length turn displacement, ///
+assert_same_ppmlhdfe mpg weight length turn displacement, ///
     absorb(foreign) vce(robust) testname("auto: many covariates")
 
 * Ships dataset variants
 load_ships_data
 
-benchmark_ppmlhdfe accident op_75_79 co_65_69 co_70_74 co_75_79, ///
+assert_same_ppmlhdfe accident op_75_79 co_65_69 co_70_74 co_75_79, ///
     absorb(ship) vce(cluster ship) testname("ships: cluster ship")
 
-benchmark_ppmlhdfe accident op_75_79 co_65_69 co_70_74 co_75_79, ///
+assert_same_ppmlhdfe accident op_75_79 co_65_69 co_70_74 co_75_79, ///
     absorb(ship) exposure(service) vce(cluster ship) testname("ships: exposure + cluster")
 
 * SECTION 25: Stress tests
@@ -979,7 +979,7 @@ forvalues i = 1/8 {
 gen mu = exp(0.3*x1 - 0.2*x2 + 0.1*x3 + 0.05*x4)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x1 x2 x3 x4 x5 x6 x7 x8, ///
+assert_same_ppmlhdfe y x1 x2 x3 x4 x5 x6 x7 x8, ///
     absorb(fe1) vce(robust) testname("stress: 8 covariates")
 
 * Imbalanced clusters
@@ -994,7 +994,7 @@ gen x = rnormal()
 gen mu = exp(0.3 * x)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x, ///
+assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(cluster cluster_id) testname("stress: imbalanced clusters (90% in one)")
 
 * High-dim FE + many covariates
@@ -1008,7 +1008,7 @@ gen x3 = rnormal()
 gen mu = exp(0.3*x1 - 0.2*x2 + 0.1*x3)
 gen y = rpoisson(mu)
 
-benchmark_ppmlhdfe y x1 x2 x3, ///
+assert_same_ppmlhdfe y x1 x2 x3, ///
     absorb(fe1) vce(robust) testname("stress: 2000 FE levels (20K obs)")
 
 * Weights + two-way FE + cluster + exposure
@@ -1024,7 +1024,7 @@ gen mu = exp(0.3 * x) * exp_var
 gen y = rpoisson(mu)
 gen fw = 1 + int(runiform()*3)
 
-benchmark_ppmlhdfe y x [fw=fw], ///
+assert_same_ppmlhdfe y x [fw=fw], ///
     absorb(fe1 fe2) exposure(exp_var) vce(cluster cluster_id) ///
     testname("stress: fw + two-way + exposure + cluster")
 

@@ -43,7 +43,7 @@ else test_fail "basic conversion" "variable not numeric"
 clear
 set obs 100
 gen str10 x = string(_n)
-benchmark_destring x, testname("vs destring: simple integers") generate(x)
+assert_same_destring x, testname("vs destring: simple integers") generate(x)
 
 * Test 2.3: Values correctly converted
 clear
@@ -111,7 +111,7 @@ else test_fail "negative numbers" "wrong values"
 clear
 set obs 50
 gen str10 x = string(_n - 25)
-benchmark_destring x, testname("vs destring: negative integers") generate(x)
+assert_same_destring x, testname("vs destring: negative integers") generate(x)
 
 * Test 2.9: Decimals
 clear
@@ -131,7 +131,7 @@ else test_fail "decimal numbers" "wrong values"
 clear
 set obs 100
 gen str20 x = string(_n / 7, "%20.10f")
-benchmark_destring x, testname("vs destring: decimal numbers") generate(x)
+assert_same_destring x, testname("vs destring: decimal numbers") generate(x)
 
 * SECTION 3: Replace option (10 tests)
 print_section "Replace Option"
@@ -158,19 +158,19 @@ else test_fail "replace values" "wrong conversion"
 clear
 set obs 50
 gen str10 x = string(_n)
-benchmark_destring x, testname("vs destring: replace option") replace
+assert_same_destring x, testname("vs destring: replace option") replace
 
 * Test 3.4: Replace with negative numbers
 clear
 set obs 20
 gen str10 x = string(_n - 10)
-benchmark_destring x, testname("vs destring: replace negative") replace
+assert_same_destring x, testname("vs destring: replace negative") replace
 
 * Test 3.5: Replace with decimals
 clear
 set obs 30
 gen str20 x = string(_n / 3, "%10.6f")
-benchmark_destring x, testname("vs destring: replace decimals") replace
+assert_same_destring x, testname("vs destring: replace decimals") replace
 
 * Test 3.6: Replace multiple variables
 clear
@@ -178,7 +178,7 @@ set obs 20
 gen str10 a = string(_n)
 gen str10 b = string(_n * 2)
 gen str10 c = string(_n * 3)
-benchmark_destring a b c, testname("vs destring: replace multi") replace
+assert_same_destring a b c, testname("vs destring: replace multi") replace
 
 * Test 3.7: Replace with if condition
 clear
@@ -224,7 +224,7 @@ else test_fail "replace float" "type is `vtype'"
 clear
 set obs 50
 gen str20 x = string(_n / 2)
-benchmark_destring x, testname("vs destring: replace float") replace float
+assert_same_destring x, testname("vs destring: replace float") replace float
 
 * SECTION 4: Ignore option (10 tests)
 print_section "Ignore Option"
@@ -241,7 +241,7 @@ else test_fail "ignore single" "wrong values"
 clear
 set obs 50
 gen str20 x = "$" + string(_n)
-benchmark_destring x, testname("vs destring: ignore $") generate(x) ignore("$")
+assert_same_destring x, testname("vs destring: ignore $") generate(x) ignore("$")
 
 * Test 4.3: Ignore multiple characters
 clear
@@ -267,7 +267,7 @@ replace x = "2,500" in 2
 replace x = "10,000" in 3
 replace x = "100,000" in 4
 replace x = "1,234,567" in 5
-benchmark_destring x, testname("vs destring: ignore comma") generate(x) ignore(",")
+assert_same_destring x, testname("vs destring: ignore comma") generate(x) ignore(",")
 
 * Test 4.5: Ignore space
 clear
@@ -278,7 +278,7 @@ replace x = "2 500" in 2
 replace x = "10 000" in 3
 replace x = "100 000" in 4
 replace x = "1 234 567" in 5
-benchmark_destring x, testname("vs destring: ignore space") generate(x) ignore(" ")
+assert_same_destring x, testname("vs destring: ignore space") generate(x) ignore(" ")
 
 * Test 4.6: Ignore letters (force may be needed)
 clear
@@ -289,19 +289,19 @@ replace x = "200kg" in 2
 replace x = "300kg" in 3
 replace x = "400kg" in 4
 replace x = "500kg" in 5
-benchmark_destring x, testname("vs destring: ignore kg") generate(x) ignore("kg")
+assert_same_destring x, testname("vs destring: ignore kg") generate(x) ignore("kg")
 
 * Test 4.7: Ignore percent sign
 clear
 set obs 5
 gen str10 x = string(_n * 10) + "%"
-benchmark_destring x, testname("vs destring: ignore %") generate(x) ignore("%")
+assert_same_destring x, testname("vs destring: ignore %") generate(x) ignore("%")
 
 * Test 4.8: Ignore with replace
 clear
 set obs 50
 gen str20 x = "$" + string(_n * 100)
-benchmark_destring x, testname("vs destring: ignore $ replace") replace ignore("$")
+assert_same_destring x, testname("vs destring: ignore $ replace") replace ignore("$")
 
 * Test 4.9: Ignore parentheses (negative numbers)
 clear
@@ -313,13 +313,13 @@ replace x = "300" in 3
 replace x = "(400)" in 4
 replace x = "500" in 5
 * Note: destring doesn't interpret () as negative, just strips them
-benchmark_destring x, testname("vs destring: ignore parens") generate(x) ignore("()")
+assert_same_destring x, testname("vs destring: ignore parens") generate(x) ignore("()")
 
 * Test 4.10: Empty ignore string (no effect)
 clear
 set obs 20
 gen str10 x = string(_n)
-benchmark_destring x, testname("vs destring: empty ignore") generate(x) ignore("")
+assert_same_destring x, testname("vs destring: empty ignore") generate(x) ignore("")
 
 * SECTION 5: Force option (10 tests)
 print_section "Force Option"
@@ -342,7 +342,7 @@ else test_fail "force option" "wrong values"
 clear
 set obs 50
 gen str20 x = cond(mod(_n, 3) == 0, "abc", string(_n))
-benchmark_destring x, testname("vs destring: force option") generate(x) force
+assert_same_destring x, testname("vs destring: force option") generate(x) force
 
 * Test 5.3: Force with all non-numeric
 clear
@@ -359,7 +359,7 @@ set obs 20
 gen str20 x = ""
 replace x = string(_n) if mod(_n, 2) == 1
 replace x = "text" + string(_n) if mod(_n, 2) == 0
-benchmark_destring x, testname("vs destring: force mixed") generate(x) force
+assert_same_destring x, testname("vs destring: force mixed") generate(x) force
 
 * Test 5.5: Force with leading/trailing spaces
 clear
@@ -370,19 +370,19 @@ replace x = "200 " in 2
 replace x = " 300 " in 3
 replace x = "  400  " in 4
 replace x = "500" in 5
-benchmark_destring x, testname("vs destring: force spaces") generate(x) force
+assert_same_destring x, testname("vs destring: force spaces") generate(x) force
 
 * Test 5.6: Force with replace
 clear
 set obs 30
 gen str20 x = cond(mod(_n, 4) == 0, "NA", string(_n))
-benchmark_destring x, testname("vs destring: force replace") replace force
+assert_same_destring x, testname("vs destring: force replace") replace force
 
 * Test 5.7: Force with ignore
 clear
 set obs 20
 gen str20 x = "$" + cond(mod(_n, 5) == 0, "NA", string(_n))
-benchmark_destring x, testname("vs destring: force + ignore") generate(x) force ignore("$")
+assert_same_destring x, testname("vs destring: force + ignore") generate(x) force ignore("$")
 
 * Test 5.8: Force preserves valid numbers
 clear
@@ -397,7 +397,7 @@ else test_fail "force valid" "some values changed"
 clear
 set obs 10
 gen str10 x = cond(mod(_n, 2) == 0, "", string(_n))
-benchmark_destring x, testname("vs destring: force empty") generate(x) force
+assert_same_destring x, testname("vs destring: force empty") generate(x) force
 
 * Test 5.10: Force with special characters
 clear
@@ -413,7 +413,7 @@ replace x = "700" in 7
 replace x = "800*" in 8
 replace x = "900" in 9
 replace x = "1000" in 10
-benchmark_destring x, testname("vs destring: force special chars") generate(x) force
+assert_same_destring x, testname("vs destring: force special chars") generate(x) force
 
 * SECTION 6: Percent option (10 tests)
 print_section "Percent Option"
@@ -431,7 +431,7 @@ else test_fail "percent option" "wrong values"
 clear
 set obs 50
 gen str10 x = string(_n) + "%"
-benchmark_destring x, testname("vs destring: percent option") generate(x) percent
+assert_same_destring x, testname("vs destring: percent option") generate(x) percent
 
 * Test 6.3: Percent with decimals
 clear
@@ -442,13 +442,13 @@ replace x = "25.25%" in 2
 replace x = "50.125%" in 3
 replace x = "75.0%" in 4
 replace x = "99.99%" in 5
-benchmark_destring x, testname("vs destring: percent decimal") generate(x) percent
+assert_same_destring x, testname("vs destring: percent decimal") generate(x) percent
 
 * Test 6.4: Percent with replace
 clear
 set obs 30
 gen str10 x = string(_n * 3) + "%"
-benchmark_destring x, testname("vs destring: percent replace") replace percent
+assert_same_destring x, testname("vs destring: percent replace") replace percent
 
 * Test 6.5: Percent without % sign (no transformation)
 clear
@@ -463,7 +463,7 @@ else test_fail "percent no %" "values changed unexpectedly"
 clear
 set obs 50
 gen str10 x = string(_n)
-benchmark_destring x, testname("vs destring: percent no %") generate(x) percent
+assert_same_destring x, testname("vs destring: percent no %") generate(x) percent
 
 * Test 6.7: Percent with negative values
 clear
@@ -474,13 +474,13 @@ replace x = "-25%" in 2
 replace x = "0%" in 3
 replace x = "50%" in 4
 replace x = "-100%" in 5
-benchmark_destring x, testname("vs destring: percent negative") generate(x) percent
+assert_same_destring x, testname("vs destring: percent negative") generate(x) percent
 
 * Test 6.8: Percent with force
 clear
 set obs 10
 gen str10 x = cond(mod(_n, 3) == 0, "NA%", string(_n * 10) + "%")
-benchmark_destring x, testname("vs destring: percent force") generate(x) percent force
+assert_same_destring x, testname("vs destring: percent force") generate(x) percent force
 
 * Test 6.9: 100% value
 clear
@@ -499,7 +499,7 @@ replace x = "0.01%" in 2
 replace x = "0.001%" in 3
 replace x = "1%" in 4
 replace x = "0.5%" in 5
-benchmark_destring x, testname("vs destring: percent small") generate(x) percent
+assert_same_destring x, testname("vs destring: percent small") generate(x) percent
 
 * SECTION 7: dpcomma option (10 tests)
 print_section "dpcomma Option"
@@ -522,7 +522,7 @@ else test_fail "dpcomma option" "wrong values"
 clear
 set obs 50
 gen str20 x = subinstr(string(_n / 3, "%10.3f"), ".", ",", 1)
-benchmark_destring x, testname("vs destring: dpcomma option") generate(x) dpcomma
+assert_same_destring x, testname("vs destring: dpcomma option") generate(x) dpcomma
 
 * Test 7.3: dpcomma with negative numbers
 clear
@@ -533,13 +533,13 @@ replace x = "-2,25" in 2
 replace x = "0,0" in 3
 replace x = "1,5" in 4
 replace x = "-0,5" in 5
-benchmark_destring x, testname("vs destring: dpcomma negative") generate(x) dpcomma
+assert_same_destring x, testname("vs destring: dpcomma negative") generate(x) dpcomma
 
 * Test 7.4: dpcomma with replace
 clear
 set obs 30
 gen str20 x = subinstr(string(_n / 7, "%10.4f"), ".", ",", 1)
-benchmark_destring x, testname("vs destring: dpcomma replace") replace dpcomma
+assert_same_destring x, testname("vs destring: dpcomma replace") replace dpcomma
 
 * Test 7.5: dpcomma with integers (no comma)
 clear
@@ -553,7 +553,7 @@ else test_fail "dpcomma int" "wrong values"
 clear
 set obs 10
 gen str20 x = cond(mod(_n, 3) == 0, "abc", subinstr(string(_n / 2, "%10.2f"), ".", ",", 1))
-benchmark_destring x, testname("vs destring: dpcomma force") generate(x) dpcomma force
+assert_same_destring x, testname("vs destring: dpcomma force") generate(x) dpcomma force
 
 * Test 7.7: dpcomma with ignore (period as thousand separator)
 clear
@@ -564,7 +564,7 @@ replace x = "2.500,25" in 2
 replace x = "10.000,00" in 3
 replace x = "100.000,99" in 4
 replace x = "1.234.567,89" in 5
-benchmark_destring x, testname("vs destring: dpcomma + ignore .") generate(x) dpcomma ignore(".")
+assert_same_destring x, testname("vs destring: dpcomma + ignore .") generate(x) dpcomma ignore(".")
 
 * Test 7.8: dpcomma zero
 clear
@@ -586,7 +586,7 @@ replace x = "25,25%" in 2
 replace x = "50,0%" in 3
 replace x = "75,75%" in 4
 replace x = "99,99%" in 5
-benchmark_destring x, testname("vs destring: dpcomma percent") generate(x) dpcomma percent
+assert_same_destring x, testname("vs destring: dpcomma percent") generate(x) dpcomma percent
 
 * Test 7.10: Compare standard decimal with dpcomma
 clear
@@ -735,7 +735,7 @@ clear
 set obs 50
 gen str10 a = string(_n)
 gen str10 b = string(_n * 3)
-benchmark_destring a b, testname("vs destring: two vars") generate(a b)
+assert_same_destring a b, testname("vs destring: two vars") generate(a b)
 
 * Test 9.3: Three variables
 clear
@@ -743,7 +743,7 @@ set obs 30
 gen str10 x = string(_n)
 gen str10 y = string(_n * 2)
 gen str10 z = string(_n * 3)
-benchmark_destring x y z, testname("vs destring: three vars") generate(x y z)
+assert_same_destring x y z, testname("vs destring: three vars") generate(x y z)
 
 * Test 9.4: Multiple variables with replace
 clear
@@ -751,35 +751,35 @@ set obs 40
 gen str10 a = string(_n)
 gen str10 b = string(_n + 100)
 gen str10 c = string(_n + 200)
-benchmark_destring a b c, testname("vs destring: multi replace") replace
+assert_same_destring a b c, testname("vs destring: multi replace") replace
 
 * Test 9.5: Multiple variables with force
 clear
 set obs 30
 gen str20 a = cond(mod(_n, 3) == 0, "NA", string(_n))
 gen str20 b = cond(mod(_n, 4) == 0, "NA", string(_n * 2))
-benchmark_destring a b, testname("vs destring: multi force") generate(a b) force
+assert_same_destring a b, testname("vs destring: multi force") generate(a b) force
 
 * Test 9.6: Multiple variables with ignore
 clear
 set obs 30
 gen str20 a = "$" + string(_n)
 gen str20 b = "$" + string(_n * 2)
-benchmark_destring a b, testname("vs destring: multi ignore") generate(a b) ignore("$")
+assert_same_destring a b, testname("vs destring: multi ignore") generate(a b) ignore("$")
 
 * Test 9.7: Multiple variables with percent
 clear
 set obs 30
 gen str10 a = string(_n) + "%"
 gen str10 b = string(_n * 2) + "%"
-benchmark_destring a b, testname("vs destring: multi percent") generate(a b) percent
+assert_same_destring a b, testname("vs destring: multi percent") generate(a b) percent
 
 * Test 9.8: Multiple variables with dpcomma
 clear
 set obs 30
 gen str20 a = subinstr(string(_n / 3, "%10.2f"), ".", ",", 1)
 gen str20 b = subinstr(string(_n / 7, "%10.2f"), ".", ",", 1)
-benchmark_destring a b, testname("vs destring: multi dpcomma") generate(a b) dpcomma
+assert_same_destring a b, testname("vs destring: multi dpcomma") generate(a b) dpcomma
 
 * Test 9.9: Five variables
 clear
@@ -787,7 +787,7 @@ set obs 20
 forvalues i = 1/5 {
     gen str10 v`i' = string(_n * `i')
 }
-benchmark_destring v1 v2 v3 v4 v5, testname("vs destring: five vars") generate(v1 v2 v3 v4 v5)
+assert_same_destring v1 v2 v3 v4 v5, testname("vs destring: five vars") generate(v1 v2 v3 v4 v5)
 
 * Test 9.10: Multiple variables with if condition (destring doesn't support if/in)
 clear
@@ -912,7 +912,7 @@ else test_fail "100K threads" "rc=`=_rc'"
 clear
 set obs 10000
 gen str10 x = string(_n)
-benchmark_destring x, testname("vs destring: 10K obs") generate(x)
+assert_same_destring x, testname("vs destring: 10K obs") generate(x)
 
 * Test 10.10: Large with multiple variables
 clear
@@ -936,7 +936,7 @@ replace x = "1E5" in 2
 replace x = "1.5e3" in 3
 replace x = "2.5E-2" in 4
 replace x = "-1e10" in 5
-benchmark_destring x, testname("vs destring: scientific notation") generate(x)
+assert_same_destring x, testname("vs destring: scientific notation") generate(x)
 
 * Test 11.2: Leading zeros
 clear
@@ -947,7 +947,7 @@ replace x = "010" in 2
 replace x = "0123" in 3
 replace x = "00001" in 4
 replace x = "000" in 5
-benchmark_destring x, testname("vs destring: leading zeros") generate(x)
+assert_same_destring x, testname("vs destring: leading zeros") generate(x)
 
 * Test 11.3: Trailing zeros after decimal
 clear
@@ -958,7 +958,7 @@ replace x = "2.00" in 2
 replace x = "3.000" in 3
 replace x = "4.0000" in 4
 replace x = "0.10" in 5
-benchmark_destring x, testname("vs destring: trailing zeros") generate(x)
+assert_same_destring x, testname("vs destring: trailing zeros") generate(x)
 
 * Test 11.4: Just decimal point
 clear
@@ -969,7 +969,7 @@ replace x = ".25" in 2
 replace x = ".125" in 3
 replace x = ".0" in 4
 replace x = "-.5" in 5
-benchmark_destring x, testname("vs destring: leading decimal") generate(x)
+assert_same_destring x, testname("vs destring: leading decimal") generate(x)
 
 * Test 11.5: Very large numbers
 clear
@@ -980,7 +980,7 @@ replace x = "1234567890123" in 2
 replace x = "9999999999999999" in 3
 replace x = "-999999999999" in 4
 replace x = "123456789012345678" in 5
-benchmark_destring x, testname("vs destring: large numbers") generate(x)
+assert_same_destring x, testname("vs destring: large numbers") generate(x)
 
 * Test 11.6: Very small decimals
 clear
@@ -991,7 +991,7 @@ replace x = "0.0000001" in 2
 replace x = "0.00000001" in 3
 replace x = "1.23e-10" in 4
 replace x = "-0.000001" in 5
-benchmark_destring x, testname("vs destring: small decimals") generate(x)
+assert_same_destring x, testname("vs destring: small decimals") generate(x)
 
 * Test 11.7: Plus sign prefix
 clear
@@ -1002,7 +1002,7 @@ replace x = "+100" in 2
 replace x = "+0.5" in 3
 replace x = "+1e5" in 4
 replace x = "5" in 5
-benchmark_destring x, testname("vs destring: plus prefix") generate(x)
+assert_same_destring x, testname("vs destring: plus prefix") generate(x)
 
 * Test 11.8: Zero variations
 clear
@@ -1037,7 +1037,7 @@ replace x = "  " in 2
 replace x = "   " in 3
 replace x = " 1 " in 4
 replace x = "2" in 5
-benchmark_destring x, testname("vs destring: whitespace") generate(x) force
+assert_same_destring x, testname("vs destring: whitespace") generate(x) force
 
 * SECTION 12: Error handling (5 tests)
 print_section "Error Handling"
@@ -1129,13 +1129,13 @@ else test_fail "float type" "type is `vtype'"
 clear
 set obs 50
 gen str20 x = string(_n / 3)
-benchmark_destring x, testname("vs destring: float option") generate(x) float
+assert_same_destring x, testname("vs destring: float option") generate(x) float
 
 * Test 13.3: Float with replace
 clear
 set obs 30
 gen str20 x = string(_n / 7)
-benchmark_destring x, testname("vs destring: float replace") replace float
+assert_same_destring x, testname("vs destring: float replace") replace float
 
 * Test 13.4: Float with integers (note: compress converts to byte)
 clear
@@ -1159,7 +1159,7 @@ replace x = "9.87654321" in 2
 replace x = "0.123456789" in 3
 replace x = "123.456789" in 4
 replace x = "0.000123456789" in 5
-benchmark_destring x, testname("vs destring: float precision") generate(x) float
+assert_same_destring x, testname("vs destring: float precision") generate(x) float
 
 * SECTION 14: Empty dataset and boundary tests
 print_section "Empty Dataset and Boundary Tests"
@@ -1192,19 +1192,19 @@ else test_fail "empty replace" "cdestring rc=`cdestring_rc' but destring rc=`sta
 clear
 set obs 1
 gen str10 x = "42"
-benchmark_destring x, testname("single observation") generate(x)
+assert_same_destring x, testname("single observation") generate(x)
 
 * Test 14.4: Single observation with non-numeric
 clear
 set obs 1
 gen str10 x = "abc"
-benchmark_destring x, testname("single non-numeric with force") generate(x) force
+assert_same_destring x, testname("single non-numeric with force") generate(x) force
 
 * Test 14.5: Two observations
 clear
 set obs 2
 gen str10 x = string(_n)
-benchmark_destring x, testname("two observations") generate(x)
+assert_same_destring x, testname("two observations") generate(x)
 
 * SECTION 15: Comprehensive option combinations
 print_section "Option Combinations"
@@ -1213,61 +1213,61 @@ print_section "Option Combinations"
 clear
 set obs 20
 gen str20 x = "$" + cond(mod(_n, 4) == 0, "NA", string(_n * 10))
-benchmark_destring x, testname("ignore + force") generate(x) ignore("$") force
+assert_same_destring x, testname("ignore + force") generate(x) ignore("$") force
 
 * Test 15.2: ignore + percent
 clear
 set obs 20
 gen str20 x = "$" + string(_n) + "%"
-benchmark_destring x, testname("ignore $ + percent") generate(x) ignore("$") percent
+assert_same_destring x, testname("ignore $ + percent") generate(x) ignore("$") percent
 
 * Test 15.3: dpcomma + force
 clear
 set obs 20
 gen str20 x = cond(mod(_n, 5) == 0, "NA", subinstr(string(_n / 3, "%10.2f"), ".", ",", 1))
-benchmark_destring x, testname("dpcomma + force") generate(x) dpcomma force
+assert_same_destring x, testname("dpcomma + force") generate(x) dpcomma force
 
 * Test 15.4: dpcomma + ignore + force
 clear
 set obs 20
 gen str20 x = cond(mod(_n, 5) == 0, "NA", "€" + subinstr(string(_n * 100, "%10.2f"), ".", ",", 1))
-benchmark_destring x, testname("dpcomma + ignore + force") generate(x) dpcomma ignore("€") force
+assert_same_destring x, testname("dpcomma + ignore + force") generate(x) dpcomma ignore("€") force
 
 * Test 15.5: percent + force
 clear
 set obs 20
 gen str15 x = cond(mod(_n, 4) == 0, "N/A%", string(_n * 5) + "%")
-benchmark_destring x, testname("percent + force") generate(x) percent force
+assert_same_destring x, testname("percent + force") generate(x) percent force
 
 * Test 15.6: float + force
 clear
 set obs 30
 gen str20 x = cond(mod(_n, 6) == 0, "missing", string(_n / 7, "%10.4f"))
-benchmark_destring x, testname("float + force") generate(x) float force
+assert_same_destring x, testname("float + force") generate(x) float force
 
 * Test 15.7: float + ignore
 clear
 set obs 30
 gen str20 x = "$" + string(_n / 3, "%10.3f")
-benchmark_destring x, testname("float + ignore") generate(x) float ignore("$")
+assert_same_destring x, testname("float + ignore") generate(x) float ignore("$")
 
 * Test 15.8: float + percent
 clear
 set obs 30
 gen str15 x = string(_n * 2) + "%"
-benchmark_destring x, testname("float + percent") generate(x) float percent
+assert_same_destring x, testname("float + percent") generate(x) float percent
 
 * Test 15.9: Multiple ignore characters + force
 clear
 set obs 30
 gen str30 x = cond(mod(_n, 5) == 0, "N/A", "$" + string(_n * 1000, "%15.0gc"))
-benchmark_destring x, testname("ignore $, + force") generate(x) ignore("$,") force
+assert_same_destring x, testname("ignore $, + force") generate(x) ignore("$,") force
 
 * Test 15.10: All options combined (ignore + force + float)
 clear
 set obs 30
 gen str30 x = cond(mod(_n, 7) == 0, "NA", "£" + string(_n / 5, "%10.2f"))
-benchmark_destring x, testname("ignore + force + float") generate(x) ignore("£") force float
+assert_same_destring x, testname("ignore + force + float") generate(x) ignore("£") force float
 
 * SECTION 16: Missing string patterns
 print_section "Missing String Patterns"
@@ -1285,28 +1285,28 @@ else test_fail "all empty" "not all missing"
 clear
 set obs 20
 gen str10 x = cond(mod(_n, 2) == 0, "", string(_n))
-benchmark_destring x, testname("mixed empty and numeric") generate(x) force
+assert_same_destring x, testname("mixed empty and numeric") generate(x) force
 
 * Test 16.3: First observation empty
 clear
 set obs 10
 gen str10 x = string(_n)
 replace x = "" in 1
-benchmark_destring x, testname("first observation empty") generate(x) force
+assert_same_destring x, testname("first observation empty") generate(x) force
 
 * Test 16.4: Last observation empty
 clear
 set obs 10
 gen str10 x = string(_n)
 replace x = "" in 10
-benchmark_destring x, testname("last observation empty") generate(x) force
+assert_same_destring x, testname("last observation empty") generate(x) force
 
 * Test 16.5: Consecutive empties
 clear
 set obs 20
 gen str10 x = string(_n)
 replace x = "" in 5/10
-benchmark_destring x, testname("consecutive empties") generate(x) force
+assert_same_destring x, testname("consecutive empties") generate(x) force
 
 * Test 16.6: Only first non-empty
 clear
@@ -1338,7 +1338,7 @@ replace x = "0xFF" in 2
 replace x = "1A2B" in 3
 replace x = "CAFE" in 4
 replace x = "100" in 5
-benchmark_destring x, testname("hex-looking strings") generate(x) force
+assert_same_destring x, testname("hex-looking strings") generate(x) force
 
 * Test 17.2: Infinity-looking strings
 clear
@@ -1349,7 +1349,7 @@ replace x = "-Inf" in 2
 replace x = "inf" in 3
 replace x = "+Inf" in 4
 replace x = "100" in 5
-benchmark_destring x, testname("infinity-looking") generate(x) force
+assert_same_destring x, testname("infinity-looking") generate(x) force
 
 * Test 17.3: NaN-looking strings
 clear
@@ -1360,7 +1360,7 @@ replace x = "nan" in 2
 replace x = "NA" in 3
 replace x = "N/A" in 4
 replace x = "100" in 5
-benchmark_destring x, testname("NaN-looking") generate(x) force
+assert_same_destring x, testname("NaN-looking") generate(x) force
 
 * Test 17.4: Currency formats
 clear
@@ -1376,7 +1376,7 @@ replace x = "-$100" in 7
 replace x = "$-100" in 8
 replace x = "($100)" in 9
 replace x = "100$" in 10
-benchmark_destring x, testname("currency formats") generate(x) force
+assert_same_destring x, testname("currency formats") generate(x) force
 
 * Test 17.5: Accounting format (parentheses for negative)
 clear
@@ -1387,7 +1387,7 @@ replace x = "(200.50)" in 2
 replace x = "300" in 3
 replace x = "(0)" in 4
 replace x = "()" in 5
-benchmark_destring x, testname("accounting format") generate(x) ignore("()") force
+assert_same_destring x, testname("accounting format") generate(x) ignore("()") force
 
 * Test 17.6: Number with units
 clear
@@ -1403,7 +1403,7 @@ replace x = "1.5kg" in 7
 replace x = "-2.5lb" in 8
 replace x = "0.001m" in 9
 replace x = "1e3km" in 10
-benchmark_destring x, testname("numbers with units") generate(x) ignore("kglbmm") force
+assert_same_destring x, testname("numbers with units") generate(x) ignore("kglbmm") force
 
 * SECTION 18: Verbose and threads options
 print_section "Verbose and Threads Options"
@@ -1543,31 +1543,31 @@ print_section "String Variable Types"
 clear
 set obs 10
 gen str1 x = string(mod(_n - 1, 10))
-benchmark_destring x, testname("str1 variable") generate(x)
+assert_same_destring x, testname("str1 variable") generate(x)
 
 * Test 20.2: str10 variable
 clear
 set obs 100
 gen str10 x = string(_n)
-benchmark_destring x, testname("str10 variable") generate(x)
+assert_same_destring x, testname("str10 variable") generate(x)
 
 * Test 20.3: str50 variable
 clear
 set obs 50
 gen str50 x = string(_n, "%50.10f")
-benchmark_destring x, testname("str50 variable") generate(x)
+assert_same_destring x, testname("str50 variable") generate(x)
 
 * Test 20.4: str100 variable
 clear
 set obs 30
 gen str100 x = string(_n / 7, "%100.20f")
-benchmark_destring x, testname("str100 variable") generate(x)
+assert_same_destring x, testname("str100 variable") generate(x)
 
 * Test 20.5: str244 variable (max fixed string)
 clear
 set obs 20
 gen str244 x = string(_n / 3, "%20.10f")
-benchmark_destring x, testname("str244 variable") generate(x)
+assert_same_destring x, testname("str244 variable") generate(x)
 
 * Test 20.6: strL variable
 clear
@@ -1598,31 +1598,31 @@ print_section "Replace Option Comprehensive"
 clear
 set obs 30
 gen str20 x = cond(mod(_n, 4) == 0, "NA", string(_n))
-benchmark_destring x, testname("replace with force") replace force
+assert_same_destring x, testname("replace with force") replace force
 
 * Test 21.2: Replace with ignore + force
 clear
 set obs 30
 gen str20 x = "$" + cond(mod(_n, 5) == 0, "NA", string(_n))
-benchmark_destring x, testname("replace ignore + force") replace ignore("$") force
+assert_same_destring x, testname("replace ignore + force") replace ignore("$") force
 
 * Test 21.3: Replace with percent
 clear
 set obs 30
 gen str15 x = string(_n * 3) + "%"
-benchmark_destring x, testname("replace with percent") replace percent
+assert_same_destring x, testname("replace with percent") replace percent
 
 * Test 21.4: Replace with dpcomma
 clear
 set obs 30
 gen str20 x = subinstr(string(_n / 5, "%10.3f"), ".", ",", 1)
-benchmark_destring x, testname("replace with dpcomma") replace dpcomma
+assert_same_destring x, testname("replace with dpcomma") replace dpcomma
 
 * Test 21.5: Replace with float
 clear
 set obs 30
 gen str20 x = string(_n / 7, "%10.5f")
-benchmark_destring x, testname("replace with float") replace float
+assert_same_destring x, testname("replace with float") replace float
 
 * Test 21.6: Replace multiple variables with force
 clear
@@ -1630,7 +1630,7 @@ set obs 30
 gen str20 a = cond(mod(_n, 3) == 0, "NA", string(_n))
 gen str20 b = cond(mod(_n, 4) == 0, "NA", string(_n * 2))
 gen str20 c = cond(mod(_n, 5) == 0, "NA", string(_n * 3))
-benchmark_destring a b c, testname("replace multi with force") replace force
+assert_same_destring a b c, testname("replace multi with force") replace force
 
 * SECTION: Intentional Error Tests
 * These tests verify that cdestring returns the same error codes as Stata's destring
@@ -2061,7 +2061,7 @@ clear
 noisily _ct_same_output "DESTR-03 empty dataset" "destring, replace" "cdestring, replace"
 * SUMMARY
 * End of cdestring validation
-do "tests/stata/lib/six_release_regressions.do" cdestring
+do "tests/stata/lib/command_edge_cases.do" cdestring
 noi print_summary "cdestring"
 }
 

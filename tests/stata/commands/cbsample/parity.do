@@ -978,7 +978,7 @@ version 8: cbsample 10
 if _N == 10 test_pass "BSAMP-02 version 8 uses cbsample"
 else test_fail "BSAMP-02 version 8 uses cbsample" "N=`=_N'"
 * End of cbsample validation
-do "tests/stata/lib/six_release_regressions.do" cbsample
+do "tests/stata/lib/command_edge_cases.do" cbsample
 noi print_summary "cbsample"
 }
 

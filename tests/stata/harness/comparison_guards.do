@@ -60,8 +60,8 @@ gen str2 x = cond(_n == 1, ".a", "1")
 foreach mutation in correct missing {
     global AUDIT_MUTATION `mutation'
     local bad = ("`mutation'" == "missing")
-    audit_check, command(benchmark_destring x, generate(n) testname("generate missing code")) reject(`bad')
-    audit_check, command(benchmark_destring x, replace testname("replace missing code")) reject(`bad')
+    audit_check, command(assert_same_destring x, generate(n) testname("generate missing code")) reject(`bad')
+    audit_check, command(assert_same_destring x, replace testname("replace missing code")) reject(`bad')
 }
 program drop cdestring
 
@@ -78,7 +78,7 @@ gen str1 x = cond(_n == 1, "", "a")
 foreach mutation in correct missing source {
     global AUDIT_MUTATION `mutation'
     local bad = ("`mutation'" != "correct")
-    audit_check, command(benchmark_encode x, testname("encode missing code")) reject(`bad')
+    audit_check, command(assert_same_encode x, testname("encode missing code")) reject(`bad')
 }
 program drop cencode
 
@@ -99,7 +99,7 @@ drop payload
 foreach mutation in correct dropvar {
     global AUDIT_MUTATION `mutation'
     local bad = ("`mutation'" == "dropvar")
-    audit_check, command(benchmark_merge 1:1 id using "`using_data'", testname("merge dropped column")) reject(`bad')
+    audit_check, command(assert_same_merge 1:1 id using "`using_data'", testname("merge dropped column")) reject(`bad')
 }
 program drop cmerge
 
@@ -141,7 +141,7 @@ gen double p = _n * 1e-10
 foreach mutation in correct tiny missing weight {
     global AUDIT_MUTATION `mutation'
     local bad = ("`mutation'" != "correct")
-    audit_check, command(benchmark_psmatch2 treat, pscore(p) testname("matching mutation `mutation'")) reject(`bad')
+    audit_check, command(assert_same_psmatch2 treat, pscore(p) testname("matching mutation `mutation'")) reject(`bad')
 }
 program drop cpsmatch
 
@@ -189,10 +189,10 @@ foreach pair in "qreg cqreg" "reghdfe creghdfe" "ivreghdfe civreghdfe" "ppmlhdfe
     foreach mutation in correct noop {
         global AUDIT_MUTATION `mutation'
         local bad = ("`mutation'" == "noop")
-        if "`ref'" == "qreg" audit_check, command(benchmark_qreg price mpg weight, testname("qreg `mutation'")) reject(`bad')
-        if "`ref'" == "reghdfe" audit_check, command(benchmark_reghdfe price mpg weight, absorb(foreign) testname("reghdfe `mutation'")) reject(`bad')
-        if "`ref'" == "ivreghdfe" audit_check, command(benchmark_ivreghdfe price (mpg=weight), absorb(foreign) testname("IV `mutation'")) reject(`bad')
-        if "`ref'" == "ppmlhdfe" audit_check, command(benchmark_ppmlhdfe price mpg weight, absorb(foreign) testname("PPML `mutation'")) reject(`bad')
+        if "`ref'" == "qreg" audit_check, command(assert_same_qreg price mpg weight, testname("qreg `mutation'")) reject(`bad')
+        if "`ref'" == "reghdfe" audit_check, command(assert_same_reghdfe price mpg weight, absorb(foreign) testname("reghdfe `mutation'")) reject(`bad')
+        if "`ref'" == "ivreghdfe" audit_check, command(assert_same_ivreghdfe price (mpg=weight), absorb(foreign) testname("IV `mutation'")) reject(`bad')
+        if "`ref'" == "ppmlhdfe" audit_check, command(assert_same_ppmlhdfe price mpg weight, absorb(foreign) testname("PPML `mutation'")) reject(`bad')
     }
     program drop `candidate'
 }

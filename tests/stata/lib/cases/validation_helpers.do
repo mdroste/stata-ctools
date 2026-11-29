@@ -72,7 +72,7 @@ gen key = 4 - _n
 gen witness = _n
 foreach mutation in identity corrupt dropvar ignorestream correct {
     global HELPER_MUTATION "`mutation'"
-    benchmark_sort key, stream(2) testname("sort mutation: `mutation'")
+    assert_same_sort key, stream(2) testname("sort mutation: `mutation'")
     if "`mutation'" == "correct" helper_expect 0 1
     else helper_expect 1 0
 }
@@ -92,7 +92,7 @@ file write `fh' "id,value" _n "1,100" _n "2,200" _n "3,300" _n
 file close `fh'
 foreach mutation in reorder corrupt correct {
     global HELPER_MUTATION "`mutation'"
-    benchmark_import using "`csv'", testname("import mutation: `mutation'")
+    assert_same_import using "`csv'", testname("import mutation: `mutation'")
     if "`mutation'" == "correct" helper_expect 0 1
     else helper_expect 1 0
 }
@@ -149,7 +149,7 @@ gen y = _n
 gen g = _n
 foreach mutation in ll r2_p N_clust zero r2_small r2_roundoff coefficient covariance correct {
     global HELPER_MUTATION "`mutation'"
-    benchmark_ppmlhdfe y x, absorb(g) testname("PPML mutation: `mutation'")
+    assert_same_ppmlhdfe y x, absorb(g) testname("PPML mutation: `mutation'")
     if inlist("`mutation'", "correct", "r2_roundoff") helper_expect 0 1
     else helper_expect 1 0
 }
@@ -165,7 +165,7 @@ program define cqreg, eclass
 end
 foreach mutation in covariance covariance_above_roundoff coefficient correct {
     global HELPER_MUTATION "`mutation'"
-    benchmark_qreg y x, testname("quantile mutation: `mutation'")
+    assert_same_qreg y x, testname("quantile mutation: `mutation'")
     if inlist("`mutation'", "covariance", "correct") helper_expect 0 1
     else helper_expect 1 0
 }
@@ -181,9 +181,9 @@ capture program drop rangestat
 program define rangestat
     exit 198
 end
-benchmark_rangestat mean x, interval(g -1 1) testname("failed range reference")
+assert_same_rangestat mean x, interval(g -1 1) testname("failed range reference")
 helper_expect 1 0
-benchmark_range_pctile p25 x, interval(g -1 1) testname("incorrect window percentiles")
+assert_same_range_pctile p25 x, interval(g -1 1) testname("incorrect window percentiles")
 helper_expect 1 0
 program drop crangestat rangestat helper_expect
 macro drop HELPER_MUTATION

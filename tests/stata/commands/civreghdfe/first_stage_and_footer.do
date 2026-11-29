@@ -10,7 +10,7 @@ tempfile out1 out2
 * IV-17: savefprefix()/saverfprefix() imply savefirst/saverf
 * -------------------------------------------------------------------------
 capture noisily {
-    nov04_ivdata
+    make_iv_panel
     estimates clear
     quietly civreghdfe y w (x = z1 z2 z3), absorb(id) savefprefix(fs_) saverfprefix(rf_)
     estimates restore fs_x
@@ -32,7 +32,7 @@ foreach o in "" "robust" "cluster(cl)" "cluster(cl cl2)" "bw(2)" "bw(3) kernel(p
     "absorb(id) bw(2)" "absorb(id) dkraay(2)" "absorb(id) kiefer" "absorb(id) partial(w)" ///
     "noconstant" "noconstant robust" "absorb(id) bw(2) partial(w)" {
     capture noisily {
-        nov04_ivdata
+        make_iv_panel
         estimates clear
         quietly ivreghdfe y w (x = z1 z2 z3), `o' savefirst saverf
         foreach eq in x y {
@@ -64,14 +64,14 @@ else test_pass "IV-19/20 stored first stage and reduced form match ivreg2"
 * tables (kernel VCE, level(), the reduced form ahead of the main table)
 * -------------------------------------------------------------------------
 capture noisily {
-    nov04_ivdata
-    nov04_log `"`out1'"' : ivreghdfe y w (x = z1 z2 z3), bw(2) first rf level(90)
-    nov04_log `"`out2'"' : civreghdfe y w (x = z1 z2 z3), bw(2) first rf level(90)
+    make_iv_panel
+    run_logged `"`out1'"' : ivreghdfe y w (x = z1 z2 z3), bw(2) first rf level(90)
+    run_logged `"`out2'"' : civreghdfe y w (x = z1 z2 z3), bw(2) first rf level(90)
     foreach text in "Reduced-form regression: y" "First-stage regression of x" ///
         "Statistics robust to" "[90% conf. interval]" "       z1 |" "       z2 |" "        w |" {
-        nov04_grep `"`out1'"' `"`text'"'
+        log_lines `"`out1'"' `"`text'"'
         local ref `"`r(lines)'"'
-        nov04_grep `"`out2'"' `"`text'"'
+        log_lines `"`out2'"' `"`text'"'
         assert `"`r(lines)'"' == `"`ref'"' & `"`ref'"' != ""
     }
 }
@@ -87,14 +87,14 @@ foreach m in "(x = z1)" "(x = z1 z2)" "(x = z1 z2 z3)" "(x = z1 z2 z3 z4)" "(x =
     "(x = z1 z2 z3 z4), cue" "(x = z1 z2 z3 z4), kclass(.5)" "(x x2 = z1 z2 z3)" ///
     "(x x2 = z1 z2 z3 z4 z5)" "(x x2 = z1 z2 z3 z4 z5), liml" {
     capture noisily {
-        nov04_ivdata
-        nov04_log `"`out1'"' : ivreg2 y w `m'
-        nov04_log `"`out2'"' : civreghdfe y w `m'
+        make_iv_panel
+        run_logged `"`out1'"' : ivreg2 y w `m'
+        run_logged `"`out2'"' : civreghdfe y w `m'
         foreach text in "maximal" "Fuller" "<not available>" "estimation" "k               =" ///
             "lambda          =" {
-            nov04_grep `"`out1'"' `"`text'"'
+            log_lines `"`out1'"' `"`text'"'
             local ref `"`r(lines)'"'
-            nov04_grep `"`out2'"' `"`text'"'
+            log_lines `"`out2'"' `"`text'"'
             assert `"`r(lines)'"' == `"`ref'"'
         }
     }
@@ -114,23 +114,23 @@ forvalues i = 1/10 {
     local wgt : word `i' of `wgts'
     local o "`opt' `wgt'"
     capture noisily {
-        nov04_ivdata
+        make_iv_panel
         gen fwt = round(5*wt)
         local ref_cmd = cond(strpos(`"`opt'"', "absorb("), "ivreghdfe", "ivreg2")
-        nov04_log `"`out1'"' : `ref_cmd' y w (x = z1 z2 z3) `wgt', `opt'
+        run_logged `"`out1'"' : `ref_cmd' y w (x = z1 z2 z3) `wgt', `opt'
         foreach s in yy yyc r2u r2c {
             local ref_`s' = e(`s')
         }
-        nov04_log `"`out2'"' : civreghdfe y w (x = z1 z2 z3) `wgt', `opt'
+        run_logged `"`out2'"' : civreghdfe y w (x = z1 z2 z3) `wgt', `opt'
         foreach s in yy yyc r2u r2c {
             assert reldif(e(`s'), `ref_`s'') < 1e-8
         }
         foreach text in "Instrumented:" "Included instruments:" "Excluded instruments:" ///
             "Partialled-out:" "small-sample adjustments" "regressor count K" ///
             "Total (uncentered) SS" "Total (centered) SS" {
-            nov04_grep `"`out1'"' `"`text'"'
+            log_lines `"`out1'"' `"`text'"'
             local ref `"`r(lines)'"'
-            nov04_grep `"`out2'"' `"`text'"'
+            log_lines `"`out2'"' `"`text'"'
             assert `"`r(lines)'"' == `"`ref'"'
         }
     }
@@ -143,11 +143,11 @@ else test_pass "IV-32 footer lists and sums of squares match ivreg2"
 * IV-31: nooutput shows nothing and still stores the results
 * -------------------------------------------------------------------------
 capture noisily {
-    nov04_ivdata
-    nov04_log `"`out1'"' : civreghdfe y w (x = z1 z2 z3), absorb(id) nooutput first ffirst rf savefirst
+    make_iv_panel
+    run_logged `"`out1'"' : civreghdfe y w (x = z1 z2 z3), absorb(id) nooutput first ffirst rf savefirst
     foreach text in "estimation" "Coefficient" "First-stage" "Reduced-form" "Stock-Yogo" ///
         "Instrumented" "Absorbed" "stored as" {
-        nov04_grep `"`out1'"' `"`text'"'
+        log_lines `"`out1'"' `"`text'"'
         assert r(n) == 0
     }
     assert e(N) == 400 & !missing(e(partial_r2_1)) & !missing(e(widstat))

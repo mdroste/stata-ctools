@@ -1404,7 +1404,7 @@ then `python3 benchmarks/bench.py summarize-readme` to check the
 logs and summarize all trials. The scripts alternate execution order, use a clock
 that cannot jump backward, and check every output cell outside the timed code.
 
-`python3 benchmarks/bench.py audit` compares public commands on 40
+`python3 benchmarks/bench.py all-commands` compares public commands on 40
 mixed-type columns. Run baseline and candidate builds in B-C-C-B order, each in
 a separate Stata process. The script copies the plugin and ado files for each
 run and checks that every planned timing and output comparison is present.

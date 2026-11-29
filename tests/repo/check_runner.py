@@ -22,7 +22,7 @@ from tests import options as coverage
 from tests.harness import stata as launcher
 from benchmarks import bench_profiles
 from tests.harness import native as native_harness
-from benchmarks.bench import audit_summarize as summarize
+from benchmarks.bench import timing_summarize as summarize
 from tests.options import CASES, source, validate_cases
 
 
@@ -192,17 +192,17 @@ class performance_ProfileEvidence(unittest.TestCase):
             self.assertEqual(words[0].rstrip(","), ctools, pair)
 
 
-class performance_AuditEvidence(unittest.TestCase):
+class performance_CommandTimingEvidence(unittest.TestCase):
     def fixture(self, directory, label="b1", *, seconds="0.2", signature="sig"):
         out = Path(directory)
         (out / f"{label}.manifest.json").write_text(
             json.dumps(dict(label=label, sizes=[2000], threads=1, reps=1, cases=["split"]))
         )
         log = (
-            f"AUDIT,{label},2000,split,1,0,0.3,0,2000,43\n"
-            f"AUDIT,{label},2000,split,1,1,{seconds},0,2000,43\n"
-            f"AUDIT_CHECK,{label},2000,split,1,{signature},.\n"
-            f"AUDIT_COMPLETE label={label}\nCTOOLS_LAUNCH=abcd RC=0\n"
+            f"TIMING,{label},2000,split,1,0,0.3,0,2000,43\n"
+            f"TIMING,{label},2000,split,1,1,{seconds},0,2000,43\n"
+            f"TIMING_CHECK,{label},2000,split,1,{signature},.\n"
+            f"TIMING_COMPLETE label={label}\nCTOOLS_LAUNCH=abcd RC=0\n"
         )
         (out / f"{label}.log").write_text(log)
         return out, log
@@ -225,16 +225,16 @@ class performance_AuditEvidence(unittest.TestCase):
             self.assertEqual(len((out / "raw.csv").read_text().splitlines()), 5)
 
     def test_missing_trial(self):
-        self.reject(lambda log: log.replace("AUDIT,b1,2000,split,1,1,0.2,0,2000,43\n", ""))
+        self.reject(lambda log: log.replace("TIMING,b1,2000,split,1,1,0.2,0,2000,43\n", ""))
 
     def test_missing_check(self):
-        self.reject(lambda log: log.replace("AUDIT_CHECK,b1,2000,split,1,sig,.\n", ""))
+        self.reject(lambda log: log.replace("TIMING_CHECK,b1,2000,split,1,sig,.\n", ""))
 
     def test_duplicate_trial(self):
-        self.reject(lambda log: log + "AUDIT,b1,2000,split,1,1,0.2,0,2000,43\n")
+        self.reject(lambda log: log + "TIMING,b1,2000,split,1,1,0.2,0,2000,43\n")
 
     def test_duplicate_check(self):
-        self.reject(lambda log: log + "AUDIT_CHECK,b1,2000,split,1,sig,.\n")
+        self.reject(lambda log: log + "TIMING_CHECK,b1,2000,split,1,sig,.\n")
 
     def test_missing_completion(self):
         self.reject(lambda log: log.replace("CTOOLS_LAUNCH=abcd RC=0", "CTOOLS_LAUNCH=abcd RC=1"))
@@ -498,7 +498,7 @@ def check_dataset_cleanup(root):
 def test_performance():
     suite = unittest.TestSuite(
         unittest.defaultTestLoader.loadTestsFromTestCase(case)
-        for case in (performance_AuditEvidence, performance_ProfileEvidence)
+        for case in (performance_CommandTimingEvidence, performance_ProfileEvidence)
     )
     result = unittest.TextTestRunner().run(suite)
     if not result.wasSuccessful():

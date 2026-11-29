@@ -28,7 +28,7 @@ tempfile using_1
 save `using_1'
 
 use `master_1', clear
-benchmark_merge 1:1 id using `using_1', testname("1:1 numeric key")
+assert_same_merge 1:1 id using `using_1', testname("1:1 numeric key")
 
 * String key
 sysuse auto, clear
@@ -42,7 +42,7 @@ tempfile using_2
 save `using_2'
 
 use `master_2', clear
-benchmark_merge 1:1 make using `using_2', testname("1:1 string key")
+assert_same_merge 1:1 make using `using_2', testname("1:1 string key")
 
 * SECTION 2: m:1 merge tests
 print_section "m:1 Merge Tests"
@@ -62,7 +62,7 @@ tempfile using_3
 save `using_3'
 
 use `master_3', clear
-benchmark_merge m:1 foreign using `using_3', testname("m:1 foreign lookup")
+assert_same_merge m:1 foreign using `using_3', testname("m:1 foreign lookup")
 
 * Census region lookup
 sysuse census, clear
@@ -81,7 +81,7 @@ tempfile using_4
 save `using_4'
 
 use `master_4', clear
-benchmark_merge m:1 region using `using_4', testname("m:1 census region")
+assert_same_merge m:1 region using `using_4', testname("m:1 census region")
 
 * SECTION 3: 1:m merge tests
 print_section "1:m Merge Tests"
@@ -102,7 +102,7 @@ tempfile using_5
 save `using_5'
 
 use `master_5', clear
-benchmark_merge 1:m region using `using_5', testname("1:m region to states")
+assert_same_merge 1:m region using `using_5', testname("1:m region to states")
 
 * SECTION 4: m:m merge tests
 * An m:m merge pairs the j-th master row of a key group with the j-th using
@@ -113,13 +113,13 @@ benchmark_merge 1:m region using `using_5', testname("1:m region to states")
 * m:m merges of the same unsorted files in one session pair different rows.
 * The m:m benchmarks below therefore stably sort both files by the keys
 * first, so that native merge pairs rows in file order and cmerge must match
-* it exactly. benchmark_mm_unsorted covers unsorted files: cmerge must pair
+* it exactly. assert_same_mm_unsorted covers unsorted files: cmerge must pair
 * their rows in file order, i.e. match native merge of the stably sorted
 * files.
 print_section "m:m Merge Tests"
 
-capture program drop benchmark_mm_unsorted
-program define benchmark_mm_unsorted
+capture program drop assert_same_mm_unsorted
+program define assert_same_mm_unsorted
     syntax varlist using/, testname(string)
 
     preserve
@@ -181,14 +181,14 @@ tempfile using_mm
 save `using_mm'
 
 use `master_mm', clear
-benchmark_mm_unsorted group using `using_mm', testname("m:m basic: unsorted files pair in file order")
+assert_same_mm_unsorted group using `using_mm', testname("m:m basic: unsorted files pair in file order")
 
 use `using_mm', clear
 sort group, stable
 save `using_mm', replace
 use `master_mm', clear
 sort group, stable
-benchmark_merge m:m group using `using_mm', testname("m:m basic")
+assert_same_merge m:m group using `using_mm', testname("m:m basic")
 
 * SECTION 5: keep() option tests
 print_section "keep() Option Tests"
@@ -206,22 +206,22 @@ tempfile using_6
 save `using_6'
 
 use `master_6', clear
-benchmark_merge 1:1 id using `using_6', keep(match) testname("keep(match)")
+assert_same_merge 1:1 id using `using_6', keep(match) testname("keep(match)")
 
 use `master_6', clear
-benchmark_merge 1:1 id using `using_6', keep(master) testname("keep(master)")
+assert_same_merge 1:1 id using `using_6', keep(master) testname("keep(master)")
 
 use `master_6', clear
-benchmark_merge 1:1 id using `using_6', keep(using) testname("keep(using)")
+assert_same_merge 1:1 id using `using_6', keep(using) testname("keep(using)")
 
 use `master_6', clear
-benchmark_merge 1:1 id using `using_6', keep(master match) testname("keep(master match)")
+assert_same_merge 1:1 id using `using_6', keep(master match) testname("keep(master match)")
 
 use `master_6', clear
-benchmark_merge 1:1 id using `using_6', keep(master using) testname("keep(master using)")
+assert_same_merge 1:1 id using `using_6', keep(master using) testname("keep(master using)")
 
 use `master_6', clear
-benchmark_merge 1:1 id using `using_6', keep(using match) testname("keep(using match)")
+assert_same_merge 1:1 id using `using_6', keep(using match) testname("keep(using match)")
 
 * SECTION 6: generate/nogenerate options
 print_section "generate/nogenerate Options"
@@ -239,10 +239,10 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 id using `using_1', nogenerate testname("nogenerate")
+assert_same_merge 1:1 id using `using_1', nogenerate testname("nogenerate")
 
 use `master', clear
-benchmark_merge 1:1 id using `using_1', generate(merge_result) testname("generate(merge_result)")
+assert_same_merge 1:1 id using `using_1', generate(merge_result) testname("generate(merge_result)")
 
 * SECTION 7: keepusing() option
 print_section "keepusing() Option"
@@ -260,10 +260,10 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 id using `using_1', keepusing(weight) testname("keepusing single var")
+assert_same_merge 1:1 id using `using_1', keepusing(weight) testname("keepusing single var")
 
 use `master', clear
-benchmark_merge 1:1 id using `using_1', keepusing(weight length) testname("keepusing two vars")
+assert_same_merge 1:1 id using `using_1', keepusing(weight length) testname("keepusing two vars")
 
 * SECTION 8: Multiple key variables
 print_section "Multiple Key Variables"
@@ -282,7 +282,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 idcode year using `using_1', testname("two keys: idcode year")
+assert_same_merge 1:1 idcode year using `using_1', testname("two keys: idcode year")
 
 * Three keys
 clear
@@ -304,7 +304,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 id1 id2 id3 using `using_1', testname("three keys")
+assert_same_merge 1:1 id1 id2 id3 using `using_1', testname("three keys")
 
 * Mixed string and numeric keys
 sysuse census, clear
@@ -318,7 +318,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 state region using `using_1', testname("mixed keys: string+numeric")
+assert_same_merge 1:1 state region using `using_1', testname("mixed keys: string+numeric")
 
 * SECTION 9: Edge cases
 print_section "Edge Cases"
@@ -343,7 +343,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 id using `using_1', testname("no matches")
+assert_same_merge 1:1 id using `using_1', testname("no matches")
 
 * All matches
 sysuse auto, clear
@@ -359,7 +359,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 id using `using_1', testname("all matches")
+assert_same_merge 1:1 id using `using_1', testname("all matches")
 
 * Missing key values
 clear
@@ -383,7 +383,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 id using `using_1', testname("missing key values")
+assert_same_merge 1:1 id using `using_1', testname("missing key values")
 
 * Negative key values
 clear
@@ -409,7 +409,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 id using `using_1', testname("negative keys")
+assert_same_merge 1:1 id using `using_1', testname("negative keys")
 
 * Float key values
 clear
@@ -431,7 +431,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 id using `using_1', testname("float keys")
+assert_same_merge 1:1 id using `using_1', testname("float keys")
 
 * SECTION 10: Large dataset tests
 print_section "Large Dataset Tests"
@@ -455,7 +455,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 id using `using_1', testname("50K 1:1 full match")
+assert_same_merge 1:1 id using `using_1', testname("50K 1:1 full match")
 
 * 100K m:1 merge
 clear
@@ -475,7 +475,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge m:1 group_id using `using_1', testname("100K m:1")
+assert_same_merge m:1 group_id using `using_1', testname("100K m:1")
 
 * Partial overlap
 clear
@@ -494,7 +494,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 id using `using_1', testname("partial overlap (50%)")
+assert_same_merge 1:1 id using `using_1', testname("partial overlap (50%)")
 
 * SECTION 11: String key tests
 print_section "String Key Tests"
@@ -515,7 +515,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 long_key using `using_1', testname("long string keys")
+assert_same_merge 1:1 long_key using `using_1', testname("long string keys")
 
 * Census state name
 sysuse census, clear
@@ -529,7 +529,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 state using `using_1', testname("state name 1:1")
+assert_same_merge 1:1 state using `using_1', testname("state name 1:1")
 
 * SECTION 12: Panel data tests
 print_section "Panel Data (nlswork)"
@@ -547,7 +547,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 idcode year using `using_1', testname("panel 1:1")
+assert_same_merge 1:1 idcode year using `using_1', testname("panel 1:1")
 
 * m:1 individual characteristics
 ctools_fixture nlswork, clear
@@ -564,7 +564,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge m:1 idcode using `using_1', testname("panel m:1 individual")
+assert_same_merge m:1 idcode using `using_1', testname("panel m:1 individual")
 
 * SECTION 13: assert() option tests
 print_section "assert() Option Tests"
@@ -582,7 +582,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 id using `using_1', assert(match) testname("assert(match) passes")
+assert_same_merge 1:1 id using `using_1', assert(match) testname("assert(match) passes")
 
 * Test assert failure
 use `master', clear
@@ -626,11 +626,11 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 id using `using_1', update nogenerate testname("update option")
+assert_same_merge 1:1 id using `using_1', update nogenerate testname("update option")
 
 * Test update replace option
 use `master', clear
-benchmark_merge 1:1 id using `using_1', update replace nogenerate testname("update replace option")
+assert_same_merge 1:1 id using `using_1', update replace nogenerate testname("update replace option")
 
 * SECTION 15: sorted option
 print_section "sorted Option"
@@ -650,7 +650,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 id using `using_1', sorted testname("sorted option")
+assert_same_merge 1:1 id using `using_1', sorted testname("sorted option")
 
 * sorted with bad input: merge's return code, whichever side is at fault.
 * cmerge finds these in the plugin's join rather than with isid.
@@ -715,7 +715,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 id using `using_1', force nogenerate testname("force option")
+assert_same_merge 1:1 id using `using_1', force nogenerate testname("force option")
 
 * SECTION 17: nolabel and nonotes options
 print_section "nolabel/nonotes Options"
@@ -734,10 +734,10 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 id using `using_1', nolabel testname("nolabel option")
+assert_same_merge 1:1 id using `using_1', nolabel testname("nolabel option")
 
 use `master', clear
-benchmark_merge 1:1 id using `using_1', nonotes testname("nonotes option")
+assert_same_merge 1:1 id using `using_1', nonotes testname("nonotes option")
 
 * SECTION 18: 1:1 _n merge tests (merge by observation number)
 print_section "1:1 _n Merge Tests"
@@ -754,7 +754,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 _n using `using_1', nogenerate testname("1:1 _n basic (same nobs)")
+assert_same_merge 1:1 _n using `using_1', nogenerate testname("1:1 _n basic (same nobs)")
 
 * 1:1 _n merge - master has more observations
 clear
@@ -771,7 +771,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 _n using `using_1', testname("1:1 _n master has more obs")
+assert_same_merge 1:1 _n using `using_1', testname("1:1 _n master has more obs")
 
 * 1:1 _n merge - using has more observations
 clear
@@ -788,7 +788,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 _n using `using_1', testname("1:1 _n using has more obs")
+assert_same_merge 1:1 _n using `using_1', testname("1:1 _n using has more obs")
 
 * 1:1 _n merge with keepusing option
 sysuse auto, clear
@@ -802,7 +802,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 _n using `using_1', keepusing(weight) nogenerate testname("1:1 _n with keepusing")
+assert_same_merge 1:1 _n using `using_1', keepusing(weight) nogenerate testname("1:1 _n with keepusing")
 
 * 1:1 _n merge with keep() option
 clear
@@ -819,7 +819,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 _n using `using_1', keep(match) nogenerate testname("1:1 _n with keep(match)")
+assert_same_merge 1:1 _n using `using_1', keep(match) nogenerate testname("1:1 _n with keep(match)")
 
 * 1:1 _n merge with generate() option
 sysuse auto, clear
@@ -833,7 +833,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 _n using `using_1', generate(merge_result) testname("1:1 _n with generate()")
+assert_same_merge 1:1 _n using `using_1', generate(merge_result) testname("1:1 _n with generate()")
 
 * Large 1:1 _n merge test
 clear
@@ -853,7 +853,7 @@ tempfile using_1
 save `using_1'
 
 use `master', clear
-benchmark_merge 1:1 _n using `using_1', nogenerate testname("1:1 _n large dataset (50K obs)")
+assert_same_merge 1:1 _n using `using_1', nogenerate testname("1:1 _n large dataset (50K obs)")
 
 * SECTION 19: Comprehensive sysuse/webuse Dataset Tests
 print_section "Comprehensive Built-in Dataset Tests"
@@ -873,7 +873,7 @@ tempfile auto_lookup
 save `auto_lookup'
 
 use `auto_master', clear
-benchmark_merge m:1 foreign using `auto_lookup', testname("auto: m:1 foreign lookup")
+assert_same_merge m:1 foreign using `auto_lookup', testname("auto: m:1 foreign lookup")
 
 * Auto dataset - 1:1 by make
 sysuse auto, clear
@@ -887,7 +887,7 @@ tempfile auto2
 save `auto2'
 
 use `auto1', clear
-benchmark_merge 1:1 make using `auto2', testname("auto: 1:1 by make")
+assert_same_merge 1:1 make using `auto2', testname("auto: 1:1 by make")
 
 * Census dataset - merge by region (m:1)
 sysuse census, clear
@@ -906,7 +906,7 @@ tempfile region_lookup
 save `region_lookup'
 
 use `census_master', clear
-benchmark_merge m:1 region using `region_lookup', testname("census: m:1 region lookup")
+assert_same_merge m:1 region using `region_lookup', testname("census: m:1 region lookup")
 
 * Census dataset - 1:1 by state
 sysuse census, clear
@@ -920,7 +920,7 @@ tempfile census2
 save `census2'
 
 use `census1', clear
-benchmark_merge 1:1 state using `census2', testname("census: 1:1 by state")
+assert_same_merge 1:1 state using `census2', testname("census: 1:1 by state")
 
 * nlsw88 dataset - m:1 by industry
 sysuse nlsw88, clear
@@ -936,7 +936,7 @@ tempfile industry_lookup
 save `industry_lookup'
 
 use `nlsw88_master', clear
-benchmark_merge m:1 industry using `industry_lookup', testname("nlsw88: m:1 by industry")
+assert_same_merge m:1 industry using `industry_lookup', testname("nlsw88: m:1 by industry")
 
 * nlswork panel data - 1:1 by idcode year
 ctools_fixture nlswork, clear
@@ -952,7 +952,7 @@ tempfile nlswork2
 save `nlswork2'
 
 use `nlswork1', clear
-benchmark_merge 1:1 idcode year using `nlswork2', testname("nlswork: 1:1 panel by idcode year")
+assert_same_merge 1:1 idcode year using `nlswork2', testname("nlswork: 1:1 panel by idcode year")
 
 * nlswork - m:1 individual time-invariant characteristics
 ctools_fixture nlswork, clear
@@ -969,7 +969,7 @@ tempfile nlswork_indiv
 save `nlswork_indiv'
 
 use `nlswork_panel', clear
-benchmark_merge m:1 idcode using `nlswork_indiv', testname("nlswork: m:1 individual characteristics")
+assert_same_merge m:1 idcode using `nlswork_indiv', testname("nlswork: m:1 individual characteristics")
 
 * Grunfeld panel data
 ctools_fixture grunfeld, clear
@@ -983,7 +983,7 @@ tempfile grunfeld2
 save `grunfeld2'
 
 use `grunfeld1', clear
-benchmark_merge 1:1 company year using `grunfeld2', testname("grunfeld: 1:1 panel merge")
+assert_same_merge 1:1 company year using `grunfeld2', testname("grunfeld: 1:1 panel merge")
 
 * lifeexp dataset
 ctools_fixture lifeexp, clear
@@ -997,7 +997,7 @@ tempfile lifeexp2
 save `lifeexp2'
 
 use `lifeexp1', clear
-benchmark_merge 1:1 region country using `lifeexp2', testname("lifeexp: 1:1 by region country")
+assert_same_merge 1:1 region country using `lifeexp2', testname("lifeexp: 1:1 by region country")
 
 * SECTION 20: Pathological String Key Edge Cases
 print_section "Pathological String Key Edge Cases"
@@ -1022,7 +1022,7 @@ tempfile str_comma_using
 save `str_comma_using'
 
 use `str_comma_master', clear
-benchmark_merge m:1 name using `str_comma_using', testname("string key: embedded commas")
+assert_same_merge m:1 name using `str_comma_using', testname("string key: embedded commas")
 
 * String keys with quotes
 clear
@@ -1044,7 +1044,7 @@ tempfile str_quote_using
 save `str_quote_using'
 
 use `str_quote_master', clear
-benchmark_merge m:1 name using `str_quote_using', testname("string key: embedded quotes")
+assert_same_merge m:1 name using `str_quote_using', testname("string key: embedded quotes")
 
 * String keys with leading/trailing spaces
 clear
@@ -1073,7 +1073,7 @@ tempfile str_space_using
 save `str_space_using'
 
 use `str_space_master', clear
-benchmark_merge m:1 key using `str_space_using', testname("string key: leading/trailing spaces")
+assert_same_merge m:1 key using `str_space_using', testname("string key: leading/trailing spaces")
 
 * Very long string keys (200+ characters)
 clear
@@ -1091,7 +1091,7 @@ tempfile str_long_using
 save `str_long_using'
 
 use `str_long_master', clear
-benchmark_merge 1:1 long_key using `str_long_using', testname("string key: very long (200+ chars)")
+assert_same_merge 1:1 long_key using `str_long_using', testname("string key: very long (200+ chars)")
 
 * Case-sensitive string matching
 clear
@@ -1118,7 +1118,7 @@ tempfile str_case_using
 save `str_case_using'
 
 use `str_case_master', clear
-benchmark_merge 1:1 name using `str_case_using', testname("string key: case sensitive")
+assert_same_merge 1:1 name using `str_case_using', testname("string key: case sensitive")
 
 * Empty string keys
 clear
@@ -1144,7 +1144,7 @@ tempfile str_empty_using
 save `str_empty_using'
 
 use `str_empty_master', clear
-benchmark_merge m:1 key using `str_empty_using', testname("string key: empty strings")
+assert_same_merge m:1 key using `str_empty_using', testname("string key: empty strings")
 
 * Unicode-like characters (Latin extended)
 clear
@@ -1168,7 +1168,7 @@ tempfile str_unicode_using
 save `str_unicode_using'
 
 use `str_unicode_master', clear
-benchmark_merge m:1 name using `str_unicode_using', testname("string key: Latin extended chars")
+assert_same_merge m:1 name using `str_unicode_using', testname("string key: Latin extended chars")
 
 * SECTION 21: Numeric Key Edge Cases
 print_section "Numeric Key Edge Cases"
@@ -1196,7 +1196,7 @@ tempfile num_miss_using
 save `num_miss_using'
 
 use `num_miss_master', clear
-benchmark_merge m:1 id using `num_miss_using', testname("numeric key: missing values (m:1)")
+assert_same_merge m:1 id using `num_miss_using', testname("numeric key: missing values (m:1)")
 
 * Extended missing values (.a, .b, etc.)
 clear
@@ -1222,7 +1222,7 @@ tempfile num_ext_using
 save `num_ext_using'
 
 use `num_ext_master', clear
-benchmark_merge 1:1 id using `num_ext_using', testname("numeric key: extended missing (.a,.b,.z)")
+assert_same_merge 1:1 id using `num_ext_using', testname("numeric key: extended missing (.a,.b,.z)")
 
 * Float keys with precision issues
 clear
@@ -1240,7 +1240,7 @@ tempfile float_using
 save `float_using'
 
 use `float_master', clear
-benchmark_merge 1:1 id using `float_using', testname("numeric key: float precision")
+assert_same_merge 1:1 id using `float_using', testname("numeric key: float precision")
 
 * Large integer keys
 clear
@@ -1258,7 +1258,7 @@ tempfile large_int_using
 save `large_int_using'
 
 use `large_int_master', clear
-benchmark_merge 1:1 id using `large_int_using', testname("numeric key: large integers")
+assert_same_merge 1:1 id using `large_int_using', testname("numeric key: large integers")
 
 * Negative keys with zero crossing
 clear
@@ -1276,7 +1276,7 @@ tempfile neg_cross_using
 save `neg_cross_using'
 
 use `neg_cross_master', clear
-benchmark_merge 1:1 id using `neg_cross_using', testname("numeric key: negative to positive range")
+assert_same_merge 1:1 id using `neg_cross_using', testname("numeric key: negative to positive range")
 
 * Zero keys
 clear
@@ -1296,7 +1296,7 @@ tempfile zero_key_using
 save `zero_key_using'
 
 use `zero_key_master', clear
-benchmark_merge m:m id using `zero_key_using', testname("numeric key: many zeros (m:m)")
+assert_same_merge m:m id using `zero_key_using', testname("numeric key: many zeros (m:m)")
 
 * SECTION 22: Multiple Key Variables
 print_section "Multiple Key Variables"
@@ -1323,7 +1323,7 @@ tempfile four_key_using
 save `four_key_using'
 
 use `four_key_master', clear
-benchmark_merge 1:1 id1 id2 id3 id4 using `four_key_using', testname("four numeric keys")
+assert_same_merge 1:1 id1 id2 id3 id4 using `four_key_using', testname("four numeric keys")
 
 * Five key variables (string + numeric mix)
 clear
@@ -1349,7 +1349,7 @@ tempfile five_key_using
 save `five_key_using'
 
 use `five_key_master', clear
-benchmark_merge m:m cat year month day id using `five_key_using', testname("five mixed keys (string + numeric)")
+assert_same_merge m:m cat year month day id using `five_key_using', testname("five mixed keys (string + numeric)")
 
 * All same value keys (degenerate)
 clear
@@ -1371,7 +1371,7 @@ tempfile same_key_using
 save `same_key_using'
 
 use `same_key_master', clear
-benchmark_merge m:m key1 key2 key3 using `same_key_using', testname("all same keys (degenerate m:m)")
+assert_same_merge m:m key1 key2 key3 using `same_key_using', testname("all same keys (degenerate m:m)")
 
 * SECTION 23: Match Pattern Edge Cases
 print_section "Match Pattern Edge Cases"
@@ -1392,7 +1392,7 @@ tempfile disjoint_using
 save `disjoint_using'
 
 use `disjoint_master', clear
-benchmark_merge 1:1 id using `disjoint_using', testname("no matches (completely disjoint)")
+assert_same_merge 1:1 id using `disjoint_using', testname("no matches (completely disjoint)")
 
 * All matches (perfect 1:1)
 clear
@@ -1410,7 +1410,7 @@ tempfile perfect_using
 save `perfect_using'
 
 use `perfect_master', clear
-benchmark_merge 1:1 id using `perfect_using', testname("all matches (perfect 1:1)")
+assert_same_merge 1:1 id using `perfect_using', testname("all matches (perfect 1:1)")
 
 * Master only (no using matches any)
 clear
@@ -1428,7 +1428,7 @@ tempfile master_only_using
 save `master_only_using'
 
 use `master_only_master', clear
-benchmark_merge 1:1 id using `master_only_using', testname("master only (no using matches)")
+assert_same_merge 1:1 id using `master_only_using', testname("master only (no using matches)")
 
 * Using only (no master matches any)
 clear
@@ -1446,7 +1446,7 @@ tempfile using_only_using
 save `using_only_using'
 
 use `using_only_master', clear
-benchmark_merge 1:1 id using `using_only_using', testname("using only (no master matches)")
+assert_same_merge 1:1 id using `using_only_using', testname("using only (no master matches)")
 
 * Sparse matches (10% overlap) - using has unique keys that partially overlap master
 clear
@@ -1465,7 +1465,7 @@ tempfile sparse_using
 save `sparse_using'
 
 use `sparse_master', clear
-benchmark_merge 1:1 id using `sparse_using', testname("sparse matches (~10% overlap)")
+assert_same_merge 1:1 id using `sparse_using', testname("sparse matches (~10% overlap)")
 
 * SECTION 24: Missing Value Handling
 print_section "Missing Value Handling"
@@ -1494,7 +1494,7 @@ tempfile miss_nonkey_using
 save `miss_nonkey_using'
 
 use `miss_nonkey_master', clear
-benchmark_merge 1:1 id using `miss_nonkey_using', testname("missing in non-key variables")
+assert_same_merge 1:1 id using `miss_nonkey_using', testname("missing in non-key variables")
 
 * First/last rows with missing keys (only one missing per dataset for valid 1:1)
 clear
@@ -1520,7 +1520,7 @@ tempfile first_last_miss_using
 save `first_last_miss_using'
 
 use `first_last_miss_master', clear
-benchmark_merge 1:1 id using `first_last_miss_using', testname("first/last rows missing keys")
+assert_same_merge 1:1 id using `first_last_miss_using', testname("first/last rows missing keys")
 
 * All missing in one key column (multi-key)
 clear
@@ -1540,7 +1540,7 @@ tempfile all_miss_key_using
 save `all_miss_key_using'
 
 use `all_miss_key_master', clear
-benchmark_merge 1:1 id1 id2 using `all_miss_key_using', testname("all missing in second key column")
+assert_same_merge 1:1 id1 id2 using `all_miss_key_using', testname("all missing in second key column")
 
 * SECTION 25: Option Combinations
 print_section "Option Combinations"
@@ -1561,15 +1561,15 @@ tempfile opt_using
 save `opt_using'
 
 use `opt_master', clear
-benchmark_merge 1:1 id using `opt_using', keep(master match) testname("keep(master match)")
+assert_same_merge 1:1 id using `opt_using', keep(master match) testname("keep(master match)")
 
 * keep(using match) combination
 use `opt_master', clear
-benchmark_merge 1:1 id using `opt_using', keep(using match) testname("keep(using match)")
+assert_same_merge 1:1 id using `opt_using', keep(using match) testname("keep(using match)")
 
 * keep(match) only
 use `opt_master', clear
-benchmark_merge 1:1 id using `opt_using', keep(match) testname("keep(match) only")
+assert_same_merge 1:1 id using `opt_using', keep(match) testname("keep(match) only")
 
 * keepusing() with multiple variables
 clear
@@ -1590,15 +1590,15 @@ tempfile keepusing_using
 save `keepusing_using'
 
 use `keepusing_master', clear
-benchmark_merge 1:1 id using `keepusing_using', keepusing(var_a var_c) testname("keepusing: select 2 of 4 vars")
+assert_same_merge 1:1 id using `keepusing_using', keepusing(var_a var_c) testname("keepusing: select 2 of 4 vars")
 
 * generate() with custom name
 use `opt_master', clear
-benchmark_merge 1:1 id using `opt_using', generate(my_merge_var) testname("generate(my_merge_var)")
+assert_same_merge 1:1 id using `opt_using', generate(my_merge_var) testname("generate(my_merge_var)")
 
 * nogenerate option
 use `opt_master', clear
-benchmark_merge 1:1 id using `opt_using', nogenerate testname("nogenerate option")
+assert_same_merge 1:1 id using `opt_using', nogenerate testname("nogenerate option")
 
 * sorted option with pre-sorted data
 use `opt_master', clear
@@ -1608,11 +1608,11 @@ use `opt_using', clear
 sort id
 save `opt_using', replace
 use `opt_master', clear
-benchmark_merge 1:1 id using `opt_using', sorted testname("sorted option (pre-sorted)")
+assert_same_merge 1:1 id using `opt_using', sorted testname("sorted option (pre-sorted)")
 
 * Combined options: keep + keepusing + nogenerate
 use `keepusing_master', clear
-benchmark_merge 1:1 id using `keepusing_using', keep(match) keepusing(var_a var_b) nogenerate testname("combined: keep + keepusing + nogen")
+assert_same_merge 1:1 id using `keepusing_using', keep(match) keepusing(var_a var_b) nogenerate testname("combined: keep + keepusing + nogen")
 
 * SECTION 26: Large Dataset Tests
 print_section "Large Dataset Tests"
@@ -1636,7 +1636,7 @@ tempfile large_10k_using
 save `large_10k_using'
 
 use `large_10k_master', clear
-benchmark_merge 1:1 id using `large_10k_using', testname("10K 1:1 full match")
+assert_same_merge 1:1 id using `large_10k_using', testname("10K 1:1 full match")
 
 * 50K 1:1 partial match
 clear
@@ -1655,7 +1655,7 @@ tempfile large_50k_using
 save `large_50k_using'
 
 use `large_50k_master', clear
-benchmark_merge 1:1 id using `large_50k_using', testname("50K 1:1 partial match (50%)")
+assert_same_merge 1:1 id using `large_50k_using', testname("50K 1:1 partial match (50%)")
 
 * Large m:1 (100K to 1K)
 clear
@@ -1675,7 +1675,7 @@ tempfile large_m1_using
 save `large_m1_using'
 
 use `large_m1_master', clear
-benchmark_merge m:1 group using `large_m1_using', testname("large m:1 (100K to 1K)")
+assert_same_merge m:1 group using `large_m1_using', testname("large m:1 (100K to 1K)")
 
 * Large 1:m (1K to 100K)
 clear
@@ -1694,7 +1694,7 @@ tempfile large_1m_using
 save `large_1m_using'
 
 use `large_1m_master', clear
-benchmark_merge 1:m group using `large_1m_using', testname("large 1:m (1K to 100K)")
+assert_same_merge 1:m group using `large_1m_using', testname("large 1:m (1K to 100K)")
 
 * Large m:m with expansion
 clear
@@ -1715,7 +1715,7 @@ tempfile large_mm_using
 save `large_mm_using'
 
 use `large_mm_master', clear
-benchmark_mm_unsorted group using `large_mm_using', testname("large m:m with expansion: unsorted files pair in file order")
+assert_same_mm_unsorted group using `large_mm_using', testname("large m:m with expansion: unsorted files pair in file order")
 
 * Stable sorts make native merge pair in file order (see SECTION 4)
 use `large_mm_using', clear
@@ -1723,7 +1723,7 @@ sort group, stable
 save `large_mm_using', replace
 use `large_mm_master', clear
 sort group, stable
-benchmark_merge m:m group using `large_mm_using', testname("large m:m with expansion")
+assert_same_merge m:m group using `large_mm_using', testname("large m:m with expansion")
 
 * SECTION 27: Unbalanced Merges
 print_section "Unbalanced Merges"
@@ -1744,7 +1744,7 @@ tempfile unbal_small_using
 save `unbal_small_using'
 
 use `unbal_large_master', clear
-benchmark_merge 1:1 id using `unbal_small_using', testname("unbalanced: 50K master, 100 using")
+assert_same_merge 1:1 id using `unbal_small_using', testname("unbalanced: 50K master, 100 using")
 
 * Small master, large using
 clear
@@ -1762,7 +1762,7 @@ tempfile unbal_large_using
 save `unbal_large_using'
 
 use `unbal_small_master', clear
-benchmark_merge 1:1 id using `unbal_large_using', testname("unbalanced: 100 master, 50K using")
+assert_same_merge 1:1 id using `unbal_large_using', testname("unbalanced: 100 master, 50K using")
 
 * Very different sizes (10x)
 clear
@@ -1780,7 +1780,7 @@ tempfile unbal_10x_using
 save `unbal_10x_using'
 
 use `unbal_10x_master', clear
-benchmark_mm_unsorted group using `unbal_10x_using', testname("unbalanced m:m: unsorted files pair in file order")
+assert_same_mm_unsorted group using `unbal_10x_using', testname("unbalanced m:m: unsorted files pair in file order")
 
 * Stable sorts make native merge pair in file order (see SECTION 4)
 use `unbal_10x_using', clear
@@ -1788,7 +1788,7 @@ sort group, stable
 save `unbal_10x_using', replace
 use `unbal_10x_master', clear
 sort group, stable
-benchmark_merge m:m group using `unbal_10x_using', testname("unbalanced m:m: 10K master, 1K using")
+assert_same_merge m:m group using `unbal_10x_using', testname("unbalanced m:m: 10K master, 1K using")
 
 * SECTION 28: Variable Conflicts
 print_section "Variable Conflicts"
@@ -1823,7 +1823,7 @@ if `stata_conflict_rc' != 0 & `stata_conflict_rc' == `cmerge_conflict_rc' {
 }
 else if `stata_conflict_rc' == 0 & `cmerge_conflict_rc' == 0 {
     use `conflict_master', clear
-    benchmark_merge 1:1 id using `conflict_using', nogenerate testname("shared variable: master values retained")
+    assert_same_merge 1:1 id using `conflict_using', nogenerate testname("shared variable: master values retained")
 }
 else {
     test_fail "variable conflict" "rc differ: stata=`stata_conflict_rc' cmerge=`cmerge_conflict_rc'"
@@ -1882,11 +1882,11 @@ tempfile update_using
 save `update_using'
 
 use `update_master', clear
-benchmark_merge 1:1 id using `update_using', update nogenerate testname("update fills missing values")
+assert_same_merge 1:1 id using `update_using', update nogenerate testname("update fills missing values")
 
 * update replace - replace non-missing too
 use `update_master', clear
-benchmark_merge 1:1 id using `update_using', update replace nogenerate testname("update replace replaces non-missing")
+assert_same_merge 1:1 id using `update_using', update replace nogenerate testname("update replace replaces non-missing")
 
 * update with multiple variables
 clear
@@ -1910,7 +1910,7 @@ tempfile update_multi_using
 save `update_multi_using'
 
 use `update_multi_master', clear
-benchmark_merge 1:1 id using `update_multi_using', update nogenerate testname("update multi vars")
+assert_same_merge 1:1 id using `update_multi_using', update nogenerate testname("update multi vars")
 
 * SECTION 30: Assert Option Tests
 print_section "Assert Option Tests"
@@ -1931,15 +1931,15 @@ tempfile assert_using
 save `assert_using'
 
 use `assert_master', clear
-benchmark_merge 1:1 id using `assert_using', assert(match) testname("assert(match) - all match, passes")
+assert_same_merge 1:1 id using `assert_using', assert(match) testname("assert(match) - all match, passes")
 
 * assert(match using) - should pass when no master-only
 use `assert_master', clear
-benchmark_merge 1:1 id using `assert_using', assert(match using) testname("assert(match using) - passes")
+assert_same_merge 1:1 id using `assert_using', assert(match using) testname("assert(match using) - passes")
 
 * assert(match master) - should pass when no using-only
 use `assert_master', clear
-benchmark_merge 1:1 id using `assert_using', assert(match master) testname("assert(match master) - passes")
+assert_same_merge 1:1 id using `assert_using', assert(match master) testname("assert(match master) - passes")
 
 * assert(match) - should fail when master-only exists
 clear
@@ -2058,7 +2058,7 @@ input double id str1 u
 end
 save `ext_using'
 use `ext_master', clear
-benchmark_merge 1:1 id using `ext_using', testname("numeric key: extended missing out of order (1:1)")
+assert_same_merge 1:1 id using `ext_using', testname("numeric key: extended missing out of order (1:1)")
 
 clear
 input double id str1 m
@@ -2069,7 +2069,7 @@ input double id str1 m
 .a "t"
 .  "w"
 end
-benchmark_merge m:1 id using `ext_using', testname("numeric key: extended missing out of order (m:1)")
+assert_same_merge m:1 id using `ext_using', testname("numeric key: extended missing out of order (m:1)")
 
 * SECTION 32: A failed or interrupted merge leaves the master as it was
 * By default cmerge writes no snapshot of the master: it plans the join
@@ -2384,7 +2384,7 @@ foreach f in store post keep {
 
 * After failures, merges succeed and match merge; the record is released
 use `rb_master', clear
-benchmark_merge m:1 grp using `rb_using', update testname("merge after rollbacks matches merge")
+assert_same_merge m:1 grp using `rb_using', update testname("merge after rollbacks matches merge")
 quietly frames dir
 local frames `"`r(frames)'"'
 foreach source in rb_master rb_strl {
@@ -2406,7 +2406,7 @@ foreach source in rb_master rb_strl {
     }
 }
 use `rb_master', clear
-benchmark_merge m:1 grp using `rb_using', keep(match) testname("merge after rollbacks: keep(match)")
+assert_same_merge m:1 grp using `rb_using', keep(match) testname("merge after rollbacks: keep(match)")
 use `rb_master', clear
 capture cmerge m:1 grp using `rb_using', snapshot fast
 if _rc == 198 test_pass "snapshot and fast together are rejected"

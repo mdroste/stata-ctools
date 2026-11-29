@@ -13,8 +13,16 @@ from tests.harness.native import compile_native, harness, run_test, unit
 
 
 def test_cross_products_native():
-    """Cross products, compensated sums and sandwich meats against sequential
-    references."""
+    """Cross products, compensated sums and sandwich meats against sequential references.
+
+    Holds the estimators' cross products (ctools_matmul_ata/atb/atdb), the compensated ones
+    (ctools_kahan_cross, kahan_dot, the double-double sums) and the robust and clustered meats
+    to sequential references: bit for bit wherever the definition is the sequential sum, within
+    rounding of a double-double sum otherwise. It runs each kernel again with its scratch
+    allocation refused (the other loop arrangement must give the same bits), on one thread
+    against four, across block, chunk and wave edges, with every weight type and with clusters
+    random, sorted and empty, and builds the clustered meat both ways (CTOOLS_VCE_CLUSTER_SUMS).
+    """
     source = (ROOT / 'tests/c/estimators/cross_products.c').read_text(encoding='utf-8')
     source = source.replace(
         '#include "../support/newcommands_mock.h"',

@@ -1732,7 +1732,7 @@
       "evidence": [
         {
           "path": "tests/stata/commands/cmerge/parity.do",
-          "anchor": "benchmark_merge 1:1 id using `using_1', force nogenerate"
+          "anchor": "assert_same_merge 1:1 id using `using_1', force nogenerate"
         }
       ]
     },

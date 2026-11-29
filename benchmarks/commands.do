@@ -200,9 +200,9 @@ di "BENCH rangejoin rows=200000+200000 output=`=_N' native=`rangejoin' ctools=`c
 exit
 }
 
-if "`__workload'" == "audit" {
-* Reproducible end-to-end audit: all commands on 40 mixed-type columns.
-* benchmarks/bench.py audit freezes the plugin/ado files and validates completion.
+if "`__workload'" == "all_commands" {
+* Reproducible end-to-end timing: all commands on 40 mixed-type columns.
+* benchmarks/bench.py all-commands freezes the plugin/ado files and validates completion.
 args buildpath outdir label sizes threads reps cases
 clear all
 set more off
@@ -210,8 +210,8 @@ set linesize 255
 set graphics off
 adopath ++ "`buildpath'"
 ctools, version
-program audit_clock, plugin using("`outdir'/clock.plugin")
-di "AUDIT_SETTINGS label=`label' sizes=`sizes' columns=40 threads=`threads' reps=`reps' stata=`c(stata_version)' processors=`c(processors)'"
+program timing_clock, plugin using("`outdir'/clock.plugin")
+di "TIMING_SETTINGS label=`label' sizes=`sizes' columns=40 threads=`threads' reps=`reps' stata=`c(stata_version)' processors=`c(processors)'"
 if `"`cases'"'=="" local cases export import sort merge sample bsample encode decode destring ipolate split rangejoin winsor rangestat binscatter reghdfe ivreghdfe ppmlhdfe psmatch2 qreg group_numeric group_mixed group_count group_label winsor_by reghdfe_strcluster sample_by bsample_by
 foreach N of local sizes {
         clear
@@ -304,15 +304,15 @@ foreach N of local sizes {
                 local command `"`c_`cmd''"'
                 if substr("`cmd'",1,6)!="group_" local command `"`command' threads(`threads')"'
                 if `rep'==0 & substr("`cmd'",1,6)!="group_" local command `"`command' verbose"'
-                di "AUDIT_START,`label',`N',`cmd',`threads',`rep'"
-                plugin call audit_clock, "start"
+                di "TIMING_START,`label',`N',`cmd',`threads',`rep'"
+                plugin call timing_clock, "start"
                 capture noisily `command'
                 local rc = _rc
                 local groups .
                 if substr("`cmd'",1,6)=="group_" & !`rc' local groups = r(N_groups)
-                plugin call audit_clock, "stop"
+                plugin call timing_clock, "stop"
                 local elapsed = scalar(__ctools_perf_seconds)
-                di "AUDIT,`label',`N',`cmd',`threads',`rep'," %12.6f `elapsed' ",`rc'," _N "," c(k)
+                di "TIMING,`label',`N',`cmd',`threads',`rep'," %12.6f `elapsed' ",`rc'," _N "," c(k)
                 if `rc' exit `rc'
                 if `rep'==0 {
                     local expected = `N'
@@ -320,12 +320,12 @@ foreach N of local sizes {
                     assert _N==`expected'
                     if inlist("`cmd'","qreg","reghdfe","reghdfe_strcluster","ivreghdfe","ppmlhdfe") {
                         assert e(N)==`N'
-                        di "AUDIT_ESTIMATE,`label',`N',`cmd',`threads'"
+                        di "TIMING_ESTIMATE,`label',`N',`cmd',`threads'"
                         matrix list e(b), format(%21x)
                         matrix list e(V), format(%21x)
                     }
                     quietly datasignature
-                    di "AUDIT_CHECK,`label',`N',`cmd',`threads',`r(datasignature)',`groups'"
+                    di "TIMING_CHECK,`label',`N',`cmd',`threads',`r(datasignature)',`groups'"
                 }
             }
         }
@@ -335,7 +335,7 @@ foreach N of local sizes {
         capture erase `inputcsv'
         capture erase `outputcsv'
 }
-di "AUDIT_COMPLETE label=`label'"
+di "TIMING_COMPLETE label=`label'"
 exit
 }
 

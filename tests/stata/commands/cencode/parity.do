@@ -52,7 +52,7 @@ if r(max) == `n_unique' test_pass "max value equals unique count"
 else test_fail "max value" "max=`=r(max)', unique=`n_unique'"
 
 * Test 2.4: Compare with encode
-benchmark_encode make, testname("vs encode: auto make")
+assert_same_encode make, testname("vs encode: auto make")
 
 * Test 2.5: Value labels applied
 capture drop make_code
@@ -96,10 +96,10 @@ else test_fail "two observations" "order wrong"
 
 * Test 2.9: verbose option - verify correctness with verbose enabled
 sysuse auto, clear
-benchmark_encode make, testname("[syntax] verbose option") cencodeopts(verbose)
+assert_same_encode make, testname("[syntax] verbose option") cencodeopts(verbose)
 
 * Test 2.10: threads option - verify correctness with threads(2)
-benchmark_encode make, testname("[syntax] threads(2) option") cencodeopts(threads(2))
+assert_same_encode make, testname("[syntax] threads(2) option") cencodeopts(threads(2))
 
 * SECTION 3: Missing values (10 tests)
 print_section "Missing Values"
@@ -195,7 +195,7 @@ else test_fail "space vs empty" "space not distinguished"
 clear
 set obs 50
 gen str20 name = cond(mod(_n, 3) == 0, "", "val" + string(_n))
-benchmark_encode name, testname("vs encode: missing pattern")
+assert_same_encode name, testname("vs encode: missing pattern")
 
 * SECTION 4: Label options (10 tests)
 print_section "Label Options"
@@ -300,17 +300,17 @@ drop make_code
 clear
 set obs 5
 gen str10 x = "val" + string(_n)
-benchmark_encode x, testname("long label name (32 chars)") label(abcdefghijklmnopqrstuv12345)
+assert_same_encode x, testname("long label name (32 chars)") label(abcdefghijklmnopqrstuv12345)
 
 * Test 4.9: Label with underscore
 clear
 set obs 5
 gen str10 x = "val" + string(_n)
-benchmark_encode x, testname("label name with underscore") label(my_label_name)
+assert_same_encode x, testname("label name with underscore") label(my_label_name)
 
 * Test 4.10: Compare labels with encode
 sysuse auto, clear
-benchmark_encode make, testname("vs encode: labels") label(test_lbl)
+assert_same_encode make, testname("vs encode: labels") label(test_lbl)
 
 * SECTION 5: if/in conditions (10 tests)
 print_section "if/in Conditions"
@@ -352,10 +352,10 @@ else test_fail "if all" "should match all"
 drop make_code
 
 * Test 5.5: Compare if with encode
-benchmark_encode make, testname("vs encode: if foreign") if2("foreign == 1")
+assert_same_encode make, testname("vs encode: if foreign") if2("foreign == 1")
 
 * Test 5.7: Compare in with encode
-benchmark_encode make, testname("vs encode: in 1/30") in2("1/30")
+assert_same_encode make, testname("vs encode: in 1/30") in2("1/30")
 
 * Test 5.8: Single observation in
 cencode make in 1/1, generate(make_code)
@@ -510,7 +510,7 @@ else test_fail "already sorted" "order changed"
 
 * Test 6.10: Compare order with encode
 sysuse auto, clear
-benchmark_encode make, testname("vs encode: alphabetical order")
+assert_same_encode make, testname("vs encode: alphabetical order")
 
 * SECTION 7: Large datasets (10 tests)
 print_section "Large Datasets"
@@ -528,7 +528,7 @@ else test_fail "100k obs" "wrong unique count"
 clear
 set obs 500000
 gen str20 category = "cat" + string(mod(_n, 500))
-benchmark_encode category, testname("500k observations")
+assert_same_encode category, testname("500k observations")
 
 * Test 7.3: 10k unique values
 clear
@@ -543,44 +543,44 @@ else test_fail "10k unique" "wrong count"
 clear
 set obs 1000000
 gen str10 category = "cat" + string(mod(_n, 10))
-benchmark_encode category, testname("1M obs, 10 unique") generate(cat_code)
+assert_same_encode category, testname("1M obs, 10 unique") generate(cat_code)
 
 * Test 7.5: Large with if condition
 clear
 set obs 500000
 gen str20 category = "cat" + string(mod(_n, 100))
 gen byte flag = mod(_n, 2)
-benchmark_encode category, testname("large with if condition") if2("flag == 1")
+assert_same_encode category, testname("large with if condition") if2("flag == 1")
 
 * Test 7.6: Large with long strings
 clear
 set obs 100000
 gen str100 longcat = "category_with_long_name_" + string(mod(_n, 100))
-benchmark_encode longcat, testname("large with long strings") generate(long_code)
+assert_same_encode longcat, testname("large with long strings") generate(long_code)
 
 * Test 7.7: threads(4)
 clear
 set obs 500000
 gen str20 category = "cat" + string(mod(_n, 100))
-benchmark_encode category, testname("large with threads(4)") cencodeopts(threads(4))
+assert_same_encode category, testname("large with threads(4)") cencodeopts(threads(4))
 
 * Test 7.8: 25k unique values
 clear
 set obs 100000
 gen str20 name = "v" + string(mod(_n, 25000))
-benchmark_encode name, testname("25k unique values")
+assert_same_encode name, testname("25k unique values")
 
 * Test 7.9: Sparse unique pattern
 clear
 set obs 100000
 gen str20 category = cond(mod(_n, 1000) == 0, "unique" + string(_n), "common")
-benchmark_encode category, testname("sparse unique pattern")
+assert_same_encode category, testname("sparse unique pattern")
 
 * Test 7.10: Large dataset, small sample
 clear
 set obs 1000000
 gen str20 category = "cat" + string(mod(_n, 100))
-benchmark_encode category, testname("large dataset, small sample") in2("1/100")
+assert_same_encode category, testname("large dataset, small sample") in2("1/100")
 
 * SECTION 8: Special characters (10 tests)
 print_section "Special Characters"
@@ -594,7 +594,7 @@ replace x = "foo bar baz" in 2
 replace x = "single" in 3
 replace x = "multi  space" in 4
 replace x = "a b c" in 5
-benchmark_encode x, testname("spaces in strings")
+assert_same_encode x, testname("spaces in strings")
 
 * Test 8.2: Leading/trailing spaces
 clear
@@ -604,7 +604,7 @@ replace x = "  leading" in 1
 replace x = "trailing  " in 2
 replace x = "  both  " in 3
 replace x = "none" in 4
-benchmark_encode x, testname("leading/trailing spaces distinguished")
+assert_same_encode x, testname("leading/trailing spaces distinguished")
 
 * Test 8.3: Commas
 clear
@@ -613,7 +613,7 @@ gen str30 x = ""
 replace x = "one,two,three" in 1
 replace x = "a,b" in 2
 replace x = "no comma" in 3
-benchmark_encode x, testname("commas in strings")
+assert_same_encode x, testname("commas in strings")
 
 * Test 8.4: Dashes and underscores
 clear
@@ -623,7 +623,7 @@ replace x = "with-dash" in 1
 replace x = "with_underscore" in 2
 replace x = "with-both_here" in 3
 replace x = "plain" in 4
-benchmark_encode x, testname("dashes and underscores")
+assert_same_encode x, testname("dashes and underscores")
 
 * Test 8.5: Parentheses and brackets
 clear
@@ -633,7 +633,7 @@ replace x = "(parens)" in 1
 replace x = "[brackets]" in 2
 replace x = "{braces}" in 3
 replace x = "plain" in 4
-benchmark_encode x, testname("parentheses and brackets")
+assert_same_encode x, testname("parentheses and brackets")
 
 * Test 8.6: Ampersand and percent
 clear
@@ -642,7 +642,7 @@ gen str30 x = ""
 replace x = "A & B" in 1
 replace x = "50%" in 2
 replace x = "plain" in 3
-benchmark_encode x, testname("ampersand and percent")
+assert_same_encode x, testname("ampersand and percent")
 
 * Test 8.7: Apostrophes
 clear
@@ -651,7 +651,7 @@ gen str30 x = ""
 replace x = "don't" in 1
 replace x = "it's" in 2
 replace x = "plain" in 3
-benchmark_encode x, testname("apostrophes")
+assert_same_encode x, testname("apostrophes")
 
 * Test 8.8: Slashes
 clear
@@ -660,7 +660,7 @@ gen str30 x = ""
 replace x = "path/to/file" in 1
 replace x = "win\path" in 2
 replace x = "plain" in 3
-benchmark_encode x, testname("forward and back slashes")
+assert_same_encode x, testname("forward and back slashes")
 
 * Test 8.9: Tab characters
 clear
@@ -669,7 +669,7 @@ gen str30 x = ""
 replace x = "col1" + char(9) + "col2" in 1
 replace x = "no tab" in 2
 replace x = "another" in 3
-benchmark_encode x, testname("tab characters")
+assert_same_encode x, testname("tab characters")
 
 * Test 8.10: Compare special chars with encode
 clear
@@ -680,56 +680,56 @@ replace x = "#hashtag @mention" in 2
 replace x = "$100 + 50%" in 3
 replace x = "plain" in 4
 replace x = "another" in 5
-benchmark_encode x, testname("vs encode: special chars")
+assert_same_encode x, testname("vs encode: special chars")
 
 * SECTION 9: Real-world datasets (10 tests)
 print_section "Real-World Datasets"
 
 * Test 9.1: auto - make
 sysuse auto, clear
-benchmark_encode make, testname("auto: make")
+assert_same_encode make, testname("auto: make")
 
 * Test 9.2: census - state
 sysuse census, clear
-benchmark_encode state, testname("census: state")
+assert_same_encode state, testname("census: state")
 
 * Test 9.3: census - region (decode first)
 sysuse census, clear
 decode region, generate(region_str)
-benchmark_encode region_str, testname("census: region")
+assert_same_encode region_str, testname("census: region")
 
 * Test 9.4: lifeexp - country
 ctools_fixture lifeexp, clear
-benchmark_encode country, testname("lifeexp: country")
+assert_same_encode country, testname("lifeexp: country")
 
 * Test 9.5: nlswork - race (tostring first)
 ctools_fixture nlswork, clear
 tostring race, generate(race_str)
-benchmark_encode race_str, testname("nlswork: race")
+assert_same_encode race_str, testname("nlswork: race")
 
 * Test 9.6: citytemp - region
 sysuse citytemp, clear
 decode region, generate(region_str)
-benchmark_encode region_str, testname("citytemp: region")
+assert_same_encode region_str, testname("citytemp: region")
 
 * Test 9.7: pop2000 - agegrp
 sysuse pop2000, clear
 decode agegrp, generate(agegrp_str)
-benchmark_encode agegrp_str, testname("pop2000: agegrp")
+assert_same_encode agegrp_str, testname("pop2000: agegrp")
 
 * Test 9.8: voter - candidat
 sysuse voter, clear
 decode candidat, generate(cand_str)
-benchmark_encode cand_str, testname("voter: candidat")
+assert_same_encode cand_str, testname("voter: candidat")
 
 * Test 9.9: educ99gdp - country
 ctools_fixture educ99gdp, clear
-benchmark_encode country, testname("educ99gdp: country")
+assert_same_encode country, testname("educ99gdp: country")
 
 * Test 9.10: bpwide - patient
 sysuse bpwide, clear
 tostring patient, generate(patient_str)
-benchmark_encode patient_str, testname("bpwide: patient")
+assert_same_encode patient_str, testname("bpwide: patient")
 
 * SECTION 10: Pathological data (10 tests)
 print_section "Pathological Data"
@@ -839,7 +839,7 @@ else {
 clear
 set obs 50
 gen str20 x = cond(mod(_n, 10) == 0, "rare", "common")
-benchmark_encode x, testname("vs encode: pathological")
+assert_same_encode x, testname("vs encode: pathological")
 
 * SECTION 11: Error handling (5 tests)
 print_section "Error Handling"
@@ -935,70 +935,70 @@ else test_fail "obs count" "count changed"
 
 * Test 12.5: Compare full dataset
 sysuse census, clear
-benchmark_encode state, testname("full comparison: census state")
+assert_same_encode state, testname("full comparison: census state")
 
 * SECTION 13: Extended sysuse/webuse datasets
 print_section "Extended sysuse/webuse Datasets"
 
 * Test 13.1: auto - make (string variable)
 sysuse auto, clear
-benchmark_encode make, testname("sysuse auto: make")
+assert_same_encode make, testname("sysuse auto: make")
 
 * Test 13.2: census - state (string variable)
 sysuse census, clear
-benchmark_encode state, testname("sysuse census: state")
+assert_same_encode state, testname("sysuse census: state")
 
 * Test 13.3: census - state2 (string variable)
 sysuse census, clear
-benchmark_encode state2, testname("sysuse census: state2")
+assert_same_encode state2, testname("sysuse census: state2")
 
 * Test 13.4: lifeexp - country (string variable)
 ctools_fixture lifeexp, clear
-benchmark_encode country, testname("webuse lifeexp: country")
+assert_same_encode country, testname("webuse lifeexp: country")
 
 * Test 13.5: nlsw88 - occupation (decode first since labeled)
 sysuse nlsw88, clear
 decode occupation, generate(occ_str)
-benchmark_encode occ_str, testname("sysuse nlsw88: occupation")
+assert_same_encode occ_str, testname("sysuse nlsw88: occupation")
 
 * Test 13.6: nlsw88 - industry (decode first since labeled)
 sysuse nlsw88, clear
 decode industry, generate(ind_str)
-benchmark_encode ind_str, testname("sysuse nlsw88: industry")
+assert_same_encode ind_str, testname("sysuse nlsw88: industry")
 
 * Test 13.7: nlswork - occ (tostring since numeric)
 ctools_fixture nlswork, clear
 tostring occ, generate(occ_str)
-benchmark_encode occ_str, testname("webuse nlswork: occ")
+assert_same_encode occ_str, testname("webuse nlswork: occ")
 
 * Test 13.8: nlswork - ind (tostring since numeric)
 ctools_fixture nlswork, clear
 tostring ind, generate(ind_str)
-benchmark_encode ind_str, testname("webuse nlswork: ind")
+assert_same_encode ind_str, testname("webuse nlswork: ind")
 
 * Test 13.9: grunfeld - company (tostring since numeric)
 ctools_fixture grunfeld, clear
 tostring company, generate(company_str)
-benchmark_encode company_str, testname("webuse grunfeld: company")
+assert_same_encode company_str, testname("webuse grunfeld: company")
 
 * Test 13.10: citytemp - division (decode since labeled)
 sysuse citytemp, clear
 decode division, generate(div_str)
-benchmark_encode div_str, testname("sysuse citytemp: division")
+assert_same_encode div_str, testname("sysuse citytemp: division")
 
 * Test 13.11: pop2000 - agegrp (decode since labeled)
 sysuse pop2000, clear
 decode agegrp, generate(age_str)
-benchmark_encode age_str, testname("sysuse pop2000: agegrp")
+assert_same_encode age_str, testname("sysuse pop2000: agegrp")
 
 * Test 13.12: bpwide - patient (tostring since numeric)
 sysuse bpwide, clear
 tostring patient, generate(pat_str)
-benchmark_encode pat_str, testname("sysuse bpwide: patient")
+assert_same_encode pat_str, testname("sysuse bpwide: patient")
 
 * Test 13.13: educ99gdp - country
 ctools_fixture educ99gdp, clear
-benchmark_encode country, testname("webuse educ99gdp: country")
+assert_same_encode country, testname("webuse educ99gdp: country")
 
 * SECTION 14: Empty string edge cases
 print_section "Empty String Edge Cases"
@@ -1085,7 +1085,7 @@ else test_fail "sparse empty" "miss pattern wrong"
 clear
 set obs 50
 gen str20 x = cond(mod(_n, 5) == 0, "", "val" + string(_n))
-benchmark_encode x, testname("vs encode: mixed empty")
+assert_same_encode x, testname("vs encode: mixed empty")
 
 * SECTION 15: Single character strings
 print_section "Single Character Strings"
@@ -1131,7 +1131,7 @@ replace special = "&" in 7
 replace special = "*" in 8
 replace special = "(" in 9
 replace special = ")" in 10
-benchmark_encode special, testname("10 single special chars")
+assert_same_encode special, testname("10 single special chars")
 
 * Test 15.5: Single space character
 clear
@@ -1155,7 +1155,7 @@ else test_fail "repeated chars" "not 5 unique"
 clear
 set obs 26
 gen str1 letter = char(64 + _n)
-benchmark_encode letter, testname("vs encode: single chars A-Z")
+assert_same_encode letter, testname("vs encode: single chars A-Z")
 
 * SECTION 16: Very long strings
 print_section "Very Long Strings"
@@ -1164,37 +1164,37 @@ print_section "Very Long Strings"
 clear
 set obs 10
 gen str100 long100 = "a" * 95 + string(_n)
-benchmark_encode long100, testname("100 char strings")
+assert_same_encode long100, testname("100 char strings")
 
 * Test 16.2: 200 character strings
 clear
 set obs 10
 gen str200 long200 = "b" * 195 + string(_n)
-benchmark_encode long200, testname("200 char strings")
+assert_same_encode long200, testname("200 char strings")
 
 * Test 16.3: Maximum str244 strings
 clear
 set obs 5
 gen str244 max244 = "c" * 240 + string(_n)
-benchmark_encode max244, testname("244 char strings (max str244)")
+assert_same_encode max244, testname("244 char strings (max str244)")
 
 * Test 16.4: strL with 500 characters
 clear
 set obs 5
 gen strL longL = "d" * 495 + string(_n)
-benchmark_encode longL, testname("strL 500 char")
+assert_same_encode longL, testname("strL 500 char")
 
 * Test 16.5: strL with 1000 characters
 clear
 set obs 5
 gen strL longL2 = "e" * 995 + string(_n)
-benchmark_encode longL2, testname("strL 1000 char")
+assert_same_encode longL2, testname("strL 1000 char")
 
 * Test 16.6: strL with 2000 characters
 clear
 set obs 3
 gen strL longL3 = "f" * 1995 + string(_n)
-benchmark_encode longL3, testname("strL 2000 char")
+assert_same_encode longL3, testname("strL 2000 char")
 
 * Test 16.7: Very long strings differing only at end
 clear
@@ -1205,7 +1205,7 @@ replace diffEnd = diffEnd + "2" in 2
 replace diffEnd = diffEnd + "3" in 3
 replace diffEnd = diffEnd + "4" in 4
 replace diffEnd = diffEnd + "5" in 5
-benchmark_encode diffEnd, testname("long strings differing at end")
+assert_same_encode diffEnd, testname("long strings differing at end")
 
 * Test 16.8: Very long strings differing only at start
 clear
@@ -1216,19 +1216,19 @@ replace diffStart = "2" + "y" * 240 in 2
 replace diffStart = "3" + "y" * 240 in 3
 replace diffStart = "4" + "y" * 240 in 4
 replace diffStart = "5" + "y" * 240 in 5
-benchmark_encode diffStart, testname("long strings differing at start")
+assert_same_encode diffStart, testname("long strings differing at start")
 
 * Test 16.9: Mixed long and short strings
 clear
 set obs 10
 gen str244 mixed = cond(mod(_n, 2) == 0, "short" + string(_n), "z" * 200 + string(_n))
-benchmark_encode mixed, testname("mixed long and short strings")
+assert_same_encode mixed, testname("mixed long and short strings")
 
 * Test 16.10: Compare long strings with encode
 clear
 set obs 10
 gen str100 x = "a" * 95 + string(_n)
-benchmark_encode x, testname("vs encode: 100 char strings")
+assert_same_encode x, testname("vs encode: 100 char strings")
 
 * SECTION 17: Strings with special characters
 print_section "Strings with Special Characters"
@@ -1242,7 +1242,7 @@ replace withQuotes = `"She replied "goodbye""' in 2
 replace withQuotes = `"Quote: "test""' in 3
 replace withQuotes = `"Multiple "quotes" here"' in 4
 replace withQuotes = "no quotes" in 5
-benchmark_encode withQuotes, testname("strings with double quotes")
+assert_same_encode withQuotes, testname("strings with double quotes")
 
 * Test 17.2: Strings with commas
 clear
@@ -1253,7 +1253,7 @@ replace withCommas = "one, two, three" in 2
 replace withCommas = "a,b,c,d,e" in 3
 replace withCommas = "comma,at,end," in 4
 replace withCommas = "no comma" in 5
-benchmark_encode withCommas, testname("strings with commas")
+assert_same_encode withCommas, testname("strings with commas")
 
 * Test 17.3: Strings with tabs
 clear
@@ -1264,7 +1264,7 @@ replace withTabs = "a" + char(9) + "b" + char(9) + "c" in 2
 replace withTabs = char(9) + "leading tab" in 3
 replace withTabs = "trailing tab" + char(9) in 4
 replace withTabs = "no tab" in 5
-benchmark_encode withTabs, testname("strings with tabs")
+assert_same_encode withTabs, testname("strings with tabs")
 
 * Test 17.4: Strings with newlines
 clear
@@ -1275,7 +1275,7 @@ replace withNewlines = "a" + char(13) + "b" in 2
 replace withNewlines = "cr" + char(13) + char(10) + "lf" in 3
 replace withNewlines = char(10) + "leading" in 4
 replace withNewlines = "no newline" in 5
-benchmark_encode withNewlines, testname("strings with newlines")
+assert_same_encode withNewlines, testname("strings with newlines")
 
 * Test 17.5: Strings with apostrophes
 clear
@@ -1286,7 +1286,7 @@ replace withApos = "it's" in 2
 replace withApos = "O'Brien" in 3
 replace withApos = "couldn't've" in 4
 replace withApos = "no apostrophe" in 5
-benchmark_encode withApos, testname("strings with apostrophes")
+assert_same_encode withApos, testname("strings with apostrophes")
 
 * Test 17.6: Strings with backslashes
 clear
@@ -1297,7 +1297,7 @@ replace withSlash = "C:\Windows\System32" in 2
 replace withSlash = "\\server\share" in 3
 replace withSlash = "escape\\n" in 4
 replace withSlash = "no backslash" in 5
-benchmark_encode withSlash, testname("strings with backslashes")
+assert_same_encode withSlash, testname("strings with backslashes")
 
 * Test 17.7: Strings with various punctuation
 clear
@@ -1313,7 +1313,7 @@ replace punct = "$100" in 7
 replace punct = "@mention" in 8
 replace punct = "#hashtag" in 9
 replace punct = "a & b" in 10
-benchmark_encode punct, testname("various punctuation")
+assert_same_encode punct, testname("various punctuation")
 
 * Test 17.8: Strings with brackets
 clear
@@ -1325,7 +1325,7 @@ replace brackets = "{curly}" in 3
 replace brackets = "<angle>" in 4
 replace brackets = "((nested))" in 5
 replace brackets = "no brackets" in 6
-benchmark_encode brackets, testname("strings with brackets")
+assert_same_encode brackets, testname("strings with brackets")
 
 * Test 17.9: Compare special chars with encode
 clear
@@ -1336,7 +1336,7 @@ replace x = "X;Y;Z" in 2
 replace x = "a	b	c" in 3
 replace x = "1|2|3" in 4
 replace x = "plain" in 5
-benchmark_encode x, testname("vs encode: special chars mix")
+assert_same_encode x, testname("vs encode: special chars mix")
 
 * SECTION 18: Leading/trailing spaces
 print_section "Leading/Trailing Spaces"
@@ -1418,7 +1418,7 @@ replace x = "test" in 1
 replace x = " test" in 2
 replace x = "test " in 3
 replace x = " test " in 4
-benchmark_encode x, testname("vs encode: whitespace variations")
+assert_same_encode x, testname("vs encode: whitespace variations")
 
 * SECTION 19: Numeric-looking strings
 print_section "Numeric-Looking Strings"
@@ -1516,7 +1516,7 @@ replace x = "01" in 2
 replace x = "1" in 3
 replace x = "1.0" in 4
 replace x = "1.00" in 5
-benchmark_encode x, testname("vs encode: numeric strings")
+assert_same_encode x, testname("vs encode: numeric strings")
 
 * SECTION 20: Unicode/international characters
 print_section "Unicode/International Characters"
@@ -1568,7 +1568,7 @@ replace x = "Muller" in 2
 replace x = "Jensen" in 3
 replace x = "normal" in 4
 replace x = "plain" in 5
-benchmark_encode x, testname("vs encode: international chars")
+assert_same_encode x, testname("vs encode: international chars")
 
 * SECTION 21: Case sensitivity tests
 print_section "Case Sensitivity"
@@ -1632,7 +1632,7 @@ replace x = "Test" in 1
 replace x = "test" in 2
 replace x = "TEST" in 3
 replace x = "tEsT" in 4
-benchmark_encode x, testname("vs encode: case sensitivity")
+assert_same_encode x, testname("vs encode: case sensitivity")
 
 * SECTION 22: Label edge cases
 print_section "Label Edge Cases"
@@ -1681,7 +1681,7 @@ capture cencode x, generate(code_ctools)
 local cencode_rc = _rc
 if `stata_rc' == `cencode_rc' {
     if `cencode_rc' == 0 {
-        benchmark_encode x, testname("very long label text and all codes match Stata")
+        assert_same_encode x, testname("very long label text and all codes match Stata")
     }
     else {
         test_pass "very long label text - both error (as expected)"
@@ -1696,7 +1696,7 @@ foreach k in 100 500 1000 5000 {
     clear
     set obs `k'
     gen str15 x = "val_" + string(_n)
-    benchmark_encode x, testname("`k' unique values encoded")
+    assert_same_encode x, testname("`k' unique values encoded")
 }
 
 * Test 22.8: Label name same as variable name
@@ -1716,27 +1716,27 @@ print_section "Large Dataset Tests"
 clear
 set obs 10000
 gen str10 x = "cat" + string(mod(_n, 10))
-benchmark_encode x, testname("10K obs, 10 unique")
+assert_same_encode x, testname("10K obs, 10 unique")
 
 clear
 set obs 50000
 gen str10 x = "cat" + string(mod(_n, 50))
-benchmark_encode x, testname("50K obs, 50 unique")
+assert_same_encode x, testname("50K obs, 50 unique")
 
 clear
 set obs 100000
 gen str15 x = "category_" + string(mod(_n, 100))
-benchmark_encode x, testname("100K obs, 100 unique")
+assert_same_encode x, testname("100K obs, 100 unique")
 
 clear
 set obs 100000
 gen str15 x = "val_" + string(mod(_n, 1000))
-benchmark_encode x, testname("100K obs, 1K unique (high cardinality)")
+assert_same_encode x, testname("100K obs, 1K unique (high cardinality)")
 
 clear
 set obs 100000
 gen str10 x = cond(mod(_n, 2) == 0, "A", "B")
-benchmark_encode x, testname("100K obs, 2 unique (low cardinality)")
+assert_same_encode x, testname("100K obs, 2 unique (low cardinality)")
 
 * Test 23.6: 500K observations
 clear
@@ -1857,8 +1857,8 @@ else test_fail "if all rows" "should be all"
 drop code
 
 * Test 24.10: Compare if/in with encode
-benchmark_encode make, testname("vs encode: if price>8000") if2("price > 8000")
-benchmark_encode make, testname("vs encode: in 10/60") in2("10/60")
+assert_same_encode make, testname("vs encode: if price>8000") if2("price > 8000")
+assert_same_encode make, testname("vs encode: in 10/60") in2("10/60")
 
 * SECTION 25: Replace option tests
 print_section "Replace Option"
@@ -2060,28 +2060,28 @@ clear
 set obs 5
 gen str10 x = "val" + string(_n)
 replace x = "" in 3
-benchmark_encode x, testname("single empty matches encode")
+assert_same_encode x, testname("single empty matches encode")
 
 * Test 27.2: First observation empty
 clear
 set obs 10
 gen str10 x = "val" + string(_n)
 replace x = "" in 1
-benchmark_encode x, testname("first empty matches encode")
+assert_same_encode x, testname("first empty matches encode")
 
 * Test 27.3: Last observation empty
 clear
 set obs 10
 gen str10 x = "val" + string(_n)
 replace x = "" in 10
-benchmark_encode x, testname("last empty matches encode")
+assert_same_encode x, testname("last empty matches encode")
 
 * Test 27.4: Consecutive empties
 clear
 set obs 20
 gen str10 x = "val" + string(_n)
 replace x = "" in 5/10
-benchmark_encode x, testname("consecutive empties match encode")
+assert_same_encode x, testname("consecutive empties match encode")
 
 * Test 27.5: Bookend pattern (first and last empty)
 clear
@@ -2089,7 +2089,7 @@ set obs 20
 gen str10 x = "val" + string(_n)
 replace x = "" in 1
 replace x = "" in 20
-benchmark_encode x, testname("bookend empties match encode")
+assert_same_encode x, testname("bookend empties match encode")
 
 * SECTION 28: Combined options tests
 print_section "Combined Options"
@@ -2565,7 +2565,7 @@ else test_fail "P3-10 output order with an encode fallback" "`after'"
 drop o_a o_b o_c
 label drop o_a o_b o_c
 * End of cencode validation
-do "tests/stata/lib/six_release_regressions.do" cencode
+do "tests/stata/lib/command_edge_cases.do" cencode
 noi print_summary "cencode"
 }
 

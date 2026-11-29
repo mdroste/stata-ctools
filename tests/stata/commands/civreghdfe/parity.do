@@ -31,77 +31,77 @@ test_pass "civreghdfe plugin loads and runs"
 print_section "Basic IV Tests (auto)"
 
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight), absorb(foreign) testname("single endog, single instr")
+assert_same_ivreghdfe price (mpg = weight), absorb(foreign) testname("single endog, single instr")
 
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight length), absorb(foreign) testname("single endog, two instr")
+assert_same_ivreghdfe price (mpg = weight length), absorb(foreign) testname("single endog, two instr")
 
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight) turn, absorb(foreign) testname("with exog var")
+assert_same_ivreghdfe price (mpg = weight) turn, absorb(foreign) testname("with exog var")
 
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight length) turn displacement, absorb(foreign) testname("with multiple exog")
+assert_same_ivreghdfe price (mpg = weight length) turn displacement, absorb(foreign) testname("with multiple exog")
 
 * SECTION 3: Multiple endogenous variables
 print_section "Multiple Endogenous Variables"
 
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg weight = length turn displacement), absorb(foreign) testname("two endog")
+assert_same_ivreghdfe price (mpg weight = length turn displacement), absorb(foreign) testname("two endog")
 
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg weight = length turn displacement headroom), absorb(foreign) testname("two endog, more instr")
+assert_same_ivreghdfe price (mpg weight = length turn displacement headroom), absorb(foreign) testname("two endog, more instr")
 
 * SECTION 4: VCE options
 print_section "VCE Options"
 
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight), absorb(foreign) vce(robust) testname("vce(robust)")
+assert_same_ivreghdfe price (mpg = weight), absorb(foreign) vce(robust) testname("vce(robust)")
 
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight), absorb(foreign) vce(cluster foreign) testname("vce(cluster)")
+assert_same_ivreghdfe price (mpg = weight), absorb(foreign) vce(cluster foreign) testname("vce(cluster)")
 
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight length), absorb(foreign) vce(robust) testname("multi-instr + robust")
+assert_same_ivreghdfe price (mpg = weight length), absorb(foreign) vce(robust) testname("multi-instr + robust")
 
 * SECTION 5: Two-way fixed effects
 print_section "Two-Way Fixed Effects"
 
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight), absorb(foreign rep78) testname("two-way FE")
+assert_same_ivreghdfe price (mpg = weight), absorb(foreign rep78) testname("two-way FE")
 
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight), absorb(foreign rep78) vce(robust) testname("two-way + robust")
+assert_same_ivreghdfe price (mpg = weight), absorb(foreign rep78) vce(robust) testname("two-way + robust")
 
 * SECTION 6: Census dataset
 print_section "Census Dataset"
 
 sysuse census, clear
-benchmark_ivreghdfe pop (medage = death), absorb(region) testname("census basic")
+assert_same_ivreghdfe pop (medage = death), absorb(region) testname("census basic")
 
 sysuse census, clear
-benchmark_ivreghdfe pop (medage = death marriage), absorb(region) testname("census two instr")
+assert_same_ivreghdfe pop (medage = death marriage), absorb(region) testname("census two instr")
 
 sysuse census, clear
-benchmark_ivreghdfe pop (medage = death) divorce, absorb(region) testname("census with exog")
+assert_same_ivreghdfe pop (medage = death) divorce, absorb(region) testname("census with exog")
 
 * SECTION 7: Panel data (nlswork)
 print_section "Panel Data (nlswork)"
 
 ctools_fixture nlswork, clear
 keep in 1/5000
-benchmark_ivreghdfe ln_wage (tenure = age), absorb(idcode) testname("nlswork basic")
+assert_same_ivreghdfe ln_wage (tenure = age), absorb(idcode) testname("nlswork basic")
 
 ctools_fixture nlswork, clear
 keep in 1/5000
-benchmark_ivreghdfe ln_wage (tenure = age ttl_exp), absorb(idcode) testname("nlswork two instr")
+assert_same_ivreghdfe ln_wage (tenure = age ttl_exp), absorb(idcode) testname("nlswork two instr")
 
 ctools_fixture nlswork, clear
 keep in 1/5000
-benchmark_ivreghdfe ln_wage (tenure = age), absorb(idcode) vce(robust) testname("nlswork robust")
+assert_same_ivreghdfe ln_wage (tenure = age), absorb(idcode) vce(robust) testname("nlswork robust")
 
 ctools_fixture nlswork, clear
 keep in 1/5000
-benchmark_ivreghdfe ln_wage (tenure = age), absorb(idcode) vce(cluster idcode) testname("nlswork cluster")
+assert_same_ivreghdfe ln_wage (tenure = age), absorb(idcode) vce(cluster idcode) testname("nlswork cluster")
 
 * SECTION 8: Large dataset
 print_section "Large Dataset"
@@ -116,28 +116,28 @@ gen x_endog = 0.5*z1 + 0.3*z2 + rnormal()
 gen x_exog = runiform()
 gen y = 2*x_endog + 1.5*x_exog + rnormal()
 
-benchmark_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(id) testname("20K dataset")
+assert_same_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(id) testname("20K dataset")
 
 * SECTION 9: first option
 print_section "first Option"
 
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight), absorb(foreign) first testname("first option")
+assert_same_ivreghdfe price (mpg = weight), absorb(foreign) first testname("first option")
 
 * SECTION 10: small option
 print_section "small Option"
 
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight), absorb(foreign) small testname("small option")
+assert_same_ivreghdfe price (mpg = weight), absorb(foreign) small testname("small option")
 
 * SECTION 11: tolerance/maxiter options
 print_section "tolerance/maxiter Options"
 
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight), absorb(foreign) tolerance(1e-10) testname("tolerance(1e-10)")
+assert_same_ivreghdfe price (mpg = weight), absorb(foreign) tolerance(1e-10) testname("tolerance(1e-10)")
 
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight), absorb(foreign) maxiter(1000) testname("maxiter(1000)")
+assert_same_ivreghdfe price (mpg = weight), absorb(foreign) maxiter(1000) testname("maxiter(1000)")
 
 * SECTION 12: verbose option
 print_section "verbose Option"
@@ -150,35 +150,35 @@ else test_fail "verbose option" "returned error `=_rc'"
 
 * Verify underlying regression is correct (benchmark without verbose)
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight), absorb(foreign) testname("verbose: underlying regression correct")
+assert_same_ivreghdfe price (mpg = weight), absorb(foreign) testname("verbose: underlying regression correct")
 
 * SECTION 13: if/in conditions
 print_section "if/in Conditions"
 
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight) if price > 5000, absorb(foreign) testname("if condition")
+assert_same_ivreghdfe price (mpg = weight) if price > 5000, absorb(foreign) testname("if condition")
 
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight) in 1/50, absorb(foreign) testname("in condition")
+assert_same_ivreghdfe price (mpg = weight) in 1/50, absorb(foreign) testname("in condition")
 
 * SECTION 14: Coefficient comparison
 print_section "Coefficient Comparison"
 
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight length), absorb(foreign) testname("coefficient comparison")
+assert_same_ivreghdfe price (mpg = weight length), absorb(foreign) testname("coefficient comparison")
 
 * SECTION 15: Weights
 print_section "Weights"
 
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight) [aw=displacement], absorb(foreign) testname("aweight")
+assert_same_ivreghdfe price (mpg = weight) [aw=displacement], absorb(foreign) testname("aweight")
 
 sysuse auto, clear
 gen int fw = ceil(mpg/5)
-benchmark_ivreghdfe price (mpg = displacement) [fw=fw], absorb(foreign) testname("fweight")
+assert_same_ivreghdfe price (mpg = displacement) [fw=fw], absorb(foreign) testname("fweight")
 
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight) [pw=displacement], absorb(foreign) testname("pweight")
+assert_same_ivreghdfe price (mpg = weight) [pw=displacement], absorb(foreign) testname("pweight")
 
 * SECTION 16: Display options
 print_section "Display Options"
@@ -257,7 +257,7 @@ if "`e(vcetype)'" == "Robust" test_pass "two-way clustering sets vcetype correct
 else test_fail "two-way vcetype" "vcetype = `e(vcetype)' instead of Robust"
 
 * Compare two-way clustering against ivreghdfe (full comparison: coefficients, VCE, N, df_r, etc.)
-benchmark_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(firm) vce(cluster firm time) testname("two-way clustering")
+assert_same_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(firm) vce(cluster firm time) testname("two-way clustering")
 
 * Test that clustvar1 and clustvar2 are stored
 civreghdfe y (x_endog = z1 z2) x_exog, absorb(firm) vce(cluster firm time)
@@ -282,10 +282,10 @@ gen x_exog = runiform()
 gen y = 2*x_endog + 1.5*x_exog + rnormal()
 
 * Benchmark orthog() - comprehensive comparison including cstat, cstat_p, cstat_df
-benchmark_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) orthog(z3) testname("orthog(z3)")
+assert_same_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) orthog(z3) testname("orthog(z3)")
 
 * Test noid option with benchmark
-benchmark_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) noid testname("noid option")
+assert_same_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) noid testname("noid option")
 
 * Create data with two endogenous variables for endogtest/redundant
 drop x_endog y
@@ -294,10 +294,10 @@ gen x_endog2 = 0.4*z2 + 0.3*z3 + rnormal()
 gen y = 2*x_endog1 + 1.5*x_endog2 + 1.0*x_exog + rnormal()
 
 * Benchmark endogtest() - comprehensive comparison including endogtest, endogtest_p, endogtest_df
-benchmark_ivreghdfe y (x_endog1 x_endog2 = z1 z2 z3) x_exog, absorb(firm) endogtest(x_endog2) testname("endogtest(x_endog2)")
+assert_same_ivreghdfe y (x_endog1 x_endog2 = z1 z2 z3) x_exog, absorb(firm) endogtest(x_endog2) testname("endogtest(x_endog2)")
 
 * Benchmark redundant() - comprehensive comparison including redund, redund_p, redund_df
-benchmark_ivreghdfe y (x_endog1 x_endog2 = z1 z2 z3) x_exog, absorb(firm) redundant(z3) testname("redundant(z3)")
+assert_same_ivreghdfe y (x_endog1 x_endog2 = z1 z2 z3) x_exog, absorb(firm) redundant(z3) testname("redundant(z3)")
 
 * SECTION 19: partial() option (FWL partialling)
 print_section "partial() option"
@@ -424,13 +424,13 @@ gen x_exog = runiform()
 gen y = 2*x_endog + 1.0*x_exog + rnormal()
 
 * Benchmark ffirst - comprehensive comparison including partial_r2 values
-benchmark_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) ffirst testname("ffirst single endogenous")
+assert_same_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) ffirst testname("ffirst single endogenous")
 
 * Test ffirst with multiple endogenous vars
 gen x_endog2 = 0.4*z2 + 0.3*z3 + rnormal()
 replace y = 2*x_endog + 1.5*x_endog2 + 1.0*x_exog + rnormal()
 
-benchmark_ivreghdfe y (x_endog x_endog2 = z1 z2 z3) x_exog, absorb(firm) ffirst testname("ffirst multiple endogenous")
+assert_same_ivreghdfe y (x_endog x_endog2 = z1 z2 z3) x_exog, absorb(firm) ffirst testname("ffirst multiple endogenous")
 
 * SECTION 21: Save options (savefirst, saverf)
 print_section "Save options"
@@ -447,7 +447,7 @@ gen x_exog = runiform()
 gen y = 2*x_endog + 1.0*x_exog + rnormal()
 
 * Test savefirst option - verify main results match ivreghdfe (full comparison)
-benchmark_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(firm) testname("savefirst: main results match ivreghdfe")
+assert_same_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(firm) testname("savefirst: main results match ivreghdfe")
 
 * Test savefirst stores the first stage under ivreg2's default name
 civreghdfe y (x_endog = z1 z2) x_exog, absorb(firm) savefirst
@@ -467,34 +467,34 @@ else {
 }
 
 * Test saverf option - verify main results match ivreghdfe (full comparison)
-benchmark_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(firm) testname("saverf: main results match ivreghdfe")
+assert_same_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(firm) testname("saverf: main results match ivreghdfe")
 
 * SECTION 22: Factor variables (i.varname)
 print_section "Factor Variables"
 
 * Benchmark factor variable as exogenous against ivreghdfe
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight) i.rep78, absorb(foreign) testname("i.varname as exogenous")
+assert_same_ivreghdfe price (mpg = weight) i.rep78, absorb(foreign) testname("i.varname as exogenous")
 
 * Benchmark factor variable as instrument
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = i.rep78), absorb(foreign) testname("i.varname as instrument")
+assert_same_ivreghdfe price (mpg = i.rep78), absorb(foreign) testname("i.varname as instrument")
 
 * Test multiple factor variables
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight length) i.rep78 i.foreign, absorb(headroom) testname("multiple i.varname as exogenous")
+assert_same_ivreghdfe price (mpg = weight length) i.rep78 i.foreign, absorb(headroom) testname("multiple i.varname as exogenous")
 
 * Test factor variable interactions
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight) i.rep78##c.turn, absorb(foreign) testname("factor interaction (i.var##c.var)")
+assert_same_ivreghdfe price (mpg = weight) i.rep78##c.turn, absorb(foreign) testname("factor interaction (i.var##c.var)")
 
 * Base level specification (ib#.var)
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight length) ib3.rep78, absorb(foreign) testname("ib3.rep78 (custom base level)")
+assert_same_ivreghdfe price (mpg = weight length) ib3.rep78, absorb(foreign) testname("ib3.rep78 (custom base level)")
 
 * Benchmark continuous-by-factor interaction
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight length) c.turn#i.foreign, absorb(rep78) testname("c.turn#i.foreign interaction")
+assert_same_ivreghdfe price (mpg = weight length) c.turn#i.foreign, absorb(rep78) testname("c.turn#i.foreign interaction")
 
 * civnofv (internal) sends plain i.f terms through fvrevar instead of the
 * plugin's factor levels: both paths must give the same model.
@@ -565,16 +565,16 @@ gen x_exog = runiform()
 gen y = 2*x_endog + 1.5*x_exog + rnormal()
 
 * Benchmark L.varname as instrument
-benchmark_ivreghdfe y (x_endog = L.z1 z2) x_exog, absorb(id) testname("L.varname as instrument")
+assert_same_ivreghdfe y (x_endog = L.z1 z2) x_exog, absorb(id) testname("L.varname as instrument")
 
 * Benchmark D.varname as exogenous
-benchmark_ivreghdfe y (x_endog = z1 z2) D.x_exog, absorb(id) testname("D.varname as exogenous")
+assert_same_ivreghdfe y (x_endog = z1 z2) D.x_exog, absorb(id) testname("D.varname as exogenous")
 
 * Benchmark F.varname as instrument
-benchmark_ivreghdfe y (x_endog = F.z1 z2) x_exog, absorb(id) testname("F.varname as instrument")
+assert_same_ivreghdfe y (x_endog = F.z1 z2) x_exog, absorb(id) testname("F.varname as instrument")
 
 * Benchmark L2.varname
-benchmark_ivreghdfe y (x_endog = L2.z1 z2) x_exog, absorb(id) testname("L2.varname as instrument")
+assert_same_ivreghdfe y (x_endog = L2.z1 z2) x_exog, absorb(id) testname("L2.varname as instrument")
 
 * Test lag range L(1/2).varname (acceptance)
 capture civreghdfe y (x_endog = L(1/2).z1) x_exog, absorb(id)
@@ -582,13 +582,13 @@ if _rc == 0 test_pass "L(1/2).varname (lag range) as instrument"
 else test_fail "L(1/2).varname" "lag-range parsing failed"
 
 * Benchmark combined L. and D. operators
-benchmark_ivreghdfe y (x_endog = L.z1 D.z2) x_exog, absorb(id) testname("combined L. and D. operators")
+assert_same_ivreghdfe y (x_endog = L.z1 D.z2) x_exog, absorb(id) testname("combined L. and D. operators")
 
 * Benchmark time series with robust SE
-benchmark_ivreghdfe y (x_endog = L.z1 z2) x_exog, absorb(id) vce(robust) testname("L.varname + robust")
+assert_same_ivreghdfe y (x_endog = L.z1 z2) x_exog, absorb(id) vce(robust) testname("L.varname + robust")
 
 * Benchmark time series with clustering
-benchmark_ivreghdfe y (x_endog = L.z1 z2) x_exog, absorb(id) vce(cluster id) testname("L.varname + cluster")
+assert_same_ivreghdfe y (x_endog = L.z1 z2) x_exog, absorb(id) vce(cluster id) testname("L.varname + cluster")
 
 * SECTION 24: IV Estimator Options (liml, fuller, kclass, gmm2s, cue)
 print_section "IV Estimator Options"
@@ -606,16 +606,16 @@ gen x_exog = runiform()
 gen y = 2*x_endog + 1.5*x_exog + rnormal()
 
 * Benchmark LIML against ivreghdfe
-benchmark_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) liml testname("liml")
+assert_same_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) liml testname("liml")
 
 * Benchmark Fuller LIML
-benchmark_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) fuller(1) testname("fuller(1)")
+assert_same_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) fuller(1) testname("fuller(1)")
 
 * Benchmark Fuller with alpha=4
-benchmark_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) fuller(4) testname("fuller(4)")
+assert_same_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) fuller(4) testname("fuller(4)")
 
 * Benchmark k-class with k=0.5
-benchmark_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) kclass(0.5) testname("kclass(0.5)")
+assert_same_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) kclass(0.5) testname("kclass(0.5)")
 
 * kclass(1) should equal 2SLS - compare civreghdfe kclass(1) vs civreghdfe default
 civreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm)
@@ -642,22 +642,22 @@ else {
 }
 
 * Benchmark GMM two-step
-benchmark_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) gmm2s testname("gmm2s")
+assert_same_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) gmm2s testname("gmm2s")
 
 * Benchmark GMM two-step with robust
-benchmark_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) gmm2s vce(robust) testname("gmm2s + robust")
+assert_same_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) gmm2s vce(robust) testname("gmm2s + robust")
 
 * Benchmark GMM two-step with cluster
-benchmark_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) gmm2s vce(cluster firm) testname("gmm2s + cluster")
+assert_same_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) gmm2s vce(cluster firm) testname("gmm2s + cluster")
 
 * Benchmark CUE
-benchmark_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) cue testname("cue")
+assert_same_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) cue testname("cue")
 
 * Benchmark CUE with cluster
-benchmark_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) cue vce(cluster firm) testname("cue + cluster")
+assert_same_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) cue vce(cluster firm) testname("cue + cluster")
 
 * Benchmark coviv
-benchmark_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) coviv testname("coviv")
+assert_same_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) coviv testname("coviv")
 
 * b0() columns are matched to the regressors by name, as ivreg2 matches
 * them: a matrix without the regressors' names is refused (ivreghdfe r(198));
@@ -729,10 +729,10 @@ gen x_endog2 = 0.4*z3 + 0.3*z4 + rnormal()
 gen x_exog = runiform()
 gen y = 2*x_endog1 + 1.5*x_endog2 + 1.0*x_exog + rnormal()
 
-benchmark_ivreghdfe y (x_endog1 x_endog2 = z1 z2 z3 z4) x_exog, absorb(firm) gmm2s testname("gmm2s two endog")
+assert_same_ivreghdfe y (x_endog1 x_endog2 = z1 z2 z3 z4) x_exog, absorb(firm) gmm2s testname("gmm2s two endog")
 
 * Multiple endogenous variables with CUE
-benchmark_ivreghdfe y (x_endog1 x_endog2 = z1 z2 z3 z4) x_exog, absorb(firm) cue testname("cue two endog")
+assert_same_ivreghdfe y (x_endog1 x_endog2 = z1 z2 z3 z4) x_exog, absorb(firm) cue testname("cue two endog")
 
 * Weakly identified CUE: from the 2SLS start the objective is not convex,
 * where civreghdfe's steepest-descent fallback used to stop at worse optima
@@ -758,7 +758,7 @@ foreach __cs in "4 vce(robust)" "32 vce(cluster id)" "14 vce(robust) bw(2)" {
     gen w = rnormal()
     gen y = .5 * x + .3 * w + u + fe
     if strpos("`__opt'", "bw(") tsset id t
-    benchmark_ivreghdfe y (x = z1 z2 z3) w, absorb(id) cue `__opt' minsf(6) testname("cue weak, nonconvex start (seed `__seed',`__opt')")
+    assert_same_ivreghdfe y (x = z1 z2 z3) w, absorb(id) cue `__opt' minsf(6) testname("cue weak, nonconvex start (seed `__seed',`__opt')")
 }
 
 * SECTION 25: New Options (robust, cluster, display, dofminus, fwl)
@@ -766,7 +766,7 @@ print_section "New Options"
 
 * Benchmark standalone robust against ivreghdfe
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight length), absorb(foreign) vce(robust) testname("standalone robust")
+assert_same_ivreghdfe price (mpg = weight length), absorb(foreign) vce(robust) testname("standalone robust")
 
 * Verify robust and vce(robust) give same results (full b and V comparison)
 civreghdfe price (mpg = weight length), absorb(foreign) vce(robust)
@@ -791,7 +791,7 @@ else {
 }
 
 * Test standalone cluster option - full comparison against ivreghdfe
-benchmark_ivreghdfe price (mpg = weight length), absorb(foreign) vce(cluster foreign) testname("standalone cluster option")
+assert_same_ivreghdfe price (mpg = weight length), absorb(foreign) vce(cluster foreign) testname("standalone cluster option")
 
 * Test dofminus option - verify df_r changes AND coefficients/VCE still reasonable
 civreghdfe price (mpg = weight length), absorb(foreign)
@@ -879,21 +879,21 @@ gen x_exog = runiform()
 gen y = 2*x_endog + 1.5*x_exog + rnormal()
 
 * Benchmark kernel tests
-benchmark_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(id) kernel(bartlett) bw(2) testname("kernel(bartlett) bw(2)")
-benchmark_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(id) kernel(parzen) bw(3) testname("kernel(parzen) bw(3)")
-benchmark_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(id) kernel(qs) bw(2) testname("kernel(qs) bw(2)")
-benchmark_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(id) kernel(truncated) bw(2) testname("kernel(truncated) bw(2)")
-benchmark_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(id) kernel(thann) bw(3) testname("kernel(thann) bw(3)")
+assert_same_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(id) kernel(bartlett) bw(2) testname("kernel(bartlett) bw(2)")
+assert_same_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(id) kernel(parzen) bw(3) testname("kernel(parzen) bw(3)")
+assert_same_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(id) kernel(qs) bw(2) testname("kernel(qs) bw(2)")
+assert_same_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(id) kernel(truncated) bw(2) testname("kernel(truncated) bw(2)")
+assert_same_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(id) kernel(thann) bw(3) testname("kernel(thann) bw(3)")
 
 * Benchmark Driscoll-Kraay
-benchmark_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(id) dkraay(2) testname("dkraay(2)")
-benchmark_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(id) dkraay(4) testname("dkraay(4)")
+assert_same_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(id) dkraay(2) testname("dkraay(2)")
+assert_same_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(id) dkraay(4) testname("dkraay(4)")
 
 * Benchmark Kiefer
-benchmark_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(id) kiefer testname("kiefer")
+assert_same_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(id) kiefer testname("kiefer")
 
 * Benchmark bw with robust
-benchmark_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(id) bw(2) vce(robust) testname("bw(2) + robust")
+assert_same_ivreghdfe y (x_endog = z1 z2) x_exog, absorb(id) bw(2) vce(robust) testname("bw(2) + robust")
 
 * SECTION 27: Edge Cases - Singletons
 print_section "Edge Cases - Singletons"
@@ -957,7 +957,7 @@ gen x_exog = runiform()
 gen y = 2*x_endog + x_exog + rnormal()
 replace y = . if runiform() < 0.1
 
-benchmark_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("missing in depvar")
+assert_same_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("missing in depvar")
 
 * Missing in endogenous variable
 clear
@@ -970,7 +970,7 @@ replace x_endog = . if runiform() < 0.1
 gen x_exog = runiform()
 gen y = 2*x_endog + x_exog + rnormal()
 
-benchmark_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("missing in endogenous var")
+assert_same_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("missing in endogenous var")
 
 * Missing in instrument
 clear
@@ -983,7 +983,7 @@ gen x_endog = 0.5*z + rnormal()
 gen x_exog = runiform()
 gen y = 2*x_endog + x_exog + rnormal()
 
-benchmark_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("missing in instrument")
+assert_same_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("missing in instrument")
 
 * Missing in exogenous variable
 clear
@@ -996,7 +996,7 @@ gen x_exog = runiform()
 replace x_exog = . if runiform() < 0.1
 gen y = 2*x_endog + x_exog + rnormal()
 
-benchmark_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("missing in exogenous var")
+assert_same_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("missing in exogenous var")
 
 * Missing in FE variable
 clear
@@ -1009,7 +1009,7 @@ gen x_endog = 0.5*z + rnormal()
 gen x_exog = runiform()
 gen y = 2*x_endog + x_exog + rnormal()
 
-benchmark_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("missing in FE var")
+assert_same_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("missing in FE var")
 
 * 50% missing
 clear
@@ -1022,7 +1022,7 @@ gen x_exog = runiform()
 gen y = 2*x_endog + x_exog + rnormal()
 replace y = . if runiform() < 0.5
 
-benchmark_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("50% missing")
+assert_same_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("50% missing")
 
 * SECTION 29: Edge Cases - Perfect Collinearity
 print_section "Edge Cases - Perfect Collinearity"
@@ -1182,7 +1182,7 @@ gen x_endog = 0.5*z + rnormal()
 gen x_exog = runiform()
 gen y = 2*x_endog + x_exog + rnormal()
 
-benchmark_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("unbalanced panel")
+assert_same_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("unbalanced panel")
 
 * Extreme unbalance: one huge group + many tiny
 clear
@@ -1212,7 +1212,7 @@ gen x_endog = 0.5*z + rnormal()
 gen x_exog = runiform()
 gen y = 2*x_endog + x_exog + rnormal()
 
-benchmark_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("1000 FE levels (10K obs)")
+assert_same_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("1000 FE levels (10K obs)")
 
 * High-dimensional two-way FE (500x400)
 clear
@@ -1225,7 +1225,7 @@ gen x_endog = 0.5*z + rnormal()
 gen x_exog = runiform()
 gen y = 2*x_endog + x_exog + rnormal()
 
-benchmark_ivreghdfe y (x_endog = z) x_exog, absorb(id1 id2) testname("high-dim two-way (500x400)")
+assert_same_ivreghdfe y (x_endog = z) x_exog, absorb(id1 id2) testname("high-dim two-way (500x400)")
 
 * Three-way FE
 clear
@@ -1239,9 +1239,9 @@ gen x_endog = 0.5*z + rnormal()
 gen x_exog = runiform()
 gen y = 2*x_endog + x_exog + rnormal()
 
-benchmark_ivreghdfe y (x_endog = z) x_exog, absorb(id1 id2 id3) testname("three-way FE basic")
-benchmark_ivreghdfe y (x_endog = z) x_exog, absorb(id1 id2 id3) vce(robust) testname("three-way FE robust")
-benchmark_ivreghdfe y (x_endog = z) x_exog, absorb(id1 id2 id3) vce(cluster id1) testname("three-way FE clustered")
+assert_same_ivreghdfe y (x_endog = z) x_exog, absorb(id1 id2 id3) testname("three-way FE basic")
+assert_same_ivreghdfe y (x_endog = z) x_exog, absorb(id1 id2 id3) vce(robust) testname("three-way FE robust")
+assert_same_ivreghdfe y (x_endog = z) x_exog, absorb(id1 id2 id3) vce(cluster id1) testname("three-way FE clustered")
 
 * SECTION 32: Additional Datasets (Grunfeld, bplong)
 print_section "Additional Datasets"
@@ -1249,10 +1249,10 @@ print_section "Additional Datasets"
 * Grunfeld: classic panel IV
 capture ctools_fixture grunfeld, clear
 if _rc == 0 {
-    benchmark_ivreghdfe invest (kstock = L.kstock) mvalue, absorb(company) testname("grunfeld: company FE")
-    benchmark_ivreghdfe invest (kstock = L.kstock) mvalue, absorb(company year) testname("grunfeld: two-way FE")
-    benchmark_ivreghdfe invest (kstock = L.kstock) mvalue, absorb(company) vce(robust) testname("grunfeld: robust")
-    benchmark_ivreghdfe invest (kstock = L.kstock) mvalue, absorb(company) vce(cluster company) testname("grunfeld: cluster company")
+    assert_same_ivreghdfe invest (kstock = L.kstock) mvalue, absorb(company) testname("grunfeld: company FE")
+    assert_same_ivreghdfe invest (kstock = L.kstock) mvalue, absorb(company year) testname("grunfeld: two-way FE")
+    assert_same_ivreghdfe invest (kstock = L.kstock) mvalue, absorb(company) vce(robust) testname("grunfeld: robust")
+    assert_same_ivreghdfe invest (kstock = L.kstock) mvalue, absorb(company) vce(cluster company) testname("grunfeld: cluster company")
 }
 else {
     test_fail "grunfeld dataset fixture" "required validation fixture could not be loaded"
@@ -1261,7 +1261,7 @@ else {
 * bplong: blood pressure panel
 capture ctools_fixture bplong, clear
 if _rc == 0 {
-    benchmark_ivreghdfe bp (agegrp = when) sex, absorb(patient) testname("bplong: patient FE")
+    assert_same_ivreghdfe bp (agegrp = when) sex, absorb(patient) testname("bplong: patient FE")
 }
 else {
     test_fail "bplong dataset fixture" "required validation fixture could not be loaded"
@@ -1283,10 +1283,10 @@ gen x_exog1 = runiform()
 gen x_exog2 = rnormal()
 gen y = 2*x_endog + 1.5*x_exog1 - 0.5*x_exog2 + rnormal()
 
-benchmark_ivreghdfe y (x_endog = z1 z2) x_exog1 x_exog2, absorb(id) testname("50K obs, single FE")
-benchmark_ivreghdfe y (x_endog = z1 z2) x_exog1 x_exog2, absorb(id year) testname("50K obs, two-way FE")
-benchmark_ivreghdfe y (x_endog = z1 z2) x_exog1 x_exog2, absorb(id) vce(robust) testname("50K obs, robust")
-benchmark_ivreghdfe y (x_endog = z1 z2) x_exog1 x_exog2, absorb(id) vce(cluster id) testname("50K obs, clustered")
+assert_same_ivreghdfe y (x_endog = z1 z2) x_exog1 x_exog2, absorb(id) testname("50K obs, single FE")
+assert_same_ivreghdfe y (x_endog = z1 z2) x_exog1 x_exog2, absorb(id year) testname("50K obs, two-way FE")
+assert_same_ivreghdfe y (x_endog = z1 z2) x_exog1 x_exog2, absorb(id) vce(robust) testname("50K obs, robust")
+assert_same_ivreghdfe y (x_endog = z1 z2) x_exog1 x_exog2, absorb(id) vce(cluster id) testname("50K obs, clustered")
 
 * 100K observations
 clear
@@ -1299,8 +1299,8 @@ gen x_endog = 0.5*z + rnormal()
 gen x_exog = runiform()
 gen y = 2*x_endog + x_exog + rnormal()
 
-benchmark_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("100K obs, single FE")
-benchmark_ivreghdfe y (x_endog = z) x_exog, absorb(id year) testname("100K obs, two-way FE")
+assert_same_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("100K obs, single FE")
+assert_same_ivreghdfe y (x_endog = z) x_exog, absorb(id year) testname("100K obs, two-way FE")
 
 * SECTION 34: VCE Comprehensive
 print_section "VCE Comprehensive"
@@ -1308,75 +1308,75 @@ print_section "VCE Comprehensive"
 * Large clusters (many)
 ctools_fixture nlswork, clear
 keep in 1/5000
-benchmark_ivreghdfe ln_wage (tenure = age) ttl_exp, absorb(idcode) vce(cluster idcode) testname("large clusters (many)")
+assert_same_ivreghdfe ln_wage (tenure = age) ttl_exp, absorb(idcode) vce(cluster idcode) testname("large clusters (many)")
 
 * Small clusters (few)
 sysuse auto, clear
 gen cluster_var = ceil(_n / 10)
-benchmark_ivreghdfe price (mpg = weight) turn, absorb(foreign) vce(cluster cluster_var) testname("small clusters (few)")
+assert_same_ivreghdfe price (mpg = weight) turn, absorb(foreign) vce(cluster cluster_var) testname("small clusters (few)")
 
 * Two clusters
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight) turn, absorb(rep78) vce(cluster foreign) testname("two clusters")
+assert_same_ivreghdfe price (mpg = weight) turn, absorb(rep78) vce(cluster foreign) testname("two clusters")
 
 * Robust + aweight
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight) [aw=displacement], absorb(foreign) vce(robust) testname("robust + aweight")
+assert_same_ivreghdfe price (mpg = weight) [aw=displacement], absorb(foreign) vce(robust) testname("robust + aweight")
 
 * Robust + fweight
 sysuse auto, clear
 gen int fw = ceil(mpg/5)
-benchmark_ivreghdfe price (mpg = displacement) [fw=fw], absorb(foreign) vce(robust) testname("robust + fweight")
+assert_same_ivreghdfe price (mpg = displacement) [fw=fw], absorb(foreign) vce(robust) testname("robust + fweight")
 
 * Robust + pweight
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight) [pw=displacement], absorb(foreign) vce(robust) testname("robust + pweight")
+assert_same_ivreghdfe price (mpg = weight) [pw=displacement], absorb(foreign) vce(robust) testname("robust + pweight")
 
 * Cluster + aweight
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight) [aw=displacement], absorb(rep78) vce(cluster foreign) testname("cluster + aweight")
+assert_same_ivreghdfe price (mpg = weight) [aw=displacement], absorb(rep78) vce(cluster foreign) testname("cluster + aweight")
 
 * Cluster + fweight
 sysuse auto, clear
 gen int fw = ceil(mpg/5)
-benchmark_ivreghdfe price (mpg = displacement) [fw=fw], absorb(rep78) vce(cluster foreign) testname("cluster + fweight")
+assert_same_ivreghdfe price (mpg = displacement) [fw=fw], absorb(rep78) vce(cluster foreign) testname("cluster + fweight")
 
 * SECTION 35: Weight x Estimator Combinations
 print_section "Weight x Estimator Combinations"
 
 * LIML + weights
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight length) [aw=displacement], absorb(foreign) liml testname("liml + aweight")
+assert_same_ivreghdfe price (mpg = weight length) [aw=displacement], absorb(foreign) liml testname("liml + aweight")
 
 sysuse auto, clear
 gen int fw = ceil(mpg/5)
-benchmark_ivreghdfe price (mpg = displacement length) [fw=fw], absorb(foreign) liml testname("liml + fweight")
+assert_same_ivreghdfe price (mpg = displacement length) [fw=fw], absorb(foreign) liml testname("liml + fweight")
 
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight length) [pw=displacement], absorb(foreign) liml testname("liml + pweight")
+assert_same_ivreghdfe price (mpg = weight length) [pw=displacement], absorb(foreign) liml testname("liml + pweight")
 
 * GMM2S + weights
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight length) [aw=displacement], absorb(foreign) gmm2s testname("gmm2s + aweight")
+assert_same_ivreghdfe price (mpg = weight length) [aw=displacement], absorb(foreign) gmm2s testname("gmm2s + aweight")
 
 sysuse auto, clear
 gen int fw = ceil(mpg/5)
-benchmark_ivreghdfe price (mpg = displacement length) [fw=fw], absorb(foreign) gmm2s testname("gmm2s + fweight")
+assert_same_ivreghdfe price (mpg = displacement length) [fw=fw], absorb(foreign) gmm2s testname("gmm2s + fweight")
 
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight length) [pw=displacement], absorb(foreign) gmm2s testname("gmm2s + pweight")
+assert_same_ivreghdfe price (mpg = weight length) [pw=displacement], absorb(foreign) gmm2s testname("gmm2s + pweight")
 
 * Fuller + weights
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight length) [aw=displacement], absorb(foreign) fuller(1) testname("fuller(1) + aweight")
+assert_same_ivreghdfe price (mpg = weight length) [aw=displacement], absorb(foreign) fuller(1) testname("fuller(1) + aweight")
 
 sysuse auto, clear
 gen int fw = ceil(mpg/5)
-benchmark_ivreghdfe price (mpg = displacement length) [fw=fw], absorb(foreign) fuller(1) testname("fuller(1) + fweight")
+assert_same_ivreghdfe price (mpg = displacement length) [fw=fw], absorb(foreign) fuller(1) testname("fuller(1) + fweight")
 
 * CUE + aweight
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight length) [aw=displacement], absorb(foreign) cue testname("cue + aweight")
+assert_same_ivreghdfe price (mpg = weight length) [aw=displacement], absorb(foreign) cue testname("cue + aweight")
 
 * SECTION 36: Weight x Diagnostic Test Combinations
 print_section "Weight x Diagnostic Test Combinations"
@@ -1396,10 +1396,10 @@ gen aw_var = abs(rnormal()) + 0.5
 gen int fw_var = runiformint(1, 5)
 
 * orthog + aweight
-benchmark_ivreghdfe y (x_endog = z1 z2 z3) x_exog [aw=aw_var], absorb(id) orthog(z3) testname("orthog + aweight")
+assert_same_ivreghdfe y (x_endog = z1 z2 z3) x_exog [aw=aw_var], absorb(id) orthog(z3) testname("orthog + aweight")
 
 * orthog + fweight
-benchmark_ivreghdfe y (x_endog = z1 z2 z3) x_exog [fw=fw_var], absorb(id) orthog(z3) testname("orthog + fweight")
+assert_same_ivreghdfe y (x_endog = z1 z2 z3) x_exog [fw=fw_var], absorb(id) orthog(z3) testname("orthog + fweight")
 
 * endogtest + aweight (need two endogenous)
 drop x_endog y
@@ -1407,16 +1407,16 @@ gen x_endog1 = 0.5*z1 + 0.3*z2 + rnormal()
 gen x_endog2 = 0.4*z2 + 0.3*z3 + rnormal()
 gen y = 2*x_endog1 + 1.5*x_endog2 + x_exog + rnormal()
 
-benchmark_ivreghdfe y (x_endog1 x_endog2 = z1 z2 z3) x_exog [aw=aw_var], absorb(id) endogtest(x_endog2) testname("endogtest + aweight")
+assert_same_ivreghdfe y (x_endog1 x_endog2 = z1 z2 z3) x_exog [aw=aw_var], absorb(id) endogtest(x_endog2) testname("endogtest + aweight")
 
 * endogtest + fweight
-benchmark_ivreghdfe y (x_endog1 x_endog2 = z1 z2 z3) x_exog [fw=fw_var], absorb(id) endogtest(x_endog2) testname("endogtest + fweight")
+assert_same_ivreghdfe y (x_endog1 x_endog2 = z1 z2 z3) x_exog [fw=fw_var], absorb(id) endogtest(x_endog2) testname("endogtest + fweight")
 
 * redundant + aweight
-benchmark_ivreghdfe y (x_endog1 x_endog2 = z1 z2 z3) x_exog [aw=aw_var], absorb(id) redundant(z3) testname("redundant + aweight")
+assert_same_ivreghdfe y (x_endog1 x_endog2 = z1 z2 z3) x_exog [aw=aw_var], absorb(id) redundant(z3) testname("redundant + aweight")
 
 * redundant + fweight
-benchmark_ivreghdfe y (x_endog1 x_endog2 = z1 z2 z3) x_exog [fw=fw_var], absorb(id) redundant(z3) testname("redundant + fweight")
+assert_same_ivreghdfe y (x_endog1 x_endog2 = z1 z2 z3) x_exog [fw=fw_var], absorb(id) redundant(z3) testname("redundant + fweight")
 
 * SECTION 37: Estimator x VCE Combinations
 print_section "Estimator x VCE Combinations"
@@ -1433,26 +1433,26 @@ gen x_exog = runiform()
 gen y = 2*x_endog + 1.5*x_exog + rnormal()
 
 * LIML + robust
-benchmark_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) liml vce(robust) testname("liml + robust")
+assert_same_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) liml vce(robust) testname("liml + robust")
 
 * LIML + cluster
-benchmark_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) liml vce(cluster firm) testname("liml + cluster")
+assert_same_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) liml vce(cluster firm) testname("liml + cluster")
 
 * Fuller + robust
-benchmark_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) fuller(1) vce(robust) testname("fuller(1) + robust")
+assert_same_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) fuller(1) vce(robust) testname("fuller(1) + robust")
 
 * Fuller + cluster
-benchmark_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) fuller(1) vce(cluster firm) testname("fuller(1) + cluster")
+assert_same_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) fuller(1) vce(cluster firm) testname("fuller(1) + cluster")
 
 * GMM2S + cluster
-benchmark_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) gmm2s vce(cluster firm) testname("gmm2s + cluster")
+assert_same_ivreghdfe y (x_endog = z1 z2 z3) x_exog, absorb(firm) gmm2s vce(cluster firm) testname("gmm2s + cluster")
 
 * SECTION 38: Many Covariates and Scale Issues
 print_section "Many Covariates and Scale Issues"
 
 * Many exogenous covariates
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight) turn displacement headroom trunk length, absorb(foreign) testname("6 exogenous covariates")
+assert_same_ivreghdfe price (mpg = weight) turn displacement headroom trunk length, absorb(foreign) testname("6 exogenous covariates")
 
 * Covariates with different scales
 clear
@@ -1466,7 +1466,7 @@ gen x_medium = runiform() * 100
 gen x_large = runiform() * 1000000
 gen y = 2*x_endog + x_small*1000 + x_medium/100 + x_large/1e6 + rnormal()
 
-benchmark_ivreghdfe y (x_endog = z) x_small x_medium x_large, absorb(id) testname("different scales")
+assert_same_ivreghdfe y (x_endog = z) x_small x_medium x_large, absorb(id) testname("different scales")
 
 * Pathological: very small values - compare against ivreghdfe
 clear
@@ -1478,7 +1478,7 @@ gen x_endog = 0.5*z + rnormal() / 1e6
 gen x_exog = runiform() / 1e6
 gen y = x_endog * 1e6 + x_exog * 1e6 + rnormal() / 1e6
 
-benchmark_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("very small values")
+assert_same_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("very small values")
 
 * Pathological: very large values - compare against ivreghdfe
 clear
@@ -1490,7 +1490,7 @@ gen x_endog = 0.5*z + rnormal() * 1e6
 gen x_exog = runiform() * 1e9
 gen y = x_endog / 1e6 + x_exog / 1e6 + rnormal() * 1e3
 
-benchmark_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("very large values")
+assert_same_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("very large values")
 
 * Pathological: mixed tiny and huge
 * NOTE: ivreghdfe is buggy here — ivreg2 chokes on extreme scales, omitting
@@ -1547,7 +1547,7 @@ gen x_endog = 0.3*z1 + 0.2*z2 + 0.15*z3 + 0.1*z4 + 0.1*z5 + rnormal()
 gen x_exog = runiform()
 gen y = 2*x_endog + 1.5*x_exog + rnormal()
 
-benchmark_ivreghdfe y (x_endog = z1 z2 z3 z4 z5) x_exog, absorb(id) testname("1 endog, 5 instruments")
+assert_same_ivreghdfe y (x_endog = z1 z2 z3 z4 z5) x_exog, absorb(id) testname("1 endog, 5 instruments")
 
 * Three endogenous variables, 6 instruments
 clear
@@ -1566,7 +1566,7 @@ gen x_endog3 = 0.3*z5 + 0.3*z6 + rnormal()
 gen x_exog = runiform()
 gen y = 2*x_endog1 + 1.5*x_endog2 + x_endog3 + x_exog + rnormal()
 
-benchmark_ivreghdfe y (x_endog1 x_endog2 x_endog3 = z1 z2 z3 z4 z5 z6) x_exog, absorb(id) testname("3 endog, 6 instruments")
+assert_same_ivreghdfe y (x_endog1 x_endog2 x_endog3 = z1 z2 z3 z4 z5 z6) x_exog, absorb(id) testname("3 endog, 6 instruments")
 
 * Exactly identified: 1 endog, 1 instrument with various options
 clear
@@ -1578,9 +1578,9 @@ gen x_endog = 0.5*z + rnormal()
 gen x_exog = runiform()
 gen y = 2*x_endog + 1.5*x_exog + rnormal()
 
-benchmark_ivreghdfe y (x_endog = z) x_exog, absorb(firm) testname("exactly identified: 1/1")
-benchmark_ivreghdfe y (x_endog = z) x_exog, absorb(firm) vce(robust) testname("exactly identified: 1/1 + robust")
-benchmark_ivreghdfe y (x_endog = z) x_exog, absorb(firm) small testname("exactly identified: 1/1 + small")
+assert_same_ivreghdfe y (x_endog = z) x_exog, absorb(firm) testname("exactly identified: 1/1")
+assert_same_ivreghdfe y (x_endog = z) x_exog, absorb(firm) vce(robust) testname("exactly identified: 1/1 + robust")
+assert_same_ivreghdfe y (x_endog = z) x_exog, absorb(firm) small testname("exactly identified: 1/1 + small")
 
 * Exactly identified: 2 endog, 2 instruments
 clear
@@ -1594,27 +1594,27 @@ gen x_endog2 = 0.5*z2 + rnormal()
 gen x_exog = runiform()
 gen y = 2*x_endog1 + 1.5*x_endog2 + x_exog + rnormal()
 
-benchmark_ivreghdfe y (x_endog1 x_endog2 = z1 z2) x_exog, absorb(firm) testname("exactly identified: 2/2")
-benchmark_ivreghdfe y (x_endog1 x_endog2 = z1 z2) x_exog, absorb(firm) liml testname("exactly identified: 2/2 + liml")
+assert_same_ivreghdfe y (x_endog1 x_endog2 = z1 z2) x_exog, absorb(firm) testname("exactly identified: 2/2")
+assert_same_ivreghdfe y (x_endog1 x_endog2 = z1 z2) x_exog, absorb(firm) liml testname("exactly identified: 2/2 + liml")
 
 * SECTION 40: Option Combinations
 print_section "Option Combinations"
 
 * Two-way FE + robust + weights
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight) [aw=displacement], absorb(foreign rep78) vce(robust) testname("two-way FE + robust + aw")
+assert_same_ivreghdfe price (mpg = weight) [aw=displacement], absorb(foreign rep78) vce(robust) testname("two-way FE + robust + aw")
 
 * Two-way FE + cluster + weights
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight) [aw=displacement], absorb(foreign rep78) vce(cluster foreign) testname("two-way FE + cluster + aw")
+assert_same_ivreghdfe price (mpg = weight) [aw=displacement], absorb(foreign rep78) vce(cluster foreign) testname("two-way FE + cluster + aw")
 
 * if + weights + VCE
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight) [aw=displacement] if price > 4000, absorb(foreign) vce(robust) testname("if + aw + robust")
+assert_same_ivreghdfe price (mpg = weight) [aw=displacement] if price > 4000, absorb(foreign) vce(robust) testname("if + aw + robust")
 
 * first + small + robust
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight length), absorb(foreign) first small vce(robust) testname("first + small + robust")
+assert_same_ivreghdfe price (mpg = weight length), absorb(foreign) first small vce(robust) testname("first + small + robust")
 
 * ffirst + cluster + weights
 clear
@@ -1629,11 +1629,11 @@ gen x_exog = runiform()
 gen y = 2*x_endog + 1.5*x_exog + rnormal()
 gen aw_var = abs(rnormal()) + 0.5
 
-benchmark_ivreghdfe y (x_endog = z1 z2 z3) x_exog [aw=aw_var], absorb(id) ffirst vce(cluster id) testname("ffirst + cluster + aw")
+assert_same_ivreghdfe y (x_endog = z1 z2 z3) x_exog [aw=aw_var], absorb(id) ffirst vce(cluster id) testname("ffirst + cluster + aw")
 
 * LIML + first + robust
 sysuse auto, clear
-benchmark_ivreghdfe price (mpg = weight length), absorb(foreign) liml first vce(robust) testname("liml + first + robust")
+assert_same_ivreghdfe price (mpg = weight length), absorb(foreign) liml first vce(robust) testname("liml + first + robust")
 
 * SECTION 41: Stress Tests
 print_section "Stress Tests"
@@ -1648,7 +1648,7 @@ gen x_endog = 0.5*z + rnormal()
 gen x_exog = runiform()
 gen y = 2*x_endog + x_exog + rnormal()
 
-benchmark_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("10K FE levels (50K obs)")
+assert_same_ivreghdfe y (x_endog = z) x_exog, absorb(id) testname("10K FE levels (50K obs)")
 
 * Many exogenous covariates (8)
 clear
@@ -1663,7 +1663,7 @@ forvalues i = 1/8 {
 }
 gen y = 2*x_endog + x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8 + rnormal()
 
-benchmark_ivreghdfe y (x_endog = z1 z2) x1 x2 x3 x4 x5 x6 x7 x8, absorb(id) testname("8 exogenous covariates")
+assert_same_ivreghdfe y (x_endog = z1 z2) x1 x2 x3 x4 x5 x6 x7 x8, absorb(id) testname("8 exogenous covariates")
 
 * Highly imbalanced clusters
 clear
@@ -1678,7 +1678,7 @@ gen x_endog = 0.5*z + rnormal()
 gen x_exog = runiform()
 gen y = 2*x_endog + x_exog + rnormal()
 
-benchmark_ivreghdfe y (x_endog = z) x_exog, absorb(id) vce(cluster cluster_id) testname("highly imbalanced clusters")
+assert_same_ivreghdfe y (x_endog = z) x_exog, absorb(id) vce(cluster cluster_id) testname("highly imbalanced clusters")
 
 * SECTION 42: String Cluster Variables
 print_section "String Cluster Variables"
@@ -1793,7 +1793,7 @@ test_error_match, stata_cmd(ivreghdfe price (mpg = z) if price > 100000, absorb(
 * an effect nested in either dimension of a two-way cluster, two effects
 * nested in one cluster, an effect coarser than the cluster, and three or
 * more effects whose later pairs have several mobility groups. e(df_a) must
-* be equal; benchmark_ivreghdfe compares e(V), e(F), e(rmse), e(r2_a) and
+* be equal; assert_same_ivreghdfe compares e(V), e(F), e(rmse), e(r2_a) and
 * e(widstat) (and the rest) at $DEFAULT_SIGFIGS.
 capture program drop _civ_dfa_case
 program define _civ_dfa_case
@@ -1802,7 +1802,7 @@ program define _civ_dfa_case
     if "`weight'" != "" local wt [`weight'`exp']
     local vceopt
     if "`vce'" != "" local vceopt vce(`vce')
-    benchmark_ivreghdfe `spec' `wt', absorb(`absorb') `vceopt' `small' testname("`testname'")
+    assert_same_ivreghdfe `spec' `wt', absorb(`absorb') `vceopt' `small' testname("`testname'")
     capture ivreghdfe `spec' `wt', absorb(`absorb') `vceopt' `small'
     local rc_ref = _rc
     local df_a_ref = e(df_a)
@@ -1943,10 +1943,10 @@ generate double x1 = .5*z1 + .3*z2 + .2*z3 + u + rnormal()
 generate double w = rnormal()
 generate double y = 1 + x1 + w + u + rnormal()
 xtset firm t
-benchmark_ivreghdfe y w (x1 = z1 z2 z3), absorb(firm) liml coviv testname("coviv: liml")
-benchmark_ivreghdfe y w (x1 = z1 z2 z3), absorb(firm) fuller(1) coviv vce(robust) testname("coviv: fuller(1) robust")
-benchmark_ivreghdfe y w (x1 = z1 z2 z3), absorb(firm) kclass(.5) coviv vce(cluster firm) testname("coviv: kclass(.5) cluster")
-benchmark_ivreghdfe y w (x1 = z1 z2 z3), absorb(firm) liml coviv vce(robust) bw(2) testname("coviv: liml HAC")
+assert_same_ivreghdfe y w (x1 = z1 z2 z3), absorb(firm) liml coviv testname("coviv: liml")
+assert_same_ivreghdfe y w (x1 = z1 z2 z3), absorb(firm) fuller(1) coviv vce(robust) testname("coviv: fuller(1) robust")
+assert_same_ivreghdfe y w (x1 = z1 z2 z3), absorb(firm) kclass(.5) coviv vce(cluster firm) testname("coviv: kclass(.5) cluster")
+assert_same_ivreghdfe y w (x1 = z1 z2 z3), absorb(firm) liml coviv vce(robust) bw(2) testname("coviv: liml HAC")
 quietly civreghdfe y w (x1 = z1 z2 z3), absorb(firm) kclass(.5) vce(cluster firm)
 matrix nocoviv_V = e(V)
 quietly civreghdfe y w (x1 = z1 z2 z3), absorb(firm) kclass(.5) coviv vce(cluster firm)

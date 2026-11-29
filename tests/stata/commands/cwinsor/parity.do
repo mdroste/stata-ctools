@@ -38,11 +38,11 @@ else test_fail "basic winsorization" "variable not created"
 
 * Test 2.2: Compare with winsor2 (default 1/99)
 sysuse auto, clear
-benchmark_winsor price, testname("vs winsor2: price default cuts")
+assert_same_winsor price, testname("vs winsor2: price default cuts")
 
 * Test 2.3: Multiple variables
 sysuse auto, clear
-benchmark_winsor price mpg weight, testname("vs winsor2: multiple variables")
+assert_same_winsor price mpg weight, testname("vs winsor2: multiple variables")
 
 * Test 2.4: Variable with missing values
 set seed 560219
@@ -50,7 +50,7 @@ clear
 set obs 100
 gen x = rnormal()
 replace x = . in 1/10
-benchmark_winsor x, testname("vs winsor2: variable with missings")
+assert_same_winsor x, testname("vs winsor2: variable with missings")
 
 * Test 2.5: All missing values
 clear
@@ -69,15 +69,15 @@ print_section "Percentile Options"
 
 * Test 3.1: cuts(5 95)
 sysuse auto, clear
-benchmark_winsor price, testname("cuts(5 95)") cuts(5 95)
+assert_same_winsor price, testname("cuts(5 95)") cuts(5 95)
 
 * Test 3.2: cuts(10 90)
 sysuse auto, clear
-benchmark_winsor price, testname("cuts(10 90)") cuts(10 90)
+assert_same_winsor price, testname("cuts(10 90)") cuts(10 90)
 
 * Test 3.3: cuts(0.5 99.5)
 sysuse auto, clear
-benchmark_winsor price, testname("cuts(0.5 99.5)") cuts(0.5 99.5)
+assert_same_winsor price, testname("cuts(0.5 99.5)") cuts(0.5 99.5)
 
 * Test 3.4: p() q() syntax
 sysuse auto, clear
@@ -88,37 +88,37 @@ capture drop price_c price_g
 
 * Test 3.5: Asymmetric percentiles
 sysuse auto, clear
-benchmark_winsor price, testname("cuts(2 98)") cuts(2 98)
+assert_same_winsor price, testname("cuts(2 98)") cuts(2 98)
 
 * Test 3.6: Wide percentiles cuts(25 75)
 sysuse auto, clear
-benchmark_winsor price, testname("cuts(25 75)") cuts(25 75)
+assert_same_winsor price, testname("cuts(25 75)") cuts(25 75)
 
 * Test 3.7: Narrow percentiles cuts(0.1 99.9)
 sysuse auto, clear
-benchmark_winsor price, testname("cuts(0.1 99.9)") cuts(0.1 99.9)
+assert_same_winsor price, testname("cuts(0.1 99.9)") cuts(0.1 99.9)
 
 * SECTION 4: Trim mode
 print_section "Trim Mode"
 
 * Test 4.1: Basic trim
 sysuse auto, clear
-benchmark_winsor price, testname("trim mode basic") trim
+assert_same_winsor price, testname("trim mode basic") trim
 
 * Test 4.2: Trim with different percentiles
 sysuse auto, clear
-benchmark_winsor price, testname("trim cuts(5 95)") trim cuts(5 95)
+assert_same_winsor price, testname("trim cuts(5 95)") trim cuts(5 95)
 
 * Test 4.3: Trim with multiple variables
 sysuse auto, clear
-benchmark_winsor price mpg, testname("trim multiple vars") trim
+assert_same_winsor price mpg, testname("trim multiple vars") trim
 
 * Test 4.4: Trim with missing values
 clear
 set obs 100
 gen x = rnormal()
 replace x = . in 1/10
-benchmark_winsor x, testname("trim with missings") trim
+assert_same_winsor x, testname("trim with missings") trim
 
 * Test 4.5: Verify trim actually replaces with missing
 sysuse auto, clear
@@ -134,42 +134,42 @@ print_section "By-Group Processing"
 
 * Test 5.1: Single by-variable
 sysuse auto, clear
-benchmark_winsor price, testname("by(foreign)") by(foreign)
+assert_same_winsor price, testname("by(foreign)") by(foreign)
 
 * Test 5.2: Multiple by-variables
 sysuse auto, clear
-benchmark_winsor price, testname("by(foreign rep78)") by(foreign rep78)
+assert_same_winsor price, testname("by(foreign rep78)") by(foreign rep78)
 
 * Test 5.3: By with multiple target variables
 sysuse auto, clear
-benchmark_winsor price mpg, testname("by(foreign) multiple vars") by(foreign)
+assert_same_winsor price mpg, testname("by(foreign) multiple vars") by(foreign)
 
 * Test 5.4: By with trim
 sysuse auto, clear
-benchmark_winsor price, testname("by(foreign) trim") by(foreign) trim
+assert_same_winsor price, testname("by(foreign) trim") by(foreign) trim
 
 * Test 5.5: By with different percentiles
 sysuse auto, clear
-benchmark_winsor price, testname("by(foreign) cuts(10 90)") by(foreign) cuts(10 90)
+assert_same_winsor price, testname("by(foreign) cuts(10 90)") by(foreign) cuts(10 90)
 
 * Test 5.6: By-variable with missing values
 sysuse auto, clear
 replace rep78 = . if _n <= 5
-benchmark_winsor price, testname("by(rep78) with missing by-var") by(rep78)
+assert_same_winsor price, testname("by(rep78) with missing by-var") by(rep78)
 
 * Test 5.7: Many groups
 clear
 set obs 10000
 gen group = mod(_n, 100)
 gen x = rnormal()
-benchmark_winsor x, testname("by() with 100 groups") by(group)
+assert_same_winsor x, testname("by() with 100 groups") by(group)
 
 * Test 5.8: Single observation per group
 clear
 set obs 50
 gen group = _n
 gen x = rnormal()
-benchmark_winsor x, testname("by() singleton groups") by(group)
+assert_same_winsor x, testname("by() singleton groups") by(group)
 
 * SECTION 6: Suffix and prefix options
 print_section "Suffix/Prefix Options"
@@ -230,19 +230,19 @@ print_section "Edge Cases"
 clear
 set obs 5
 gen x = _n
-benchmark_winsor x, testname("small dataset (5 obs)")
+assert_same_winsor x, testname("small dataset (5 obs)")
 
 * Test 8.2: Large dataset
 clear
 set obs 100000
 gen x = rnormal()
-benchmark_winsor x, testname("large dataset (100k obs)")
+assert_same_winsor x, testname("large dataset (100k obs)")
 
 * Test 8.3: Constant values
 clear
 set obs 100
 gen x = 5
-benchmark_winsor x, testname("constant values")
+assert_same_winsor x, testname("constant values")
 
 * Test 8.4: Extreme values
 clear
@@ -250,29 +250,29 @@ set obs 100
 gen x = rnormal()
 replace x = 1e10 in 1
 replace x = -1e10 in 2
-benchmark_winsor x, testname("extreme values")
+assert_same_winsor x, testname("extreme values")
 
 * Test 8.5: Integer variable
 sysuse auto, clear
-benchmark_winsor rep78, testname("integer variable")
+assert_same_winsor rep78, testname("integer variable")
 
 * Test 8.6: Byte variable
 clear
 set obs 100
 gen byte x = mod(_n, 10)
-benchmark_winsor x, testname("byte variable")
+assert_same_winsor x, testname("byte variable")
 
 * Test 8.7: Float variable
 clear
 set obs 100
 gen float x = rnormal()
-benchmark_winsor x, testname("float variable")
+assert_same_winsor x, testname("float variable")
 
 * Test 8.8: Double variable
 clear
 set obs 100
 gen double x = rnormal() * 1e10
-benchmark_winsor x, testname("double variable")
+assert_same_winsor x, testname("double variable")
 
 * SECTION 9: If/in conditions
 print_section "If/In Conditions"
@@ -423,13 +423,13 @@ print_section "Numerical Precision"
 clear
 set obs 100
 gen x = rnormal() * 1e-10
-benchmark_winsor x, testname("very small values (1e-10)")
+assert_same_winsor x, testname("very small values (1e-10)")
 
 * Test 12.2: Very large values
 clear
 set obs 100
 gen x = rnormal() * 1e10
-benchmark_winsor x, testname("very large values (1e10)")
+assert_same_winsor x, testname("very large values (1e10)")
 
 * Test 12.3: Mixed magnitude
 clear
@@ -437,7 +437,7 @@ set obs 100
 gen x = rnormal()
 replace x = x * 1e10 if _n <= 25
 replace x = x * 1e-10 if _n > 75
-benchmark_winsor x, testname("mixed magnitude values")
+assert_same_winsor x, testname("mixed magnitude values")
 
 * SECTION 13: By-group identity
 print_section "By-group Identity"
@@ -445,12 +445,12 @@ print_section "By-group Identity"
 * Test 13.1: String by-variable
 sysuse auto, clear
 gen str8 grp = cond(foreign, "foreign", "domestic")
-benchmark_winsor price, testname("string by-variable") by(grp) cuts(10 90)
+assert_same_winsor price, testname("string by-variable") by(grp) cuts(10 90)
 
 * Test 13.2: . and .a are separate by-groups, interleaved in data order
 sysuse auto, clear
 gen double g = cond(mod(_n, 3) == 0, ., cond(mod(_n, 3) == 1, .a, 1))
-benchmark_winsor price, testname("by-groups . and .a kept distinct") by(g) cuts(10 90)
+assert_same_winsor price, testname("by-groups . and .a kept distinct") by(g) cuts(10 90)
 
 * winsor2's macro-rounded bounds can trim an observation at a percentile.
 * Compare exact missingness and metadata, with no boundary tolerance.

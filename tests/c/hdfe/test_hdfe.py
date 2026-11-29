@@ -20,7 +20,15 @@ def test_count_hdfe_native():
 
 
 def test_creghdfe_columns_native():
-    """creghdfe's column preparation, bit for bit against the passes it replaces."""
+    """creghdfe's column preparation, bit for bit against the passes it replaces.
+
+    Checks creghdfe's column preparation (means, total sums of squares, standard deviations,
+    norms and the standardized matrix, written once from the loaded variables) bit for bit
+    against the copy, sum, standardize and dot-product passes it replaces: dropped rows, factor-
+    variable indicators, each weight type, the double-double sums, the uncentered total, and
+    matrices on either side of the size from which the stores bypass the cache, at both
+    alignments.
+    """
     source = (ROOT / 'tests/c/hdfe/creghdfe_columns.c').read_text(encoding='utf-8')
     source = source.replace(
         '#include "../support/newcommands_mock.h"',
@@ -32,7 +40,13 @@ def test_creghdfe_columns_native():
 
 
 def test_hdfe_cancel_native():
-    """Cancellation tests, including OpenMP host-finished-first and nested teams."""
+    """Cancellation tests, including OpenMP host-finished-first and nested teams.
+
+    Runs deterministic host-poll cancellation tests with and without OpenMP. It checks weighted
+    and unweighted solver families, nested teams, a host that finishes before its workers,
+    bootstrap abort/cleanup, and successful reuse after cancellation. Only the calling thread
+    may invoke the simulated host callback.
+    """
     source = (ROOT / 'tests/c/hdfe/hdfe_cancel.c').read_text()
     with tempfile.TemporaryDirectory(prefix='ctools-hdfe-cancel-') as tmp:
         for parallel in (False, True):
@@ -40,7 +54,16 @@ def test_hdfe_cancel_native():
 
 
 def test_hdfe_coef_native():
-    """Coefficient-space fixed-effect projection against an independent reference."""
+    """Coefficient-space fixed-effect projection against an independent reference.
+
+    Holds every method of the coefficient-space projection (dense, conjugate gradients,
+    Laplacian preconditioner; two to four effects) to a Gram-Schmidt orthogonalization of the
+    dummies on small designs: repeated cells, disconnected and nested effects, zero weights,
+    more columns than one batch, and level means a million times the noise. It also checks the
+    dispatch of partial_out_columns(), the iteration limit, Break at every poll, every
+    allocation failure, and, with OpenMP, that 300,000-row designs give the same bits on one
+    thread and on four.
+    """
     source = (ROOT / 'tests/c/hdfe/hdfe_coef.c').read_text(encoding='utf-8')
     source = source.replace(
         '#include "../support/newcommands_mock.h"',
@@ -52,8 +75,20 @@ def test_hdfe_coef_native():
 
 
 def test_hdfe_grouped_native():
-    """One-pass projections on rows grouped by a fixed effect, bit for bit against
-    the general passes."""
+    """One-pass projections on rows grouped by a fixed effect, bit for bit against the general
+    passes.
+
+    Checks, bit for
+    bit, the one-pass projections for rows grouped by a fixed effect against the
+    general passes written out in the test:
+
+    - one effect with nondecreasing levels, against the scatter and gather: short
+      runs, runs longer than a block, more columns than are walked together,
+      weights, and a single decrease after the probed rows;
+    - the fused right-hand side of the coefficient-space solve, against the two
+      separate passes: levels without rows, a level of 30,000 rows, one to three
+      kept effects, and every arrangement of the row plan.
+    """
     source = (ROOT / 'tests/c/hdfe/hdfe_grouped.c').read_text(encoding='utf-8')
     with tempfile.TemporaryDirectory(prefix='ctools-hdfe-grouped-') as tmp:
         for parallel in (False, True):
@@ -61,7 +96,12 @@ def test_hdfe_grouped_native():
 
 
 def test_hdfe_missing_native():
-    """Parallel missing screening and stable in-place compaction contracts."""
+    """Parallel missing screening and stable in-place compaction contracts.
+
+    Also checks columns whose load recorded their missing values (stata_variable.missing_state):
+    the result must not change, and a column recorded as free of missing values must need no
+    allocation.
+    """
     source = (ROOT / "tests/c/hdfe/hdfe_missing.c").read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory(prefix="ctools-hdfe-missing-") as tmp:
         for parallel in (False, True):
@@ -69,7 +109,16 @@ def test_hdfe_missing_native():
 
 
 def test_hdfe_numerics_native():
-    """Weak FE connections must not be certified as converged by a zero CG step."""
+    """Weak FE connections must not be certified as converged by a zero CG step.
+
+    Checks weak-connection breakdown, healthy small CG steps, fully absorbed columns, and
+    invariance to column/weight units. The creghdfe suite also runs
+    tests/stata/lib/creghdfe_numerics.do: six-row weak-FE and eight-row near-
+    collinearity/scaling regressions with analytical coefficient oracles, and explicit rejection
+    of unsupported solver requests. Performance comparisons for the affected paths are in
+    benchmarks/creghdfe_numerics.do; select each build with CTOOLS_TEST_PLUGIN_DIR in a fresh
+    Stata process.
+    """
     source = (ROOT / 'tests/c/hdfe/hdfe_numerics.c').read_text(encoding='utf-8')
     with tempfile.TemporaryDirectory(prefix='ctools-hdfe-numerics-') as tmp:
         for parallel in (False, True):
@@ -77,7 +126,12 @@ def test_hdfe_numerics_native():
 
 
 def test_hdfe_paths_native():
-    """Analytic HDFE slope projections and detailed metadata contracts."""
+    """Analytic HDFE slope projections and detailed metadata contracts.
+
+    Checks analytically constructed weighted/unweighted slope residuals, orthogonality,
+    idempotence, complete native metadata, nesting, disconnected groups, singleton removal,
+    extreme scaling, and pool/thread counts.
+    """
     source=(ROOT/'tests/c/hdfe/hdfe_paths.c').read_text(encoding='utf-8')
     source=source.replace('#include "../support/newcommands_mock.h"',
         '#include "'+(ROOT/'tests/c/support/newcommands_mock.h').as_posix()+'"')
@@ -87,7 +141,15 @@ def test_hdfe_paths_native():
 
 
 def test_hdfe_rounding_native():
-    """Row-space conjugate gradient at the rounding of a column far from zero."""
+    """Row-space conjugate gradient at the rounding of a column far from zero.
+
+    Checks the row-space conjugate gradient at the rounding of its input: columns with a level
+    of 40, 2000 and 1e6 against their centered copy at tolerances from 1e-12 to 1e-16, a column
+    the effects explain, a column that is already projected, a random and a balanced design,
+    with and without weights. It also requires results identical to the plain Hestenes-Stiefel
+    iteration where the rounding is not reached, the same bits on one and four threads, and
+    r(430) when one iteration is not enough.
+    """
     source = (ROOT / 'tests/c/hdfe/hdfe_rounding.c').read_text(encoding='utf-8')
     with tempfile.TemporaryDirectory(prefix='ctools-hdfe-rounding-') as tmp:
         for parallel in (False, True):
@@ -95,7 +157,17 @@ def test_hdfe_rounding_native():
 
 
 def test_hdfe_sample_parallel_native():
-    """Parallel FE remap, factor renumbering, components and nesting contracts."""
+    """Parallel FE remap, factor renumbering, components and nesting contracts.
+
+    Runs the HDFE sample construction in parallel row blocks and serially, on dense, negative,
+    signed-zero, non-integer, sparse, wide-range, single-level and unique codes: the loaded
+    levels must define the same partition, singleton removal (with and without fweights) must
+    keep the rows a round-by-round recount keeps, PPML sample selection must remove and classify
+    the rows a recount every round does, the renumbered factors (levels, counts and weighted
+    counts) must match bit for bit with and without dropped rows, connected components must
+    match a rank-based union-find on disconnected designs, and the nesting check must agree. It
+    also checks that every path runs serially inside a parallel region.
+    """
     source = (ROOT / "tests/c/hdfe/hdfe_sample_parallel.c").read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory(prefix="ctools-hdfe-sample-") as tmp:
         for parallel in (False, True):
@@ -121,7 +193,21 @@ OTHER = (
 
 
 def test_hdfe_sample_ordered_native():
-    """HDFE sample construction that shares its steps' work, against a reference."""
+    """HDFE sample construction that shares its steps' work, against a reference.
+
+    Runs the sample construction whose steps share their work (hdfe_load_factors_ordered,
+    hdfe_drop_singletons, hdfe_build_factors_ordered, and the per-level counts all at once or
+    job by job) on one, three and eight threads. It compares the result bit for bit with an
+    independent reference and with the separate steps: the kept rows, the levels in order of
+    first appearance among them, and the rows and weights per level summed in row order. It also
+    checks the load's first rows and single-row levels. Small thresholds let a few hundred rows
+    reach the row blocks, the singleton step's counting pass and its fallback to counting every
+    level, the in-place shift of levels over dropped rows, and both parallel counts; a second
+    build uses other thresholds. It also drops arbitrary rows through keep flags
+    (hdfe_singletons_from_keep, listed and not), compares the factors with hdfe_build_factors on
+    the same flags, and checks that ppml_fe_sample_is_whole returns true exactly when PPML
+    sample selection removes no row.
+    """
     source = (ROOT / "tests/c/hdfe/hdfe_sample_ordered.c").read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory(prefix="ctools-hdfe-ordered-") as tmp:
         for parallel in (False, True):

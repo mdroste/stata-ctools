@@ -12,22 +12,22 @@ tempfile out1 out2
 capture noisily {
     sysuse auto, clear
     replace rep78 = 6 in 1
-    nov04_log `"`out1'"' : creghdfe price weight, absorb(rep78)
+    run_logged `"`out1'"' : creghdfe price weight, absorb(rep78)
     tempname b0
     matrix `b0' = e(b)
-    nov04_grep `"`out1'"' "converged in"
+    log_lines `"`out1'"' "converged in"
     assert r(n) == 1
-    nov04_grep `"`out1'"' "singleton"
+    log_lines `"`out1'"' "singleton"
     assert r(n) == 1
-    nov04_log `"`out2'"' : creghdfe price weight, absorb(rep78) verbose(-1)
+    run_logged `"`out2'"' : creghdfe price weight, absorb(rep78) verbose(-1)
     assert mreldif(e(b), `b0') == 0
     foreach text in "converged in" "singleton" {
-        nov04_grep `"`out2'"' "`text'"
+        log_lines `"`out2'"' "`text'"
         assert r(n) == 0
     }
-    nov04_log `"`out2'"' : reghdfe price weight, absorb(rep78) verbose(-1)
+    run_logged `"`out2'"' : reghdfe price weight, absorb(rep78) verbose(-1)
     foreach text in "converged in" "singleton" {
-        nov04_grep `"`out2'"' "`text'"
+        log_lines `"`out2'"' "`text'"
         assert r(n) == 0
     }
 }
