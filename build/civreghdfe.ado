@@ -2877,9 +2877,11 @@ program define civreghdfe, eclass byable(recall)
         local __fe_wgt
         if "`weight'" != "" local __fe_wgt [`weight'=`weight_var']
         _estimates hold `__fe_hold', restore
+        global CTOOLS_creghdfe_keephdfe 1
         capture noisily quietly creghdfe `__fe_y' `__fe_w' `__fe_wgt' if `__fe_smp', ///
             absorb(`fe_terms', savefe) keepsingletons nowarn tolerance(`tolerance') iterate(`maxiter') threads(`threads')
         local __fe_rc = _rc
+        global CTOOLS_creghdfe_keephdfe
         local __fe_cons 0
         if !`__fe_rc' local __fe_cons = _b[_cons]
         _estimates unhold `__fe_hold'
@@ -2939,9 +2941,11 @@ program define civreghdfe, eclass byable(recall)
         tempvar __gv_smp
         quietly gen byte `__gv_smp' = e(sample)
         _estimates hold `__gv_hold', restore
+        global CTOOLS_creghdfe_keephdfe 1
         capture noisily quietly creghdfe `depvar_var' if `__gv_smp', absorb(`fe_terms') ///
             groupvar(`groupvar') keepsingletons nowarn tolerance(`tolerance') iterate(`maxiter') threads(`threads')
         local __gv_rc = _rc
+        global CTOOLS_creghdfe_keephdfe
         _estimates unhold `__gv_hold'
         if `__gv_rc' {
             capture drop `groupvar'

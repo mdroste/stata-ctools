@@ -1321,14 +1321,18 @@ HDFE_SolveResult partial_out_columns_options(HDFE_State *S, double *data, int N,
             double rr = hdfe_map_dot(S, r, r);
             int iter = 0;
             int done = rr <= threshold;
+            /* forward Kaczmarz under conjugate gradient: the residual's last
+             * halving, the sweeps since, and whether CG has been given up */
+            double best_rr = rr;
+            int stall = 0, plain = 0;
             while (!oom && iter < S->maxiter && !done)
             {
                 if (ctools_cancel_requested()) break;
                 iter++;
                 /* hybrid (hdfe's experimental acceleration): three plain sweeps,
                  * then conjugate gradient from the current residual */
-                int accel = acceleration;
-                if (acceleration == 4)
+                int accel = plain ? 0 : acceleration;
+                if (accel == 4)
                 {
                     accel = iter <= 3 ? 0 : 1;
                     if (iter == 4)
@@ -1405,6 +1409,27 @@ HDFE_SolveResult partial_out_columns_options(HDFE_State *S, double *data, int N,
                      * projection residual for every transform. */
                     threshold = fmax(roundoff, tol_sq * hdfe_map_dot(S, y, y));
                     done = rr <= threshold;
+                    /* With that transform CG can also stall short of the
+                     * threshold. Once its recurrence would have stopped and
+                     * the residual has not halved for 20 sweeps, continue
+                     * with plain sweeps: every step so far moved y within the
+                     * span of the effects, so they reach the same projection. */
+                    if (transform == 1 && !done)
+                    {
+                        if (rr < 0.5 * best_rr)
+                        {
+                            best_rr = rr;
+                            stall = 0;
+                        }
+                        else if (++stall >= 20 &&
+                                 (improvement <= 1e-30 * scale || recent <= tol_sq * improvement))
+                        {
+                            plain = 1;
+                            oom |= hdfe_map_complement(S, y, r, scratch, tid, transform, seed);
+                            rr = hdfe_map_dot(S, r, r);
+                            done = rr <= threshold;
+                        }
+                    }
                 }
                 else
                 {

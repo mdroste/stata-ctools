@@ -1524,8 +1524,6 @@ static ST_retcode do_iv_regression(void)
         } else if (weight_type == 2) {
             /* fweight: N_eff = sum(fw) */
             N_eff = sum_w_c;
-            ST_double iw = 0;
-            if (!SF_scal_use("__civreghdfe_iweight", &iw) && iw == 1) N_eff = floor(N_eff);
         }
     }
 
@@ -2479,6 +2477,8 @@ static ST_retcode do_iv_regression(void)
     test_cols.n_orthog_x = xb.n_ox;
     xb.ex.conley = conley_c;
     xb.ex.conley_nvars = conley_c ? conley_nvars : 0;
+    ST_double iw = 0;
+    if (!SF_scal_use("__civreghdfe_iweight", &iw) && iw == 1) xb.ex.N_diag = floor(N_eff);
 
     /* Translate ill-conditioned models with an explicit constant before
      * cross-products. A translation is exact model algebra; retain the

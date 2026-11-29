@@ -1039,7 +1039,7 @@ void _cimport_addvars(string scalar lettercase, real scalar mode)
 {
     string rowvector names, vtype, ntype, vlen, vlong, types, formats, labels, longcols
     string scalar name, prefix, label
-    real scalar k, i, suffix, width, strl, nostrl, rowwidth, worth
+    real scalar k, i, suffix, width, strl, nostrl, rowwidth, worth, valid
     string scalar tag
     real rowvector index
     transmorphic scalar used
@@ -1062,9 +1062,12 @@ void _cimport_addvars(string scalar lettercase, real scalar mode)
         if (mode != 1) st_global("_cimport_label_" + strofreal(i), "")
         name = _cimport_name(names[i], label)
         if (name == "") name = "v" + strofreal(i)
+        /* Native takes a header that is a valid name as read and still one
+           in the requested case: "IF" stays under upper, "if" does not */
+        valid = st_isvarname(name)
         if (lettercase == "lower") name = ustrlower(name)
         else if (lettercase == "upper") name = ustrupper(name)
-        if (asarray_contains(used, name) | !st_isvarname(ustrlower(name))) {
+        if (asarray_contains(used, name) | !valid | !st_isvarname(name)) {
             name = prefix + strofreal(i)
             for (suffix = 1; asarray_contains(used, name); suffix++) {
                 name = prefix + strofreal(i) + "_" + strofreal(suffix)
@@ -1856,9 +1859,12 @@ program define _cio_import_load
         local sourcecol`j' "${CTOOLS_CIO_excel_column}"
         local sourcevar`j' "`vname'"
         local type ${CTOOLS_CIO_type}
-        if inlist("`kind'","xls","xlsx") & ("`vname'"=="_cons" | ustrregexm("`vname'","^str[0-9]+$")) {
-            di as error "`vname' invalid varname"
-            exit 198
+        if inlist("`kind'","xls","xlsx") {
+            mata: st_local("__badname", strofreal(!st_isvarname(st_local("vname"))))
+            if `__badname' {
+                di as error "`vname' invalid varname"
+                exit 198
+            }
         }
         mata: (void) st_addvar(st_local("type"),st_local("vname"))
         mata: _cio_label_format(st_local("vname"))
@@ -2084,15 +2090,15 @@ end
 mata:
 /* Native cuts the header to 32 characters, keeps Unicode letters, decimal
    digits and underscores, drops leading digits, and uses the column letter
-   when the result, in the requested case, is not a valid name. */
-string scalar _cio_excel_name(string scalar source, string scalar fallback, string scalar casing) {
-    string scalar name, cased
+   when the result is not a valid name as read. The case is applied later;
+   a name it makes invalid ("IF" under lower) is an error. */
+string scalar _cio_excel_name(string scalar source, string scalar fallback) {
+    string scalar name
     name=ustrregexra(usubstr(source,1,32),"[^\p{L}\p{Nd}_]","")
     name=ustrregexrf(name,"^\p{Nd}+","")
-    cased=casing=="lower" ? ustrlower(name) : (casing=="upper" ? ustrupper(name) : name)
     /* Native does not replace _cons or str#: creating them fails. */
-    if (cased=="_cons" || ustrregexm(cased,"^str[0-9]+$")) return(name)
-    if (name=="" || !st_isvarname(ustrlower(cased))) return(fallback)
+    if (name=="_cons" || ustrregexm(name,"^str[0-9]+$")) return(name)
+    if (name=="" || !st_isvarname(name)) return(fallback)
     return(name)
 }
 /* Value-label name for a label set named in the file: for SPSS the reader's
@@ -2106,7 +2112,7 @@ string scalar _cio_labelset_name(string scalar kind, string scalar set, real sca
 /* Column j's candidate name and its fallback (the column letter), from the
    plugin's cio column results */
 void _cio_excel_candidate(real scalar j, string scalar casing) {
-    st_local(sprintf("__cio_candidate_%g",j),_cio_excel_name(st_global("CTOOLS_CIO_name"),st_global("CTOOLS_CIO_excel_column"),casing))
+    st_local(sprintf("__cio_candidate_%g",j),_cio_excel_name(st_global("CTOOLS_CIO_name"),st_global("CTOOLS_CIO_excel_column")))
     st_local(sprintf("__cio_fallback_%g",j),st_global("CTOOLS_CIO_excel_column"))
 }
 /* The new variable's label and display format, from the plugin's cio column

@@ -181,6 +181,37 @@ unab candidate_names : _all
 assert "`native_names'" == "`candidate_names'"
 assert V1==1 & V2==2 & V3==3
 
+* A reserved word in another case is a valid name: native keeps "IF" under
+* case(preserve) and case(upper), in both delimited and Excel files
+foreach header in IF Byte STR5 if str5 {
+    file open `fh' using "`dir'/reserved_case.csv", write replace text
+    file write `fh' "`header',other" _n "1,2" _n
+    file close `fh'
+    clear
+    set obs 1
+    gen first = 1
+    gen second = 2
+    label variable first "`header'"
+    label variable second "other"
+    export excel using "`dir'/reserved_case.xlsx", firstrow(varlabels) replace
+    foreach case in preserve lower upper {
+        foreach kind in delimited excel {
+            local file = cond("`kind'" == "excel", "reserved_case.xlsx", "reserved_case.csv")
+            local opts = cond("`kind'" == "excel", "firstrow", "varnames(1)")
+            capture import `kind' using "`dir'/`file'", clear `opts' case(`case')
+            local native_rc = _rc
+            local native_names
+            if !_rc unab native_names : _all
+            capture cimport `kind' using "`dir'/`file'", clear `opts' case(`case')
+            local candidate_rc = _rc
+            local candidate_names
+            if !_rc unab candidate_names : _all
+            assert `native_rc' == `candidate_rc'
+            assert "`native_names'" == "`candidate_names'"
+        }
+    }
+}
+
 * EXP-09: DECIMAL(p,p) needs a sign, leading zero, decimal point, and p digits.
 cimport parquet using "`fixtures'/decimal.parquet", clear
 assert fraction[1] == "-0.99" & fraction[2] == "0.99" & fraction[3] == ""

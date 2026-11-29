@@ -158,6 +158,9 @@ typedef struct {
     - conley, conley_nvars: vce(conley): the retained rows' latitude,
       longitude, [time], [panel] (conley_nvars columns of N); the fit runs
       as with vce(robust) and only V is Conley's. NULL/0 otherwise.
+    - N_diag: iweights: ivreg2 truncates the sum of the weights after
+      estimation, so the first-stage, identification and redundancy
+      statistics take this integer N (b, V and J keep N_eff). 0 otherwise.
 */
 typedef struct {
     const ST_double *S0;
@@ -169,6 +172,7 @@ typedef struct {
     ST_int store_sw;
     const ST_double *conley;
     ST_int conley_nvars;
+    ST_double N_diag;
 } civreghdfe_extra;
 
 /*

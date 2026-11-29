@@ -1796,6 +1796,9 @@ program define _creghdfe_impl, eclass
     if "$CTOOLS_creghdfe_fault" == "post" error 1
     * Publication is an indivisible rename of already allocated variables.
     nobreak {
+        * As reghdfe, a successful run drops earlier __hdfe* variables. The
+        * internal calls of civreghdfe and cppmlhdfe keep the user's.
+        if "$CTOOLS_creghdfe_keephdfe" == "" capture drop __hdfe*
         local __j = 0
         foreach __v of local __publish_names {
             local ++__j

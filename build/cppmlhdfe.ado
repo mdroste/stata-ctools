@@ -1167,7 +1167,11 @@ program define _cppmlhdfe_impl, eclass
                     di as input _n "{hline 32} o {hline 32}"
                     di as text "{bf:Verifying certificate of separation:}"
                     di as input `"{bf:. `r2_cmd'}"'
-                    `r2_cmd'
+                    global CTOOLS_creghdfe_keephdfe 1
+                    capture noisily `r2_cmd'
+                    local r2_rc = _rc
+                    global CTOOLS_creghdfe_keephdfe
+                    if `r2_rc' exit `r2_rc'
                     di as input "{hline 32} o {hline 32}" _n
                 }
             }

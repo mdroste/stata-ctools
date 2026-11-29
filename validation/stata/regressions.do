@@ -1263,9 +1263,14 @@ else test_pass "civreghdfe e(cmdline) keeps if, weights and options"
 capture noisily {
     sysuse auto, clear
     gen byte cl2 = mod(_n, 7)
+    quietly tabulate turn
+    local nturn = r(r)
     foreach option in first rf savefirst saverf {
         civreghdfe price (weight = length), absorb(rep78) vce(cluster turn cl2) `option'
-        assert "`e(cmd)'" == "civreghdfe" & "`e(vcetype)'" == "Two-way Cluster"
+        * e(vcetype) as ivreg2 posts it; the clustering is in e(clustvar)
+        assert "`e(cmd)'" == "civreghdfe" & "`e(vcetype)'" == "Robust" & "`e(clustvar)'" == "turn cl2"
+        * both dimensions were used: each has its own cluster count
+        assert e(N_clust1) == `nturn' & e(N_clust2) == 7 & e(N_clust) == 7
         assert "`e(model)'" != "first" & "`e(model)'" != "rf"
     }
     estimates clear

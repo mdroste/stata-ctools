@@ -1683,6 +1683,8 @@ ST_retcode ivest_compute_2sls(
     fio.report = 1;
     fio.y = y; fio.X_exog = X_exog; fio.X_endog = X_endog; fio.Z = Z;
     fio.weights = weights; fio.weight_type = weight_type; fio.N = N; fio.N_eff = N_eff;
+    /* see civreghdfe_extra.N_diag */
+    const ST_double N_diag = (extra && extra->N_diag > 0) ? extra->N_diag : N_eff;
     fio.K_exog = K_exog; fio.K_endog = K_endog; fio.K_iv = K_iv; fio.K_total = K_total;
     fio.beta = beta; fio.lambda_out = lambda_out; fio.verbose = verbose;
     fio.est_method = est_method; fio.kclass_user = kclass_user; fio.fuller_alpha = fuller_alpha;
@@ -2093,7 +2095,7 @@ ST_retcode ivest_compute_2sls(
             /* F = (partial_R² / L) / ((1 - R²_full) / df_resid) */
             ST_int L = K_iv - K_exog;  /* Number of excluded instruments */
             if (L <= 0) L = 1;
-            ST_double denom_df = N_eff - Kiv_dof - df_a - dofminus;
+            ST_double denom_df = N_diag - Kiv_dof - df_a - dofminus;
             if (denom_df <= 0) denom_df = 1;
 
             ST_double denom = (1.0 - r2_full) / (ST_double)denom_df;
@@ -2108,13 +2110,13 @@ ST_retcode ivest_compute_2sls(
                carries the N/(N-dofminus) factor of m_omega without clusters. */
             if (s_noniid) {
                 ST_double fs_df_a = (vce_type == CIVREGHDFE_VCE_CLUSTER && df_a == 0 && nested_adj == 1) ? 1 : df_a;
-                ST_double fs_resid_df = N_eff - Kiv_dof - fs_df_a;
+                ST_double fs_resid_df = N_diag - Kiv_dof - fs_df_a;
                 ST_double wald = wald_robust;
                 if (!s_cluster) {
-                    if (dofminus != 0) wald *= (N_eff - dofminus) / N_eff;
-                    first_stage_F[e] = wald / (N_eff - dofminus) * (fs_resid_df - dofminus) / (ST_double)L;
+                    if (dofminus != 0) wald *= (N_diag - dofminus) / N_diag;
+                    first_stage_F[e] = wald / (N_diag - dofminus) * (fs_resid_df - dofminus) / (ST_double)L;
                 } else {
-                    first_stage_F[e] = wald / (N_eff - 1.0) * fs_resid_df
+                    first_stage_F[e] = wald / (N_diag - 1.0) * fs_resid_df
                                        * (ST_double)(s_nclust - 1) / (ST_double)s_nclust / (ST_double)L;
                 }
                 if (!isfinite(first_stage_F[e])) first_stage_F[e] = SV_missval;
@@ -2123,7 +2125,7 @@ ST_retcode ivest_compute_2sls(
             char fdf_name[64];
             snprintf(fdf_name, sizeof(fdf_name), "__civreghdfe_F1df_r_%d", (int)(e + 1));
             ctools_scal_save(fdf_name, s_cluster ? (ST_double)(s_nclust - 1)
-                                       : (ST_double)(N_eff - Kiv_dof - df_a - dofminus));
+                                       : (ST_double)(N_diag - Kiv_dof - df_a - dofminus));
 
             /* Save the partial R² for ffirst display: ivreg2's pr2 from the
                classical Wald statistic, (R²_full - R²_reduced)/(1 - R²_reduced) */
@@ -2137,15 +2139,17 @@ ST_retcode ivest_compute_2sls(
        and the system of first-stage and reduced-form equations) */
     if (extra && extra->ffirst && K_endog > 0 && K_iv > K_exog) {
         civ_ffirst_dof fd;
-        fd.N = N_eff;
+        fd.N = N_diag;
         fd.dofminus = dofminus;
         fd.sdofminus = (s_cluster && df_a == 0 && nested_adj == 1) ? 1 : df_a;
         fd.L_dof = Kiv_dof;
         fd.cluster = s_cluster;
         fd.nclust = s_nclust;
         fd.robust = s_noniid;
+        civ_omega ff_om = om;
+        ff_om.N_eff = N_diag;
         est_rc = civ_ffirst(y, X_endog, K_endog, Z, K_iv, K_exog,
-                            (weights && weight_type != 0) ? weights : NULL, N, &om, &fd,
+                            (weights && weight_type != 0) ? weights : NULL, N, &ff_om, &fd,
                             ZtZ, Zty, ZtX);
         if (est_rc) {
             SF_error("civreghdfe: Memory allocation failed for the first-stage statistics\n");
@@ -2161,6 +2165,8 @@ ST_retcode ivest_compute_2sls(
     rk_om.center = 0;   /* ivreg2 does not pass center to ranktest */
     rk_om.psd = 0;      /* nor psd0 / psda */
     ST_int rk_cluster = s_cluster && !kiefer;
+    civ_omega id_om = rk_om;   /* identification and redundancy only */
+    id_om.N_eff = N_diag;
 
     /* Step 10b: Compute underidentification test and weak instrument stats */
     /* Calls modular function from civreghdfe_tests.c */
@@ -2174,8 +2180,8 @@ ST_retcode ivest_compute_2sls(
        compute otherwise is posted as missing */
     est_rc = civreghdfe_compute_underid_test(
         X_endog, Z,
-        weights, weight_type, N, N_eff, K_exog, K_endog, K_iv, df_a_full + n_absorbed_iv_all,
-        dofminus, &rk_om, rk_cluster, s_nclust, ZtZ, ZtX,
+        weights, weight_type, N, N_diag, K_exog, K_endog, K_iv, df_a_full + n_absorbed_iv_all,
+        dofminus, &id_om, rk_cluster, s_nclust, ZtZ, ZtX,
         &underid_stat, &underid_df, &cd_f, &kp_f
     );
     if (est_rc) {
@@ -2190,7 +2196,7 @@ ST_retcode ivest_compute_2sls(
        from its variable lists) */
     if (n_excl_dropped > 0 && L > 0) {
         ST_double dfa_t = (ST_double)(df_a_full + n_absorbed_iv_all);
-        ST_double dr = N_eff - K_iv - dfa_t - dofminus, dc = N_eff - K_iv - dfa_t;
+        ST_double dr = N_diag - K_iv - dfa_t - dofminus, dc = N_diag - K_iv - dfa_t;
         ST_double ls = (ST_double)L / (ST_double)(L + n_excl_dropped);
         if (dr > n_excl_dropped && dc > n_excl_dropped) {
             if (cd_f < SV_missval) cd_f *= (dr - n_excl_dropped) / dr * ls;
@@ -2315,7 +2321,7 @@ ST_retcode ivest_compute_2sls(
 
         est_rc = civreghdfe_compute_redundant(
             X_endog, Z, N, weights, weight_type,
-            K_exog, K_endog, K_iv, &rk_om,
+            K_exog, K_endog, K_iv, &id_om,
             test_cols->redundant, test_cols->n_redundant,
             &redund_stat, &redund_df
         );
