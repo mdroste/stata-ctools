@@ -43,19 +43,19 @@ net install dm0042_5, from(http://www.stata-journal.com/software/sj23-4) replace
 ## Run all tests
 
 ```sh
-python3 tests/run.py
+pytest
 ```
 
 To run only the Stata tests:
 
 ```sh
-python3 tests/run.py --stata
+pytest -m stata
 ```
 
 To run checks that do not use Stata:
 
 ```sh
-python3 tests/run.py --native
+pytest -m "native or repo"
 ```
 
 ## Check documentation and generated inventories
@@ -64,9 +64,9 @@ python3 tests/run.py --native
 python3 scripts/sync_release.py --check
 python3 scripts/sync_architecture.py --check
 python3 scripts/sync_attribution.py --check
-python3 tests/run.py --checks options
-python3 tests/run.py --checks docs
-python3 tests/run.py --checks seeds
+python3 -m tests.repo.checks options
+python3 -m tests.repo.checks docs
+python3 -m tests.repo.checks seeds
 ```
 
 The runner executes many named cases in one Stata session, so each case (and
@@ -80,13 +80,13 @@ The docs-tree check invokes Git, so Git must be installed.
 Replace `cencode` with the command you want to check:
 
 ```sh
-python3 tests/run.py cencode
+pytest -k cencode
 ```
 
 To list the available tests:
 
 ```sh
-python3 tests/run.py --list
+pytest --collect-only -q
 ```
 
 Read the pass/fail messages in the terminal. If a test fails, open the log
@@ -103,8 +103,8 @@ by reading the files `cexport` writes.
 ## Check that the tests reject incorrect results
 
 ```sh
-python3 tests/run.py --stata comparison_guards coverage_helpers
-python3 tests/run.py --native test_harness_guards_native
+pytest -k "comparison_guards or coverage_helpers"
+pytest -k test_harness_guards_native
 python3 -c "from tests.repo.check_runner import test_runner; test_runner()"
 ```
 
@@ -133,13 +133,13 @@ For timing comparisons, follow the [benchmark instructions](../docs/performance/
 
 ## HDFE cancellation
 
-`python3 tests/run.py --native test_hdfe_cancel_native` runs deterministic
+`pytest -k test_hdfe_cancel_native` runs deterministic
 host-poll cancellation tests with and without OpenMP. It checks weighted and
 unweighted solver families, nested teams, a host that finishes before its workers,
 bootstrap abort/cleanup, and successful reuse after cancellation. Only the calling
 thread may invoke the simulated host callback.
 
-`python3 tests/run.py --native test_hdfe_rounding_native` checks the
+`pytest -k test_hdfe_rounding_native` checks the
 row-space conjugate gradient at the rounding of its input: columns with a level
 of 40, 2000 and 1e6 against their centered copy at tolerances from 1e-12 to
 1e-16, a column the effects explain, a column that is already projected, a
@@ -148,7 +148,7 @@ results identical to the plain Hestenes-Stiefel iteration where the rounding is
 not reached, the same bits on one and four threads, and r(430) when one
 iteration is not enough.
 
-`python3 tests/run.py --native test_hdfe_grouped_native` checks, bit for
+`pytest -k test_hdfe_grouped_native` checks, bit for
 bit, the one-pass projections for rows grouped by a fixed effect against the
 general passes written out in the test:
 
@@ -159,7 +159,7 @@ general passes written out in the test:
   separate passes: levels without rows, a level of 30,000 rows, one to three
   kept effects, and every arrangement of the row plan.
 
-`python3 tests/run.py --native test_creghdfe_columns_native` checks
+`pytest -k test_creghdfe_columns_native` checks
 creghdfe's column preparation (means, total sums of squares, standard
 deviations, norms and the standardized matrix, written once from the loaded
 variables) bit for bit against the copy, sum, standardize and dot-product
@@ -176,7 +176,7 @@ its directory and `CTOOLS_TEST_CANCEL_PLUGIN=1`, then run
 ado wrappers with deterministic Break responses. Never put the instrumented
 plugin in `build/` or a release package.
 
-`python3 tests/run.py --native test_newcommands_paths_native` checks grouped
+`pytest -k test_newcommands_paths_native` checks grouped
 linear/cubic interpolation, split token bytes, ordered range joins, allocation
 and publication failures, and the join output-size boundary. It runs serial and
 OpenMP variants with independent expected results. For the corresponding licensed
@@ -186,7 +186,7 @@ rollback fixture, build a separate **serial** plugin with
 `CTOOLS_TEST_PUBLICATION_PLUGIN=1` and point `CTOOLS_TEST_PLUGIN_DIR` at that
 plugin before running `tests/stata/lib/newcommands_publication.do`.
 
-`python3 tests/run.py --native test_destring_paths_native` exercises the
+`pytest -k test_destring_paths_native` exercises the
 production converter and numeric parser with independent expected values,
 serial/OpenMP execution, and allocation/store/result-publication failures.
 For licensed staged-output checks, include the same test-only publication header
@@ -196,7 +196,7 @@ above. It checks every scalar the command publishes in the generate, replace and
 empty-sample paths, that the original data and labels are kept after a failure,
 and that a later call succeeds.
 
-`python3 tests/run.py --native test_six_release_native` checks malformed
+`pytest -k test_six_release_native` checks malformed
 range-bound source indices, every range-statistic scalar publication, and
 bootstrap id-pass allocation/read/store/Break failures in serial and OpenMP
 builds. The `cbsample`, `cdecode`, `cdestring`, `cencode`, `crangestat` and
@@ -231,7 +231,7 @@ again with its scratch allocation refused (the other loop arrangement must
 give the same bits), on one thread against four, across block, chunk and wave
 edges, with every weight type and with clusters random, sorted and empty, and
 builds the clustered meat both ways (`CTOOLS_VCE_CLUSTER_SUMS`).
-All four run through `python3 tests/run.py --native <test_name>` with serial and
+All four run through `pytest -k <test_name>` with serial and
 OpenMP sanitizer variants. The licensed `chdfe` suite additionally compares every
 per-effect DoF/exact/nested/owner field with `hdfe`.
 

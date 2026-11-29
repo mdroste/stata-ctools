@@ -169,5 +169,5 @@ and checks that the tiled allocation is reached (fault injection makes it fail
 and the column route take over without changing a value), and two variables
 one row short of the gate, which must not reach it. Its other cases cover the
 older gates, allocation retries and errors. On Windows the native transport
-suites do not build through `tests/run.py` (it compiles them as Unix
+suites do not build through the test harness (it compiles them as Unix
 code); they were built by hand with `-DSYSTEM=STWIN32` for these checks.

@@ -224,11 +224,11 @@ def test_msd_sort_native():
                 print(f"PASS msd_sort openmp={omp} constrained={bool(constrained)}", flush=True)
 
 
-def test_order_parallel():
+def test_order_parallel(argv=()):
     SOURCE = harness("order_parallel_source.c")
     parser = argparse.ArgumentParser()
     parser.add_argument("--source-root", type=Path, default=ROOT)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     with tempfile.TemporaryDirectory(prefix="ctools-order-") as tmp:
         cfile = Path(tmp) / "test.c"
         binary = Path(tmp) / "test"

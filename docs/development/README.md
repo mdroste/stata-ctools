@@ -465,7 +465,7 @@ OpenMP:
 | `test_rowstage_native` | Which data can use row storage, copied values, extracted columns, repeated or absent sources, errors before writing, cancellation and incorrect width hints |
 
 Run a test directly with Python, or run all C tests with
-`python3 tests/run.py --native`. `CTOOLS_TEST_SOURCE` selects an
+`pytest -m "native or repo"`. `CTOOLS_TEST_SOURCE` selects an
 alternative source directory. `CTOOLS_SANITIZERS=address,undefined` builds the
 tests with AddressSanitizer and UndefinedBehaviorSanitizer. Linux CI runs these tests and checks adaptive loads and
 sorted writes with both sanitizers and leak detection. Tests in Stata check the
@@ -1370,7 +1370,7 @@ Literal binding skips ordinary integers, function scans run only when needed,
 and an already-loaded plugin verifies its protocol directly before dispatch;
 missing or incompatible plugins still use the shared loader and diagnostics.
 
-Run `python tests/run.py creplace creplace_numeric creplace_float` for exact
+Run `pytest -k "creplace or creplace_numeric or creplace_float"` for exact
 differential checks. The three cases are in `tests/stata/creplace.do`:
 `creplace` compares values, storage types, output, errors, sort metadata, RNG
 state and saved results; `creplace_numeric` adds decimal rounding, all missing
@@ -2069,7 +2069,7 @@ with an independent reference on the same draws:
 - `_bsref_wre_t`: the Mata WRE;
 - `_bsref_packed`: reads the packed variables.
 
-To run a case, use `python3 tests/run.py creghdfe_bootstrap`. Without the
+To run a case, use `pytest -k creghdfe_bootstrap`. Without the
 runner, from the repository root in Stata, run
 `do "tests/stata/bootstrap_reference.do" creghdfe_bootstrap`.
 `validate_setup.do` puts `build/` and `$CTOOLS_TEST_PLUGIN_DIR` on the adopath.
@@ -2142,10 +2142,10 @@ counts and writes the expanded dataset. `csplit` and `crangejoin` register
 cleanup functions with `ctools_runtime` because they make multiple plugin calls;
 their ado wrappers clear retained data after errors.
 
-All three command tests run through `tests/run.py`. Tests of `crangejoin`
+All three command tests run under pytest. Tests of `crangejoin`
 against SSC `rangejoin` require version 1.1.3 and `rangestat`. Using `crangejoin`
 itself requires neither package. Run
-`python3 tests/run.py --native test_newcommands_native` to test the C
+`pytest -k test_newcommands_native` to test the C
 functions with UndefinedBehaviorSanitizer and simulate each allocation failure.
 Set `CTOOLS_SANITIZERS=address,undefined` to add AddressSanitizer; Linux CI uses
 both. `benchmarks/commands.do` measures complete
@@ -2154,15 +2154,15 @@ commands and compares their results.
 The shared stable-sort function uses radix sorting for large numeric inputs,
 parallel merge sorting for string or mixed inputs, and skips sorting data already
 in order. It preserves extended missing values and the order of ties. Check it
-with `python3 tests/run.py --native test_order_parallel`. On macOS, set
+with `pytest -k test_order_parallel`. On macOS, set
 `CTOOLS_LIBOMP_PREFIX` to the OpenMP installation directory; Linux uses
 `-fopenmp`.
 
-`python3 tests/run.py --native test_split_tokens_native` checks in-place
+`pytest -k test_split_tokens_native` checks in-place
 string storage, using test substitutes for SPI and allocation functions. It also
 accepts `CTOOLS_SANITIZERS`. `tests/stata/contracts.do`
 compares results with the original Stata or community commands; run it through
-`python3 tests/run.py --stata contracts` to capture errors.
+`pytest -k contracts` to capture errors.
 
 For repeated timings, use `python3 benchmarks/bench.py commands` and
 `python3 benchmarks/bench.py summarize-commands`.
@@ -2429,7 +2429,7 @@ updated package files together. The script also copies `LICENSE` and
 `docs/licenses/THIRD_PARTY_NOTICES` into `build/` and writes both texts into
 `build/ctools_licenses.sthlp`, which `net install` installs (the plain files are
 ancillary). Every `src/vendor/*/LICENSE` or `COPYING` must appear in the notices;
-`python3 tests/run.py --checks` enforces it. Rebuild the plugin to update
+`pytest tests/repo` enforces it. Rebuild the plugin to update
 its embedded version.
 
 Keep tracked documentation about current behavior. Investigation reports go in

@@ -71,24 +71,22 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc make libgomp1
+          python3 -m pip install --user -r tests/requirements.txt
           # Host GCC runs the native tests; the plugin itself is built in manylinux2014.
 
       - name: Validate native code and release metadata
         id: native-validation
         run: |
           python3 scripts/sync_release.py --check
-          python3 tests/run.py --checks package build --metadata-only
-          python3 tests/run.py --checks docs
-          python3 -m tests.repo.check_macos_signing
-          python3 -c 'from tests.repo.check_build import archive_main; archive_main()'
-          CC=gcc python3 tests/run.py --native --output temp/tests/ci
+          python3 -m tests.repo.checks package build --metadata-only
+          CC=gcc python3 -m pytest tests -m "native or repo" -ra --junitxml=temp/tests/ci/junit.xml
 
       - name: Preserve native validation logs on failure
         if: failure() && steps.native-validation.outcome == 'failure'
         uses: actions/upload-artifact@v4
         with:
           name: linux-native-validation-logs
-          path: temp/tests/ci/*.log
+          path: temp/tests/ci/*.xml
           if-no-files-found: ignore
 
       - name: Check adaptive transport memory ownership
@@ -97,9 +95,7 @@ jobs:
           CTOOLS_SANITIZERS: address,undefined
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
         run: |
-          python3 tests/run.py --native test_transport_adaptive_native
-          python3 tests/run.py --native test_transport_store_native
-          python3 tests/run.py --native test_rowstage_native
+          python3 -m pytest tests/c -k "test_transport_adaptive_native or test_transport_store_native or test_rowstage_native"
 
       # The distribution floor is manylinux2014 (glibc 2.17). JavaScript actions
       # cannot run inside its container, so only the compile and the load test do.
@@ -114,7 +110,7 @@ jobs:
         run: make linux-docker BUILD_REVISION=${{ github.sha }}
 
       - name: Check Linux dependency contract
-        run: python3 tests/run.py --checks dependencies linux build/ctools_linux.plugin
+        run: python3 -m tests.repo.checks dependencies linux build/ctools_linux.plugin
 
       - name: Load Linux plugin on manylinux2014, CentOS 7 and Rocky Linux 8
         run: make linux-docker-load
@@ -146,7 +142,7 @@ jobs:
         run: make macos-arm LIBOMP_PREFIX="$RUNNER_TEMP/libomp" BUILD_REVISION=${{ github.sha }}
 
       - name: Check macOS dependency contract
-        run: python3 tests/run.py --checks dependencies macos build/ctools_mac_arm.plugin --arch arm64
+        run: python3 -m tests.repo.checks dependencies macos build/ctools_mac_arm.plugin --arch arm64
 
       - name: Upload macOS ARM plugin
         uses: actions/upload-artifact@v4
@@ -175,7 +171,7 @@ jobs:
         run: make macos-intel LIBOMP_PREFIX="$RUNNER_TEMP/libomp" BUILD_REVISION=${{ github.sha }}
 
       - name: Check macOS dependency contract
-        run: python3 tests/run.py --checks dependencies macos build/ctools_mac_x86.plugin --arch x86_64
+        run: python3 -m tests.repo.checks dependencies macos build/ctools_mac_x86.plugin --arch x86_64
 
       - name: Upload macOS Intel plugin
         uses: actions/upload-artifact@v4
@@ -270,11 +266,11 @@ jobs:
 
       - name: Test Windows file APIs and MSYS2 cleanup
         shell: msys2 {0}
-        run: python tests/run.py --checks windows
+        run: python -m tests.repo.checks windows
 
       - name: Check Windows dependency contract
         shell: msys2 {0}
-        run: python tests/run.py --checks dependencies windows build/ctools_windows.plugin
+        run: python -m tests.repo.checks dependencies windows build/ctools_windows.plugin
 
       - name: Upload Windows plugin
         uses: actions/upload-artifact@v4

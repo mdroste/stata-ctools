@@ -12,6 +12,7 @@ a.out
 
 /dist/
 __pycache__/
+.pytest_cache/
 
 /temp/
 # Agent-written audits and reports stay local; see docs/development/README.md.

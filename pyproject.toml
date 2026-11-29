@@ -5,3 +5,14 @@ extend-exclude = ["temp", "src/vendor", "tools/generation/inputs"]
 [tool.ruff.format]
 quote-style = "double"
 indent-style = "space"
+
+[tool.pytest.ini_options]
+minversion = "9.0"
+testpaths = ["tests"]
+python_files = ["test_*.py", "native_*.py"]
+norecursedirs = [".*", "temp", "build", "src", "data", "stata/lib", "reports"]
+markers = [
+    "native: C tests that compile and run without Stata",
+    "repo: release, packaging, documentation and inventory checks",
+    "stata: needs a licensed Stata (CTOOLS_STATA_EXECUTABLE on Windows)",
+]

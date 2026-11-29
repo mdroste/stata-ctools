@@ -725,50 +725,30 @@ def windows_main(argv=None):
         assert not list(build.iterdir()) and not list(source.iterdir())
 
 
-def run(out):
-    """Run independently so deliberate mocks cannot contaminate later checks."""
-    import subprocess
-    import sys
-
-    targets = [
-        ("build.compiler_probes", "tests.repo.check_build", "build_compiler_probes"),
-        ("build.dependencies", "tests.repo.check_build", "build_dependency_metadata"),
-        ("build.fail_fast", "tests.repo.check_build", "build_fail_fast_builds"),
-        ("build.incremental", "tests.repo.check_build", "build_incremental_builds"),
-        ("build.depfile_paths", "tests.repo.check_build", "build_depfile_paths"),
-        ("release.archive", "tests.repo.check_build", "archive_main"),
-        ("release.workflow", "tests.repo.checks", "release_workflow_contract"),
-        ("release.macos_signing", "tests.repo.check_macos_signing", "main"),
-        ("release.integrity", "tests.repo.checks", "release_packages"),
-        ("release.cleanup", "tests.repo.checks", "release_cleanup"),
-        ("package.staging", "tests.repo.checks", "package_packages"),
-        ("package.inventory", "tests.repo.checks", "package_inventory"),
-        ("package.stata", "tests.repo.checks", "package_stata_contract"),
-        ("package.description", "tests.repo.checks", "package_description"),
-        ("package.licenses", "tests.repo.checks", "package_licenses"),
-        ("package.helpers", "tests.repo.checks", "package_helpers"),
-        ("runner", "tests.repo.check_runner", "test_runner"),
-        ("options", "tests.repo.check_runner", "options_main"),
-        ("benchmark.evidence", "tests.repo.check_runner", "test_performance"),
-        ("docs", "tests.repo.checks", "docs_main"),
-        ("seeds", "tests.repo.checks", "seeds_main"),
-    ]
-    failures = []
-    for name, module, function in targets:
-        log = out / (name + ".log")
-        with log.open("w") as handle:
-            result = subprocess.run(
-                [sys.executable, "-c", f"from {module} import {function}; {function}()"],
-                cwd=ROOT,
-                stdout=handle,
-                stderr=subprocess.STDOUT,
-            )
-        if result.returncode:
-            failures.append(name)
-            print(f"FAIL {name}: {log}\n" + log.read_text(errors="replace")[-6000:], flush=True)
-        else:
-            print("PASS " + name, flush=True)
-    return failures
+# (name, module, function) of every repository check; test_checks.py runs them.
+CHECKS = [
+    ("build.compiler_probes", "tests.repo.check_build", "build_compiler_probes"),
+    ("build.dependencies", "tests.repo.check_build", "build_dependency_metadata"),
+    ("build.fail_fast", "tests.repo.check_build", "build_fail_fast_builds"),
+    ("build.incremental", "tests.repo.check_build", "build_incremental_builds"),
+    ("build.depfile_paths", "tests.repo.check_build", "build_depfile_paths"),
+    ("release.archive", "tests.repo.check_build", "archive_main"),
+    ("release.workflow", "tests.repo.checks", "release_workflow_contract"),
+    ("release.macos_signing", "tests.repo.check_macos_signing", "main"),
+    ("release.integrity", "tests.repo.checks", "release_packages"),
+    ("release.cleanup", "tests.repo.checks", "release_cleanup"),
+    ("package.staging", "tests.repo.checks", "package_packages"),
+    ("package.inventory", "tests.repo.checks", "package_inventory"),
+    ("package.stata", "tests.repo.checks", "package_stata_contract"),
+    ("package.description", "tests.repo.checks", "package_description"),
+    ("package.licenses", "tests.repo.checks", "package_licenses"),
+    ("package.helpers", "tests.repo.checks", "package_helpers"),
+    ("runner", "tests.repo.check_runner", "test_runner"),
+    ("options", "tests.repo.check_runner", "options_main"),
+    ("benchmark.evidence", "tests.repo.check_runner", "test_performance"),
+    ("docs", "tests.repo.checks", "docs_main"),
+    ("seeds", "tests.repo.checks", "seeds_main"),
+]
 
 
 def main(argv):
@@ -799,7 +779,7 @@ def main(argv):
         if args.write:
             document.write_text(expected)
         elif document.read_text() != expected:
-            raise SystemExit("Option inventory is stale; run --checks options --write")
+            raise SystemExit("Option inventory is stale; run python -m tests.repo.checks options --write")
         print(f"{len(rows)} public options checked; no coverage gaps")
         return
     if argv[0] == "package":
@@ -816,3 +796,9 @@ def main(argv):
         print("Package checked")
         return
     raise SystemExit("Unknown repository check: " + argv[0])
+
+
+if __name__ == "__main__":
+    import sys
+
+    main(sys.argv[1:])

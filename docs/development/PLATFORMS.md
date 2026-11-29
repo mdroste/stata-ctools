@@ -18,14 +18,14 @@ An installed Homebrew OpenMP archive may target a newer macOS release than the p
 ```bash
 python3 scripts/build_macos_openmp.py arm64 /tmp/ctools-libomp --work /tmp/ctools-llvm
 make macos-arm LIBOMP_PREFIX=/tmp/ctools-libomp
-python3 tests/run.py --checks dependencies macos build/ctools_mac_arm.plugin --arch arm64
+python3 -m tests.repo.checks dependencies macos build/ctools_mac_arm.plugin --arch arm64
 ```
 
 For Intel, substitute `x86_64` and `macos-intel`. The helper verifies source archive hashes and builds OpenMP 21.1.8 for macOS 11. Both Make targets check the archive's architecture and deployment version before linking. If the static OpenMP library is unavailable, the local build uses pthreads and does not link Homebrew's dynamic OpenMP library. Distribution CI builds the static runtime explicitly.
 
 Linux distribution CI compiles inside the `quay.io/pypa/manylinux2014_x86_64` container (`make linux-docker`: CentOS 7's glibc 2.17 and devtoolset GCC) and disables optional OpenBLAS. `make linux-openmp` first builds the pinned LLVM OpenMP 21.1.8 runtime there as a static, position-independent archive (`scripts/build_linux_openmp.py`, cached by CI). The plugin links it in place of `libgomp`: GCC's `GOMP_*` calls resolve to libomp's GOMP layer inside the plugin, and the version script keeps the runtime's symbols local.
 
-`python3 tests/run.py --checks dependencies linux build/ctools_linux.plugin` rejects a plugin that:
+`python3 -m tests.repo.checks dependencies linux build/ctools_linux.plugin` rejects a plugin that:
 
 - needs a symbol version newer than `GLIBC_2.17`;
 - needs any `GOMP`/`OMP` symbol version or `libgomp.so.1`;

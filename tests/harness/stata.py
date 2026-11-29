@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import uuid
 from contextlib import contextmanager
@@ -174,28 +175,67 @@ def cases():
     return found, called
 
 
-def validate_results(text, expected):
+RESULT = re.compile(
+    r"^TEST_RESULT (\w+) PASSED=(\d+) FAILED=(\d+) SKIPPED=(\d+) RC=(\d+) COMPLETE=(\w*)$", re.M
+)
+
+
+def parse_results(text):
     found = {}
-    for name, passed, failed, skipped, rc, complete in re.findall(
-        r"^TEST_RESULT (\w+) PASSED=(\d+) FAILED=(\d+) SKIPPED=(\d+) RC=(\d+) COMPLETE=(\w*)$",
-        text,
-        re.M,
-    ):
+    for name, passed, failed, skipped, rc, complete in RESULT.findall(text):
         if name in found:
             raise ValueError("Duplicate result: " + name)
         found[name] = (int(passed), int(failed), int(skipped), int(rc), complete)
+    return found
+
+
+def case_failed(name, record, counted):
+    """A case fails on a bad rc, an unfinished body, any failed or skipped
+    check, or, when it counts its checks, none that passed."""
+    passed, failed, skipped, rc, complete = record
+    return bool(rc or complete != name or failed or skipped or (counted and not passed))
+
+
+def validate_results(text, expected):
+    found = parse_results(text)
     if found.keys() != set(expected):
         raise ValueError(
             f"Incomplete results: missing={set(expected)-found.keys()}, extra={found.keys()-set(expected)}"
         )
     for name, counted in expected.items():
-        passed, failed, skipped, rc, complete = found[name]
-        if rc or complete != name or failed or skipped or (counted and not passed):
+        if case_failed(name, found[name], counted):
             raise ValueError(f"Failed or incomplete {name}: {found[name]}")
     return found
 
 
-def run_groups(names, out, *, fixture_args=None, cwd=ROOT):
+def case_problems(text, expected):
+    """{name: None or what went wrong, with the end of that case's output}."""
+    found = parse_results(text)
+    lines = text.splitlines()
+    problems = {}
+    for name, counted in expected.items():
+        if name in found and not case_failed(name, found[name], counted):
+            problems[name] = None
+            continue
+        if name not in found:
+            problems[name] = "did not run: the Stata session ended before this case\n" + "\n".join(
+                lines[-40:]
+            )
+            continue
+        passed, failed, skipped, rc, complete = found[name]
+        end = next(i for i, line in enumerate(lines) if line.startswith(f"TEST_RESULT {name} "))
+        begin = max(
+            (i for i in range(end) if lines[i].startswith(". capture noisily do ")), default=0
+        )
+        segment = [x for x in lines[begin:end] if x.strip() and not x.startswith("r; t=")]
+        problems[name] = (
+            f"passed={passed} failed={failed} skipped={skipped} rc={rc} "
+            f"completed={complete == name}\n" + "\n".join(segment[-60:])
+        )
+    return problems
+
+
+def run_groups(names, out, *, fixture_args=None, cwd=ROOT, check=True):
     available, _ = cases()
     expected = {name: available[name][1] for name in names}
     fixture_args = fixture_args or {}
@@ -229,6 +269,18 @@ def run_groups(names, out, *, fixture_args=None, cwd=ROOT):
             "ctools, version",
             f'assert "`r(plugin_revision)\'" == "{revision}"',
         ]
+    # Every case starts from this search path and working directory, and they
+    # are put back after it, so one case cannot change what the next one runs.
+    lines += ['adopath ++ "src/ado"', 'adopath ++ "build"']
+    candidate = os.environ.get("CTOOLS_TEST_PLUGIN_DIR", "")
+    if candidate:
+        lines += [f"adopath ++ {quote(candidate)}"]
+    lines += [
+        "local __plus : sysdir PLUS",
+        "local __personal : sysdir PERSONAL",
+        "local __path : copy global S_ADO",
+        "local __pwd `\"`c(pwd)'\"'",
+    ]
     if any(expected.values()):
         lines += [
             "foreach cmd in reghdfe ivreghdfe ppmlhdfe psmatch2 binscatter rangestat rangejoin winsor2 gstats {",
@@ -250,6 +302,10 @@ def run_groups(names, out, *, fixture_args=None, cwd=ROOT):
             'global CTOOLS_CASE_COMPLETE ""',
             f"capture noisily do {quote(path)} " + " ".join(map(quote, args)),
             "local case_rc = _rc",
+            "sysdir set PLUS `\"`__plus'\"'",
+            "sysdir set PERSONAL `\"`__personal'\"'",
+            "global S_ADO : copy local __path",
+            "quietly cd `\"`__pwd'\"'",
             f'di "TEST_RESULT {name} PASSED=$TESTS_PASSED FAILED=$TESTS_FAILED SKIPPED=$TESTS_SKIPPED RC=`case_rc\' COMPLETE=$CTOOLS_CASE_COMPLETE"',
             f'if `case_rc\' | "$CTOOLS_CASE_COMPLETE" != "{name}" local rc = 9',
         ]
@@ -260,14 +316,21 @@ def run_groups(names, out, *, fixture_args=None, cwd=ROOT):
     with tempfile.TemporaryDirectory(prefix="driver-", dir=out) as temporary:
         driver = Path(temporary) / "run.do"
         driver.write_text("\n".join(lines) + "\n")
-        text = launch_driver(driver, log, cwd=cwd)
+        try:
+            text = launch_driver(driver, log, cwd=cwd)
+        except (ValueError, subprocess.CalledProcessError) as error:
+            if check:
+                raise
+            text = log.read_text(errors="replace") if log.exists() else str(error)
+    if not check:
+        return case_problems(text, expected)
     results = validate_results(text, expected)
     for name, values in results.items():
         print(f"PASS {name}" + (f": {values[0]} checks" if expected[name] else ""), flush=True)
     return results
 
 
-def run_fixture(name, out):
+def run_fixture(name, out, *, check=True):
     from tests.harness import fixtures
 
     with io_workspace() as workspace:
@@ -307,9 +370,55 @@ def run_fixture(name, out):
             args = [folder]
         else:
             raise ValueError("Unknown fixture case: " + name)
-        result = run_groups([name], out, fixture_args={name: args}, cwd=workspace)
-        if name == "io_excel_options":
+        result = run_groups([name], out, fixture_args={name: args}, cwd=workspace, check=check)
+        if name == "io_excel_options" and (check or result[name] is None):
             print(
                 f"PASS {fixtures.compare_formula_outputs(folder)} formula/calculation-chain comparisons"
             )
         return result
+
+
+# Cases that read files built for them, from a disposable working directory.
+FIXTURE_CASES = (
+    "io_parity",
+    "io_formats",
+    "io_delimited_options",
+    "io_excel_options",
+    "oct21",
+    "oct22",
+)
+
+
+def run_session(names, out):
+    """Run the selected cases and return {name: None or what went wrong}.
+
+    Cases that count their checks share one Stata session; the others, and the
+    ones that need files made for them, get their own. A problem in one case,
+    including in preparing its files, does not stop the rest.
+    """
+    available, _ = cases()
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    # Check offline inputs before launching anything.
+    subprocess.run(
+        [sys.executable, "scripts/fetch_test_data.py", "--check-only"], cwd=ROOT, check=True
+    )
+    shared = [n for n in names if available[n][1] and n not in FIXTURE_CASES]
+    groups = ([shared] if shared else []) + [[n] for n in names if n not in shared]
+    problems = {}
+    for group in groups:
+        first = group[0]
+        try:
+            if first in FIXTURE_CASES:
+                problems.update(run_fixture(first, out, check=False))
+                continue
+            fixture_args = {}
+            if first == "transport_strl":
+                from benchmarks.bench import transport_fixture
+
+                fixture_args = {first: [transport_fixture(out)]}
+            problems.update(run_groups(group, out, fixture_args=fixture_args, check=False))
+        except Exception as error:  # noqa: BLE001 - reported against the cases it stopped
+            for name in group:
+                problems[name] = f"{type(error).__name__}: {error}"
+    return problems

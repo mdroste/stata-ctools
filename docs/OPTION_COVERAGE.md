@@ -3,13 +3,13 @@
 Complete the [test setup](../tests/README.md#before-you-start), then run:
 
 ```sh
-python3 tests/run.py --stata option_coverage
+pytest tests/test_options.py
 ```
 
 To check one command and its options, replace `cencode` below:
 
 ```sh
-python3 tests/run.py cencode
+pytest tests -k cencode
 ```
 
 Most options are tested by comparing the results with those of the original
