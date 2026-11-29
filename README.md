@@ -57,7 +57,7 @@ Each ctools command reimplements the commands next to it, except where marked �
 | [`creshape`](docs/commands/creshape.md) | `reshape`<br>[`greshape`](https://github.com/mcaceresb/gtools)†<br>[`fastreshape`](https://github.com/mdroste/stata-fastreshape)† | Wide to long and back |
 | [`ccollapse`](docs/commands/ccollapse.md) | `collapse`<br>[`gcollapse`](https://github.com/mcaceresb/gtools)†<br>[`fcollapse`](https://github.com/sergiocorreia/ftools)† | Dataset of summary statistics |
 | [`cegen`](docs/commands/cegen.md) | `egen`<br>[`gegen`](https://github.com/mcaceresb/gtools)†<br>[`fegen`](https://github.com/sergiocorreia/ftools)† | Extensions to `generate` |
-| [`creplace`](docs/commands/creplace.md) | `replace` | Replace values of a variable (exploratory: common statements are faster, others run `replace`) |
+| [`creplace`](docs/commands/creplace.md) | `replace` | Replace values of a variable |
 | [`crangestat`](docs/commands/crangestat.md) | [`rangestat`](https://ideas.repec.org/c/boc/bocode/s458161.html)<br>[`asrol`](https://ideas.repec.org/c/boc/bocode/s458075.html)† | Statistics over ranges of observations |
 | [`cdistinct`](docs/commands/cdistinct.md) | [`distinct`](https://doi.org/10.1177/1536867X231212454)<br>[`gdistinct`](https://github.com/mcaceresb/gtools)† | Report distinct values |
 | [`cencode`](docs/commands/cencode.md) | `encode` | String to labeled numeric |
