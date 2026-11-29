@@ -2,8 +2,7 @@
  * civreghdfe_boot.h
  *
  * vce(bootstrap) and fevce(bootstrap) for civreghdfe: the model retained
- * after the full-sample fit and the plugin calls that run replicates on it
- * (docs/development/BOOTSTRAP_PLAN.md, section 9.3).
+ * after the full-sample fit and the plugin calls that run replicates on it.
  * Part of the ctools Stata plugin suite
  */
 

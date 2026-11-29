@@ -2,8 +2,7 @@
  * creghdfe_boot.h
  *
  * vce(bootstrap) for creghdfe: the model retained after the full-sample fit
- * and the plugin calls that run replicates on it
- * (docs/development/BOOTSTRAP_PLAN.md, section 7).
+ * and the plugin calls that run replicates on it.
  * Part of the ctools Stata plugin suite
  */
 

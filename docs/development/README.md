@@ -1787,8 +1787,8 @@ The Stata tests are included in the full correctness run.
 `creghdfe`, `cppmlhdfe` and `civreghdfe` offer a pairs bootstrap of the
 coefficients (`vce(bootstrap)`) and of the saved fixed effects
 (`fevce(bootstrap)`), and a wild bootstrap of the coefficients
-(`wildbootstrap()`). [BOOTSTRAP_PLAN.md](BOOTSTRAP_PLAN.md) is the design record,
-with Stata's and boottest's conventions and the validation history.
+(`wildbootstrap()`). `validation/stata/bootstrap_reference.do` checks the conventions of Stata's
+`bootstrap` and of boottest that they follow.
 
 ### Where the code lives
 

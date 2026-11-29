@@ -2776,7 +2776,7 @@ if c(stata_version) >= 18 {
 }
 program drop _g3_merge_order
 
-* S3/S4 gaps (FUNCTIONALITY_GAPS MERGE-01/02/03/05/06/07), against merge.
+* MERGE-01/02/03/05/06/07, against merge.
 clear
 set obs 4
 gen long id = _n

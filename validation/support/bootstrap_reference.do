@@ -1,5 +1,5 @@
 * bootstrap_reference.do
-* Reference draws for the bootstrap work in docs/development/BOOTSTRAP_PLAN.md.
+* Reference draws for the bootstrap options of the HDFE estimators.
 *
 * bsref_draws, reps(#) generate(stub) [strata(varlist) cluster(varlist)]
 *

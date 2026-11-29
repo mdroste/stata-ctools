@@ -4,7 +4,7 @@
  * The Stata side of the pairs bootstrap shared by the HDFE estimators: a
  * chunk's draws read from the plugin call's variables, and the replicates'
  * coefficients stored for saving(). Design:
- * docs/development/BOOTSTRAP_PLAN.md (sections 5.8, 6.9 and 11.1).
+ * docs/development/README.md, "Bootstrap for the HDFE estimators".
  * Part of the ctools Stata plugin suite
  */
 
@@ -43,7 +43,7 @@ ST_retcode hdfe_boot_store_rows(const hdfe_boot_acc *acc, ST_int first, ST_int c
  * For draws(stata) with observations resampled within strata: bsample, as
  * the bootstrap prefix calls it, takes hdfe_boot_draw_units(d) uniforms more
  * after a replicate's draws only when expand added rows, that is when some
- * stratum drew one of its units twice (BOOTSTRAP_REVIEW.md, M4). The ado
+ * stratum drew one of its units twice. The ado
  * decides this from the draws; it needs the strata that can draw a unit
  * twice, those of two or more units in the drawn frame (fweight-expanded
  * when fweighted rows are resampled). Saves scalar __<cmd>_bs_dupK, their

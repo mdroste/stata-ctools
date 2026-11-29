@@ -448,7 +448,7 @@ program define _creghdfe_impl, eclass
     }
 
     * vce(bootstrap): a pairs bootstrap of the coefficients, run by the
-    * plugin on the retained fit (docs/development/BOOTSTRAP_PLAN.md, 7). The
+    * plugin on the retained fit. The
     * fit itself uses the unadjusted VCE, posted as e(V_modelbased). Its
     * cluster and strata variables are marked out here, as the vce() cluster.
     local __bs = 0
@@ -2183,7 +2183,7 @@ end
 * __creghdfe_bs_* matrices. Returns r(rngstate), the random-number state
 * before the first draw. draws(stata) draws bsample's uniforms with Stata's
 * generator and the plugin maps them as bsample does; draws(fast) takes a
-* master seed from Stata's generator (docs/development/BOOTSTRAP_PLAN.md, 5.8).
+* master seed from Stata's generator.
 program define _creghdfe_bootstrap, rclass
     version 14.1
     syntax, REPS(integer) DRAWS(name) DOTS(integer) LEVEL(real) MSE(integer) ///

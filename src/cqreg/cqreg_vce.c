@@ -71,7 +71,7 @@ static void cqreg_xtdx_lanes(ST_double *out, const ST_double *X, const ST_double
  * An earlier note here said OpenMP had to stay off because it corrupted the
  * heap freed in cqreg_compute_xtx_inv. This loop only reads X and writes
  * inside the K x K output, and the same loop runs in parallel in
- * ctools_matmul_ata(); the symptom did not reproduce (see the audit notes).
+ * ctools_matmul_ata(); the symptom did not reproduce.
  */
 static void cqreg_compute_xtx(ST_double *XtX, const ST_double *X,
                               ST_int N, ST_int K)

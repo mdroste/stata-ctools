@@ -1581,7 +1581,7 @@ capture noisily {
 if _rc test_fail "RELEASE-05 csort on 2,602 variables and 1,201 keys" "r(`=_rc')"
 else test_pass "RELEASE-05 csort on 2,602 variables and 1,201 keys"
 
-* S3 gaps (FUNCTIONALITY_GAPS SORT-01, SORT-02, SORT-05), against sort.
+* SORT-01, SORT-02, SORT-05, against sort.
 * SORT-01: sort varlist in range orders only that range (csort is stable,
 * so the result is sort's with stable); sortedby only for the whole data
 clear

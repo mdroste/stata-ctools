@@ -3003,7 +3003,7 @@ foreach path in memory file tempdta strldta {
 }
 capture erase "temp/strl_transfer.csv"
 
-* Fixed with the 2026-11-08 audit (docs/development/CIMPORT_CEXPORT_AUDIT.md);
+* Regressions for bugs fixed on 2026-11-08;
 * each is compared with the native command.
 print_section "audit regressions"
 * A last line that ends in a delimiter, without a final line end, keeps its
@@ -3290,7 +3290,7 @@ _ctools_home audit_other "a~/data.csv"
 if `"`audit_name'"' == `"`home'/data.csv"' & `"`audit_other'"' == "a~/data.csv" test_pass "~ names the home directory"
 else test_fail "~ names the home directory" `"got `audit_name' and `audit_other'"'
 
-* S3/S4 gaps (FUNCTIONALITY_GAPS IO-07, IO-10, IO-11, IO-12), each against
+* IO-07, IO-10, IO-11, IO-12, each against
 * the native command.
 
 * IO-10: import excel takes all and allstri for allstring; only the full

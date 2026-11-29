@@ -1418,7 +1418,7 @@ foreach model in "|absorb(rep78)" "|noabsorb" "|absorb(rep78 foreign)" "|absorb(
 
 * (outside quietly: these compare the displayed lines, captured in logs)
 * ---------------------------------------------------------------------
-* PPML-03..17 (docs/development/FUNCTIONALITY_GAPS.md): replay and its
+* PPML-03..17: replay and its
 * options, the header and footnote, messages, e() results, absorb()
 * suboptions, partialling and GLM options, tagsep's r2, version/reload and
 * predict, each against ppmlhdfe 2.3.3

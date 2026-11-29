@@ -665,7 +665,7 @@ program define civreghdfe, eclass byable(recall)
     }
 
     * vce(bootstrap) and fevce(bootstrap): pairs bootstraps that the plugin
-    * runs on the retained fit (docs/development/BOOTSTRAP_PLAN.md, 9.3).
+    * runs on the retained fit.
     * With vce(bootstrap) the fit itself (its diagnostics, the GMM moment
     * covariance, the first-stage and reduced-form regressions) uses a base
     * VCE: cluster on the bootstrap's cluster(), otherwise robust. With
@@ -2860,8 +2860,8 @@ program define civreghdfe, eclass byable(recall)
     * kept) absorbed by creghdfe with savefe on e(sample). Its residual is
     * the IV residual on the partialled data, so its effects are those of
     * d = y - _cons - Xb - e, normalized as creghdfe and reghdfe normalize
-    * them, with the constant in the first (docs/development/BOOTSTRAP_PLAN.md,
-    * 9.1). With partial(), the partialled regressors W, whose coefficients
+    * them, with the constant in the first.
+    * With partial(), the partialled regressors W, whose coefficients
     * e(b) leaves out, are regressors there: by FWL their coefficients are
     * those of y - Xb on W with the effects absorbed, and the residual is
     * still the IV residual.
@@ -6837,7 +6837,6 @@ program define _ctools_weight
 end
 
 * The wild bootstrap table after the coefficient table of an HDFE estimator.
-* Design: docs/development/BOOTSTRAP_PLAN.md (section 4.7).
 *
 * _ctools_wild_table
 *     Shows, from the current e(): the tested coefficients with e(b), their

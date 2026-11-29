@@ -1,8 +1,8 @@
 /*
  * hdfe_boot.c
  *
- * Pairs-bootstrap engine shared by the HDFE estimators (see hdfe_boot.h and
- * docs/development/BOOTSTRAP_PLAN.md). No SPI calls.
+ * Pairs-bootstrap engine shared by the HDFE estimators (see hdfe_boot.h).
+ * No SPI calls.
  * Part of the ctools Stata plugin suite
  */
 

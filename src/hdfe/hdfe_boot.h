@@ -3,8 +3,8 @@
  *
  * Pairs-bootstrap engine shared by the HDFE estimators: resampling draws,
  * replicate scheduling, accumulation, and the summary statistics that
- * Stata's bootstrap posts. Design: docs/development/BOOTSTRAP_PLAN.md
- * (sections 5 and 6; Stata's conventions in Appendix A).
+ * Stata's bootstrap posts. Design:
+ * docs/development/README.md, "Bootstrap for the HDFE estimators".
  *
  * Units and strata are 0-based C indices. Nothing here calls the Stata SPI.
  * Part of the ctools Stata plugin suite

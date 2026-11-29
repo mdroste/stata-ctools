@@ -1,8 +1,8 @@
 /*
  * hdfe_wild.c
  *
- * Wild-bootstrap engine shared by the HDFE estimators (see hdfe_wild.h and
- * docs/development/BOOTSTRAP_PLAN.md, sections 5.9 and 6.10). No SPI calls.
+ * Wild-bootstrap engine shared by the HDFE estimators (see hdfe_wild.h).
+ * No SPI calls.
  *
  * Why the aggregates suffice. With z = sum_h v_h (S_u,h + delta S_r,h), the
  * replicate's estimates are b* = b~ + A z (X'W M_D = X'W, so the perturbed

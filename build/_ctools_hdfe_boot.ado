@@ -1,6 +1,6 @@
 *! version 1.4.0 20261127 github.com/mdroste/stata-ctools
 *! Bootstrap options and Stata-RNG draws of the HDFE estimators.
-* Design: docs/development/BOOTSTRAP_PLAN.md (sections 4.2-4.3, 4.7 and 5.8).
+* Design: docs/development/README.md, "Bootstrap for the HDFE estimators".
 *
 * _ctools_hdfe_boot parse, spec(string) [fe]
 *     spec is the text of vce() or fevce(): bootstrap[, bootopts]. Returns
@@ -25,8 +25,8 @@
 *     a chunk's end): plugin call "cmd threads boot_chunk ... targets".
 *     draws(stata) draws bsample's uniforms with Stata's generator for the
 *     scalar __cmd_bs_U units and the plugin maps them as bsample does;
-*     draws(fast) takes a master seed from Stata's generator
-*     (docs/development/BOOTSTRAP_PLAN.md, 5.8); draws(supplied) passes the
+*     draws(fast) takes a master seed from Stata's generator;
+*     draws(supplied) passes the
 *     bsdraws() variables. With savefile(), the kb coefficients of each
 *     replicate are posted to that file (variables _r1 ... _rkb, double),
 *     for savefinish. Returns r(rngstate), the random-number state before

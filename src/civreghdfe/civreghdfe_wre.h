@@ -3,7 +3,7 @@
  *
  * The wild restricted efficient (WRE) bootstrap of Davidson and MacKinnon
  * (2010) for civreghdfe's k-class estimators (2SLS, LIML, Fuller, k-class),
- * as boottest computes it (docs/development/BOOTSTRAP_PLAN.md, 5.9 and 9.4).
+ * as boottest computes it.
  *
  * The model is the fit's data with the fixed effects partialled out: y,
  * the endogenous regressors Y2, the exogenous regressors X1 (partial()

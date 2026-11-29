@@ -2060,7 +2060,7 @@ global CTOOLS_COMPONENT_COMPLETE "sep24"
 
 if "`__case'" == "nov04" {
 /* Regression contracts for the silently wrong (S1) functionality gaps fixed on
-   4 Nov 2026; see docs/development/FUNCTIONALITY_GAPS.md, section 1. Each
+   4 Nov 2026. Each
    check compares with the command ctools replaces where it can. No fixtures:
    auto.dta and generated data only. */
 do validation/support/validate_setup.do
@@ -2495,8 +2495,8 @@ global CTOOLS_COMPONENT_COMPLETE "nov04"
 }
 
 if "`__case'" == "nov04_s2" {
-/* Regression contracts for the S2 functionality gaps closed on 4 Nov 2026;
-   see docs/development/FUNCTIONALITY_GAPS.md. Each check compares with the
+/* Regression contracts for the S2 functionality gaps closed on 4 Nov 2026.
+   Each check compares with the
    command ctools replaces. */
 do validation/support/validate_setup.do
 set seed 20261105

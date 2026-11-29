@@ -305,7 +305,7 @@ foreach w in fw iw pw {
 }
 
 * -------------------------------------------------------------------------
-* QREG-07/08/10/11/13 (docs/development/FUNCTIONALITY_GAPS.md): qreg's
+* QREG-07/08/10/11/13: qreg's
 * vce(type, density bandwidth) syntax and abbreviations, wlsiter(),
 * iterate() and trace, and the hidden e(basis), e(tolerance) and the $S_E_*
 * globals, against qreg

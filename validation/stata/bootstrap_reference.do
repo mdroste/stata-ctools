@@ -5,9 +5,9 @@ if "`__case'" == "" local __case "bootstrap_reference"
 
 if "`__case'" == "bootstrap_reference" {
 * Reference behavior that the bootstrap options of creghdfe, cppmlhdfe and
-* civreghdfe are built against (docs/development/BOOTSTRAP_PLAN.md, Phase 0).
-* These tests run Stata's own commands only: they pin the conventions the
-* plan relies on, so that a change in Stata shows up here first.
+* civreghdfe are built against.
+* These tests run Stata's own commands only: they pin the conventions those
+* options rely on, so that a change in Stata shows up here first.
 
 do "validation/support/validate_setup.do"
 do "validation/support/bootstrap_reference.do"
@@ -445,7 +445,7 @@ global CTOOLS_COMPONENT_COMPLETE "bootstrap_helpers"
 }
 
 if "`__case'" == "creghdfe_bootstrap" {
-* creghdfe, vce(bootstrap) (docs/development/BOOTSTRAP_PLAN.md, Phase 2b).
+* creghdfe, vce(bootstrap).
 * With draws(stata) and the same seed, creghdfe must reproduce Stata's
 * bootstrap prefix around reghdfe: every summary, the number of complete
 * replicates, and the random-number state it leaves.
@@ -624,7 +624,7 @@ global CTOOLS_COMPONENT_COMPLETE "creghdfe_bootstrap"
 }
 
 if "`__case'" == "creghdfe_fe_bootstrap" {
-* creghdfe, fevce(bootstrap) (docs/development/BOOTSTRAP_PLAN.md, Phase 2c).
+* creghdfe, fevce(bootstrap).
 * Oracle: the same draws (draws(stata), bsref_draws), reghdfe with
 * absorb(fe=...) on each replicate's data expanded by its multiplicities, and
 * the standard deviation of each level's effect over the replicates that
@@ -772,8 +772,8 @@ global CTOOLS_COMPONENT_COMPLETE "creghdfe_fe_bootstrap"
 }
 
 if "`__case'" == "wild_draws" {
-* The wild bootstrap's weights (build/_ctools_hdfe_boot.ado wilddraw,
-* docs/development/BOOTSTRAP_PLAN.md, Phase 1w): for the same seed they are
+* The wild bootstrap's weights (build/_ctools_hdfe_boot.ado
+* wilddraw): for the same seed they are
 * boottest's. Gate: a replicate-by-replicate WCR computed in Mata from the
 * drawn weights reproduces boottest's bootstrap statistics (svmat, in
 * replicate order) and its p-value, for every weight type, for enumeration
@@ -949,7 +949,7 @@ global CTOOLS_COMPONENT_COMPLETE "wild_draws"
 }
 
 if "`__case'" == "creghdfe_wild" {
-* creghdfe, wildbootstrap() (docs/development/BOOTSTRAP_PLAN.md, Phase 2d).
+* creghdfe, wildbootstrap().
 * Reference: boottest 4.5.5, with the same seed. p-values must be equal;
 * interval bounds are checked through boottest's own p-value just inside and
 * just outside each bound (boottest's bounds stop within one replicate step
@@ -1196,7 +1196,7 @@ global CTOOLS_COMPONENT_COMPLETE "creghdfe_wild"
 }
 
 if "`__case'" == "cppmlhdfe_bootstrap" {
-* cppmlhdfe, vce(bootstrap) (docs/development/BOOTSTRAP_PLAN.md, Phase 3).
+* cppmlhdfe, vce(bootstrap).
 * Oracle: the bootstrap prefix on cppmlhdfe itself with the same seed
 * (draws(stata) reproduces bsample's draws), saving the replicates in
 * double. The prefix refits each replicate from scratch; the plugin
@@ -1363,7 +1363,7 @@ global CTOOLS_COMPONENT_COMPLETE "cppmlhdfe_bootstrap"
 }
 
 if "`__case'" == "cppmlhdfe_fe_bootstrap" {
-* cppmlhdfe, fevce(bootstrap) (docs/development/BOOTSTRAP_PLAN.md, Phase 3b).
+* cppmlhdfe, fevce(bootstrap).
 * Oracle: the same draws (draws(stata), bsref_draws); in each replicate the
 * rows are expanded by their multiplicities and cppmlhdfe refits with
 * absorb(f1=... f2=...); each level's effect goes back to every row of it,
@@ -1521,8 +1521,8 @@ global CTOOLS_COMPONENT_COMPLETE "cppmlhdfe_fe_bootstrap"
 }
 
 if "`__case'" == "cppmlhdfe_wild" {
-* cppmlhdfe, wildbootstrap(): the score bootstrap (docs/development/
-* BOOTSTRAP_PLAN.md, Phase 3w). Reference: boottest 4.5.5 after poisson
+* cppmlhdfe, wildbootstrap(): the score bootstrap.
+* Reference: boottest 4.5.5 after poisson
 * with the effects as dummies, same seed: p-values must be equal. boottest
 * takes the ML scores unweighted, which with fweights disagrees with its
 * own result on the expanded data; cppmlhdfe weights them, and is compared
@@ -1713,8 +1713,8 @@ global CTOOLS_COMPONENT_COMPLETE "cppmlhdfe_wild"
 }
 
 if "`__case'" == "civreghdfe_savefe" {
-* civreghdfe, absorb(..., savefe) and absorb(newvar=absvar)
-* (docs/development/BOOTSTRAP_PLAN.md, Phase 4a). The effects are those of
+* civreghdfe, absorb(..., savefe) and absorb(newvar=absvar).
+* The effects are those of
 * d = y - Xb - e (the actual regressors, the IV residual), normalized as
 * reghdfe's, with the constant in the first effect as ivreghdfe saves them.
 
@@ -1819,7 +1819,7 @@ global CTOOLS_COMPONENT_COMPLETE "civreghdfe_savefe"
 }
 
 if "`__case'" == "civreghdfe_bootstrap" {
-* civreghdfe, vce(bootstrap) (docs/development/BOOTSTRAP_PLAN.md, Phase 4c).
+* civreghdfe, vce(bootstrap).
 * The oracle is Stata's bootstrap on the expanded data: with draws(stata)
 * and the same seed, each replicate is ivreghdfe on bsample's draw expanded
 * (ivreghdfe cannot run under the bootstrap prefix itself, whose held
@@ -1923,7 +1923,7 @@ else {
     _civbs_oracle, reps(20) seed(3) spec(`s2') cluster(idcode) idcl opts(absorb(idcode) gmm2s cluster(nid))
     _civbs_check "GMM2S, clusters (idcluster)" 1e-9
 
-    * center: each drawn copy of a cluster is centered (BOOTSTRAP_REVIEW.md, H4)
+    * center: each drawn copy of a cluster is centered
     _civbs_data
     civreghdfe `s2', absorb(idcode) gmm2s center vce(bootstrap, reps(20) seed(3) draws(stata) cluster(idcode) nodots)
     estimates store ct
@@ -2068,7 +2068,7 @@ global CTOOLS_COMPONENT_COMPLETE "civreghdfe_bootstrap"
 }
 
 if "`__case'" == "civreghdfe_fe_bootstrap" {
-* civreghdfe, fevce(bootstrap) (docs/development/BOOTSTRAP_PLAN.md, Phase 4c):
+* civreghdfe, fevce(bootstrap):
 * the bootstrap standard errors of the saved effects and of their sum,
 * against the effects civreghdfe saves on each replicate's expanded data.
 
@@ -2172,8 +2172,8 @@ global CTOOLS_COMPONENT_COMPLETE "civreghdfe_fe_bootstrap"
 }
 
 if "`__case'" == "civreghdfe_wild" {
-* civreghdfe, wildbootstrap(): the WRE bootstrap (docs/development/
-* BOOTSTRAP_PLAN.md, Phase 4d). Reference: boottest 4.5.5 after ivreg2 with
+* civreghdfe, wildbootstrap(): the WRE bootstrap.
+* Reference: boottest 4.5.5 after ivreg2 with
 * the absorbed effects as dummies, with the same seed: p-values must be
 * equal, and interval bounds are checked through boottest's p-value just
 * inside and just outside each bound (boottest stops its own search within
@@ -2505,7 +2505,7 @@ global CTOOLS_COMPONENT_COMPLETE "civreghdfe_wild"
 }
 
 if "`__case'" == "bootstrap_options" {
-* The pairs-bootstrap options added in Phase 5 (docs/development/BOOTSTRAP_PLAN.md):
+* The pairs-bootstrap options added last:
 * saving(), the hidden _bsdraws(), draws(stata) with fweighted rows and with
 * observations resampled within strata, fevce(bootstrap, ci), heterogeneous
 * slopes in absorb() for every bootstrap, and civreghdfe's savefe and fevce()
@@ -2959,7 +2959,7 @@ if `have_reghdfe' {
     else test_fail "creghdfe slopes alone" "`cn' `=mreldif(Vc, Vo)'"
 
     * Slopes alone with fevce(): the replicates subtract no constant before
-    * recovering the slopes, as the full fit (BOOTSTRAP_REVIEW.md, H3)
+    * recovering the slopes, as the full fit
     capture drop __hdfe*
     capture drop __fese*
     creghdfe ln_wage age tenure, absorb(idcode#c.ttl_exp, savefe) ///
@@ -3072,7 +3072,7 @@ if `worst' < 1e-9 test_pass "partial(): the effects and their bootstrap SEs of t
 else test_fail "civreghdfe partial() savefe" "worst `worst'"
 
 * A partial() variable the effects absorb gets no coefficient in the
-* replicates' effects either (BOOTSTRAP_REVIEW.md, H2). Constant within
+* replicates' effects either. Constant within
 * year, the second effect, it is partialled to rounding noise rather than
 * exactly zero (a variable constant within the first effect is exactly
 * zero after the first sweep)
@@ -3098,7 +3098,7 @@ else test_fail "civreghdfe absorbed partial() fevce" "worst `worst'"
 print_section "creghdfe: fevce() after the singleton refit, and its options"
 
 * A factor level only on singleton rows makes creghdfe refit on the final
-* sample; fevce()'s outputs are created again (BOOTSTRAP_REVIEW.md, M3)
+* sample; fevce()'s outputs are created again
 clear
 set seed 12
 set obs 200
@@ -3115,7 +3115,7 @@ if !`rc' & !_rc & e(fe_N_reps) == 5 test_pass "fevce(bootstrap) after the single
 else test_fail "creghdfe refit fevce" "rc `rc'"
 
 * fevce() may repeat vce(bootstrap)'s level(), mse and dots(), not change
-* them (BOOTSTRAP_REVIEW.md, M7)
+* them
 capture drop __hdfe*
 capture drop __fese*
 capture creghdfe y x, absorb(id, savefe) vce(bootstrap, reps(5) seed(1) level(90) nodots) fevce(bootstrap, ci level(95))
@@ -3146,7 +3146,7 @@ if `have_reghdfe' {
 
     * bsample takes its extra uniforms within strata only when a stratum
     * drew one of its rows twice; with three strata of two rows, about one
-    * replicate in eight draws none twice (BOOTSTRAP_REVIEW.md, M4)
+    * replicate in eight draws none twice
     clear
     set obs 6
     gen st = ceil(_n / 2)
@@ -3164,7 +3164,7 @@ if `have_reghdfe' {
     else test_fail "tiny strata draws(stata)" "V `=mreldif(V1, V2)' rng `same'"
 }
 
-print_section "Results as bootstrap posts them (BOOTSTRAP_REVIEW.md, L1, L2, L9)"
+print_section "Results as bootstrap posts them"
 
 * mse: e(vcetype) Bstrap * and e(mse), as _bs_sum; the level() of the
 * command sets the bootstrap's, as for bootstrap
@@ -3201,7 +3201,7 @@ if e(fe_norm_warning) == 0 test_pass "cppmlhdfe fevce() with d() alone: no norma
 else test_fail "cppmlhdfe d() warning" "fe_norm_warning `=e(fe_norm_warning)'"
 capture drop dd dd_se
 
-* wildbootstrap(coefs()) may name a regressor noci (BOOTSTRAP_REVIEW.md, L8)
+* wildbootstrap(coefs()) may name a regressor noci
 gen double noci = age
 quietly creghdfe ln_wage noci tenure, absorb(idcode) vce(cluster idcode) ///
     wildbootstrap(reps(19) seed(1) coefs(noci) nodots)

@@ -2,8 +2,8 @@
  * cppmlhdfe_boot.h
  *
  * vce(bootstrap) for cppmlhdfe: the model retained after the full fit and
- * the plugin calls that run pairs-bootstrap replicates on it
- * (docs/development/BOOTSTRAP_PLAN.md, section 8). A replicate is the PPML
+ * the plugin calls that run pairs-bootstrap replicates on it.
+ * A replicate is the PPML
  * fit on the drawn rows, weighted by their multiplicities: the sample
  * screening on the multiplicities, the separation checks the full fit ran,
  * then the same IRLS and final solve (cppmlhdfe_fit.h), warm-started from

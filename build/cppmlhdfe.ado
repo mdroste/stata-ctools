@@ -480,7 +480,7 @@ program define _cppmlhdfe_impl, eclass
     }
 
     * vce(bootstrap): a pairs bootstrap of the coefficients, run by the
-    * plugin on the retained fit (docs/development/BOOTSTRAP_PLAN.md, 8). The
+    * plugin on the retained fit. The
     * fit itself uses the robust VCE, posted as e(V_modelbased).
     local __bs = 0
     local bs_unitvar
@@ -1857,7 +1857,7 @@ end
 * replicates the plugin runs at once, __cppmlhdfe_bs_par, so that no thread
 * idles at a chunk's end), then summarize them into the
 * __cppmlhdfe_bs_* matrices. Returns r(rngstate), the random-number state
-* before the first draw (docs/development/BOOTSTRAP_PLAN.md, 5.8).
+* before the first draw.
 program define _cppmlhdfe_bootstrap, rclass
     version 14.1
     syntax, REPS(integer) DRAWS(name) DOTS(integer) LEVEL(real) MSE(integer) ///
@@ -3688,7 +3688,6 @@ program define _ctools_weight
 end
 
 * The wild bootstrap table after the coefficient table of an HDFE estimator.
-* Design: docs/development/BOOTSTRAP_PLAN.md (section 4.7).
 *
 * _ctools_wild_table
 *     Shows, from the current e(): the tested coefficients with e(b), their

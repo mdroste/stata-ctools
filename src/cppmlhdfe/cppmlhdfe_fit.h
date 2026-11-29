@@ -2,8 +2,8 @@
  * cppmlhdfe_fit.h
  *
  * The PPML fit's numerical phases without the Stata SPI, shared by the full
- * fit (do_ppml_regression) and the bootstrap replicates
- * (docs/development/BOOTSTRAP_PLAN.md, 8.1): the IRLS loop, the final
+ * fit (do_ppml_regression) and the bootstrap replicates:
+ * the IRLS loop, the final
  * projection and collinearity check, and the final solve. Arrays are the
  * caller's; the functions hand back the ones they allocate in the io
  * struct, also on failure, for the caller to free.

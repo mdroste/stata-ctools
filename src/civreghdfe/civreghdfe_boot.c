@@ -8,7 +8,7 @@
  * replicate weights (they give what the raw columns would, and start closer
  * to it), partial(), the fit's own collinearity rules, then the SPI-free
  * coefficient core (ivest_fit_core) with the copy-aware moment covariance
- * for GMM2S and CUE (docs/development/BOOTSTRAP_PLAN.md, 9.2 and 9.3).
+ * for GMM2S and CUE.
  * Part of the ctools Stata plugin suite
  */
 

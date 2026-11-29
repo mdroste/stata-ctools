@@ -465,8 +465,8 @@ seeds_SEED = re.compile(
     r"^\s*" + seeds_PREFIX + r"(?:set\s+(?:seed|rngstate)\b|(?:drawnorm|bootstrap|permute"
     r"|simulate|corr2data)\b.*\bseed\(\s*[^)\s])|\brseed\(\s*[^)\s]"
 )
-# The bootstrap options of the ctools estimators draw from Stata's generator
-# (docs/development/BOOTSTRAP_PLAN.md, 5.8); a seed() inside them seeds it.
+# The bootstrap options of the ctools estimators draw from Stata's generator;
+# a seed() inside them seeds it.
 # Quoted text is ignored, so messages that name the options do not count.
 seeds_BOOT_COMMAND = r"^\s*" + seeds_PREFIX + r"(?:creghdfe|cppmlhdfe|civreghdfe)\b.*"
 seeds_BOOT_OPTION = r"(?:\b(?:vce|fevce)\(\s*boot|\bwildbootstrap\b)"

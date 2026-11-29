@@ -6,7 +6,7 @@
  * restricted (WCR) or unrestricted (WCU), by the algorithm of Roodman,
  * MacKinnon, Nielsen and Webb (2019); enumeration of Rademacher sign
  * vectors; bootstrap p-values; and confidence sets by test inversion.
- * Design: docs/development/BOOTSTRAP_PLAN.md (sections 5.9 and 6.10).
+ * Design: docs/development/README.md, "Bootstrap for the HDFE estimators".
  *
  * Notation (all on the partialled data): X is N x K, w the weights, u the
  * residuals of the full fit, A = (X'WX)^-1, b the estimates. For a tested

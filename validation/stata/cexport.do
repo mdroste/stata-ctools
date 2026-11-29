@@ -2507,7 +2507,7 @@ if _rc test_fail "labeled export within max_memory" "setup rc=`=_rc'"
 clear
 set max_memory .
 
-* Fixed with the 2026-11-08 audit (docs/development/CIMPORT_CEXPORT_AUDIT.md);
+* Regressions for bugs fixed on 2026-11-08;
 * each is compared with the native command. Delimited output is compared
 * byte for byte (native ends lines with CRLF on Windows: option crlf).
 print_section "audit regressions"
@@ -2782,7 +2782,7 @@ if _rc == `rc_n' & `rc_n' == 198 test_pass "excel data past column XFD"
 else test_fail "excel data past column XFD" "cexport rc=`=_rc', native rc=`rc_n'"
 clear
 
-* S3 gaps (FUNCTIONALITY_GAPS IO-11, IO-15, IO-16, IO-18): native option
+* IO-11, IO-15, IO-16, IO-18: native option
 * abbreviations and file names, each against the native command.
 sysuse auto, clear
 keep make price foreign rep78
