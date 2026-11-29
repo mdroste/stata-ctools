@@ -50,19 +50,31 @@ static inline void ctools_rng_seed(ctools_rng *state, uint64_t seed)
     state->s[3] = ctools_rng_splitmix64(&sm_state);
 }
 
-/* Generate uniform random in [0, n) */
-static inline size_t ctools_rng_uniform(ctools_rng *state, size_t n)
+/* The rejection bound of a uniform draw in [0, n), n > 0. Callers that draw
+ * many values from one range compute it once. */
+static inline uint64_t ctools_rng_threshold(size_t n)
 {
-    if (n == 0)
-        return 0;
+    return (UINT64_MAX - n + 1) % n;
+}
+
+/* Uniform random in [0, n), n > 0, given ctools_rng_threshold(n). */
+static inline size_t ctools_rng_uniform_from(ctools_rng *state, size_t n, uint64_t threshold)
+{
     /* Rejection sampling to avoid modulo bias */
-    uint64_t threshold = (UINT64_MAX - n + 1) % n;
     uint64_t r;
     do
     {
         r = ctools_rng_next(state);
     } while (r < threshold);
     return (size_t)(r % n);
+}
+
+/* Generate uniform random in [0, n) */
+static inline size_t ctools_rng_uniform(ctools_rng *state, size_t n)
+{
+    if (n == 0)
+        return 0;
+    return ctools_rng_uniform_from(state, n, ctools_rng_threshold(n));
 }
 
 /* Uniform double in [0, 1) with 53 random bits. */

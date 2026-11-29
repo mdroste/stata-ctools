@@ -3,9 +3,10 @@
     High-performance bootstrap sampling with replacement for Stata
 
     Performance approach:
-    - Thread-local PRNG (xoshiro256**) for parallel random number generation
-    - O(n) sampling with replacement
-    - Parallel strata processing
+    - O(n) sampling with replacement from one xoshiro256** stream per stratum,
+      drawn serially so that a seed gives one sample in every build
+    - Draws taken a block ahead, their cache lines requested together
+    - Parallel transfers to and from Stata
     - Cluster-aware bootstrap (resample clusters, include all within)
 
     Author: ctools project
@@ -112,15 +113,21 @@ static ST_retcode cbsample_idcluster_pass(const char *args)
     copy = (size_t *)malloc(n * sizeof(size_t));
     if (!pos || !cl || !st || !copy) { rc = 920; goto done; }
 
+    /* Rows are independent: read and check them in parallel. */
+    int read_rc = 0;
+#pragma omp parallel for schedule(static) num_threads(ctools_get_max_threads()) \
+    if (n >= MIN_OBS_PER_THREAD * 2) reduction(max : npos, ncl, nst)
     for (size_t i = 0; i < n; i++) {
         ST_double v[3];
-        for (int k = 0; k < 3; k++) {
-            rc = SF_vdata(k + 1, in1 + (ST_int)i, &v[k]);
-            if (rc) goto done;
-            if (!(v[k] >= 1 && v[k] <= 2147483647.0 && v[k] == floor(v[k]))) {
-                rc = 198;
-                goto done;
-            }
+        int bad = 0;
+        for (int k = 0; k < 3 && !bad; k++) {
+            bad = SF_vdata(k + 1, in1 + (ST_int)i, &v[k]);
+            if (!bad && !(v[k] >= 1 && v[k] <= 2147483647.0 && v[k] == floor(v[k]))) bad = 198;
+        }
+        if (bad) {
+#pragma omp atomic write
+            read_rc = bad;
+            continue;
         }
         pos[i] = (size_t)v[0];
         cl[i] = (size_t)v[1];
@@ -129,6 +136,7 @@ static ST_retcode cbsample_idcluster_pass(const char *args)
         if (cl[i] > ncl) ncl = cl[i];
         if (st[i] > nst) nst = st[i];
     }
+    if (read_rc) { rc = read_rc; goto done; }
 
     /* Copy number of each row: the j-th row of an observation is in copy j */
     occ = (size_t *)calloc(npos + 1, sizeof(size_t));
@@ -204,13 +212,22 @@ static ST_retcode cbsample_idcluster_pass(const char *args)
     free(copy_cluster);
     if (row != n) { rc = 198; goto done; }
 
-    for (size_t i = 0; i < n && !rc; i++) {
+    /* One destination observation per row: store in parallel. */
+    int write_rc = 0;
+#pragma omp parallel for schedule(static) num_threads(ctools_get_max_threads()) \
+    if (n >= MIN_OBS_PER_THREAD * 2)
+    for (size_t i = 0; i < n; i++) {
         size_t g = cl[i];
         size_t c = offset[g] + copy[i];
         ST_int obs = in1 + (ST_int)i;
-        rc = SF_vstore(4, obs, (ST_double)local_id[c]);
-        if (!rc) rc = SF_vstore(5, obs, (ST_double)(copy_start[c] + (pos[i] - first[g]) + 1));
+        int bad = SF_vstore(4, obs, (ST_double)local_id[c]);
+        if (!bad) bad = SF_vstore(5, obs, (ST_double)(copy_start[c] + (pos[i] - first[g]) + 1));
+        if (bad) {
+#pragma omp atomic write
+            write_rc = bad;
+        }
     }
+    rc = write_rc;
 
 done:
     free(pos); free(cl); free(st); free(copy);
@@ -220,6 +237,37 @@ done:
     if (rc == 920) ctools_error_alloc(CBSAMPLE_MODULE);
     else if (rc == 198) ctools_error(CBSAMPLE_MODULE, "invalid idcluster pass input");
     return rc;
+}
+
+/* ===========================================================================
+   Drawing observations
+   =========================================================================== */
+
+#define CBSAMPLE_BLOCK 64
+
+/* target_n draws with replacement from positions start .. start + count - 1
+ * of the rows (in order[] when there are strata), counted in weights[]: the
+ * stream and the counts of ctools_rng_uniform() one draw at a time. A block of
+ * rows is drawn first and its cache lines requested together, so counting a
+ * large stratum does not wait on one miss after another. */
+static void cbsample_draw_rows(ctools_rng *rng, double *weights, const perm_idx_t *order,
+                               size_t start, size_t count, size_t target_n)
+{
+    if (!count) return;
+    const uint64_t threshold = ctools_rng_threshold(count);
+    size_t rows[CBSAMPLE_BLOCK];
+    for (size_t drawn = 0; drawn < target_n;) {
+        const size_t m = target_n - drawn < CBSAMPLE_BLOCK ? target_n - drawn : CBSAMPLE_BLOCK;
+        for (size_t j = 0; j < m; j++) {
+            rows[j] = start + ctools_rng_uniform_from(rng, count, threshold);
+            if (order) CTOOLS_PREFETCH(&order[rows[j]]);
+        }
+        if (order)
+            for (size_t j = 0; j < m; j++) rows[j] = order[rows[j]];
+        for (size_t j = 0; j < m; j++) CTOOLS_PREFETCH_W(&weights[rows[j]]);
+        for (size_t j = 0; j < m; j++) weights[rows[j]] += 1.0;
+        drawn += m;
+    }
 }
 
 /* ===========================================================================
@@ -236,7 +284,7 @@ ST_retcode cbsample_main(const char *args) {
     double *freq_weights = NULL;
     ctools_group_range *clusters = NULL;
     ctools_group_range *strata = NULL;
-    perm_idx_t *sort_perm = NULL;  /* Saved permutation for mapping back */
+    const perm_idx_t *sort_perm = NULL;  /* (strata, cluster) order; by_filtered owns it */
     ctools_filtered_data by_filtered;
     perm_idx_t *obs_map = NULL;
     perm_idx_t *if_map = NULL;  /* obs_map when built here by SF_ifobs */
@@ -525,37 +573,8 @@ ST_retcode cbsample_main(const char *args) {
             return ctools_stata_rc(rc);
         }
 
-        /* Save the sort permutation before applying (for mapping back to original indices) */
-        sort_perm = (perm_idx_t *)malloc(nobs * sizeof(perm_idx_t));
-        if (!sort_perm) {
-            free(sort_vars);
-            free(clusters);
-            free(strata);
-            ctools_filtered_data_free(&by_filtered);
-            free(combined_indices);
-            free(freq_weights);
-            if (cluster_indices) free(cluster_indices);
-            if (strata_indices) free(strata_indices);
-            ctools_error_alloc(CBSAMPLE_MODULE);
-            return 920;
-        }
-        memcpy(sort_perm, by_filtered.data.sort_order, nobs * sizeof(perm_idx_t));
-
-        /* Apply permutation to physically reorder the data */
-        rc = ctools_apply_permutation(&by_filtered.data);
-        if (rc != STATA_OK) {
-            free(sort_perm);
-            free(sort_vars);
-            free(clusters);
-            free(strata);
-            ctools_filtered_data_free(&by_filtered);
-            free(combined_indices);
-            free(freq_weights);
-            if (cluster_indices) free(cluster_indices);
-            if (strata_indices) free(strata_indices);
-            ctools_error(CBSAMPLE_MODULE, "permutation failed");
-            return ctools_stata_rc(rc);
-        }
+        /* Groups are read through the sort order; the columns stay put. */
+        sort_perm = by_filtered.data.sort_order;
 
         free(sort_vars);
     }
@@ -568,7 +587,7 @@ ST_retcode cbsample_main(const char *args) {
         strata_view.nvars = nstrata;
         strata_view.vars = by_filtered.data.vars;  /* First nstrata vars are strata */
         strata_view.sort_order = NULL;
-        ctools_group_ranges(&strata_view, NULL, NULL, nstrata, strata, &nstrata_groups);
+        ctools_group_ranges(&strata_view, sort_perm, NULL, nstrata, strata, &nstrata_groups);
     } else {
         strata[0].start = 0;
         strata[0].count = nobs;
@@ -583,13 +602,10 @@ ST_retcode cbsample_main(const char *args) {
         cluster_view.nvars = total_by;
         cluster_view.vars = by_filtered.data.vars;  /* Include stratum boundaries. */
         cluster_view.sort_order = NULL;
-        ctools_group_ranges(&cluster_view, NULL, NULL, total_by, clusters, &nclusters);
+        ctools_group_ranges(&cluster_view, sort_perm, NULL, total_by, clusters, &nclusters);
     } else {
-        /* No clustering: each observation is its own "cluster" */
-        for (size_t i = 0; i < nobs; i++) {
-            clusters[i].start = i;
-            clusters[i].count = 1;
-        }
+        /* No clustering: each observation is its own sampling unit, which
+         * the draw handles without a list of clusters. */
         nclusters = nobs;
     }
 
@@ -602,7 +618,6 @@ ST_retcode cbsample_main(const char *args) {
     /* Strata are processed serially for reproducible draws. */
     thread_rngs = (ctools_rng *)malloc(sizeof(ctools_rng));
     if (!thread_rngs) {
-        if (sort_perm) free(sort_perm);
         free(clusters);
         free(strata);
         ctools_filtered_data_free(&by_filtered);
@@ -615,7 +630,7 @@ ST_retcode cbsample_main(const char *args) {
         return 920;
     }
 
-    /* Per-stratum resample sizes, in sorted order (constant within strata) */
+    /* Per-stratum resample sizes, by row (constant within strata) */
     const double *sizes = size_idx ? by_filtered.data.vars[total_by].data.dbl : NULL;
     /* idcluster(): bsample's largest cluster id stored before its final ids
      * (the variable's storage type follows it) and whether ids are random */
@@ -658,8 +673,9 @@ ST_retcode cbsample_main(const char *args) {
 
             size_t target_n = config.n ? config.n : n_clusters_in_stratum;
             if (sizes) {
-                if (!(sizes[st_start] >= 1 && sizes[st_start] <= (double)SIZE_MAX)) { rc = 198; goto cleanup; }
-                target_n = (size_t)sizes[st_start];
+                const double size = sizes[sort_perm[st_start]];
+                if (!(size >= 1 && size <= (double)SIZE_MAX)) { rc = 198; goto cleanup; }
+                target_n = (size_t)size;
             }
             if (target_n > n_clusters_in_stratum) { rc = 498; goto cleanup; }
             if (n_clusters_in_stratum > id_max) id_max = n_clusters_in_stratum;
@@ -692,8 +708,9 @@ ST_retcode cbsample_main(const char *args) {
 
             size_t target_n = config.n ? config.n : st_count;
             if (sizes) {
-                if (!(sizes[st_start] >= 1 && sizes[st_start] <= (double)SIZE_MAX)) { rc = 198; goto cleanup; }
-                target_n = (size_t)sizes[st_start];
+                const double size = sizes[sort_perm[st_start]];
+                if (!(size >= 1 && size <= (double)SIZE_MAX)) { rc = 198; goto cleanup; }
+                target_n = (size_t)size;
             }
             if (target_n > st_count) { rc = 498; goto cleanup; }
 
@@ -701,11 +718,7 @@ ST_retcode cbsample_main(const char *args) {
             ctools_rng_seed(&thread_rngs[0], config.seed + (uint64_t)st * 0x9e3779b97f4a7c15ULL);
             ctools_rng *rng = &thread_rngs[0];
 
-            for (size_t draw = 0; draw < target_n; draw++) {
-                size_t local_idx = ctools_rng_uniform(rng, st_count);
-                size_t obs_idx = sort_perm ? sort_perm[st_start + local_idx] : (st_start + local_idx);
-                freq_weights[obs_idx] += 1.0;
-            }
+            cbsample_draw_rows(rng, freq_weights, sort_perm, st_start, st_count, target_n);
         }
     }
 
@@ -715,30 +728,56 @@ ST_retcode cbsample_main(const char *args) {
     double store_start = ctools_timer_seconds();
 
     /* Write frequency weights to Stata using obs_map (or arithmetic if NULL) */
+    /* One destination observation per row: store in parallel. */
+    int store_rc = 0;
+#pragma omp parallel for schedule(static) num_threads(ctools_get_max_threads()) \
+    if (nobs >= MIN_OBS_PER_THREAD * 2)
     for (size_t i = 0; i < nobs; i++) {
         ST_int obs = obs_map ? (ST_int)obs_map[i] : (obs_start + (ST_int)i);
-        rc = SF_vstore(freq_idx, obs, freq_weights[i]);
-        if (rc) goto cleanup;
+        int bad = SF_vstore(freq_idx, obs, freq_weights[i]);
+        if (bad) {
+#pragma omp atomic write
+            store_rc = bad;
+        }
     }
+    if (store_rc) { rc = store_rc; goto cleanup; }
 
     /* idcluster(): each sampled observation's position in (strata, cluster,
      * observation) order and its cluster and stratum ordinals */
     if (want_ids) {
-        size_t cl_cursor = 0;
+        /* Strata and clusters are runs of the sorted rows: note each
+         * cluster's stratum, then store the clusters' rows in parallel. */
+        size_t *cluster_stratum = (size_t *)malloc((nclusters ? nclusters : 1) * sizeof(size_t));
+        if (!cluster_stratum) {
+            ctools_error_alloc(CBSAMPLE_MODULE);
+            rc = 920;
+            goto cleanup;
+        }
+        size_t listed = 0;
         for (size_t st = 0; st < nstrata_groups; st++) {
             size_t st_end = strata[st].start + strata[st].count;
-            for (; cl_cursor < nclusters && clusters[cl_cursor].start < st_end; cl_cursor++) {
-                for (size_t j = 0; j < clusters[cl_cursor].count; j++) {
-                    size_t sorted = clusters[cl_cursor].start + j;
-                    size_t obs_idx = sort_perm ? sort_perm[sorted] : sorted;
-                    ST_int obs = obs_map ? (ST_int)obs_map[obs_idx] : (obs_start + (ST_int)obs_idx);
-                    rc = SF_vstore(pos_idx, obs, (double)(sorted + 1));
-                    if (!rc) rc = SF_vstore(clid_idx, obs, (double)(cl_cursor + 1));
-                    if (!rc) rc = SF_vstore(stid_idx, obs, (double)(st + 1));
-                    if (rc) goto cleanup;
+            for (; listed < nclusters && clusters[listed].start < st_end; listed++)
+                cluster_stratum[listed] = st;
+        }
+        int id_rc = 0;
+#pragma omp parallel for schedule(guided) num_threads(ctools_get_max_threads()) \
+    if (nobs >= MIN_OBS_PER_THREAD * 2)
+        for (size_t c = 0; c < listed; c++) {
+            for (size_t j = 0; j < clusters[c].count; j++) {
+                size_t sorted = clusters[c].start + j;
+                size_t obs_idx = sort_perm ? sort_perm[sorted] : sorted;
+                ST_int obs = obs_map ? (ST_int)obs_map[obs_idx] : (obs_start + (ST_int)obs_idx);
+                int bad = SF_vstore(pos_idx, obs, (double)(sorted + 1));
+                if (!bad) bad = SF_vstore(clid_idx, obs, (double)(c + 1));
+                if (!bad) bad = SF_vstore(stid_idx, obs, (double)(cluster_stratum[c] + 1));
+                if (bad) {
+#pragma omp atomic write
+                    id_rc = bad;
                 }
             }
         }
+        free(cluster_stratum);
+        if (id_rc) { rc = id_rc; goto cleanup; }
         if (iduniq && id_total > id_max) id_max = id_total;
         if ((rc = SF_scal_save("_cbsample_idmax", (double)id_max))) goto cleanup;
         if ((rc = SF_scal_save("_cbsample_idrandom", (double)id_random))) goto cleanup;
@@ -758,7 +797,6 @@ ST_retcode cbsample_main(const char *args) {
 cleanup:
     /* No Stata output is written until all strata have valid draw counts. */
     free(thread_rngs);
-    if (sort_perm) free(sort_perm);
     free(clusters);
     free(strata);
     ctools_filtered_data_free(&by_filtered);

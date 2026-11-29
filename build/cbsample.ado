@@ -59,14 +59,22 @@ program define cbsample
 
     * A stratified draw with no eligible strata has zero weight. An empty
     * unstratified selection in nonempty data is an error instead.
-    marksample touse, novarlist
-    markout `touse' `strata', strok
-    * bsample leaves the caller's r() in place.
-    tempname __rhold
-    _return hold `__rhold'
-    quietly count if `touse'
-    local nobs_sample = r(N)
-    _return restore `__rhold'
+    * Without if, in, strata() and a resample size, the sample is every
+    * observation: there is no marker to fill and count.
+    if `"`if'`in'`strata'`n'"' == "" {
+        local touse
+        local nobs_sample = _N
+    }
+    else {
+        marksample touse, novarlist
+        markout `touse' `strata', strok
+        * bsample leaves the caller's r() in place.
+        tempname __rhold
+        _return hold `__rhold'
+        quietly count if `touse'
+        local nobs_sample = r(N)
+        _return restore `__rhold'
+    }
     * idcluster(), checked and an existing variable of that name dropped
     * before the draw, as bsample does. bsample has sorted the data by
     * sample, strata and cluster when it reports these errors.
@@ -283,8 +291,26 @@ program define cbsample
                 plugin call ctools_plugin `__cbsample_pos__' `__cbsample_cl__' `__cbsample_st__' ///
                     `idcluster' `__cbsample_key__', "cbsample idpass `id_pass'"
                 label variable `idcluster' "Bootstrap sample cluster id"
-                * bsample's row order: strata, id, then the observation order
-                sort `strata' `__cbsample_key__'
+                * bsample's row order: strata, id, then the observation
+                * order. The variables of the draw are done with, so they
+                * need not move with the rows.
+                drop `__cbsample_weight__' `__cbsample_pos__' `__cbsample_cl__' `__cbsample_st__'
+                * The key tells the rows apart, so any sort by it gives one
+                * order. From about 300,000 rows csort is several times
+                * faster than sort; below that its setup costs more. If
+                * csort fails, it leaves the data as they were.
+                local sorted = 0
+                if _N >= 300000 {
+                    local thr
+                    if `threads' > 0 local thr ", threads(`threads')"
+                    tempname __rsort
+                    _return hold `__rsort'
+                    capture csort `strata' `__cbsample_key__' `thr'
+                    local sorted = _rc == 0
+                    _return restore `__rsort'
+                    _ctools_cleanup csort
+                }
+                if !`sorted' sort `strata' `__cbsample_key__'
             }
         }
     }

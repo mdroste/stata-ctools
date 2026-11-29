@@ -765,6 +765,36 @@ foreach n in 100 101 32740 32741 {
 }
 if "`bad'" == "" test_pass "P2-2 idcluster storage type and format"
 else test_fail "P2-2 idcluster storage type" "`bad'"
+* A large idcluster() draw takes the threaded transfers and csort for the final
+* order: strata, id, then the observation order, each copy a whole cluster
+foreach strata in "" "s" {
+    clear
+    set seed 41
+    set obs 400000
+    gen long id = _n
+    gen long cl = ceil(id / 4)
+    gen int s = mod(cl, 7) + 1
+    local opt
+    if "`strata'" != "" local opt "strata(s)"
+    summarize id
+    scalar rmean = r(mean)
+    cbsample, cluster(cl) `opt' idcluster(nid)
+    local kept_r = r(mean) == scalar(rmean)
+    local marker : sortedby
+    local leftover : all scalars "_csort*"
+    gen long row = _n
+    sort `strata' nid id row
+    count if row != _n
+    local moved = r(N)
+    * every id is one copy of one cluster: its rows hold one cluster, all four
+    bysort nid (cl): gen byte broken = cl[1] != cl[_N] | _N != 4
+    count if broken
+    local broken = r(N)
+    if `kept_r' & "`marker'" == "`strata'" & "`leftover'" == "" & `moved' == 0 & `broken' == 0 {
+        test_pass "large idcluster() order, sort marker and r() `opt'"
+    }
+    else test_fail "large idcluster() `opt'" "r()=`kept_r' sortedby=`marker' left=`leftover' moved=`moved' broken=`broken'"
+}
 clear
 set obs 10
 gen id = _n

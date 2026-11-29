@@ -129,6 +129,6 @@ Smallest time of two passes, StataNow 19.5 MP with 4 processors for
 
 | Observations | `bsample` | `cbsample` | Speedup |
 |-------------:|----------:|-----------:|--------:|
-| 1M | 0.348 s | 0.111 s | 3.1× |
-| 10M | 4.423 s | 1.162 s | 3.8× |
-| 25M | 13.189 s | 3.703 s | 3.6× |
+| 1M | 0.397 s | 0.107 s | 3.7× |
+| 10M | 4.503 s | 0.901 s | 5.0× |
+| 25M | 12.236 s | 2.277 s | 5.4× |
