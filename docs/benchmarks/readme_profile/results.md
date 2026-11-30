@@ -220,70 +220,70 @@
 | `rangestat` | `crangestat` | stats | 25,000,000 | 184.591 | 0.872 | 211.69× |
 | `rangestat` | `crangestat` | x | 1,000,000 | 3.652 | 0.035 | 104.34× |
 | `rangestat` | `crangestat` | x | 10,000,000 | 49.977 | 0.326 | 153.30× |
-| `binscatter` | `cbinscatter` |  | 1,000,000 | 1.933 | 0.330 | 5.86× |
-| `binscatter` | `cbinscatter` |  | 10,000,000 | 9.877 | 0.521 | 18.96× |
-| `binscatter` | `cbinscatter` |  | 25,000,000 | 29.449 | 1.084 | 27.17× |
-| `binscatter` | `cbinscatter` | controls | 1,000,000 | 1.206 | 0.337 | 3.58× |
-| `binscatter` | `cbinscatter` | controls | 10,000,000 | 11.270 | 0.658 | 17.13× |
-| `binscatter` | `cbinscatter` | controls | 25,000,000 | 37.817 | 1.313 | 28.80× |
-| `binscatter2` | `cbinscatter` |  | 1,000,000 | 0.828 | 0.316 | 2.62× |
-| `binscatter2` | `cbinscatter` |  | 10,000,000 | 5.975 | 0.578 | 10.34× |
-| `binscatter2` | `cbinscatter` |  | 25,000,000 | 14.983 | 1.049 | 14.28× |
-| `binsreg` | `cbinscatter` |  | 1,000,000 | 0.885 | 0.324 | 2.73× |
-| `binsreg` | `cbinscatter` |  | 10,000,000 | 8.240 | 0.582 | 14.16× |
-| `binsreg` | `cbinscatter` |  | 25,000,000 | 21.216 | 1.037 | 20.46× |
-| `binsreg` | `cbinscatter` | absorb | 1,000,000 | 8.512 | 0.350 | 24.32× |
-| `binsreg` | `cbinscatter` | absorb | 10,000,000 | 91.499 | 0.802 | 114.09× |
-| `binsreg` | `cbinscatter` | absorb | 25,000,000 | 238.392 | 1.583 | 150.60× |
-| `binsreg` | `cbinscatter` | controls | 1,000,000 | 1.274 | 0.333 | 3.83× |
-| `binsreg` | `cbinscatter` | controls | 10,000,000 | 12.442 | 0.627 | 19.84× |
-| `binsreg` | `cbinscatter` | controls | 25,000,000 | 32.785 | 1.298 | 25.26× |
-| `reghdfe` | `creghdfe` |  | 1,000,000 | 2.192 | 0.065 | 33.72× |
-| `reghdfe` | `creghdfe` |  | 10,000,000 | 18.377 | 0.307 | 59.86× |
-| `reghdfe` | `creghdfe` |  | 25,000,000 | 48.170 | 0.901 | 53.46× |
-| `reghdfe` | `creghdfe` | 1fe | 1,000,000 | 0.419 | 0.046 | 9.11× |
-| `reghdfe` | `creghdfe` | 1fe | 10,000,000 | 3.955 | 0.238 | 16.62× |
-| `reghdfe` | `creghdfe` | 1fe | 25,000,000 | 10.772 | 0.722 | 14.92× |
-| `reghdfe` | `creghdfe` | 3fe | 1,000,000 | 3.077 | 0.057 | 53.98× |
-| `reghdfe` | `creghdfe` | 3fe | 10,000,000 | 31.033 | 0.380 | 81.67× |
-| `reghdfe` | `creghdfe` | 3fe | 25,000,000 | 79.489 | 0.906 | 87.74× |
-| `reghdfe` | `creghdfe` | cluster | 1,000,000 | 1.161 | 0.062 | 18.73× |
-| `reghdfe` | `creghdfe` | cluster | 10,000,000 | 10.426 | 0.421 | 24.76× |
-| `reghdfe` | `creghdfe` | cluster | 25,000,000 | 26.173 | 0.982 | 26.65× |
-| `reghdfe` | `creghdfe` | aw | 1,000,000 | 1.929 | 0.058 | 33.26× |
-| `reghdfe` | `creghdfe` | aw | 10,000,000 | 19.555 | 0.409 | 47.81× |
-| `reghdfe` | `creghdfe` | aw | 25,000,000 | 49.266 | 1.023 | 48.16× |
-| `fereg` | `creghdfe` |  | 1,000,000 | 0.126 | 0.054 | 2.33× |
-| `fereg` | `creghdfe` |  | 10,000,000 | 0.687 | 0.360 | 1.91× |
-| `fereg` | `creghdfe` |  | 25,000,000 | 1.723 | 0.883 | 1.95× |
-| `gregress` | `creghdfe` |  | 1,000,000 | 0.283 | 0.065 | 4.35× |
-| `gregress` | `creghdfe` |  | 10,000,000 | 2.156 | 0.361 | 5.97× |
-| `gregress` | `creghdfe` |  | 25,000,000 | 5.172 | 0.874 | 5.92× |
-| `ivreghdfe` | `civreghdfe` |  | 1,000,000 | 3.718 | 0.118 | 31.51× |
-| `ivreghdfe` | `civreghdfe` |  | 10,000,000 | 36.086 | 0.696 | 51.85× |
-| `ivreghdfe` | `civreghdfe` |  | 25,000,000 | 87.953 | 1.679 | 52.38× |
-| `ivreghdfe` | `civreghdfe` | 3fe | 1,000,000 | 4.578 | 0.106 | 43.19× |
-| `ivreghdfe` | `civreghdfe` | 3fe | 10,000,000 | 47.863 | 0.741 | 64.59× |
-| `ivreghdfe` | `civreghdfe` | 3fe | 25,000,000 | 119.324 | 1.782 | 66.96× |
-| `ivreghdfe` | `civreghdfe` | cluster | 1,000,000 | 5.709 | 0.114 | 50.08× |
-| `ivreghdfe` | `civreghdfe` | cluster | 10,000,000 | 52.552 | 0.745 | 70.54× |
-| `ivreghdfe` | `civreghdfe` | cluster | 25,000,000 | 130.129 | 1.843 | 70.61× |
-| `givregress` | `civreghdfe` |  | 1,000,000 | 0.271 | 0.099 | 2.74× |
-| `givregress` | `civreghdfe` |  | 10,000,000 | 2.575 | 0.588 | 4.38× |
-| `givregress` | `civreghdfe` |  | 25,000,000 | 6.169 | 1.489 | 4.14× |
-| `ppmlhdfe` | `cppmlhdfe` |  | 1,000,000 | 9.360 | 0.244 | 38.36× |
-| `ppmlhdfe` | `cppmlhdfe` |  | 10,000,000 | 93.448 | 1.882 | 49.65× |
-| `ppmlhdfe` | `cppmlhdfe` | 1fe | 1,000,000 | 4.518 | 0.200 | 22.59× |
-| `ppmlhdfe` | `cppmlhdfe` | 1fe | 10,000,000 | 45.280 | 1.683 | 26.90× |
-| `ppmlhdfe` | `cppmlhdfe` | 3fe | 1,000,000 | 11.624 | 0.297 | 39.14× |
-| `ppmlhdfe` | `cppmlhdfe` | 3fe | 10,000,000 | 120.111 | 2.457 | 48.89× |
-| `ppmlhdfe` | `cppmlhdfe` | cluster | 1,000,000 | 8.483 | 0.243 | 34.91× |
-| `ppmlhdfe` | `cppmlhdfe` | cluster | 10,000,000 | 83.872 | 1.940 | 43.23× |
-| `feppml` | `cppmlhdfe` |  | 1,000,000 | 0.620 | 0.234 | 2.65× |
-| `feppml` | `cppmlhdfe` |  | 10,000,000 | 4.339 | 1.867 | 2.32× |
-| `feppml` | `cppmlhdfe` |  | 25,000,000 | 10.893 | 4.504 | 2.42× |
-| `gpoisson` | `cppmlhdfe` |  | 1,000,000 | 1.090 | 0.234 | 4.66× |
-| `gpoisson` | `cppmlhdfe` |  | 10,000,000 | 9.949 | 1.878 | 5.30× |
+| `binscatter` | `cbinscatter` |  | 1,000,000 | 1.959 | 0.329 | 5.95× |
+| `binscatter` | `cbinscatter` |  | 10,000,000 | 11.620 | 0.530 | 21.92× |
+| `binscatter` | `cbinscatter` |  | 25,000,000 | 30.147 | 0.921 | 32.73× |
+| `binscatter` | `cbinscatter` | controls | 1,000,000 | 1.519 | 0.345 | 4.40× |
+| `binscatter` | `cbinscatter` | controls | 10,000,000 | 11.881 | 0.683 | 17.40× |
+| `binscatter` | `cbinscatter` | controls | 25,000,000 | 31.426 | 1.286 | 24.44× |
+| `binscatter2` | `cbinscatter` |  | 1,000,000 | 0.887 | 0.332 | 2.67× |
+| `binscatter2` | `cbinscatter` |  | 10,000,000 | 4.684 | 0.522 | 8.97× |
+| `binscatter2` | `cbinscatter` |  | 25,000,000 | 11.465 | 0.901 | 12.72× |
+| `binsreg` | `cbinscatter` |  | 1,000,000 | 0.875 | 0.321 | 2.73× |
+| `binsreg` | `cbinscatter` |  | 10,000,000 | 7.739 | 0.528 | 14.66× |
+| `binsreg` | `cbinscatter` |  | 25,000,000 | 20.634 | 0.918 | 22.48× |
+| `binsreg` | `cbinscatter` | absorb | 1,000,000 | 8.633 | 0.360 | 23.98× |
+| `binsreg` | `cbinscatter` | absorb | 10,000,000 | 94.093 | 0.832 | 113.09× |
+| `binsreg` | `cbinscatter` | absorb | 25,000,000 | 243.755 | 1.544 | 157.87× |
+| `binsreg` | `cbinscatter` | controls | 1,000,000 | 1.377 | 0.348 | 3.96× |
+| `binsreg` | `cbinscatter` | controls | 10,000,000 | 12.624 | 0.691 | 18.27× |
+| `binsreg` | `cbinscatter` | controls | 25,000,000 | 31.127 | 1.433 | 21.72× |
+| `reghdfe` | `creghdfe` |  | 1,000,000 | 2.204 | 0.063 | 34.98× |
+| `reghdfe` | `creghdfe` |  | 10,000,000 | 19.468 | 0.258 | 75.46× |
+| `reghdfe` | `creghdfe` |  | 25,000,000 | 50.270 | 0.751 | 66.94× |
+| `reghdfe` | `creghdfe` | 1fe | 1,000,000 | 0.451 | 0.047 | 9.60× |
+| `reghdfe` | `creghdfe` | 1fe | 10,000,000 | 4.286 | 0.204 | 21.01× |
+| `reghdfe` | `creghdfe` | 1fe | 25,000,000 | 11.424 | 0.562 | 20.33× |
+| `reghdfe` | `creghdfe` | 3fe | 1,000,000 | 3.132 | 0.055 | 56.95× |
+| `reghdfe` | `creghdfe` | 3fe | 10,000,000 | 32.436 | 0.312 | 103.96× |
+| `reghdfe` | `creghdfe` | 3fe | 25,000,000 | 83.151 | 0.773 | 107.57× |
+| `reghdfe` | `creghdfe` | cluster | 1,000,000 | 1.193 | 0.061 | 19.56× |
+| `reghdfe` | `creghdfe` | cluster | 10,000,000 | 10.754 | 0.344 | 31.26× |
+| `reghdfe` | `creghdfe` | cluster | 25,000,000 | 27.308 | 0.791 | 34.52× |
+| `reghdfe` | `creghdfe` | aw | 1,000,000 | 2.011 | 0.063 | 31.92× |
+| `reghdfe` | `creghdfe` | aw | 10,000,000 | 20.252 | 0.389 | 52.06× |
+| `reghdfe` | `creghdfe` | aw | 25,000,000 | 51.624 | 0.964 | 53.55× |
+| `fereg` | `creghdfe` |  | 1,000,000 | 0.128 | 0.055 | 2.33× |
+| `fereg` | `creghdfe` |  | 10,000,000 | 0.715 | 0.309 | 2.31× |
+| `fereg` | `creghdfe` |  | 25,000,000 | 1.757 | 0.694 | 2.53× |
+| `gregress` | `creghdfe` |  | 1,000,000 | 0.341 | 0.051 | 6.69× |
+| `gregress` | `creghdfe` |  | 10,000,000 | 2.220 | 0.296 | 7.50× |
+| `gregress` | `creghdfe` |  | 25,000,000 | 5.376 | 0.682 | 7.88× |
+| `ivreghdfe` | `civreghdfe` |  | 1,000,000 | 3.928 | 0.098 | 40.08× |
+| `ivreghdfe` | `civreghdfe` |  | 10,000,000 | 36.843 | 0.527 | 69.91× |
+| `ivreghdfe` | `civreghdfe` |  | 25,000,000 | 90.085 | 1.269 | 70.99× |
+| `ivreghdfe` | `civreghdfe` | 3fe | 1,000,000 | 4.830 | 0.079 | 61.14× |
+| `ivreghdfe` | `civreghdfe` | 3fe | 10,000,000 | 49.415 | 0.553 | 89.36× |
+| `ivreghdfe` | `civreghdfe` | 3fe | 25,000,000 | 122.852 | 1.352 | 90.87× |
+| `ivreghdfe` | `civreghdfe` | cluster | 1,000,000 | 5.931 | 0.092 | 64.47× |
+| `ivreghdfe` | `civreghdfe` | cluster | 10,000,000 | 54.340 | 0.569 | 95.50× |
+| `ivreghdfe` | `civreghdfe` | cluster | 25,000,000 | 136.007 | 1.401 | 97.08× |
+| `givregress` | `civreghdfe` |  | 1,000,000 | 0.297 | 0.072 | 4.12× |
+| `givregress` | `civreghdfe` |  | 10,000,000 | 2.763 | 0.480 | 5.76× |
+| `givregress` | `civreghdfe` |  | 25,000,000 | 6.581 | 1.108 | 5.94× |
+| `ppmlhdfe` | `cppmlhdfe` |  | 1,000,000 | 9.499 | 0.191 | 49.73× |
+| `ppmlhdfe` | `cppmlhdfe` |  | 10,000,000 | 95.921 | 1.430 | 67.08× |
+| `ppmlhdfe` | `cppmlhdfe` | 1fe | 1,000,000 | 4.605 | 0.135 | 34.11× |
+| `ppmlhdfe` | `cppmlhdfe` | 1fe | 10,000,000 | 45.989 | 1.085 | 42.39× |
+| `ppmlhdfe` | `cppmlhdfe` | 3fe | 1,000,000 | 11.839 | 0.214 | 55.32× |
+| `ppmlhdfe` | `cppmlhdfe` | 3fe | 10,000,000 | 123.229 | 1.704 | 72.32× |
+| `ppmlhdfe` | `cppmlhdfe` | cluster | 1,000,000 | 8.485 | 0.193 | 43.96× |
+| `ppmlhdfe` | `cppmlhdfe` | cluster | 10,000,000 | 87.056 | 1.449 | 60.08× |
+| `feppml` | `cppmlhdfe` |  | 1,000,000 | 0.565 | 0.180 | 3.14× |
+| `feppml` | `cppmlhdfe` |  | 10,000,000 | 4.446 | 1.412 | 3.15× |
+| `feppml` | `cppmlhdfe` |  | 25,000,000 | 10.974 | 3.579 | 3.07× |
+| `gpoisson` | `cppmlhdfe` |  | 1,000,000 | 1.047 | 0.178 | 5.88× |
+| `gpoisson` | `cppmlhdfe` |  | 10,000,000 | 9.844 | 1.410 | 6.98× |
 | `hdfe` | `chdfe` |  | 1,000,000 | 2.555 | 0.057 | 44.82× |
 | `hdfe` | `chdfe` |  | 10,000,000 | 38.443 | 0.420 | 91.53× |
 | `hdfe` | `chdfe` |  | 25,000,000 | 109.115 | 1.045 | 104.42× |

@@ -570,10 +570,10 @@
   "basic_check_failures": 0,
   "result_files": {
     "timings.csv": {
-      "sha256": "049d9d66081e63c3b8245bfac2f5f5c103dfda9427140316fe2936affbcae5f5"
+      "sha256": "9a34ad87ef68f8dfdcd909e1b8917529e14ce959aa8b217f307c67c0284ef8f7"
     },
     "results.md": {
-      "sha256": "49ec137e2e8742be882728a7451d199db97c366a025cb7834c9e25bd36d7ae1f"
+      "sha256": "566e60af02f51667e434edde9695c172928e0ddf723f2ec9a23c377244cebee8"
     }
   },
   "ctools_threads_note": "ctools commands ran without threads(); the thread policy resolved to 16 (automatic: usable CPUs, at most 16). Stata references used set processors 4, the license limit; fereg and feppml used their own default thread count.",
@@ -956,6 +956,392 @@
         1000000,
         10000000,
         25000000
+      ]
+    },
+    "binscatter": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "binscatter_controls": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "binscatter2": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "binsreg": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "binsreg_absorb": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "binsreg_controls": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "reghdfe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "reghdfe_1fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "reghdfe_3fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "reghdfe_cluster": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "reghdfe_aw": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "fereg": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "gregress": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "ivreghdfe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "ivreghdfe_3fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "ivreghdfe_cluster": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "givregress": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "ppmlhdfe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "ppmlhdfe_1fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "ppmlhdfe_3fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "ppmlhdfe_cluster": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "feppml": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "gpoisson": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-11-29",
+      "repetitions": 2,
+      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_windows.plugin",
+        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
+      },
+      "platform": "Windows-11-10.0.26200-SP0",
+      "observations": [
+        1000000,
+        10000000
       ]
     }
   }
