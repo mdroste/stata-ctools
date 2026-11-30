@@ -114,14 +114,37 @@ void ppml_update_fe_counts(HDFE_State *S, const ST_double *irls_w, ST_int N)
     }
 }
 
+/* log(y) of the outcomes met in a block of rows, by value: counts repeat, and
+ * the far branch of the deviance asks for the same logarithms again and
+ * again. A slot holds the number log() returned for that very value. */
+#define PPML_LOG_MEMO 512 /* slots, a power of two */
+typedef struct
+{
+    unsigned long long key[PPML_LOG_MEMO]; /* the bits of y; 0 (never asked) when empty */
+    ST_double value[PPML_LOG_MEMO];
+} ppml_log_memo;
+
+static inline ST_double ppml_log_of(ST_double y, ppml_log_memo *memo)
+{
+    unsigned long long key;
+    memcpy(&key, &y, sizeof(key));
+    const unsigned slot = (unsigned)((key * 0x9E3779B97F4A7C15ULL) >> 55);
+    if (memo->key[slot] != key) {
+        memo->key[slot] = key;
+        memo->value[slot] = log(y);
+    }
+    return memo->value[slot];
+}
+
 /* y*log(y/mu) - (y - mu) for mu = exp(eta_total). When y is close to a
    large mean the two terms nearly cancel and y*(log(y) - eta) keeps only
    about eps*|log y|/|y/mu - 1| of its digits; mu*((1+r)*log1p(r) - r) with
    r = y/mu - 1 is exact to rounding. y = 0 gives mu. The part for y > 0
    can remember log(y), which one branch reads: *log_y is NaN until that
-   branch has evaluated it and holds it afterwards (NULL: nothing kept). */
+   branch has evaluated it and holds it afterwards (NULL: nothing kept), or
+   memo (NULL: none) holds the logarithms by value. */
 static inline ST_double ppml_unit_deviance_pos(ST_double y, ST_double mu, ST_double eta_total,
-                                               ST_double *log_y)
+                                               ST_double *log_y, ppml_log_memo *memo)
 {
     ST_double r = (y - mu) / mu;
     if (fabs(r) < 1e-2) {
@@ -134,6 +157,7 @@ static inline ST_double ppml_unit_deviance_pos(ST_double y, ST_double mu, ST_dou
         return mu * sum;
     }
     if (fabs(r) < 1.0) return mu * ((1.0 + r) * log1p(r) - r);
+    if (memo) return y * (ppml_log_of(y, memo) - eta_total) - (y - mu);
     if (!log_y) return y * (log(y) - eta_total) - (y - mu);
     /* NaN: not evaluated yet */
     if (*log_y != *log_y) *log_y = log(y);
@@ -143,7 +167,7 @@ static inline ST_double ppml_unit_deviance_pos(ST_double y, ST_double mu, ST_dou
 static ST_double ppml_unit_deviance_mu(ST_double y, ST_double mu, ST_double eta_total)
 {
     if (y <= 0.0) return mu;
-    return ppml_unit_deviance_pos(y, mu, eta_total, NULL);
+    return ppml_unit_deviance_pos(y, mu, eta_total, NULL, NULL);
 }
 
 static ST_double ppml_unit_deviance(ST_double y, ST_double eta_total)
@@ -291,16 +315,21 @@ void ppml_irls_step_eta(const ST_double *X_part, ST_int N, ST_int K, const ST_do
 
 /* Rows lo..hi-1 of ppml_irls_step_means: returns their deviance sum (before
  * the factor 2), the largest change of eta in *change and PPML_ROWS_* bits
- * in *flags. */
+ * in *flags. With next_w, also the rows' next weights, their sum in
+ * sums[0] and the extremes of the positive ones in sums[1] and sums[2]. */
 PPML_ONE_PAGE
 static dd_real ppml_step_means_rows(const ST_double *y, const ST_double *eta_new,
                                     const ST_double *offset, const ST_double *w_user,
                                     ST_int lo, ST_int hi, ST_double *eta, ST_double *mu,
-                                    ST_double *change, int *flags)
+                                    ST_double *change, int *flags, ST_double *next_w,
+                                    ST_double scale, ST_double *sums)
 {
     dd_real dev = {0.0, 0.0};
     ST_double max_change = 0.0;
+    ST_double sum_w = 0.0, low = INFINITY, high = 0.0;
     int bad = 0, over = 0, floored = 0;
+    ppml_log_memo memo;
+    memset(memo.key, 0, sizeof(memo.key));
     for (ST_int i = lo; i < hi; i++) {
         const ST_double z_hat = eta_new[i];
         const ST_double off = (offset != NULL) ? offset[i] : 0.0;
@@ -319,7 +348,8 @@ static dd_real ppml_step_means_rows(const ST_double *y, const ST_double *eta_new
         ST_double m = exp(eta_total);
         /* the deviance takes the mean before the floor */
         const ST_double w = (w_user != NULL) ? w_user[i] : 1.0;
-        dev = dd_add_d(dev, w * ppml_unit_deviance_mu(yi, m, eta_total));
+        dev = dd_add_d(dev, w * (yi <= 0.0 ? m
+                                           : ppml_unit_deviance_pos(yi, m, eta_total, NULL, &memo)));
         /* As ppmlhdfe: floor mu for the weights only, never cap it (a
            capped mean no longer agrees with eta and can stall the
            deviance at a wrong point); an overflowing mean stops the fit */
@@ -327,7 +357,19 @@ static dd_real ppml_step_means_rows(const ST_double *y, const ST_double *eta_new
         if (m < PPML_MU_FLOOR) m = PPML_MU_FLOOR;
         mu[i] = m;
         floored |= (yi > 0) & (m <= PPML_MU_FLOOR);
+        if (next_w) {
+            /* as ppml_irls_step_weights() */
+            ST_double nw = m * (w / scale);
+            if (nw < DBL_MIN) nw = DBL_MIN;
+            next_w[i] = nw;
+            sum_w += nw;
+            low = nw > 0.0 && nw < low ? nw : low;
+            high = nw > high ? nw : high;
+        }
     }
+    sums[0] = sum_w;
+    sums[1] = low;
+    sums[2] = high;
     *change = max_change;
     *flags = (bad ? PPML_ROWS_NOT_FINITE : 0) | (over ? PPML_ROWS_OVERFLOW : 0) |
              (floored ? PPML_ROWS_FLOORED : 0);
@@ -336,29 +378,50 @@ static dd_real ppml_step_means_rows(const ST_double *y, const ST_double *eta_new
 
 ST_retcode ppml_irls_step_means(const ST_double *y, const ST_double *eta_new,
                                 const ST_double *offset, const ST_double *w_user, ST_int N,
-                                ST_double *eta, ST_double *mu, ppml_step_means *out)
+                                ST_double *eta, ST_double *mu, ppml_step_means *out,
+                                ppml_next_weights *next)
 {
     const ST_int nblocks = (N + PPML_SUM_BLOCK - 1) / PPML_SUM_BLOCK;
     dd_real one = {0.0, 0.0};
     dd_real *part = nblocks > 1 ? (dd_real *)malloc((size_t)nblocks * sizeof(dd_real)) : &one;
-    if (!part) return 920;
-    ST_double max_change = 0.0;
+    ST_double one_sum[1];
+    ST_double *weight_part = nblocks > 1 ? (ST_double *)malloc((size_t)nblocks * sizeof(ST_double))
+                                         : one_sum;
+    if (!part || !weight_part) {
+        if (part != &one) free(part);
+        if (weight_part != one_sum) free(weight_part);
+        return 920;
+    }
+    ST_double max_change = 0.0, lightest = INFINITY, heaviest = 0.0;
     int flags = 0;
     ST_int b;
-    #pragma omp parallel for schedule(static) reduction(max : max_change)                          \
-        reduction(| : flags) if (N > 100000)
+    ST_double *next_w = next ? next->w : NULL;
+    const ST_double scale = next ? next->user_weight_scale : 1.0;
+    #pragma omp parallel for schedule(static) reduction(max : max_change, heaviest)                \
+        reduction(min : lightest) reduction(| : flags) if (N > 100000)
     for (b = 0; b < nblocks; b++) {
         const ST_int lo = b * PPML_SUM_BLOCK;
         const ST_int hi = lo + PPML_SUM_BLOCK < N ? lo + PPML_SUM_BLOCK : N;
-        ST_double block_change = 0.0;
+        ST_double block_change = 0.0, sums[3];
         int block_flags = 0;
         part[b] = ppml_step_means_rows(y, eta_new, offset, w_user, lo, hi, eta, mu,
-                                       &block_change, &block_flags);
+                                       &block_change, &block_flags, next_w, scale, sums);
         if (block_change > max_change) max_change = block_change;
         flags |= block_flags;
+        weight_part[b] = sums[0];
+        if (sums[1] < lightest) lightest = sums[1];
+        if (sums[2] > heaviest) heaviest = sums[2];
     }
     dd_real total = {0.0, 0.0};
     for (b = 0; b < nblocks; b++) total = ppml_dd_add_dd(total, part[b]);
+    if (next_w) {
+        ST_double sum = 0.0;
+        for (b = 0; b < nblocks; b++) sum += weight_part[b];
+        next->sum = sum;
+        next->lightest = lightest;
+        next->heaviest = heaviest;
+    }
+    if (weight_part != one_sum) free(weight_part);
     if (part != &one) free(part);
     out->max_eta_change = max_change;
     out->eta_not_finite = (flags & PPML_ROWS_NOT_FINITE) != 0;
@@ -370,18 +433,22 @@ ST_retcode ppml_irls_step_means(const ST_double *y, const ST_double *eta_new,
 
 ST_retcode ppml_irls_step_weights(const ST_double *mu, const ST_double *w_user,
                                   ST_double user_weight_scale, const ST_int *excluded, ST_int N,
-                                  ST_double *irls_w, ST_double *sum_out)
+                                  ST_double *irls_w, ST_double *sum_out, ST_double *lightest_out,
+                                  ST_double *heaviest_out)
 {
     const ST_int nblocks = N / PPML_SUM_BLOCK + (N % PPML_SUM_BLOCK != 0);
     ST_double one = 0.0;
     ST_double *part = nblocks > 1 ? (ST_double *)malloc((size_t)nblocks * sizeof(ST_double)) : &one;
     if (!part) return 920;
     ST_int b;
-    #pragma omp parallel for schedule(static) if (N > 100000)
+    /* the extremes are exact in any order */
+    ST_double lightest = INFINITY, heaviest = 0.0;
+    #pragma omp parallel for schedule(static) reduction(min : lightest)                            \
+        reduction(max : heaviest) if (N > 100000)
     for (b = 0; b < nblocks; b++) {
         const ST_int lo = b * PPML_SUM_BLOCK;
         const ST_int hi = N - lo > PPML_SUM_BLOCK ? lo + PPML_SUM_BLOCK : N;
-        ST_double sum = 0.0;
+        ST_double sum = 0.0, low = INFINITY, high = 0.0;
         for (ST_int i = lo; i < hi; i++) {
             const ST_double w_u = (w_user != NULL) ? w_user[i] : 1.0;
             ST_double w = mu[i] * (w_u / user_weight_scale);
@@ -396,13 +463,19 @@ ST_retcode ppml_irls_step_weights(const ST_double *mu, const ST_double *w_user,
             if (excluded && excluded[i]) w = 0.0;
             irls_w[i] = w;
             sum += w;
+            low = w > 0.0 && w < low ? w : low;
+            high = w > high ? w : high;
         }
         part[b] = sum;
+        if (low < lightest) lightest = low;
+        if (high > heaviest) heaviest = high;
     }
     ST_double total = 0.0;
     for (b = 0; b < nblocks; b++) total += part[b];
     if (part != &one) free(part);
     *sum_out = total;
+    *lightest_out = lightest;
+    *heaviest_out = heaviest;
     return 0;
 }
 
@@ -534,7 +607,7 @@ ST_double ppml_means_deviance(const ST_double *y, const ST_double *eta, const ST
 #define PPML_PART_BLOCK 4096
 
 void ppml_fixed_effect_part(const ST_double *X, ST_int N, ST_int K, const ST_double *beta,
-                            const ST_double *eta, ST_double *xb, ST_double *fe)
+                            const ST_double *eta, ST_double *fe)
 {
     const ST_int nblocks = N / PPML_PART_BLOCK + (N % PPML_PART_BLOCK != 0);
     ST_int b;
@@ -542,13 +615,16 @@ void ppml_fixed_effect_part(const ST_double *X, ST_int N, ST_int K, const ST_dou
     for (b = 0; b < nblocks; b++) {
         const ST_int lo = b * PPML_PART_BLOCK;
         const ST_int hi = N - lo > PPML_PART_BLOCK ? lo + PPML_PART_BLOCK : N;
-        for (ST_int i = lo; i < hi; i++) xb[i] = 0.0;
+        const ST_int n = hi - lo;
+        /* X b of the block, which stays in the cache: nothing else reads it */
+        ST_double xb[PPML_PART_BLOCK];
+        for (ST_int i = 0; i < n; i++) xb[i] = 0.0;
         for (ST_int k = 0; k < K; k++) {
-            const ST_double *x = X + (size_t)k * N;
+            const ST_double *x = X + (size_t)k * N + lo;
             const ST_double bk = beta[k];
-            for (ST_int i = lo; i < hi; i++) xb[i] += x[i] * bk;
+            for (ST_int i = 0; i < n; i++) xb[i] += x[i] * bk;
         }
-        for (ST_int i = lo; i < hi; i++) fe[i] = eta[i] - xb[i];
+        for (ST_int i = 0; i < n; i++) fe[lo + i] = eta[lo + i] - xb[i];
     }
 }
 
@@ -623,11 +699,71 @@ static void ppml_loglik_pair_scaled_block(const ST_double *y, ST_double y_scale,
             m->null_term = m->saturated - ppml_unit_deviance_mu(yi, mu0, eta0);
             m->log_y = NAN;
         }
-        a = dd_add_d(a, w * (m->saturated - ppml_unit_deviance_pos(yi, mu, eta_total, &m->log_y)));
+        a = dd_add_d(a, w * (m->saturated - ppml_unit_deviance_pos(yi, mu, eta_total, &m->log_y,
+                                                                   NULL)));
         b = dd_add_d(b, w * m->null_term);
     }
     *ll = a;
     *ll0 = b;
+}
+
+/* One block of ppml_loglik_saturated(): the saturated terms and the null
+ * model's, by value as ppml_loglik_pair_scaled_block() takes them */
+static void ppml_saturated_block(const ST_double *y, ST_double y_scale, const ST_double *w_user,
+                                 ST_double eta0, ST_double mu0, ST_int lo, ST_int hi,
+                                 dd_real *saturated, dd_real *ll0)
+{
+    dd_real a = {0.0, 0.0}, b = {0.0, 0.0};
+    ppml_y_memo memo[PPML_Y_MEMO];
+    for (int slot = 0; slot < PPML_Y_MEMO; slot++) memo[slot].key = 0;
+    for (ST_int i = lo; i < hi; i++) {
+        const ST_double yi = y[i] * y_scale;
+        const ST_double w = (w_user != NULL) ? w_user[i] : 1.0;
+        if (yi <= 0.0) {
+            b = dd_add_d(b, w * (0.0 - mu0));
+            continue;
+        }
+        unsigned long long key;
+        memcpy(&key, &yi, sizeof(key));
+        ppml_y_memo *m = &memo[(key * 0x9E3779B97F4A7C15ULL) >> 55];
+        if (m->key != key) {
+            m->key = key;
+            m->saturated = ppml_saturated_loglik(yi);
+            m->null_term = m->saturated - ppml_unit_deviance_mu(yi, mu0, eta0);
+        }
+        a = dd_add_d(a, w * m->saturated);
+        b = dd_add_d(b, w * m->null_term);
+    }
+    *saturated = a;
+    *ll0 = b;
+}
+
+ST_retcode ppml_loglik_saturated(const ST_double *y, ST_double y_scale, const ST_double *w_user,
+                                 ST_double eta0, ST_int N, dd_real *saturated_out,
+                                 ST_double *ll0_out)
+{
+    eta0 = eta0 + 0.0 + 0.0;
+    const ST_double mu0 = exp(eta0);
+    const ST_int nblocks = (N + PPML_SUM_BLOCK - 1) / PPML_SUM_BLOCK;
+    dd_real *part = (dd_real *)malloc((size_t)(nblocks > 0 ? nblocks : 1) * 2 * sizeof(dd_real));
+    if (!part) return 920;
+    ST_int b;
+    #pragma omp parallel for schedule(static) if (nblocks > 1)
+    for (b = 0; b < nblocks; b++) {
+        const ST_int lo = b * PPML_SUM_BLOCK;
+        const ST_int hi = lo + PPML_SUM_BLOCK < N ? lo + PPML_SUM_BLOCK : N;
+        ppml_saturated_block(y, y_scale, w_user, eta0, mu0, lo, hi, &part[2 * (size_t)b],
+                             &part[2 * (size_t)b + 1]);
+    }
+    dd_real a = {0.0, 0.0}, c = {0.0, 0.0};
+    for (b = 0; b < nblocks; b++) {
+        a = ppml_dd_add_dd(a, part[2 * (size_t)b]);
+        c = ppml_dd_add_dd(c, part[2 * (size_t)b + 1]);
+    }
+    free(part);
+    *saturated_out = a;
+    *ll0_out = c.hi + c.lo;
+    return 0;
 }
 
 void ppml_compute_loglik_pair_scaled(const ST_double *y, ST_double y_scale, const ST_double *eta,

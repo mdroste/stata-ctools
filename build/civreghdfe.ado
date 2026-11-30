@@ -221,11 +221,13 @@ program define civreghdfe, eclass byable(recall)
     * iteration (symmetric Kaczmarz with conjugate gradient) whatever its
     * value; without them the plugin solves for the coefficients of the
     * effects (see the help)
-    _civreghdfe_solver_opts, technique(`technique') transform(`transform') ///
-        acceleration(`acceleration') preconditioner(`preconditioner')
     local __map = (`"`technique'`transform'`acceleration'`preconditioner'"' != "")
+    if `__map' _civreghdfe_solver_opts, technique(`technique') transform(`transform') ///
+        acceleration(`acceleration') preconditioner(`preconditioner')
     * timeit: the timing breakdown (verbose's)
     local __timeit = ("`timeit'" != "")
+    * the Stata phases are timed only for verbose and timeit
+    local __lap = ("`verbose'" != "" | `__timeit')
     * iweights, as ivreg2 takes them: without absorb() (reghdfe takes none)
     * and with the homoskedastic VCE only
     if "`weight'" == "iweight" {
@@ -471,8 +473,13 @@ program define civreghdfe, eclass byable(recall)
         di as error "type mismatch"
         exit 109
     }
-    tsrevar `depvar'
-    local depvar_var `r(varlist)'
+    * (an exact variable name is its own expansion)
+    capture confirm numeric variable `depvar', exact
+    if !_rc local depvar_var `depvar'
+    else {
+        tsrevar `depvar'
+        local depvar_var `r(varlist)'
+    }
     confirm numeric variable `depvar_var'
     * For a plain numeric model, mark its variables and effects together.
     * Operators, strings and absorb suboptions keep the general path.
@@ -521,7 +528,38 @@ program define civreghdfe, eclass byable(recall)
         !ustrregexm(`"`cmdline'"', "(^|[^A-Za-z0-9_])(e[(]|_b\[|_se\[|_coef\[)") {
         ereturn clear
     }
-    if `__native_screen' marksample touse, novarlist
+    * __all_rows: the sample is every observation of the data (no if, in,
+    * weight or option below that marks out rows; the plugin screens the
+    * missing values; under by: marksample selects the group), so the marker
+    * is 1 throughout and need not be read
+    local __all_rows = 0
+    if `__native_screen' == 1 & `"`if'`in'`weight'"' == "" & !_by() {
+        local __vrest : subinstr local vce "(" " ", all
+        local __vrest : subinstr local __vrest ")" " ", all
+        gettoken __vw __vrest : __vrest
+        _ctools_vce __vkind __vunused : `__vw'
+        if (`"`__vw'"' == "" | inlist("`__vkind'", "robust", "unadjusted", "ols")) & strtrim(`"`__vrest'"') == "" local __all_rows = 1
+        else if "`__vkind'" == "cluster" {
+            * cluster variables that are numeric are passed as they are
+            capture confirm numeric variable `__vrest'
+            local __all_rows = (_rc == 0 & !strpos(`"`__vrest'"', "#") & !strpos(`"`__vrest'"', "."))
+        }
+    }
+    * A plain sample with exact variable names takes a marker made without a
+    * pass over the data (st_addvar's nofill), which only the plugin reads:
+    * its load writes the 1s, then it clears the rows it drops
+    local __fill_marker = `__all_rows'
+    if `__fill_marker' {
+        foreach __v in `depvar' `endogvars' `exogvars' `instruments' {
+            capture confirm numeric variable `__v', exact
+            if _rc local __fill_marker = 0
+        }
+    }
+    if `__fill_marker' {
+        tempvar touse
+        quietly mata: (void) st_addvar("byte", st_local("touse"), 1)
+    }
+    else if `__native_screen' marksample touse, novarlist
     else marksample touse
     local varlist
     if `__native_screen' == 2 {
@@ -1000,7 +1038,24 @@ program define civreghdfe, eclass byable(recall)
         local __n_exog_total : word count `exogvars_names_all'
         local __n_inst_total : word count `instruments_names_all'
     }
-    else {
+    * plain_names: every term is a variable's exact name, which is its own
+    * fvexpand and fvrevar (no abbreviations, ranges, wildcards or operators)
+    local __plain_names = !`__fvn_ok'
+    if `__plain_names' {
+        foreach __v of local __all_fv {
+            capture confirm numeric variable `__v', exact
+            if _rc local __plain_names = 0
+        }
+    }
+    if `__plain_names' {
+        local endogvars_names_all : list retokenize endogvars
+        local exogvars_names_all : list retokenize exogvars
+        local instruments_names_all : list retokenize instruments
+        local __n_endog_total : word count `endogvars_names_all'
+        local __n_exog_total : word count `exogvars_names_all'
+        local __n_inst_total : word count `instruments_names_all'
+    }
+    else if !`__fvn_ok' {
         local endogvars_names_all ""
         local __n_endog_total = 0
         if "`endogvars'" != "" {
@@ -1041,6 +1096,9 @@ program define civreghdfe, eclass byable(recall)
             * one variable and one level (-1: an ordinary variable) per name
             local __all_exp `__fvn_vars'
             local __all_lev `__fvn_levels'
+        }
+        else if `__plain_names' {
+            local __all_exp : list retokenize __all_fv
         }
         else {
             fvrevar `__all_fv' if `touse'
@@ -1392,8 +1450,12 @@ program define civreghdfe, eclass byable(recall)
     * iweights keep the explicit count.
     local N = .
     if "`weight'" == "" | `__wbare' {
-        capture assert !`touse', fast
-        if !_rc {
+        if `__fill_marker' local __empty = (_N == 0)
+        else {
+            capture assert !`touse', fast
+            local __empty = (_rc == 0)
+        }
+        if `__empty' {
             di as error "no observations"
             exit 2001
         }
@@ -1852,6 +1914,17 @@ program define civreghdfe, eclass byable(recall)
             local cluster_plugin_`dim' `cluster_id_`dim''
         }
     }
+    * A cluster variable that is also an absorbed effect's variable is read
+    * once: the plugin takes its values from that factor (1-based position)
+    forvalues dim = 1/2 {
+        local __clg = 0
+        local __clk = 0
+        foreach __clfv of local absorb {
+            local ++__clk
+            if `__clg' == 0 & "`__clfv'" == "`cluster_plugin_`dim''" local __clg = `__clk'
+        }
+        scalar __civreghdfe_cl_fe_`dim' = `__clg'
+    }
     local plugin_vars `depvar_var' `endogvars_expanded' `exogvars_expanded' `instruments_expanded' `absorb'
     if `vce_type' == 2 | `vce_type' == 3 | `vce_type' == 4 {
         local plugin_vars `plugin_vars' `cluster_plugin_1'
@@ -1918,6 +1991,7 @@ program define civreghdfe, eclass byable(recall)
     * it in parallel, where Stata answers an if one observation at a time
     local plugin_vars `plugin_vars' `touse'
     scalar __civreghdfe_touse = 1
+    scalar __civreghdfe_marker_all = cond(`__fill_marker', 2, `__all_rows')
 
     * Build threads option string
     local threads_code ""
@@ -1926,10 +2000,10 @@ program define civreghdfe, eclass byable(recall)
     }
 
     * Record Stata pre-processing time
-    _ctools_lap t_stata_pre __ct_lap97 `__ct_lap97'
+    if `__lap' _ctools_lap t_stata_pre __ct_lap97 `__ct_lap97'
 
     * Call the C plugin
-    quietly _ctools_clock __ct_lap99
+    if `__lap' quietly _ctools_clock __ct_lap99
     capture noisily plugin call ctools_plugin `plugin_vars', ///
         "civreghdfe `threads_code' iv_regression`=cond(`__bsrun' | `__wild', " retain", "")'"
     if _rc {
@@ -1952,6 +2026,8 @@ program define civreghdfe, eclass byable(recall)
     * used the factor variables themselves
     capture confirm scalar __civreghdfe_marked
     if !_rc & `__fvn_ok' capture confirm scalar __civreghdfe_fvdone
+    * (and one that did not fill the marker would have read it unfilled)
+    if !_rc & `__fill_marker' capture confirm scalar __civreghdfe_marker_filled
     if _rc {
         di as error "civreghdfe: rebuild the ctools plugin alongside the ado files"
         if `__bsrun' | `__wild' capture _civreghdfe_bs_release
@@ -2085,8 +2161,10 @@ program define civreghdfe, eclass byable(recall)
             }
         }
     }
-    _ctools_lap t_plugin __ct_lap99 `__ct_lap99'
-    quietly _ctools_clock __ct_lap98
+    if `__lap' {
+        _ctools_lap t_plugin __ct_lap99 `__ct_lap99'
+        quietly _ctools_clock __ct_lap98
+    }
 
     * If noreturn specified, skip all result retrieval and e() posting
     if "`noreturn'" != "" {
@@ -2405,8 +2483,15 @@ program define civreghdfe, eclass byable(recall)
     local F_wald = .
     matrix `wald_stat' = J(1,1,.)
     if "`slope_indices'" != "" {
-        mata: st_matrix(st_local("slope_b"), st_matrix(st_local("b_temp"))[., strtoreal(tokens(st_local("slope_indices")))])
-        mata: st_matrix(st_local("slope_V"), st_matrix(st_local("V_temp"))[strtoreal(tokens(st_local("slope_indices"))), strtoreal(tokens(st_local("slope_indices")))])
+        * every column is a slope in the common case (no _cons, none omitted)
+        if `: word count `slope_indices'' == colsof(`b_temp') {
+            matrix `slope_b' = `b_temp'
+            matrix `slope_V' = `V_temp'
+        }
+        else {
+            mata: st_matrix(st_local("slope_b"), st_matrix(st_local("b_temp"))[., strtoreal(tokens(st_local("slope_indices")))])
+            mata: st_matrix(st_local("slope_V"), st_matrix(st_local("V_temp"))[strtoreal(tokens(st_local("slope_indices"))), strtoreal(tokens(st_local("slope_indices")))])
+        }
         * ivreg2 divides the omnibus Wald by the active slope count,
         * including when clustering makes the covariance rank deficient.
         local model_df : word count `slope_indices'
@@ -2777,7 +2862,6 @@ program define civreghdfe, eclass byable(recall)
     capture ereturn scalar rankzz = scalar(__civreghdfe_rankzz)
     capture ereturn scalar rankS = scalar(__civreghdfe_rankS)
     tempname __Vd
-    matrix `__Vd' = vecdiag(e(V))
     matrix `__Vd' = syminv(e(V))
     local __rankV = colsof(e(V)) - diag0cnt(`__Vd')
     ereturn scalar rankV = `__rankV'
@@ -3268,16 +3352,14 @@ program define civreghdfe, eclass byable(recall)
     local __zk : word count `__zp'
     if `__zk' > 0 & `__zk' <= rowsof(__civreghdfe_S) & "`civaux'" == "" {
         tempname __Sm __Wm
-        mata: st_matrix(st_local("__Sm"), st_matrix("__civreghdfe_S")[strtoreal(tokens(st_local("__zp"))), strtoreal(tokens(st_local("__zp")))])
+        * S and W in that order, symmetric as ivreg2 posts them (one call)
+        mata: _civreghdfe_sw(st_local("__zp"), st_local("__Sm"), st_local("__Wm"))
         if !missing(`__Sm'[1, 1]) {
-            mata: st_replacematrix(st_local("__Sm"), makesymmetric(st_matrix(st_local("__Sm"))))
             matrix colnames `__Sm' = `__zl'
             matrix rownames `__Sm' = `__zl'
             ereturn matrix S = `__Sm'
         }
-        mata: st_matrix(st_local("__Wm"), st_matrix("__civreghdfe_W")[strtoreal(tokens(st_local("__zp"))), strtoreal(tokens(st_local("__zp")))])
         if !missing(`__Wm'[1, 1]) {
-            mata: st_replacematrix(st_local("__Wm"), makesymmetric(st_matrix(st_local("__Wm"))))
             matrix colnames `__Wm' = `__zl'
             matrix rownames `__Wm' = `__zl'
             ereturn matrix W = `__Wm'
@@ -3694,7 +3776,7 @@ program define civreghdfe, eclass byable(recall)
     }
 
     * Capture post-processing time (before cleanup)
-    _ctools_lap t_stata_post __ct_lap98 `__ct_lap98'
+    if `__lap' _ctools_lap t_stata_post __ct_lap98 `__ct_lap98'
 
     * The timing breakdown (_ctools_timing) if verbose or timeit specified
     if "`verbose'" != "" | `__timeit' {
@@ -4264,22 +4346,16 @@ program define _civreghdfe_cdsy, rclass
     }
     tempname table
     * ivreg2's s_cdsy() builds its tables at every call, about 1.2 ms (11 ms
-    * a display); each table is read once a session (_civreghdfe_cdsy_get)
-    mata: st_local("have_tables", strofreal(_civreghdfe_cdsy_get("`table'", 1)))
+    * a display); each table is read once a session (_civreghdfe_cdsy_get).
+    * One Mata call returns have_tables and the cells, __cv<t> per table
+    mata: _civreghdfe_cdsy_cells("`table'", "`tables'", `k2', `nendog')
     local shown = 0
     local i = 0
     foreach t of local tables {
         local ++i
         local label : word `i' of `labels'
-        local cv = .
-        * ivreg2's limits: up to 100 instruments; 3 endogenous regressors for
-        * the IV bias tables, 2 for the others
-        local max_endog = cond(`t' <= 4, 3, 2)
-        if `have_tables' & `k2' >= 1 & `k2' <= 100 & `nendog' >= 1 & `nendog' <= `max_endog' {
-            mata: st_local("__got", strofreal(_civreghdfe_cdsy_get("`table'", `t')))
-            if `__got' local cv = `table'[`k2', `nendog']
-        }
-        else if !`have_tables' & inrange(`t', 5, 8) {
+        local cv `__cv`t''
+        if !`have_tables' & inrange(`t', 5, 8) {
             local cell `t'_`k2'_`nendog'
             local cv = cond("`cell'" == "5_1_1", 16.38, cond("`cell'" == "6_1_1", 8.96, ///
                 cond("`cell'" == "7_1_1", 6.66, cond("`cell'" == "8_1_1", 5.53, ///
@@ -4310,7 +4386,56 @@ program define _civreghdfe_cdsy, rclass
     return scalar cdmissing = !`shown'
 end
 
+capture mata: mata drop _civreghdfe_sw()
+mata:
+// __civreghdfe_S and __civreghdfe_W, rows and columns in the order perm,
+// into the Stata matrices s and w; made symmetric unless the first element
+// is missing (then not posted)
+void _civreghdfe_sw(string scalar perm, string scalar s, string scalar w)
+{
+    real rowvector p
+    real matrix M
+    real scalar k
+
+    p = strtoreal(tokens(perm))
+    for (k = 1; k <= 2; k++) {
+        M = st_matrix(k == 1 ? "__civreghdfe_S" : "__civreghdfe_W")[p, p]
+        if (M[1, 1] < .) M = makesymmetric(M)
+        st_matrix(k == 1 ? s : w, M)
+    }
+}
+end
+
 capture mata: mata drop _civreghdfe_cdsy_get()
+capture mata: mata drop _civreghdfe_cdsy_cells()
+mata:
+// The cell (k2, nendog) of each ivreg2 table in tables: the caller's local
+// have_tables, and __cv<t> per table (. where there is none). ivreg2's
+// limits: up to 100 instruments; 3 endogenous regressors for the IV bias
+// tables 1-4, 2 for the others
+void _civreghdfe_cdsy_cells(string scalar name, string scalar tables, real scalar k2,
+    real scalar nendog)
+{
+    real rowvector t
+    real matrix M
+    real scalar i, have, cv
+
+    have = _civreghdfe_cdsy_get(name, 1)
+    st_local("have_tables", strofreal(have))
+    t = strtoreal(tokens(tables))
+    for (i = 1; i <= cols(t); i++) {
+        cv = .
+        if (have & k2 >= 1 & k2 <= 100 & nendog >= 1 & nendog <= (t[i] <= 4 ? 3 : 2)) {
+            if (_civreghdfe_cdsy_get(name, t[i])) {
+                M = st_matrix(name)
+                if (k2 <= rows(M) & nendog <= cols(M)) cv = M[k2, nendog]
+            }
+        }
+        st_local("__cv" + strofreal(t[i]), strofreal(cv, "%18.0g"))
+    }
+}
+end
+
 mata:
 // ivreg2's Stock-Yogo table t (s_cdsy(name, t) of livreg2.mlib) into the
 // Stata matrix name: 1 when it is there, 0 when s_cdsy() fails or is not
@@ -6159,7 +6284,8 @@ end
 * variables together with the model variables in marksample.
 program define _ctools_hdfe_absorb, rclass
     version 14.1
-    syntax anything(name=terms id="absorb()" equalok), TOUSE(varname) CMD(name) [SLOPES REPLACE NOMARK]
+    * (touse() is used only without nomark: creghdfe's nosample has no marker)
+    syntax anything(name=terms id="absorb()" equalok), CMD(name) [TOUSE(varname) SLOPES REPLACE NOMARK]
     local n = 0
     * Plain terms are marked out in one pass over the data at the end
     local markvars
@@ -6194,7 +6320,7 @@ program define _ctools_hdfe_absorb, rclass
                 continue
             }
             local before = `n'
-            PlainTerm `cmd' `"`term'"' `touse' `n'
+            PlainTerm `cmd' `"`term'"' `n'
             local n = `r_n'
             local markvars `markvars' `r_markvars'
             forvalues g = `=`before'+1'/`n' {
@@ -6271,11 +6397,11 @@ end
 * One term without slopes (the default parser above), for the slopes mode:
 * caller locals r_n and r_name_g, r_vars_g, r_group_g for the new effects
 program define PlainTerm
-    args cmd term touse n
+    args cmd term n
     if strpos(`"`term'"', "##") | strpos(`"`term'"', "(") | strpos(`"`term'"', ",") {
         Unsupported `cmd' `"`term'"'
     }
-    _ctools_hdfe_absorb `term', touse(`touse') cmd(`cmd') nomark
+    _ctools_hdfe_absorb `term', cmd(`cmd') nomark
     c_local r_markvars `r(markvars)'
     forvalues g = 1/`r(n)' {
         local ++n
@@ -6448,7 +6574,7 @@ end
 * native missing-value screen), so a markout would be a second pass.
 program define _ctools_hdfe_vce, rclass
     version 14.1
-    syntax, TOUSE(varname) CMD(name) [SPEC(string) NOMARK]
+    syntax, CMD(name) [TOUSE(varname) SPEC(string) NOMARK]
     _ctools_vce kind unused : `spec'
     return local kind `kind'
     local n = 0
@@ -6564,7 +6690,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "4"
+    local __ado_protocol "5"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

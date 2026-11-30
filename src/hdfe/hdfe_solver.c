@@ -1021,15 +1021,33 @@ ST_int cg_solve_column_threaded(HDFE_State *S, ST_double *y, ST_int thread_id)
  * For G=1, uses direct demean (no CG iteration needed).
  * ======================================================================== */
 
+ST_retcode hdfe_ensure_cg_buffers(HDFE_State *S)
+{
+    if (!S->thread_cg_r || !S->thread_cg_u || !S->thread_cg_v) return 0;
+    const size_t bytes = (size_t)S->N * sizeof(ST_double);
+    for (ST_int t = 0; t < S->num_threads; t++)
+    {
+        if (!S->thread_cg_r[t]) S->thread_cg_r[t] = (ST_double *)malloc(bytes);
+        if (!S->thread_cg_u[t]) S->thread_cg_u[t] = (ST_double *)malloc(bytes);
+        if (!S->thread_cg_v[t]) S->thread_cg_v[t] = (ST_double *)malloc(bytes);
+        if (!S->thread_cg_r[t] || !S->thread_cg_u[t] || !S->thread_cg_v[t])
+            return 920;
+    }
+    return 0;
+}
+
 /* coefficients != 0: categorical effects go to the coefficient-space solver
  * (hdfe_coef.h), which keeps its structure in plan when there is one;
  * otherwise every G >= 2 runs the CG iteration below. before_rows, when not
  * NULL, is called before any path that works on the rows (see
  * partial_out_columns_plan). */
+/* need_rows (G >= 2 only): what the iteration on the rows needs of S (counts,
+ * buffers) that the solve for the coefficients does not; run before it */
 static HDFE_SolveResult partial_out_columns_impl(HDFE_State *S, ST_double *data, ST_int N, ST_int K,
                                                  int coefficients, hdfe_coef_plan *plan,
                                                  hdfe_coef_prepared *prepared,
-                                                 void (*before_rows)(void *), void *before_ctx)
+                                                 void (*before_rows)(void *), void *before_ctx,
+                                                 int (*need_rows)(void *), void *need_ctx)
 {
     ST_int k;
     ST_int max_iters = 0;
@@ -1109,8 +1127,12 @@ static HDFE_SolveResult partial_out_columns_impl(HDFE_State *S, ST_double *data,
         else if (hdfe_coef_applies(S))
             return hdfe_coef_partial_out(S, data, N, K, HDFE_COEF_AUTO);
     }
+    if (need_rows && need_rows(need_ctx))
+        return (HDFE_SolveResult){920, 0, 0};
     if (before_rows)
         before_rows(before_ctx);
+    if (hdfe_ensure_cg_buffers(S))
+        return (HDFE_SolveResult){920, 0, 0};
 
 /* General CG solve for G >= 2 */
 #pragma omp parallel num_threads(S->num_threads) reduction(max : max_iters)  \
@@ -1153,7 +1175,7 @@ HDFE_SolveResult partial_out_columns(HDFE_State *S, ST_double *data, ST_int N, S
                                      ST_int num_threads)
 {
     (void)num_threads; /* Use S->num_threads or OpenMP default */
-    return partial_out_columns_impl(S, data, N, K, 1, NULL, NULL, NULL, NULL);
+    return partial_out_columns_impl(S, data, N, K, 1, NULL, NULL, NULL, NULL, NULL, NULL);
 }
 
 hdfe_coef_prepared *partial_out_prepare(const HDFE_State *S, ST_int K)
@@ -1169,7 +1191,14 @@ HDFE_SolveResult partial_out_columns_prepared(HDFE_State *S, ST_double *data, ST
                                               ST_int num_threads, hdfe_coef_prepared *prepared)
 {
     (void)num_threads;
-    return partial_out_columns_impl(S, data, N, K, 1, NULL, prepared, NULL, NULL);
+    return partial_out_columns_impl(S, data, N, K, 1, NULL, prepared, NULL, NULL, NULL, NULL);
+}
+
+HDFE_SolveResult partial_out_columns_lazy(HDFE_State *S, ST_double *data, ST_int N, ST_int K,
+                                          hdfe_coef_prepared *prepared,
+                                          int (*need_rows)(void *ctx), void *ctx)
+{
+    return partial_out_columns_impl(S, data, N, K, 1, NULL, prepared, NULL, NULL, need_rows, ctx);
 }
 
 void partial_out_prepared_free(hdfe_coef_prepared *prepared)
@@ -1182,7 +1211,7 @@ HDFE_SolveResult partial_out_columns_plan(HDFE_State *S, ST_double *data, ST_int
                                           void (*before_rows)(void *ctx), void *ctx)
 {
     (void)num_threads;
-    return partial_out_columns_impl(S, data, N, K, 1, plan, NULL, before_rows, ctx);
+    return partial_out_columns_impl(S, data, N, K, 1, plan, NULL, before_rows, ctx, NULL, NULL);
 }
 
 /* hdfe's experimental random Kaczmarz: a symmetric sweep (forward, then
@@ -1283,7 +1312,9 @@ HDFE_SolveResult partial_out_columns_options(HDFE_State *S, double *data, int N,
         return (HDFE_SolveResult){0, 1, 0};
     /* reghdfe's default iteration, asked for by name */
     if (transform == 0 && acceleration == 1)
-        return partial_out_columns_impl(S, data, N, K, 0, NULL, NULL, NULL, NULL);
+        return partial_out_columns_impl(S, data, N, K, 0, NULL, NULL, NULL, NULL, NULL, NULL);
+    if (hdfe_ensure_cg_buffers(S))
+        return (HDFE_SolveResult){920, 0, 0};
     int failed = 0, max_iterations = 0;
     const double tol_sq = S->tolerance * S->tolerance;
     ctools_cancel_team team = {0};

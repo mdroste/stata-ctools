@@ -62,6 +62,34 @@ static void *creghdfe_count_job_run(void *arg)
     return NULL;
 }
 
+/* With two or more effects solved for their coefficients, nothing reads the
+ * counts of the levels: they are left uncounted, and this completes them,
+ * with the buffers of the projection, should the iteration on the rows run
+ * after all (partial_out_columns_lazy). The counts are those of the jobs in
+ * STEP 3-4: the weighted ones sum the loaded weights in row order and are
+ * then scaled as the weights are in STEP 5. */
+typedef struct {
+    HDFE_State *S;
+    const HDFE_FactorOrder *order;
+    ST_int N_in, K;
+    const ST_int *keep;
+    const ST_double *weights; /* the loaded weights, NULL without */
+    ST_double scale;          /* 1 unless they are normalized */
+} creghdfe_lazy_counts;
+
+static int creghdfe_count_now(void *arg)
+{
+    const creghdfe_lazy_counts *c = (const creghdfe_lazy_counts *)arg;
+    HDFE_State *S = c->S;
+    hdfe_count_factors(S, c->order, c->N_in, c->keep, c->weights);
+    for (ST_int g = 0; g < S->G && c->scale != 1.0; g++) {
+        FE_Factor *f = &S->factors[g];
+        for (ST_int l = 0; f->weighted_counts && l < f->num_levels; l++)
+            f->weighted_counts[l] *= c->scale;
+    }
+    return ctools_hdfe_alloc_buffers(S, 0, c->K) != 0 ? 920 : 0;
+}
+
 /* Values of the regression's matrix (rows times columns) from which the
  * columns are built on the helper threads while the projection is prepared
  * (STEP 5-7). Below it the two take well under a millisecond together, less
@@ -239,31 +267,81 @@ static void creghdfe_free_soon(ctools_persistent_pool **release_pool, void *bloc
         free(block);
 }
 
-/* The residual sum of squares, (weighted) squares added in row order, as
- * a task for a helper thread while the VCE is computed */
-typedef struct {
-    const ST_double *resid, *weights;
-    ST_int N;
-    ST_double rss;
-} creghdfe_rss_job;
+/* A block no longer read near the end of the command. Returned at once
+ * (creghdfe_free_soon) only when the rest of the command still allocates
+ * much (free_early: savefe, the bootstrap's copies); otherwise it stays in p
+ * for the cleanup, which leaves it to the release after the call
+ * (ctools_release.h), so the command does not wait for it */
+#define CREGHDFE_FREE_LATE(p)                                                                      \
+    do {                                                                                           \
+        if (free_early) {                                                                          \
+            creghdfe_free_soon(&release_pool, (p));                                                \
+            (p) = NULL;                                                                            \
+        }                                                                                          \
+    } while (0)
 
-static void *creghdfe_rss_job_run(void *arg)
+/* e = y - X beta (y: column 0 of data, X: columns 1..K), each fitted value
+ * the products added over the regressors in order, from zero, in plain
+ * double arithmetic (no FMA, as Mata's matrix multiply), as
+ * ctools_matvec_add() adds them; resid (when not NULL) gets e. With rss not
+ * NULL also the (weighted) sum of e^2, compensated in the blocks of
+ * ctools_kahan_cross() (with weights (w e) e), so that it does not depend on
+ * the thread count. Returns 0 or 920. */
+static ST_retcode creghdfe_fit_residuals(const ST_double *data, ST_int N, ST_int K,
+                                         const ST_double *beta, const ST_double *weights,
+                                         ST_double *resid, ST_double *rss)
 {
-    creghdfe_rss_job *job = (creghdfe_rss_job *)arg;
-    ST_double rss = 0.0;
-    if (job->weights) {
-        for (ST_int i = 0; i < job->N; i++) {
-            volatile ST_double sq = job->resid[i] * job->resid[i];
-            rss += job->weights[i] * sq;
+    enum { FIT_BLOCK = 2048 };
+    const ST_int nb = N / CTOOLS_KAHAN_BLOCK + (N % CTOOLS_KAHAN_BLOCK != 0);
+    ST_double *part = NULL;
+    if (rss) {
+        part = (ST_double *)calloc((size_t)(nb > 0 ? nb : 1) * 2, sizeof(ST_double));
+        if (!part) return 920;
+    }
+    ST_int b;
+    #pragma omp parallel for schedule(static) if((size_t)N * (size_t)(K + 1) > 400000)
+    for (b = 0; b < nb; b++) {
+        const ST_int lo = b * CTOOLS_KAHAN_BLOCK;
+        const ST_int hi = N - lo < CTOOLS_KAHAN_BLOCK ? N : lo + CTOOLS_KAHAN_BLOCK;
+        ST_double sc[2] = {0.0, 0.0};
+        for (ST_int r0 = lo; r0 < hi; r0 += FIT_BLOCK) {
+            const ST_int n = hi - r0 < FIT_BLOCK ? hi - r0 : FIT_BLOCK;
+            ST_double fit[FIT_BLOCK], own[FIT_BLOCK];
+            for (ST_int r = 0; r < n; r++) fit[r] = 0.0;
+            for (ST_int kk = 0; kk < K; kk++) {
+                const ST_double *x = data + (size_t)(kk + 1) * N + r0;
+                const ST_double bk = beta[kk];
+                for (ST_int r = 0; r < n; r++) fit[r] += x[r] * bk;
+            }
+            const ST_double *yv = data + r0;
+            ST_double *e = resid ? resid + r0 : own;
+            for (ST_int r = 0; r < n; r++) e[r] = yv[r] - fit[r];
+            if (!rss) continue;
+            if (weights) {
+                ST_double we[FIT_BLOCK];
+                for (ST_int r = 0; r < n; r++) we[r] = weights[r0 + r] * e[r];
+                ctools_kahan_continue(we, e, n, sc);
+            } else {
+                ctools_kahan_continue(e, e, n, sc);
+            }
         }
-    } else {
-        for (ST_int i = 0; i < job->N; i++) {
-            volatile ST_double sq = job->resid[i] * job->resid[i];
-            rss += sq;
+        if (part) {
+            part[2 * b] = sc[0];
+            part[2 * b + 1] = sc[1];
         }
     }
-    job->rss = rss;
-    return NULL;
+    if (rss) {
+        if (nb == 1) {
+            *rss = part[0] + part[1];
+        } else {
+            dd_real total = {0.0, 0.0};
+            for (b = 0; b < nb; b++)
+                total = dd_add_d(dd_add_d(total, part[2 * b]), part[2 * b + 1]);
+            *rss = total.hi + total.lo;
+        }
+    }
+    free(part);
+    return 0;
 }
 
 /* Recover the fixed effects from the FE component d = y - Xb - _cons -
@@ -524,15 +602,18 @@ ST_retcode creghdfe_full_regression(int retain)
     creghdfe_count_job count_jobs[20];
     ST_int n_count_jobs = 0, buffers_ready = 0;
     ctools_persistent_pool *count_pool = NULL;
+    /* the counts left out (creghdfe_count_now), and the loaded weight
+     * variable kept for them */
+    int counts_lazy = 0;
+    creghdfe_lazy_counts lazy_counts = {0};
+    stata_variable lazy_weight_var;
+    memset(&lazy_weight_var, 0, sizeof(lazy_weight_var));
     /* The columns' tasks of STEP 5-7, and what the projection had prepared
      * for it while they ran */
     creghdfe_column_job *column_jobs = NULL;
     struct hdfe_coef_prepared *prepared = NULL;
     /* non-NULL once a task that returns memory may be running on it */
     ctools_persistent_pool *release_pool = NULL;
-    /* non-NULL while the residual sum of squares is taken on a helper thread */
-    ctools_persistent_pool *rss_pool = NULL;
-    creghdfe_rss_job rss_job = {0};
     /* 1 when the columns were written with a single effect projected out;
      * the threads' level sums while they are */
     ST_int absorbed = 0;
@@ -563,6 +644,10 @@ ST_retcode creghdfe_full_regression(int retain)
     ST_int maxiter, standardize;
     ST_int num_threads;
     ST_int *cluster_ids = NULL;
+    /* one-way clustering: the ids the VCE reads, and their smallest: the
+     * cluster_ids above (0), or an effect's levels as they are (1) */
+    const ST_int *vce_ids = NULL;
+    ST_int vce_base = 0;
     ST_int num_clusters = 0;
     perm_idx_t *obs_map = NULL;  /* Maps filtered index to 1-based Stata obs */
 
@@ -648,10 +733,14 @@ ST_retcode creghdfe_full_regression(int retain)
      * vars, G FE vars, [cluster], [weight], [resid], [groupvar], [G savefe
      * vars], final-sample flag, [sample marker]. Refuse any other length
      * rather than read or write the wrong variables. */
+    /* nosample without if, in or weight: neither a sample variable nor a
+     * marker (__creghdfe_no_sample); every row is loaded and screened */
+    ST_double no_sample = 0;
+    if (input.touse || SF_scal_use("__creghdfe_no_sample", &no_sample) != 0) no_sample = 0;
     {
         ST_int expected_nvars = K + G + ncl + (has_weights != 0) +
                                 (compute_resid != 0) + (compute_groupvar != 0) +
-                                (savefe ? G : 0) + 1 + input.touse +
+                                (savefe ? G : 0) + (no_sample == 0) + input.touse +
                                 (input.bs_unit_idx > 0) + (input.bs_strata_idx > 0) +
                                 input.num_slopes + (input.indiv ? 3 : 0);
         if (SF_nvars() != expected_nvars) {
@@ -725,7 +814,15 @@ ST_retcode creghdfe_full_regression(int retain)
     ctools_filtered_data filtered;
     ctools_filtered_data_init(&filtered);
 
-    int load_flags = CTOOLS_LOAD_NO_SORT_ORDER | CTOOLS_LOAD_ROW_TILES | (input.touse ? CTOOLS_LOAD_MARKER : CTOOLS_LOAD_CHECK_IF);
+    /* __creghdfe_marker_all: the wrapper's marker is 1 on every observation
+     * (no if, in or weight), so every row is loaded without reading it; 2,
+     * it is not filled yet and the load writes the 1s */
+    ST_double marker_all = 0;
+    if (!input.touse || SF_scal_use("__creghdfe_marker_all", &marker_all) != 0) marker_all = 0;
+    int load_flags = CTOOLS_LOAD_NO_SORT_ORDER | CTOOLS_LOAD_ROW_TILES |
+        (marker_all >= 1 || no_sample ? CTOOLS_LOAD_SKIP_IF :
+         input.touse ? CTOOLS_LOAD_MARKER : CTOOLS_LOAD_CHECK_IF);
+    if (marker_all == 2) load_flags |= CTOOLS_LOAD_FILL_MARKER;
     stata_retcode load_rc = ctools_data_load(&filtered, var_indices, total_vars - n_cl_fe, 0, 0, load_flags);
     free(var_indices);
 
@@ -734,14 +831,18 @@ ST_retcode creghdfe_full_regression(int retain)
         SF_error("creghdfe: parallel data load failed\n");
         return ctools_stata_rc(load_rc);
     }
+    if (marker_all == 2) {
+        ST_retcode filled_rc = ctools_scal_save("__creghdfe_marker_filled", 1.0);
+        if (filled_rc) { ctools_filtered_data_free(&filtered); return filled_rc; }
+    }
 
     ST_double screen_requested = 0;
-    const int screen_missing = input.touse &&
+    const int screen_missing = (input.touse || no_sample) &&
         SF_scal_use("__creghdfe_screen", &screen_requested) == 0 && screen_requested == 1;
     double t_screen = 0;
     if (screen_missing) {
         double start = get_time_sec();
-        ST_retcode screen_rc = hdfe_screen_missing(&filtered, SF_nvars());
+        ST_retcode screen_rc = hdfe_screen_missing(&filtered, no_sample ? 0 : SF_nvars());
         t_screen = get_time_sec() - start;
         if (screen_rc) { ctools_filtered_data_free(&filtered); return screen_rc; }
     }
@@ -933,6 +1034,8 @@ ST_retcode creghdfe_full_regression(int retain)
      * ================================================================ */
     num_singletons = 0;
     N = N_orig;
+    /* see CREGHDFE_FREE_LATE */
+    const int free_early = savefe || input.bs_retain;
 
     if (input.indiv) {
         /* With an individual effect, also the groups of an individual found
@@ -1058,12 +1161,27 @@ ST_retcode creghdfe_full_regression(int retain)
         fe_sing.keep = NULL;
     }
 
+    /* Two or more effects, projected by the solve for their coefficients
+     * (or by its fallback, which then counts): the counts can wait. savefe
+     * and the bootstrap read them afterwards. */
+    counts_lazy = counts_pending && G >= 2 && !input.indiv && !input.num_slopes && !input.map &&
+                  input.transform == 0 && input.acceleration == 1 && !savefe && !input.bs_retain;
+    if (counts_lazy) {
+        lazy_counts = (creghdfe_lazy_counts){.S = g_state, .order = fe_order, .N_in = N_orig,
+                                             .K = K, .keep = mask, .weights = weights,
+                                             .scale = 1.0};
+        /* the loaded weights outlive the loaded data until the projection */
+        if (has_weights) {
+            lazy_weight_var = filtered.data.vars[K + G + ncl];
+            memset(&filtered.data.vars[K + G + ncl], 0, sizeof(lazy_weight_var));
+        }
+    }
     /* Rows (and weights) of every level. The passes that are serial (a
      * factor with many levels in rows of no order, weights in row order)
      * run on helper threads while the redundant coefficients are counted
      * below and, without weights, while the columns are built in STEP 5-7;
      * the others take the row blocks here */
-    if (counts_pending) {
+    if (counts_pending && !counts_lazy) {
         ST_int in_blocks[10];
         for (g = 0; g < G; g++) {
             in_blocks[g] = hdfe_count_rows_parallel(g_state, g, fe_order[g].rows.local);
@@ -1299,12 +1417,13 @@ ST_retcode creghdfe_full_regression(int retain)
          * For fweight: keep raw weights (no normalization) */
         if (weight_type == 1 || weight_type == 3) {
             const ST_double scale = (ST_double)N / sum_w;
+            lazy_counts.scale = scale;
             #pragma omp parallel for schedule(static) if(N > 200000)
             for (idx = 0; idx < N; idx++) {
                 weights_compact[idx] *= scale;
             }
             /* Also normalize the weighted_counts in factors and recompute inv_weighted_counts */
-            for (g = 0; g < G; g++) {
+            for (g = 0; g < G && !counts_lazy; g++) {
                 FE_Factor *f = &g_state->factors[g];
                 if (f->weighted_counts) {
                     #pragma omp parallel for schedule(static) if(f->num_levels > 200000)
@@ -1407,13 +1526,13 @@ ST_retcode creghdfe_full_regression(int retain)
                 ctools_persistent_pool_wait(count_pool);
                 count_pool = NULL;
             }
-            if (!buffers_ready) {
-                if (ctools_hdfe_alloc_buffers(g_state, 0, K) != 0) {
-                    output_rc = 920;
-                    goto cleanup;
-                }
-                buffers_ready = 1;
+            /* the columns read the inverses only: no buffers of the
+             * projection on the rows, which does not run */
+            if (ctools_hdfe_compute_inv_counts(g_state) != 0) {
+                output_rc = 920;
+                goto cleanup;
             }
+            buffers_ready = 1;
             {
                 /* the counts and the weights that the projection on the
                  * rows uses (hdfe_solver.c) */
@@ -1472,8 +1591,11 @@ ST_retcode creghdfe_full_regression(int retain)
         ctools_persistent_pool_wait(count_pool);
         count_pool = NULL;
     }
-    if (!buffers_ready && !prepared) {
-        if (ctools_hdfe_alloc_buffers(g_state, 0, K) != 0) {
+    if (!buffers_ready && !prepared && !counts_lazy) {
+        /* one effect is projected without the CG vectors */
+        const int cg_vectors = !(G == 1 && !input.indiv && !input.map && input.transform == 0 &&
+                                 input.acceleration == 1);
+        if (ctools_hdfe_alloc_buffers_ex(g_state, 0, K, cg_vectors) != 0) {
             output_rc = 920;
             goto cleanup;
         }
@@ -1497,9 +1619,21 @@ ST_retcode creghdfe_full_regression(int retain)
          * transform(), acceleration() or preconditioner()) */
         projection = partial_out_columns_options(g_state, data, N, K, input.transform,
                                                  input.acceleration);
+    } else if (counts_lazy) {
+        projection = partial_out_columns_lazy(g_state, data, N, K, prepared, creghdfe_count_now,
+                                              &lazy_counts);
     } else {
         /* with what was prepared while the columns were built, if anything */
         projection = partial_out_columns_prepared(g_state, data, N, K, num_threads, prepared);
+    }
+    if (lazy_weight_var.data.dbl) {
+        /* its memory goes back while the regression is fitted */
+        ctools_persistent_pool *pool = ctools_get_global_pool();
+        if (pool && ctools_persistent_pool_submit(pool, creghdfe_variable_free_run,
+                                                  &lazy_weight_var) == 0)
+            release_pool = pool;
+        else
+            stata_variable_free(&lazy_weight_var);
     }
     if (prepared) {
         /* its memory goes back while the regression is fitted */
@@ -1647,6 +1781,8 @@ ST_retcode creghdfe_full_regression(int retain)
             }
         }
         if (!output_rc) output_rc = ctools_scal_save("__creghdfe_marked", 1.0);
+    } else if (no_sample) {
+        output_rc = ctools_scal_save("__creghdfe_marked", 1.0);
     } else if (sample_var_idx > 0) {
         creghdfe_kept_blocks kb;
         if (creghdfe_kept_blocks_init(&kb, mask, N_orig)) { output_rc = 920; goto cleanup; }
@@ -1714,9 +1850,10 @@ ST_retcode creghdfe_full_regression(int retain)
     }
     ST_double xb_mean = 0.0;
 
-    /* Build data with constant for the robust, cluster and dkraay VCEs (the
-     * unadjusted VCE does not use it) - cast to size_t to prevent 32-bit overflow */
-    if (vcetype >= 1) {
+    /* Build data with constant for vce(conley) (the robust, cluster and
+     * dkraay VCEs read the partialled regressors with their means added,
+     * without a stored copy) - cast to size_t to prevent 32-bit overflow */
+    if (vcetype == 4) {
         data_with_cons = (ST_double *)malloc((size_t)N * (K_with_cons + 1) * sizeof(ST_double));
         if (!data_with_cons) {
             output_rc = 920;
@@ -1772,8 +1909,7 @@ ST_retcode creghdfe_full_regression(int retain)
                     goto cleanup;
                 }
             }
-            creghdfe_free_soon(&release_pool, cluster_raw_values);
-            cluster_raw_values = NULL;
+            CREGHDFE_FREE_LATE(cluster_raw_values);
         } else {
             cluster_values_compact = cluster_raw_values;
             cluster_raw_values = NULL;
@@ -1817,32 +1953,21 @@ ST_retcode creghdfe_full_regression(int retain)
                 nested[g] = is_nested;
             }
         }
-        creghdfe_free_soon(&release_pool, cluster_values_compact); cluster_values_compact = NULL;
+        CREGHDFE_FREE_LATE(cluster_values_compact);
         for (g = 0; g < G; g++) {
             if (nested[g]) df_a_nested_computed += g_state->factors[g].num_levels;
             snprintf(scalar_name, sizeof(scalar_name), "__creghdfe_fe_nested_%d", g + 1);
             if ((output_rc = ctools_scal_save(scalar_name, (ST_double)nested[g]))) goto cleanup;
         }
-        creghdfe_free_soon(&release_pool, cluster_raw_values);
-        cluster_raw_values = NULL;
+        CREGHDFE_FREE_LATE(cluster_raw_values);
     } else if (vcetype >= 2) {
-        cluster_ids = (ST_int *)malloc(N * sizeof(ST_int));
-        if (!cluster_ids) {
-            output_rc = 920;
-            goto cleanup;
-        }
-
         /* FAST PATH: If cluster variable matches an FE variable (e.g., vce(cluster i) with absorb(i t)),
          * we can reuse the existing FE levels as cluster IDs - no hashing or SF_vdata needed! */
         if (cluster_matches_fe >= 0) {
-            /* Use existing FE levels (converted to 0-based) as cluster_ids */
-            ST_int *fe_levels_for_cluster = g_state->factors[cluster_matches_fe].levels;
+            /* the effect's levels (1-based) are the ids */
+            vce_ids = g_state->factors[cluster_matches_fe].levels;
+            vce_base = 1;
             num_clusters = g_state->factors[cluster_matches_fe].num_levels;
-
-            #pragma omp parallel for schedule(static) if (N > 200000)
-            for (idx = 0; idx < N; idx++) {
-                cluster_ids[idx] = fe_levels_for_cluster[idx] - 1;  /* Convert 1-based to 0-based */
-            }
 
             /* Check FE nesting within cluster */
             for (g = 0; g < G; g++) {
@@ -1854,7 +1979,7 @@ ST_retcode creghdfe_full_regression(int retain)
                 } else {
                     is_nested = creghdfe_fe_nested(
                         g_state->factors[g].levels, g_state->factors[g].num_levels,
-                        cluster_ids, N, num_clusters);
+                        vce_ids, N, num_clusters);
                     if (is_nested < 0) { output_rc = 920; goto cleanup; }
                 }
                 nested[g] = is_nested;
@@ -1870,6 +1995,12 @@ ST_retcode creghdfe_full_regression(int retain)
                 goto cleanup;
             }
 
+            cluster_ids = (ST_int *)malloc(N * sizeof(ST_int));
+            if (!cluster_ids) {
+                output_rc = 920;
+                goto cleanup;
+            }
+            vce_ids = cluster_ids;
             /* Cluster values of the kept rows (all of them when none was
              * dropped: then no copy), remapped using sort */
             const double *kept_values = cluster_raw_values;
@@ -1889,7 +2020,7 @@ ST_retcode creghdfe_full_regression(int retain)
                 goto cleanup;
             }
 
-            creghdfe_free_soon(&release_pool, cluster_values_compact); cluster_values_compact = NULL;
+            CREGHDFE_FREE_LATE(cluster_values_compact);
 
             /* Check if any FE is nested within cluster */
             for (g = 0; g < G; g++) {
@@ -1905,8 +2036,7 @@ ST_retcode creghdfe_full_regression(int retain)
         }
 
         /* Free saved cluster raw values */
-        creghdfe_free_soon(&release_pool, cluster_raw_values);
-        cluster_raw_values = NULL;
+        CREGHDFE_FREE_LATE(cluster_raw_values);
         num_clusters_dim[0] = num_clusters;
     } else {
         /* No clustering - save 0 for all FE nested status */
@@ -1969,73 +2099,37 @@ ST_retcode creghdfe_full_regression(int retain)
         if ((output_rc = ctools_scal_save("__creghdfe_groupvar_fe2", (ST_double)(gb + 1)))) goto cleanup;
         if (!created) { free(group_assignments); group_assignments = NULL; }
     }
-    creghdfe_free_soon(&release_pool, fe_raw); fe_raw = NULL;
+    CREGHDFE_FREE_LATE(fe_raw);
 
-    /* Compute residuals (needed for robust/cluster VCE and optionally stored) */
-    resid = (ST_double *)malloc(N * sizeof(ST_double));
-    if (!resid) {
-        SF_error("creghdfe: memory allocation failed for residuals\n");
-        output_rc = 920;
-        free(data_with_cons); data_with_cons = NULL;
-        goto cleanup;
-    }
-    if (resid) {
-        /* y - X*beta: each fitted value accumulates the products over the
-         * regressors in order, from zero, in plain double arithmetic (no
-         * FMA, as Mata's matrix multiply), as ctools_matvec_add() adds them;
-         * here a block's fitted values stay on the stack and the residual is
-         * written once */
-        {
-            enum { FIT_BLOCK = 2048 };
-            const ST_int n_blocks = (ST_int)(((size_t)N + FIT_BLOCK - 1) / FIT_BLOCK);
-            ST_int blk;
-            #pragma omp parallel for schedule(static) if((size_t)N * (size_t)(K_keep + 1) > 400000)
-            for (blk = 0; blk < n_blocks; blk++) {
-                const ST_int r0 = blk * FIT_BLOCK;
-                const ST_int n = N - r0 < FIT_BLOCK ? N - r0 : FIT_BLOCK;
-                ST_double fit[FIT_BLOCK];
-                for (ST_int r = 0; r < n; r++) fit[r] = 0.0;
-                for (ST_int kk = 0; kk < K_keep; kk++) {
-                    const ST_double *x = data_keep + (size_t)(kk + 1) * N + r0;
-                    const ST_double bk = beta_keep[kk];
-                    for (ST_int r = 0; r < n; r++) fit[r] += x[r] * bk;
-                }
-                const ST_double *yv = data_keep + r0;
-                ST_double *e = resid + r0;
-                for (ST_int r = 0; r < n; r++) e[r] = yv[r] - fit[r];
+    /* Residuals y - X*beta, kept for the robust, clustered and other VCEs,
+     * for residuals() and savefe (and with quad, whose rss takes them), and
+     * rss with them */
+    {
+        const int keep_resid = vcetype >= 1 || use_quad || (compute_resid && resid_var_idx > 0) ||
+                               (savefe && savefe_var_idx > 0);
+        if (keep_resid) {
+            resid = (ST_double *)malloc(N * sizeof(ST_double));
+            if (!resid) {
+                SF_error("creghdfe: memory allocation failed for residuals\n");
+                output_rc = 920;
+                free(data_with_cons); data_with_cons = NULL;
+                goto cleanup;
             }
         }
-
-        /* Recompute RSS from residuals: use quad-precision or Kahan. With
-         * a robust, clustered or Driscoll-Kraay VCE the plain sum is taken
-         * on a helper thread while that VCE is computed (it does not read
-         * rss; the residuals are only read meanwhile) */
-        if (!use_quad && vcetype >= 1 && N > 200000 && (rss_pool = ctools_get_global_pool()) &&
-            (rss_job = (creghdfe_rss_job){resid, has_weights ? g_state->weights : NULL, N, 0.0},
-             ctools_persistent_pool_submit(rss_pool, creghdfe_rss_job_run, &rss_job) == 0)) {
-            rss = 0.0; /* below, from the task */
-        } else if (use_quad) {
-            if (has_weights) {
-                rss = dd_sum_sq_weighted(resid, g_state->weights, N);
-            } else {
-                rss = dd_sum_sq(resid, N);
-            }
-        } else {
-            rss = 0.0;
-            if (has_weights) {
-                for (idx = 0; idx < N; idx++) {
-                    volatile ST_double sq = resid[idx] * resid[idx];
-                    rss += g_state->weights[idx] * sq;
-                }
-            } else {
-                for (idx = 0; idx < N; idx++) {
-                    volatile ST_double sq = resid[idx] * resid[idx];
-                    rss += sq;
-                }
-            }
+        if ((output_rc = creghdfe_fit_residuals(data_keep, N, K_keep, beta_keep,
+                                                has_weights ? g_state->weights : NULL, resid,
+                                                use_quad ? NULL : &rss))) {
+            SF_error("creghdfe: memory allocation failed for residuals\n");
+            goto cleanup;
         }
+        if (use_quad)
+            rss = has_weights ? dd_sum_sq_weighted(resid, g_state->weights, N) : dd_sum_sq(resid, N);
     }
 
+    /* Without regressors the residuals are y: rss is tss_within, which was
+     * taken with compensation (creghdfe_collinear_tss), not a sum of its own */
+    const int rss_is_tss = K_keep == 0 && !use_quad;
+    if (rss_is_tss) rss = tss_within;
     if (vcetype == 0) {
         output_rc = compute_vce_unadjusted(inv_xx_keep, rss, df_r, K_with_cons, V_keep);
     } else if (vcetype >= 1) {
@@ -2045,19 +2139,19 @@ ST_retcode creghdfe_full_regression(int retain)
             /* N_eff = sum(weights) for fweight, else N */
             ST_double N_eff = (weight_type == 2) ? g_state->sum_weights : N;
             if (vcetype == 1) {
-                output_rc = compute_vce_robust(data_with_cons, resid, inv_xx_keep, vce_weights, weight_type, N, N_eff, K_with_cons, df_a, V_keep);
+                output_rc = compute_vce_robust(data_keep + N, means_x, resid, inv_xx_keep, vce_weights, weight_type, N, N_eff, K_with_cons, df_a, V_keep);
             } else if (vcetype == 2 && ncl == 1) {
                 ST_int df_m_cluster = K_keep;
-                output_rc = compute_vce_cluster(data_with_cons, resid, inv_xx_keep, vce_weights, weight_type, cluster_ids, N, N_eff, K_with_cons, num_clusters, V_keep, df_m_cluster, df_a, df_a_nested);
+                output_rc = compute_vce_cluster(data_keep + N, means_x, resid, inv_xx_keep, vce_weights, weight_type, vce_ids, vce_base, N, N_eff, K_with_cons, num_clusters, V_keep, df_m_cluster, df_a, df_a_nested);
             } else if (vcetype == 2) {
                 ST_int psd_fixed = 0;
-                output_rc = compute_vce_multicluster(data_with_cons, resid, inv_xx_keep, vce_weights, weight_type,
+                output_rc = compute_vce_multicluster(data_keep + N, means_x, resid, inv_xx_keep, vce_weights, weight_type,
                     cluster_ids_all, num_clusters_dim, ncl, N, N_eff, K_with_cons, V_keep, K_keep, df_a,
                     df_a_nested, &psd_fixed, V_psd, &psd_made);
                 if (!output_rc) output_rc = ctools_scal_save("__creghdfe_psd_fixed", (ST_double)psd_fixed);
             } else if (vcetype == 3) {
                 ST_int bandwidth_used = 0;
-                output_rc = compute_vce_dkraay(data_with_cons, resid, inv_xx_keep, vce_weights, weight_type,
+                output_rc = compute_vce_dkraay(data_keep + N, means_x, resid, inv_xx_keep, vce_weights, weight_type,
                     cluster_ids, num_clusters, input.dkraay_bw, N, N_eff, K_with_cons, V_keep, K_keep,
                     df_a - df_a_nested, &bandwidth_used, V_psd, &psd_made);
                 if (!output_rc) output_rc = ctools_scal_save("__creghdfe_dkraay_bw", (ST_double)bandwidth_used);
@@ -2097,12 +2191,7 @@ ST_retcode creghdfe_full_regression(int retain)
         }
     }
 
-    if (rss_pool) {
-        ctools_persistent_pool_wait(rss_pool);
-        rss_pool = NULL;
-        rss = rss_job.rss;
-    }
-    creghdfe_free_soon(&release_pool, data_with_cons); data_with_cons = NULL;
+    CREGHDFE_FREE_LATE(data_with_cons);
     if (output_rc) {
         SF_error("creghdfe: covariance calculation failed\n");
         free(resid); resid = NULL;
@@ -2315,15 +2404,12 @@ cleanup:
         ctools_persistent_pool_wait(count_pool);
         count_pool = NULL;
     }
-    if (rss_pool) {
-        ctools_persistent_pool_wait(rss_pool);
-        rss_pool = NULL;
-    }
     /* ... and no task that returns memory may outlive the command */
     if (release_pool) {
         ctools_persistent_pool_wait(release_pool);
         release_pool = NULL;
     }
+    stata_variable_free(&lazy_weight_var); /* zeroed when already freed */
     free(column_jobs);
     free(level_sums);
     partial_out_prepared_free(prepared);

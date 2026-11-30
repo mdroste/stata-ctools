@@ -86,6 +86,9 @@ void ctools_filtered_data_release(ctools_filtered_data *fd);
                                           Stata observations) whenever the columns can be tiled. Loads of
                                           numeric variables only do so without the flag (from 2 variables
                                           and 200,000 selected rows); it matters for loads with strings */
+#define CTOOLS_LOAD_FILL_MARKER 0x10   /* With SKIP_IF: write 1 to the last plugin variable, a numeric
+                                          sample marker the wrapper did not fill, on every observation of
+                                          the in-range (in the row tiles when the load takes them) */
 
 /*
     Load variables with if/in filtering applied at load time.

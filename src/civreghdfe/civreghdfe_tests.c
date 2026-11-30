@@ -56,58 +56,79 @@ static void civ_cross(const ST_double *A, ST_int ka, const ST_double *B, ST_int 
     else   ctools_matmul_atb(A, B, N, ka, kb, out);
 }
 
+/* Rows per block of the sums below (civ_block_sum) */
+#define CIV_SUM_BLOCK 32768
+static ST_double civ_block_sum(const ST_double *a, ST_int N, int squares, ST_double c);
+
 /* Residuals of the ncol columns of A on the P columns of X by weighted least
    squares (ivreg2's and ranktest's partialling), written to out (which may
    be A). XXpre (P x P) and XApre (P x ncol), when given, are X'WX and X'WA
    already formed by the caller: the same sums civ_cross() would take, since
    an element of ctools' cross products depends only on its two columns, the
    weights and N (ctools_matrix.h), and the weighted ones weight the left
-   column as here. */
+   column as here. sums (ncol), when given, receives civ_block_sum() of every
+   output column, taken in the same pass. */
 static ST_int civ_partial_cols_pre(const ST_double *A, ST_int ncol, const ST_double *X, ST_int P,
                                    const ST_double *w, ST_int N, ST_double *out,
-                                   const ST_double *XXpre, const ST_double *XApre)
+                                   const ST_double *XXpre, const ST_double *XApre,
+                                   ST_double *sums)
 {
-    if (P <= 0 || ncol <= 0) {
-        if (out != A && ncol > 0) memcpy(out, A, (size_t)N * ncol * sizeof(ST_double));
-        return 0;
-    }
-    ST_double *XX = (ST_double *)calloc((size_t)P * P, sizeof(ST_double));
-    ST_double *XA = (ST_double *)calloc((size_t)P * ncol, sizeof(ST_double));
-    ST_int rc = (XX && XA) ? 0 : -1;
-    if (!rc) {
+    if (ncol <= 0) return 0;
+    const int partial = P > 0;
+    ST_double *XX = partial ? (ST_double *)calloc((size_t)P * P, sizeof(ST_double)) : NULL;
+    ST_double *XA = partial ? (ST_double *)calloc((size_t)P * ncol, sizeof(ST_double)) : NULL;
+    ST_int rc = (!partial || (XX && XA)) ? 0 : -1;
+    if (!rc && partial) {
         if (XApre) memcpy(XA, XApre, (size_t)P * ncol * sizeof(ST_double));
         else civ_cross(X, P, A, ncol, w, N, XA);
         if (XXpre) memcpy(XX, XXpre, (size_t)P * P * sizeof(ST_double));
         else civ_cross(X, P, X, P, w, N, XX);
         rc = civ_sym_solve(XX, P, XA, ncol, XA);
     }
-    if (!rc) {
-        /* every element is a[i] less x[i,p] * b[p] over the regressors in
-           order; rows are independent, so blocks of rows run in parallel,
-           each copying its rows of A first (no separate pass for the copy) */
-        const ST_int block = 2048;
-        /* N + block - 1 would overflow int near INT_MAX rows */
-        const ST_int num_blocks = N / block + (N % block != 0);
-        ST_int blk;
-        #pragma omp parallel for schedule(static) if((size_t)N * (size_t)ncol * (size_t)P > 200000)
-        for (blk = 0; blk < num_blocks; blk++) {
-            const ST_int i0 = blk * block;
-            const ST_int i1 = (N - i0 < block) ? N : i0 + block;
-            for (ST_int c = 0; c < ncol; c++) {
-                ST_double *o = out + (size_t)c * N;
-                const ST_double *a = A + (size_t)c * N;
-                const ST_double *b = XA + (size_t)c * P;
+    /* every element is a[i] less x[i,p] * b[p] over the regressors in order
+       (a[i] itself without regressors, or when they cannot be solved for);
+       rows are independent, so blocks of rows run in parallel, each copying
+       its rows of A first and summing its rows of out when asked */
+    const ST_int nb = N / CIV_SUM_BLOCK + (N % CIV_SUM_BLOCK != 0);
+    ST_double *part = sums && nb > 0 ?
+        (ST_double *)malloc((size_t)nb * ncol * sizeof(ST_double)) : NULL;
+    const int residualize = partial && !rc;
+    const ST_int block = 2048;
+    ST_int blk;
+    #pragma omp parallel for schedule(static) if((size_t)N * (size_t)ncol * (size_t)(P > 0 ? P : 1) > 200000)
+    for (blk = 0; blk < nb; blk++) {
+        const ST_int b0 = blk * CIV_SUM_BLOCK;
+        /* N + CIV_SUM_BLOCK - 1 would overflow int near INT_MAX rows */
+        const ST_int b1 = (N - b0 < CIV_SUM_BLOCK) ? N : b0 + CIV_SUM_BLOCK;
+        for (ST_int c = 0; c < ncol; c++) {
+            ST_double *o = out + (size_t)c * N;
+            const ST_double *a = A + (size_t)c * N;
+            ST_double t = 0.0;
+            for (ST_int i0 = b0, i1; i0 < b1; i0 = i1) {
+                i1 = (b1 - i0 < block) ? b1 : i0 + block;
                 if (o != a) memcpy(o + i0, a + i0, (size_t)(i1 - i0) * sizeof(ST_double));
-                for (ST_int p = 0; p < P; p++) {
+                for (ST_int p = 0; residualize && p < P; p++) {
                     const ST_double *x = X + (size_t)p * N;
-                    ST_double bp = b[p];
+                    ST_double bp = XA[(size_t)c * P + p];
                     if (bp != 0.0) for (ST_int i = i0; i < i1; i++) o[i] -= x[i] * bp;
                 }
+                if (part) for (ST_int i = i0; i < i1; i++) t += o[i];
+            }
+            if (part) part[(size_t)c * nb + blk] = t;
+        }
+    }
+    if (sums) {
+        for (ST_int c = 0; c < ncol; c++) {
+            if (part) {
+                ST_double t = 0.0;
+                for (blk = 0; blk < nb; blk++) t += part[(size_t)c * nb + blk];
+                sums[c] = t;
+            } else {
+                sums[c] = civ_block_sum(out + (size_t)c * N, N, 0, 0.0);
             }
         }
-    } else if (out != A) {
-        memcpy(out, A, (size_t)N * ncol * sizeof(ST_double));
     }
+    free(part);
     free(XX); free(XA);
     return rc;
 }
@@ -115,14 +136,13 @@ static ST_int civ_partial_cols_pre(const ST_double *A, ST_int ncol, const ST_dou
 static ST_int civ_partial_cols(const ST_double *A, ST_int ncol, const ST_double *X, ST_int P,
                                const ST_double *w, ST_int N, ST_double *out)
 {
-    return civ_partial_cols_pre(A, ncol, X, P, w, N, out, NULL, NULL);
+    return civ_partial_cols_pre(A, ncol, X, P, w, N, out, NULL, NULL, NULL);
 }
 
 /* Sum of a[i] (squares: of (a[i] - c)^2) over fixed blocks of rows added in
    block order: the same bits at any thread count; up to one block it is the
    plain serial sum. Without memory for the block sums the same sums are
    taken serially. */
-#define CIV_SUM_BLOCK 32768
 static ST_double civ_block_sum(const ST_double *a, ST_int N, int squares, ST_double c)
 {
     const ST_int nb = N / CIV_SUM_BLOCK + (N % CIV_SUM_BLOCK != 0);
@@ -188,11 +208,11 @@ ST_double civ_block_dot(const ST_double *a, const ST_double *b, const ST_double 
    except through invsym's generalized inverse when their S is singular
    (e.g. too few clusters), so it is replicated. The mean and the sum of
    squares are fixed-block sums (civ_block_sum) over all threads. */
-static void civ_standardize_cols(ST_double *A, ST_int ncol, ST_int N)
+static void civ_standardize_cols(ST_double *A, ST_int ncol, ST_int N, const ST_double *sums)
 {
     for (ST_int c = 0; c < ncol; c++) {
         ST_double *a = A + (size_t)c * N;
-        ST_double mean = civ_block_sum(a, N, 0, 0.0) / (ST_double)N;
+        ST_double mean = (sums ? sums[c] : civ_block_sum(a, N, 0, 0.0)) / (ST_double)N;
         ST_double ss = civ_block_sum(a, N, 1, mean);
         ST_double sd = (N > 1) ? sqrt(ss / (ST_double)(N - 1)) : 0.0;
         if (!(sd > 0.0)) sd = 1.0;
@@ -745,12 +765,14 @@ ST_retcode civreghdfe_compute_underid_test(
             XXe = XAy = XAz = NULL;
         }
     }
-    if (!ZY ||
-        civ_partial_cols_pre(X_endog, K_endog, Z, K_exog, w, N, Y, XXe, XAy) != 0 ||
-        civ_partial_cols_pre(Z + (size_t)K_exog * N, L, Z, K_exog, w, N, Zx, XXe, XAz) != 0) {
+    /* the sums of [Zx, Y]'s columns, for their standardization */
+    ST_double *sums = (ST_double *)malloc((size_t)D * sizeof(ST_double));
+    if (!ZY || !sums ||
+        civ_partial_cols_pre(X_endog, K_endog, Z, K_exog, w, N, Y, XXe, XAy, sums + L) != 0 ||
+        civ_partial_cols_pre(Z + (size_t)K_exog * N, L, Z, K_exog, w, N, Zx, XXe, XAz, sums) != 0) {
         /* civ_partial_cols fails only when memory runs out; the statistics
            are missing, never 0 (p = 1) */
-        free(ZY); free(XXe); free(XAy); free(XAz);
+        free(ZY); free(XXe); free(XAy); free(XAz); free(sums);
         *underid_stat = SV_missval;
         *cd_f = SV_missval;
         *kp_f = SV_missval;
@@ -758,8 +780,9 @@ ST_retcode civreghdfe_compute_underid_test(
     }
     free(XXe); free(XAy); free(XAz);
     ST_retcode trc = 0;
-    civ_standardize_cols(Y, K_endog, N);
-    civ_standardize_cols(Zx, L, N);
+    civ_standardize_cols(Y, K_endog, N, sums + L);
+    civ_standardize_cols(Zx, L, N, sums);
+    free(sums);
     /* [Zx, Y]'W[Zx, Y]: Qzz, Qzy and Qyy below, and the Kleibergen-Paap
        statistics' cross products */
     ST_double *Gzy = (ST_double *)calloc((size_t)D * D, sizeof(ST_double));
@@ -1423,8 +1446,8 @@ ST_retcode civreghdfe_compute_redundant(
     if (civ_partial_cols(X_endog, K_endog, Z_rest, K_rest, w, N, Y) != 0 ||
         civ_partial_cols(Z_test, n_redund, Z_rest, K_rest, w, N, Z_test) != 0)
         goto redund_cleanup;
-    civ_standardize_cols(Y, K_endog, N);
-    civ_standardize_cols(Z_test, n_redund, N);
+    civ_standardize_cols(Y, K_endog, N, NULL);
+    civ_standardize_cols(Z_test, n_redund, N, NULL);
 
     /* g = vec(Z_t'WY), index k*n_redund + l, as the moments e_k z_l */
     for (ST_int k = 0; k < K_endog; k++)

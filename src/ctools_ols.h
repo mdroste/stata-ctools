@@ -250,6 +250,27 @@ ST_double kahan_dot(const ST_double * RESTRICT x,
 void ctools_kahan_cross(const ST_double *X, const ST_double *y, ST_int N, ST_int K,
                         ST_double *xtx, ST_double *xty);
 
+/* ctools_kahan_cross() of X = Z B (N x K; B is L x K) and y = Z b, without
+ * forming them: each block's rows are generated a stretch at a time, every
+ * element by the operations of ctools_matmul_xb(), with w by those of
+ * ctools_matmul_xb_sqrtw(); the sums are those of the materialized matrices.
+ * Returns 0, or 1 with nothing written when this arrangement does not run
+ * (very many columns, or no memory): form X and y then. */
+int ctools_kahan_cross_xb(const ST_double *Z, ST_int N, ST_int L, const ST_double *B,
+                          const ST_double *b, const ST_double *w, ST_int K, ST_double *xtx,
+                          ST_double *xty);
+
+/* One block's chain of ctools_kahan_cross() for one pair, continued: (s, c)
+ * in sc plus x'y over n rows. A block of CTOOLS_KAHAN_BLOCK rows from
+ * sc = (0, 0), the blocks' (s, c) then added with dd_add_d() in order,
+ * gives the value ctools_kahan_cross() gives (one block: s + c). */
+void ctools_kahan_continue(const ST_double *x, const ST_double *y, ST_int n, ST_double *sc);
+
+/* ctools_kahan_cross() with y'y in the same pass (X'X and X'y as there;
+ * K may be 0) */
+void ctools_kahan_cross_yy(const ST_double *X, const ST_double *y, ST_int N, ST_int K,
+                           ST_double *xtx, ST_double *xty, ST_double *yty);
+
 /* The same sums for X' diag(w) X: element (j, k) adds (w[i] * X[i,j]) * X[i,k],
  * the weighted left factor rounded to double first and that product taken
  * with its exact error. Only the upper triangle upper[j * K + k], k >= j, is
@@ -258,6 +279,13 @@ void ctools_kahan_cross(const ST_double *X, const ST_double *y, ST_int N, ST_int
  * for callers that go on in extended precision. */
 void ctools_kahan_cross_weighted(const ST_double *X, const ST_double *w, ST_int N, ST_int K,
                                  long double *upper);
+
+/* ctools_kahan_cross_weighted() of the K columns X_0 + shift[0], ...,
+ * X_{K-2} + shift[K-2] and a constant column of ones, X holding the first
+ * K - 1: the sums of the matrix of those values, which is not formed */
+void ctools_kahan_cross_weighted_shifted(const ST_double *X, const ST_double *shift,
+                                         const ST_double *w, ST_int N, ST_int K,
+                                         long double *upper);
 
 /* BLAS-like optimized dot product with 8-way unrolling */
 ST_double fast_dot(const ST_double * RESTRICT x,

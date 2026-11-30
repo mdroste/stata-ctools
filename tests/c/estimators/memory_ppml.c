@@ -53,6 +53,7 @@ int ctools_get_max_threads_used(void) { return 1; }
 int ctools_get_num_procs(void) { return 1; }
 double ctools_timer_seconds(void) { return 0; }
 void ctools_filtered_data_init(ctools_filtered_data *d) { memset(d, 0, sizeof(*d)); }
+void stata_data_init(stata_data *d) { memset(d, 0, sizeof(*d)); }
 void stata_data_free(stata_data *d) {
     for (size_t j = 0; j < d->nvars; j++)
         free(d->vars[j].data.dbl);

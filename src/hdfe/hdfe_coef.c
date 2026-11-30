@@ -533,6 +533,8 @@ enum
     HC2_BUF_SWEEP,
     HC2_BUF_PCG,
     HC2_BUF_MINV,
+    HC2_BUF_SUMS, /* hc2_dense_sum()'s chunk matrices */
+    HC2_BUF_ROWS, /* and dense rows */
     HC2_BUFS
 };
 
@@ -544,6 +546,11 @@ typedef struct
     int allow_twopass; /* as the structure was built */
     hdfe_coef_rowplan R;
     hdfe_coef_buf buf[HC2_BUFS];
+    /* the weights (hdfe_coef_plan_weights_id) the values and the dense
+     * factor are of; 0: unidentified */
+    unsigned long long values_id, factor_id;
+    const ST_double *values_w;
+    ST_double weakest; /* of the dense factor */
 } hc2_kept;
 
 static void hc2_kept_free(void *kept)
@@ -599,13 +606,88 @@ static ST_retcode hc2_kept_values(hc2_kept *T, const HDFE_State *S)
  * Dense S
  * ======================================================================== */
 
-/* Lower triangle of sum over the active rows of c c' / n (row-major nS x nS) */
-static ST_retcode hc2_dense_sum(const hc2_system *M, ST_double *Sd)
+/* B (nS x nS, zeroed here) += lower triangle of c c' / n over the active
+ * rows a0..a1-1. row: nS zeros, left zero. */
+HDFE_COEF_KERNEL void hc2_dense_chunk_body(const hc2_system *M, ST_int a0, ST_int a1,
+                                           ST_double *RESTRICT B, ST_double *RESTRICT row)
+{
+    const ST_int nS = M->nS;
+    const ST_int *rowptr = M->C.rowptr, *col = M->C.col;
+    const ST_double *val = M->C.val;
+    memset(B, 0, (size_t)nS * (size_t)nS * sizeof(ST_double));
+    for (ST_int a = a0; a < a1; a++)
+    {
+        const ST_int f = M->act[a];
+        const ST_int e0 = rowptr[f], e1 = rowptr[f + 1], cells = e1 - e0;
+        const ST_double ib = M->invB[f];
+        if (2 * cells > nS)
+        {
+            /* a row that meets most levels: rank-one update on the row
+             * written out densely */
+            for (ST_int e = e0; e < e1; e++)
+                row[col[e] - 1] = val ? val[e] : 1.0;
+            for (ST_int j1 = 0; j1 < nS; j1++)
+            {
+                const ST_double v1 = row[j1] * ib;
+                if (v1 == 0.0)
+                    continue;
+                hdfe_coef_row_add(B + (size_t)j1 * nS, row, v1, j1 + 1, nS);
+            }
+            for (ST_int e = e0; e < e1; e++)
+                row[col[e] - 1] = 0.0;
+        }
+        else
+        {
+            for (ST_int x = e0; x < e1; x++)
+            {
+                const ST_int j1 = col[x] - 1;
+                const ST_double v1 = (val ? val[x] : 1.0) * ib;
+                ST_double *RESTRICT Bj = B + (size_t)j1 * nS;
+                for (ST_int y = e0; y < e1; y++)
+                {
+                    const ST_int j2 = col[y] - 1;
+                    if (j2 <= j1)
+                        Bj[j2] += v1 * (val ? val[y] : 1.0);
+                }
+            }
+        }
+    }
+}
+
+static void hc2_dense_chunk_base(const hc2_system *M, ST_int a0, ST_int a1, ST_double *B,
+                                 ST_double *row)
+{
+    hc2_dense_chunk_body(M, a0, a1, B, row);
+}
+
+#if HDFE_COEF_AVX2
+HDFE_COEF_AVX2_TARGET static void hc2_dense_chunk_avx2(const hc2_system *M, ST_int a0, ST_int a1,
+                                                       ST_double *B, ST_double *row)
+{
+    hc2_dense_chunk_body(M, a0, a1, B, row);
+}
+#endif
+
+static void hc2_dense_chunk(const hc2_system *M, ST_int a0, ST_int a1, ST_double *B, ST_double *row)
+{
+#if HDFE_COEF_AVX2
+    if (HDFE_COEF_HAS_AVX2())
+    {
+        hc2_dense_chunk_avx2(M, a0, a1, B, row);
+        return;
+    }
+#endif
+    hc2_dense_chunk_base(M, a0, a1, B, row);
+}
+
+/* Lower triangle of sum over the active rows of c c' / n (row-major nS x nS).
+ * work: two buffers of the caller's (HC2_BUF_SUMS, HC2_BUF_ROWS), which a
+ * plan keeps so that no iteration maps new pages. */
+static ST_retcode hc2_dense_sum(const hc2_system *M, ST_double *Sd, hdfe_coef_buf *work)
 {
     const ST_int nS = M->nS;
     const size_t n2 = (size_t)nS * (size_t)nS;
-    const ST_int *rowptr = M->C.rowptr, *col = M->C.col;
-    const ST_double *val = M->C.val;
+    const ST_int *rowptr = M->C.rowptr;
     int nch = M->nch;
     while (nch > 1 && n2 * (size_t)nch * sizeof(ST_double) > 2 * HDFE_COEF_BUFFER_BYTES)
         nch /= 2;
@@ -617,59 +699,20 @@ static ST_retcode hc2_dense_sum(const hc2_system *M, ST_double *Sd)
      * threads would share the lines where they meet (a row of twenty
      * levels is two and a half lines) */
     const size_t bstride = n2 + HDFE_COEF_PAD, rstride = (size_t)nS + HDFE_COEF_PAD;
-    ST_double *buf = (ST_double *)malloc(bstride * (size_t)nch * sizeof(ST_double));
-    ST_double *dense = (ST_double *)calloc(rstride * (size_t)nch, sizeof(ST_double));
+    ST_double *buf = (ST_double *)hdfe_coef_buf_get(&work[HC2_BUF_SUMS],
+                                                   bstride * (size_t)nch * sizeof(ST_double));
+    ST_double *dense = (ST_double *)hdfe_coef_buf_get(&work[HC2_BUF_ROWS],
+                                                     rstride * (size_t)nch * sizeof(ST_double));
     if (!bound || !buf || !dense)
     {
         free(bound_own);
-        free(buf);
-        free(dense);
         return 920;
     }
+    memset(dense, 0, rstride * (size_t)nch * sizeof(ST_double));
 #pragma omp parallel for schedule(dynamic, 1) if (nch > 1)
     for (int c = 0; c < nch; c++)
-    {
-        ST_double *RESTRICT B = buf + (size_t)c * bstride;
-        ST_double *RESTRICT row = dense + (size_t)c * rstride;
-        memset(B, 0, n2 * sizeof(ST_double));
-        for (ST_int a = bound[c]; a < bound[c + 1]; a++)
-        {
-            const ST_int f = M->act[a];
-            const ST_int e0 = rowptr[f], e1 = rowptr[f + 1], cells = e1 - e0;
-            const ST_double ib = M->invB[f];
-            if (2 * cells > nS)
-            {
-                /* a row that meets most levels: rank-one update on the row
-                 * written out densely */
-                for (ST_int e = e0; e < e1; e++)
-                    row[col[e] - 1] = val ? val[e] : 1.0;
-                for (ST_int j1 = 0; j1 < nS; j1++)
-                {
-                    const ST_double v1 = row[j1] * ib;
-                    if (v1 == 0.0)
-                        continue;
-                    hdfe_coef_row_add(B + (size_t)j1 * nS, row, v1, j1 + 1, nS);
-                }
-                for (ST_int e = e0; e < e1; e++)
-                    row[col[e] - 1] = 0.0;
-            }
-            else
-            {
-                for (ST_int x = e0; x < e1; x++)
-                {
-                    const ST_int j1 = col[x] - 1;
-                    const ST_double v1 = (val ? val[x] : 1.0) * ib;
-                    ST_double *RESTRICT Bj = B + (size_t)j1 * nS;
-                    for (ST_int y = e0; y < e1; y++)
-                    {
-                        const ST_int j2 = col[y] - 1;
-                        if (j2 <= j1)
-                            Bj[j2] += v1 * (val ? val[y] : 1.0);
-                    }
-                }
-            }
-        }
-    }
+        hc2_dense_chunk(M, bound[c], bound[c + 1], buf + (size_t)c * bstride,
+                        dense + (size_t)c * rstride);
 #pragma omp parallel for schedule(static) if (n2 > HDFE_COEF_PARALLEL_MIN)
     for (ST_int j1 = 0; j1 < nS; j1++)
     {
@@ -682,8 +725,6 @@ static ST_retcode hc2_dense_sum(const hc2_system *M, ST_double *Sd)
         }
     }
     free(bound_own);
-    free(buf);
-    free(dense);
     return 0;
 }
 
@@ -700,10 +741,10 @@ static ST_int hc2_find(ST_int *parent, ST_int x)
 /* Factor of S in Sd (nS x nS) with one level of each connected component
  * held at zero; dead marks those levels. */
 static ST_retcode hc2_dense_factor(const hc2_system *M, ST_double *Sd, unsigned char *dead,
-                                   ST_double *weakest)
+                                   ST_double *weakest, hdfe_coef_buf *work)
 {
     const ST_int nS = M->nS;
-    ST_retcode rc = hc2_dense_sum(M, Sd);
+    ST_retcode rc = hc2_dense_sum(M, Sd, work);
     if (rc)
         return rc;
     ST_int *parent = (ST_int *)malloc((size_t)nS * sizeof(ST_int));
@@ -947,7 +988,17 @@ static ST_retcode hc2_setup(hc2_context *X, const HDFE_State *S, hdfe_coef_plan 
             hdfe_coef_plan_bind(plan, S, T, hc2_kept_free);
         }
         X->T = T;
-        rc = hc2_kept_values(T, S);
+        /* the same weights as at the last call: what follows them stands */
+        if (!(plan->weights_id && T->values_id == plan->weights_id && T->values_w == S->weights))
+        {
+            T->values_id = T->factor_id = 0;
+            rc = hc2_kept_values(T, S);
+            if (!rc)
+            {
+                T->values_id = plan->weights_id;
+                T->values_w = S->weights;
+            }
+        }
         /* a copy that shares the kept arrays: nothing of it is freed here */
         *M = T->M;
         X->R = &T->R;
@@ -984,8 +1035,21 @@ static ST_retcode hc2_setup(hc2_context *X, const HDFE_State *S, hdfe_coef_plan 
         X->dead = (unsigned char *)hdfe_coef_buf_get(&buf[HC2_BUF_DEAD], (size_t)nS);
         if (!X->Sd || !X->dead)
             return 920;
-        if ((rc = hc2_dense_factor(M, X->Sd, X->dead, &X->weakest)))
-            return rc;
+        hc2_kept *T = X->T;
+        if (T && T->factor_id && T->factor_id == T->values_id)
+            X->weakest = T->weakest; /* Sd and dead hold the factor */
+        else
+        {
+            if (T)
+                T->factor_id = 0;
+            if ((rc = hc2_dense_factor(M, X->Sd, X->dead, &X->weakest, buf)))
+                return rc;
+            if (T)
+            {
+                T->factor_id = T->values_id;
+                T->weakest = X->weakest;
+            }
+        }
     }
     else
     {
@@ -1174,7 +1238,8 @@ static HDFE_SolveResult hc2_partial_out(const HDFE_State *S, hdfe_coef_plan *pla
  * Entry point
  * ======================================================================== */
 
-int hdfe_coef_applies(const HDFE_State *S)
+/* The factors are ones this module solves for */
+static int hdfe_coef_factors_apply(const HDFE_State *S)
 {
     if (!S || !S->factors || S->G < 2 || S->G > HDFE_COEF_MAX_EFFECTS || S->N < 1)
         return 0;
@@ -1184,6 +1249,17 @@ int hdfe_coef_applies(const HDFE_State *S)
         if (f->slope || !f->levels || f->num_levels < 1)
             return 0;
     }
+    return 1;
+}
+
+/* Positive weights from lightest to heaviest span a range the module takes */
+static int hdfe_coef_span_ok(ST_double lightest, ST_double heaviest)
+{
+    return !(heaviest > 0.0 && !(lightest * HDFE_COEF_WEIGHT_SPAN >= heaviest));
+}
+
+static int hdfe_coef_weights_apply(const HDFE_State *S)
+{
     /* Positive weights that span more than HDFE_COEF_WEIGHT_SPAN: a level
      * tied to the others only through the lightest rows has a pivot near
      * rounding, the solve holds it at zero, and those rows' residuals are
@@ -1208,10 +1284,15 @@ int hdfe_coef_applies(const HDFE_State *S)
                     heaviest = w;
             }
         }
-        if (heaviest > 0.0 && !(lightest * HDFE_COEF_WEIGHT_SPAN >= heaviest))
+        if (!hdfe_coef_span_ok(lightest, heaviest))
             return 0;
     }
     return 1;
+}
+
+int hdfe_coef_applies(const HDFE_State *S)
+{
+    return hdfe_coef_factors_apply(S) && hdfe_coef_weights_apply(S);
 }
 
 /* S passed hdfe_coef_applies(); plan may be NULL */
@@ -1253,7 +1334,21 @@ HDFE_SolveResult hdfe_coef_partial_out_plan(const HDFE_State *S, hdfe_coef_plan 
                                             hdfe_coef_method method, int *declined)
 {
     *declined = 0;
-    if (!hdfe_coef_applies(S))
+    int applies = hdfe_coef_factors_apply(S);
+    if (applies && plan && plan->weights_id && plan->range_id == plan->weights_id &&
+        plan->range_w == S->weights && S->has_weights)
+        applies = plan->range_ok;
+    else if (applies)
+    {
+        applies = hdfe_coef_weights_apply(S);
+        if (plan && plan->weights_id && S->has_weights && S->weights)
+        {
+            plan->range_id = plan->weights_id;
+            plan->range_w = S->weights;
+            plan->range_ok = applies;
+        }
+    }
+    if (!applies)
     {
         *declined = 1;
         return (HDFE_SolveResult){0, 0, 0};
@@ -1333,7 +1428,14 @@ void hdfe_coef_plan_bind(hdfe_coef_plan *plan, const HDFE_State *S, void *kept,
 {
     if (plan->kept && plan->kept != kept && plan->kept_free)
         plan->kept_free(plan->kept);
+    const unsigned long long weights_id = plan->weights_id, range_id = plan->range_id;
+    const ST_double *range_w = plan->range_w;
+    const int range_ok = plan->range_ok;
     memset(plan, 0, sizeof(*plan));
+    plan->weights_id = weights_id;
+    plan->range_id = range_id;
+    plan->range_w = range_w;
+    plan->range_ok = range_ok;
     plan->kept = kept;
     plan->kept_free = kept_free;
     if (!kept)
@@ -1345,6 +1447,22 @@ void hdfe_coef_plan_bind(hdfe_coef_plan *plan, const HDFE_State *S, void *kept,
         plan->levels[g] = S->factors[g].levels;
         plan->nlev[g] = S->factors[g].num_levels;
     }
+}
+
+void hdfe_coef_plan_weights_id(hdfe_coef_plan *plan, unsigned long long id)
+{
+    if (plan)
+        plan->weights_id = id;
+}
+
+void hdfe_coef_plan_weights_range(hdfe_coef_plan *plan, const ST_double *w, unsigned long long id,
+                                  ST_double lightest, ST_double heaviest)
+{
+    if (!plan || !id || !w)
+        return;
+    plan->range_id = id;
+    plan->range_w = w;
+    plan->range_ok = hdfe_coef_span_ok(lightest, heaviest);
 }
 
 void hdfe_coef_plan_free(hdfe_coef_plan *plan)

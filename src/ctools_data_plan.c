@@ -78,6 +78,16 @@ static stata_retcode ctools_io_marker_obs_map(ST_int obs1, size_t n_range,
     return rc;
 }
 
+/* obs_map[i] = obs1 + i, filled by all threads: at millions of rows the
+ * serial fill was a few milliseconds of page faults on one core while the
+ * others waited (the row tiles that follow read it by the same blocks). */
+static void ctools_io_identity_map(perm_idx_t *obs_map, ST_int obs1, size_t n)
+{
+    #pragma omp parallel for schedule(static) if (n >= MIN_OBS_PER_THREAD * 2)
+    for (size_t i = 0; i < n; i++)
+        obs_map[i] = (perm_idx_t)(obs1 + (ST_int)i);
+}
+
 stata_retcode ctools_io_build_obs_map(size_t obs_start, size_t obs_end, int flags,
                                       perm_idx_t **obs_map_out, size_t *n_filtered_out,
                                       size_t *n_range_out, int *was_filtered_out)
@@ -123,10 +133,7 @@ stata_retcode ctools_io_build_obs_map(size_t obs_start, size_t obs_end, int flag
         obs_map = (perm_idx_t *)ctools_safe_cacheline_alloc2(n_filtered, sizeof(perm_idx_t));
         if (obs_map == NULL)
             return STATA_ERR_MEMORY;
-        for (size_t i = 0; i < n_filtered; i++)
-        {
-            obs_map[i] = (perm_idx_t)(obs1 + (ST_int)i);
-        }
+        ctools_io_identity_map(obs_map, obs1, n_filtered);
         *obs_map_out = obs_map;
         *n_filtered_out = n_filtered;
         *n_range_out = n_range;
@@ -214,8 +221,7 @@ stata_retcode ctools_io_build_obs_map(size_t obs_start, size_t obs_end, int flag
         return STATA_ERR_MEMORY;
     }
 
-    for (size_t i = 0; i < prefix; i++)
-        obs_map[i] = (perm_idx_t)(obs1 + (ST_int)i);
+    ctools_io_identity_map(obs_map, obs1, prefix);
     size_t idx = prefix;
     if (selected)
     {

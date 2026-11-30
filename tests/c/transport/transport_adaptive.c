@@ -202,6 +202,127 @@ static void numeric_tiles(void)
     fail_aligned = 0;
 }
 
+/* Marker loads of numeric columns read the marker inside the row tiles: the
+ * same rows, values, map and missing flags as `if marker' at every selection
+ * density and thread count, the two-pass load when a column cannot be
+ * allocated, and read errors of either kind. The marker is the last plugin
+ * variable; missing counts as nonzero. */
+static int marker_pattern;
+static int marker_selects(int row)
+{
+    return marker_pattern == 0 ? 1 : marker_pattern == 1 ? row % 2 != 0 :
+        marker_pattern == 2 ? row % 997 == 5 : marker_pattern == 3 ? 0 : row > nrows / 2;
+}
+static ST_retcode read_marked(ST_int v, ST_int row, double *out)
+{
+    assert(v >= 1 && v <= ncols && row >= 1 && row <= nrows);
+    if (row == bad_row && (!bad_var || v == bad_var)) return 459;
+    if (v == ncols) *out = !marker_selects(row) ? 0 : row % 101 == 0 ? SV_missval : 1;
+    else *out = v == 2 && row % 103 == 0 ? SV_missval : number_value(v, row);
+    return 0;
+}
+static void check_marked(const ctools_filtered_data *fd, int first, int last, const int *vars, int k)
+{
+    size_t out = 0;
+    int some[3] = {0, 0, 0};
+    assert(fd->data.nvars == (size_t)k && fd->n_range == (size_t)(last - first + 1));
+    for (int row = first; row <= last; row++) if (marker_selects(row)) {
+        assert(fd->obs_map[out] == (perm_idx_t)row);
+        for (int j = 0; j < k; j++) {
+            double want;
+            read_marked(vars[j], row, &want);
+            assert(fd->data.vars[j].type == STATA_TYPE_DOUBLE && fd->data.vars[j].data.dbl[out] == want);
+            some[j] |= !(want < SV_missval);
+        }
+        out++;
+    }
+    assert(fd->data.nobs == out && fd->was_filtered == (out != fd->n_range));
+    for (int j = 0; j < k && out; j++)
+        assert(fd->data.vars[j].missing_state == (some[j] ? CTOOLS_MISSING_SOME : CTOOLS_MISSING_NONE));
+}
+static void marker_tiles(void)
+{
+    mock.safevdata = mock.vdata = read_marked;
+    shape = 0;
+    ncols = 4;
+    int vars[3] = {1, 2, 3};
+    const int rows[] = {IO_AUTO_TILE_MIN_ROWS + 4, 3 * IO_AUTO_TILE_MIN_ROWS + 517};
+    const int teams[] = {1, 4, 12};
+    for (int r = 0; r < 2; r++) for (int t = 0; t < 3; t++) {
+        nrows = rows[r];
+        ctools_set_max_threads(teams[t]);
+        for (marker_pattern = 0; marker_pattern <= 4; marker_pattern++) {
+            for (int fail = 0; fail <= 3; fail++) {
+                fail_aligned = fail;
+                ctools_filtered_data fd;
+                int flags = CTOOLS_LOAD_MARKER | (fail % 2 ? CTOOLS_LOAD_NO_SORT_ORDER : 0);
+                stata_retcode rc = ctools_data_load(&fd, vars, 3, 3, nrows - 2, flags);
+                if (rc == STATA_OK) check_marked(&fd, 3, nrows - 2, vars, 3);
+                else assert(fail && marker_pattern != 3 && rc == STATA_ERR_MEMORY);
+                ctools_filtered_data_free(&fd);
+                fail_aligned = 0;
+            }
+            for (bad_var = 2; bad_var <= 4; bad_var += 2) {
+                bad_row = 1005;
+                if (bad_var == 2 && !marker_selects(bad_row)) continue;
+                ctools_filtered_data fd;
+                assert(ctools_data_load(&fd, vars, 3, 3, nrows - 2, CTOOLS_LOAD_MARKER) == STATA_ERR_STATA_READ);
+                assert(!fd.data.vars && !fd.data.sort_order && !fd.obs_map);
+                ctools_filtered_data_free(&fd);
+            }
+            bad_row = 0;
+            bad_var = 0;
+        }
+        ctools_destroy_global_pool();
+    }
+    ctools_set_max_threads(4);
+    mock.safevdata = mock.vdata = read_number;
+}
+
+
+/* CTOOLS_LOAD_FILL_MARKER writes 1 to the last plugin variable on every
+ * observation of the range, once, in row tiles or after a column load, and
+ * reports a failed store */
+static unsigned char *filled_rows;
+static ST_retcode write_marker(ST_int v, ST_int row, double value)
+{
+    assert(v == ncols && value == 1 && row >= 1 && row <= nrows);
+    if (row == bad_row) return 459;
+    filled_rows[row - 1]++;
+    return 0;
+}
+static void fill_markers(void)
+{
+    mock.safestore = write_marker;
+    shape = 0; ncols = 4; filter = 0;
+    int vars[3] = {1, 2, 3};
+    const int rows[] = {1003, IO_AUTO_TILE_MIN_ROWS + 4, 2 * IO_AUTO_TILE_MIN_ROWS + 3};
+    for (int r = 0; r < 3; r++) for (int k = 1; k <= 3; k += 2) {
+        nrows = rows[r];
+        filled_rows = calloc((size_t)nrows, 1);
+        assert(filled_rows);
+        ctools_filtered_data fd;
+        assert(ctools_data_load(&fd, vars, k, 3, nrows - 2,
+                                CTOOLS_LOAD_SKIP_IF | CTOOLS_LOAD_FILL_MARKER) == STATA_OK);
+        assert(fd.data.nobs == (size_t)nrows - 4);
+        for (int row = 1; row <= nrows; row++) assert(filled_rows[row - 1] == (row >= 3 && row <= nrows - 2));
+        for (int j = 0; j < k; j++)
+            for (size_t i = 0; i < fd.data.nobs; i++) assert(fd.data.vars[j].data.dbl[i] == number_value(vars[j], (int)i + 3));
+        ctools_filtered_data_free(&fd);
+        bad_row = 501;
+        assert(ctools_data_load(&fd, vars, k, 3, nrows - 2,
+                                CTOOLS_LOAD_SKIP_IF | CTOOLS_LOAD_FILL_MARKER) != STATA_OK);
+        assert(!fd.data.vars && !fd.obs_map);
+        ctools_filtered_data_free(&fd);
+        bad_row = 0;
+        free(filled_rows);
+    }
+    ctools_filtered_data fd;
+    assert(ctools_data_load(&fd, vars, 3, 3, nrows - 2, CTOOLS_LOAD_FILL_MARKER) == STATA_ERR_INVALID_INPUT);
+    ctools_destroy_global_pool();
+    mock.safestore = write_number;
+}
+
 /* Below each numeric gate, no speculative double-column allocation should
  * occur. The interposer targets count>512 with sizeof(double): vars metadata
  * has a different element size, maps/orders use perm_idx_t, and ordinary
@@ -446,6 +567,8 @@ int main(void)
     ctools_set_max_threads(4);
     numeric_tiles();
     numeric_below_tile_gates();
+    marker_tiles();
+    fill_markers();
     ctools_destroy_global_pool();
     packed_strings();
     optional_order();

@@ -360,6 +360,25 @@ ST_int ctools_hdfe_redundant_intercepts(
 */
 ST_int ctools_hdfe_alloc_buffers(HDFE_State *state, ST_int alloc_proj, ST_int max_columns);
 
+/* Step 1 alone: inv_counts and inv_weighted_counts of every factor. Enough
+ * for a projection that keeps no buffers. Returns 0 or -1. */
+ST_int ctools_hdfe_compute_inv_counts(HDFE_State *state);
+
+/* ctools_hdfe_alloc_buffers() without the N-sized CG vectors when cg_vectors
+ * is 0: a projection on one effect (no options) reads only the inverses and
+ * thread_fe_means */
+ST_int ctools_hdfe_alloc_buffers_ex(HDFE_State *state, ST_int alloc_proj, ST_int max_columns,
+                                    int cg_vectors);
+
+/*
+    As ctools_hdfe_alloc_buffers(state, 0, max_columns), but the three N-row
+    CG vectors of each thread slot are left for hdfe_ensure_cg_buffers()
+    (hdfe_solver.h), which the iterations on the rows call before they first
+    need them: at 10M rows each vector is 80 MB, and a fit whose effects are
+    solved for their coefficients needs none.
+*/
+ST_int ctools_hdfe_alloc_buffers_lazy(HDFE_State *state, ST_int max_columns);
+
 /*
     Free all dynamically allocated memory in an HDFE_State.
 

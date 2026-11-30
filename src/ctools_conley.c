@@ -424,7 +424,7 @@ ST_retcode ctools_vce_conley(const ctools_vce_data *d, const ctools_conley_spec 
         const int w_norm = d->normalize_weights && d->weights != NULL &&
                            (d->weight_type == 1 || d->weight_type == 3);
         ST_double scale = 1.0;
-        if (w_norm) {
+        if (w_norm && d->normalize_weights != 2) {
             ST_double sum_w = 0.0;
             for (i = 0; i < N; i++) sum_w += d->weights[i];
             if (!isfinite(sum_w) || sum_w <= 0) { rc = 498; goto done; }

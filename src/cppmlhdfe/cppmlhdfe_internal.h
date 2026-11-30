@@ -47,6 +47,15 @@ typedef struct
 {
     hdfe_coef_plan *plan;
     int counts_stale;
+    /* identifies S->weights for the plan (hdfe_coef_plan_weights_id): the
+     * projections between two weight updates then take over the level
+     * counts, cells and dense factor of the first. 0: unidentified. Whoever
+     * changes the weights changes it. */
+    unsigned long long weights_id;
+    /* the lightest and heaviest positive weight of the weights numbered
+     * range_id, as the weight update found them */
+    unsigned long long range_id;
+    ST_double lightest, heaviest;
 } ppml_projection;
 /* ppml_partial() with kept (may be NULL: then exactly ppml_partial) */
 HDFE_SolveResult ppml_partial_kept(const PPML_Options *options, HDFE_State *S,
@@ -60,7 +69,13 @@ int ppml_simplex_tableau(double *X, int n, int k, int maxiter, int *separated);
 int ppml_simplex(const PPML_Options *options, HDFE_State *S, const double *y, const double *X,
                  const double *w_user, int weight_type, const double *w_pos, int N, int K,
                  int *separated);
-int ppml_relu_basis(HDFE_State *S, const double *X, int N, int K, double *q, int nthreads);
+/* ppml_simplex() with the fit's plan (or NULL) and N x K scratch of the
+ * caller (or NULL: allocated here) */
+int ppml_simplex_ex(const PPML_Options *options, HDFE_State *S, const double *y, const double *X,
+                    const double *w_user, int weight_type, const double *w_pos, int N, int K,
+                    int *separated, hdfe_coef_plan *plan, double *scratch);
+int ppml_relu_basis(HDFE_State *S, const double *X, int N, int K, double *q, int nthreads,
+                    hdfe_coef_plan *plan);
 ST_int ppml_relu_ex(const PPML_Options *options, HDFE_State *S, const ST_double *y,
                     const ST_double *X, ST_int N, ST_int K, ST_int *separated, ST_int nthreads,
                     ST_double *certificate);
@@ -69,6 +84,12 @@ ST_int ppml_relu_ex(const PPML_Options *options, HDFE_State *S, const ST_double 
 ST_int ppml_relu_ex2(const PPML_Options *options, HDFE_State *S, const ST_double *y,
                      const ST_double *X, ST_int N, ST_int K, ST_int *separated, ST_int nthreads,
                      ST_double *certificate, ST_int *iterations);
+/* ppml_relu_ex2() with the fit's plan (or NULL) and N (K + 2) doubles of
+ * the caller's scratch (or NULL: allocated here) */
+ST_int ppml_relu_ex3(const PPML_Options *options, HDFE_State *S, const ST_double *y,
+                     const ST_double *X, ST_int N, ST_int K, ST_int *separated, ST_int nthreads,
+                     ST_double *certificate, ST_int *iterations, hdfe_coef_plan *plan,
+                     ST_double *scratch);
 /* ppmlhdfe's messages (Mata %g of a small positive number: d.dddde-XX) */
 void ppml_format_small_g(char *buffer, size_t size, double value);
 ST_int ppml_relu(const PPML_Options *options, HDFE_State *S, const double *y, const double *X,
@@ -95,8 +116,10 @@ void ppml_update_fe_counts(HDFE_State *S, const ST_double *irls_w, ST_int N);
  * finite are left as they are and reported. Returns 0 or 920.
  *
  * ppml_irls_step_weights: irls_w = max(mu * w_user / user_weight_scale,
- * DBL_MIN), zero where excluded (may be NULL) is set, and *sum their sum over
- * the fixed blocks of ppml_update_fe_weights. Returns 0 or 920. */
+ * DBL_MIN), zero where excluded (may be NULL) is set, *sum their sum over
+ * the fixed blocks of ppml_update_fe_weights, and *lightest and *heaviest
+ * the extremes of the positive ones (INFINITY and 0 without any). Returns 0
+ * or 920. */
 typedef struct
 {
     ST_double max_eta_change, deviance;
@@ -105,12 +128,23 @@ typedef struct
 void ppml_irls_step_eta(const ST_double *X_part, ST_int N, ST_int K, const ST_double *beta,
                         const ST_double *z, const ST_double *z_part, const ST_double *offset,
                         ST_double *eta_new, int *eta_not_finite, int *mu_overflow);
+/* The weights ppml_irls_step_weights() would form from the new means without
+ * excluded rows, formed by the same pass into w (another array than the
+ * current weights'), with their sum (in the same blocks) and extremes */
+typedef struct
+{
+    ST_double *w;                /* N; NULL: none are formed */
+    ST_double user_weight_scale;
+    ST_double sum, lightest, heaviest;
+} ppml_next_weights;
 ST_retcode ppml_irls_step_means(const ST_double *y, const ST_double *eta_new,
                                 const ST_double *offset, const ST_double *w_user, ST_int N,
-                                ST_double *eta, ST_double *mu, ppml_step_means *out);
+                                ST_double *eta, ST_double *mu, ppml_step_means *out,
+                                ppml_next_weights *next);
 ST_retcode ppml_irls_step_weights(const ST_double *mu, const ST_double *w_user,
                                   ST_double user_weight_scale, const ST_int *excluded, ST_int N,
-                                  ST_double *irls_w, ST_double *sum);
+                                  ST_double *irls_w, ST_double *sum, ST_double *lightest,
+                                  ST_double *heaviest);
 /* ppmlhdfe floors the IRLS mean at Mata's epsilon(100), the spacing of
    doubles at 100 (2^-46), and has no upper bound. */
 #define PPML_MU_FLOOR 1.4210854715202004e-14
@@ -135,6 +169,12 @@ void ppml_compute_loglik_pair_scaled(const ST_double *y, ST_double y_scale, cons
                                      const ST_double *offset, ST_double log_scale,
                                      const ST_double *w_user, ST_double eta0, ST_int N,
                                      ST_double *ll, ST_double *ll0);
+/* The saturated log likelihood sum(w (y log y - y - lngamma(y + 1))) of the
+ * outcomes y[i] * y_scale and, in the same pass, the null model's log
+ * likelihood at eta0. ll at the fit is then saturated less half the raw
+ * deviance in the same units. Returns 0 or 920. */
+ST_retcode ppml_loglik_saturated(const ST_double *y, ST_double y_scale, const ST_double *w_user,
+                                 ST_double eta0, ST_int N, dd_real *saturated, ST_double *ll0);
 /* ppml_compute_deviance(y, eta, offset, w_user, N) that also stores the
  * means, mu[i] = exp(eta[i] + offset[i]) floored at PPML_MU_FLOOR: the
  * deviance takes each exp() as evaluated for mu (before the floor), so both
@@ -144,9 +184,9 @@ ST_double ppml_means_deviance(const ST_double *y, const ST_double *eta, const ST
 /* The double-double sum of x over fixed blocks of rows, each in row order,
  * the blocks then added in order: the same at every thread count */
 dd_real ppml_block_sum_dd(const ST_double *x, ST_int N);
-/* fe = eta - X b for the N x K column-major X. X b is left in xb (N): every
- * row accumulates its products over the regressors in order from zero, as
- * ctools_matvec_add() into a zeroed vector does. */
+/* fe = eta - X b for the N x K column-major X: every row accumulates X b's
+ * products over the regressors in order from zero, as ctools_matvec_add()
+ * into a zeroed vector does. */
 void ppml_fixed_effect_part(const ST_double *X, ST_int N, ST_int K, const ST_double *beta,
-                            const ST_double *eta, ST_double *xb, ST_double *fe);
+                            const ST_double *eta, ST_double *fe);
 #endif

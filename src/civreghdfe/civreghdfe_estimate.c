@@ -876,6 +876,8 @@ ST_retcode ivest_fit_core(civ_fit_io *io)
     ST_double *XtPzy = NULL;
     ST_double *temp1 = NULL;
     ST_double *X_all = NULL;
+    /* [X_exog, X_endog]: the caller's when it laid them out together */
+    const ST_double *Xa = extra ? extra->X_all : NULL;
     ST_double *resid = NULL;
     ST_double *X_hat = NULL;
     ST_double *ZtZ_inv_Zty = NULL;
@@ -961,11 +963,11 @@ ST_retcode ivest_fit_core(civ_fit_io *io)
     XtPzX = (ST_double *)ctools_safe_calloc3((size_t)K_total, (size_t)K_total, sizeof(ST_double));
     XtPzy = (ST_double *)ctools_safe_calloc2((size_t)K_total, sizeof(ST_double));
     temp1 = (ST_double *)ctools_safe_calloc3((size_t)K_iv, (size_t)K_total, sizeof(ST_double));
-    X_all = (ST_double *)ctools_safe_malloc3((size_t)N, (size_t)K_total, sizeof(ST_double));
+    if (!Xa) Xa = X_all = (ST_double *)ctools_safe_malloc3((size_t)N, (size_t)K_total, sizeof(ST_double));
     resid = (ST_double *)ctools_safe_malloc2((size_t)N, sizeof(ST_double));
 
     if (!ZtZ || !ZtZ_inv || !ZtX || !Zty || !XtPzX || !XtPzy ||
-        !temp1 || !X_all || !resid) {
+        !temp1 || !Xa || !resid) {
         if (report) SF_error("civreghdfe: Memory allocation failed\n");
         est_rc = 920;
         goto est_cleanup;
@@ -973,7 +975,7 @@ ST_retcode ivest_fit_core(civ_fit_io *io)
 
     /* Combine X_exog and X_endog into X_all */
     /* Layout: [X_exog (N x K_exog) | X_endog (N x K_endog)] */
-    if (K_exog > 0 && X_exog) {
+    if (X_all && K_exog > 0 && X_exog) {
         size_t exog_size;
         if (ctools_safe_alloc_size((size_t)N, (size_t)K_exog, sizeof(ST_double), &exog_size) != 0) {
             if (report) SF_error("civreghdfe: Size overflow in memcpy\n");
@@ -982,7 +984,7 @@ ST_retcode ivest_fit_core(civ_fit_io *io)
         }
         memcpy(X_all, X_exog, exog_size);
     }
-    if (K_endog > 0 && X_endog) {
+    if (X_all && K_endog > 0 && X_endog) {
         size_t endog_size;
         if (ctools_safe_alloc_size((size_t)N, (size_t)K_endog, sizeof(ST_double), &endog_size) != 0) {
             if (report) SF_error("civreghdfe: Size overflow in memcpy\n");
@@ -993,7 +995,9 @@ ST_retcode ivest_fit_core(civ_fit_io *io)
     }
 
     /* Step 1: Compute Z'Z (weighted if needed) */
-    if (weights && weight_type != 0) {
+    if (extra && extra->ZtZ) {
+        memcpy(ZtZ, extra->ZtZ, (size_t)K_iv * K_iv * sizeof(ST_double));
+    } else if (weights && weight_type != 0) {
         matmul_atdb(Z, Z, weights, N, K_iv, K_iv, ZtZ);
     } else {
         ctools_matmul_ata(Z, N, K_iv, ZtZ);
@@ -1018,12 +1022,15 @@ ST_retcode ivest_fit_core(civ_fit_io *io)
     }
 
     /* Step 3: Compute Z'X and Z'y */
-    if (weights && weight_type != 0) {
-        matmul_atdb(Z, X_all, weights, N, K_iv, K_total, ZtX);
+    if (extra && extra->ZtX && extra->Zty) {
+        memcpy(ZtX, extra->ZtX, (size_t)K_iv * K_total * sizeof(ST_double));
+        memcpy(Zty, extra->Zty, (size_t)K_iv * sizeof(ST_double));
+    } else if (weights && weight_type != 0) {
+        matmul_atdb(Z, Xa, weights, N, K_iv, K_total, ZtX);
         /* Z'y: each element sums (z * w) * y, as Z'X does */
         matmul_atdb(Z, y, weights, N, K_iv, 1, Zty);
     } else {
-        matmul_atb(Z, X_all, N, K_iv, K_total, ZtX);
+        matmul_atb(Z, Xa, N, K_iv, K_total, ZtX);
         /* Z'y */
         matmul_atb(Z, y, N, K_iv, 1, Zty);
     }
@@ -1041,21 +1048,14 @@ ST_retcode ivest_fit_core(civ_fit_io *io)
      * condition number ~10^8 for X'PzX, the ~15 digit X'PzX precision after
      * compact triple-product leaves only ~7 sigfigs after inversion. The
      * X_hat approach gives ~19 digit X'PzX precision (Kahan N-length dots),
-     * leaving ~11 sigfigs after inversion. */
-    X_hat = (ST_double *)ctools_safe_malloc3((size_t)N, (size_t)K_total, sizeof(ST_double));
-    if (!X_hat) {
-        if (report) SF_error("civreghdfe: Memory allocation failed for X_hat\n");
-        est_rc = 920;
-        goto est_cleanup;
-    }
-
-    /* X_hat[i,j] = sum_{k=0}^{K_iv-1} Z[i,k] * temp1[k,j], accumulated in
-     * that order for every element (row blocks in parallel).
-     * For weighted: X_hat = sqrt(W) * Z * temp1 so X_hat'X_hat = X'W*PzX */
-    /* weighted: each row times sqrt(w) in the same pass */
+     * leaving ~11 sigfigs after inversion.
+     *
+     * X_hat[i,j] = sum_{k=0}^{K_iv-1} Z[i,k] * temp1[k,j], accumulated in
+     * that order for every element, and for weighted fits times sqrt(w[i])
+     * (X_hat'X_hat = X'W*PzX). ctools_kahan_cross_xb() forms X_hat and y_hat
+     * a few thousand rows at a time inside the cross product; only when it
+     * cannot are they formed whole. */
     const int root_w = weights && weight_type != 0;
-    if (root_w) ctools_matmul_xb_sqrtw(Z, N, K_iv, temp1, K_total, weights, X_hat);
-    else ctools_matmul_xb(Z, N, K_iv, temp1, K_total, X_hat);
 
     /* X'Pzy = X_hat' * y_hat where y_hat = Z * (Z'Z)^{-1} * Z'y */
     /* Step 6: Compute (Z'Z)^-1 * Z'y */
@@ -1073,22 +1073,31 @@ ST_retcode ivest_fit_core(civ_fit_io *io)
         ZtZ_inv_Zty[i] = sum;
     }
 
-    /* Compute y_hat = Z * ZtZ_inv_Zty, then X'PzX = X_hat' * X_hat and
-     * X'Pzy = X_hat' * y_hat with Kahan-compensated products: every element
-     * an independent sum, all of them in one blocked pass over the rows */
-    {
-        ST_double *y_hat = (ST_double *)malloc(N * sizeof(ST_double));
-        if (!y_hat) {
+    /* X'PzX = X_hat' * X_hat and X'Pzy = X_hat' * y_hat with Kahan-compensated
+     * products: every element an independent sum, all of them in one blocked
+     * pass over the rows */
+    if (ctools_kahan_cross_xb(Z, N, K_iv, temp1, ZtZ_inv_Zty, root_w ? weights : NULL,
+                              K_total, XtPzX, XtPzy) != 0) {
+        X_hat = (ST_double *)ctools_safe_malloc3((size_t)N, (size_t)K_total, sizeof(ST_double));
+        ST_double *y_hat = (ST_double *)ctools_safe_malloc2((size_t)N, sizeof(ST_double));
+        if (!X_hat || !y_hat) {
+            free(y_hat);
+            if (report) SF_error("civreghdfe: Memory allocation failed for X_hat\n");
             est_rc = 920;
             goto est_cleanup;
         }
-        if (root_w) ctools_matmul_xb_sqrtw(Z, N, K_iv, ZtZ_inv_Zty, 1, weights, y_hat);
-        else ctools_matmul_xb(Z, N, K_iv, ZtZ_inv_Zty, 1, y_hat);
+        if (root_w) {
+            ctools_matmul_xb_sqrtw(Z, N, K_iv, temp1, K_total, weights, X_hat);
+            ctools_matmul_xb_sqrtw(Z, N, K_iv, ZtZ_inv_Zty, 1, weights, y_hat);
+        } else {
+            ctools_matmul_xb(Z, N, K_iv, temp1, K_total, X_hat);
+            ctools_matmul_xb(Z, N, K_iv, ZtZ_inv_Zty, 1, y_hat);
+        }
         ctools_kahan_cross(X_hat, y_hat, N, K_total, XtPzX, XtPzy);
         free(y_hat);
+        free(X_hat);
+        X_hat = NULL;
     }
-    free(X_hat);
-    X_hat = NULL;
 
     /* Step 6b: For k-class estimation (k != 1), compute X'X and X'y */
     XkX = (ST_double *)calloc(K_total * K_total, sizeof(ST_double));
@@ -1110,17 +1119,19 @@ ST_retcode ivest_fit_core(civ_fit_io *io)
         }
 
         /* Compute X'X */
-        if (weights && weight_type != 0) {
-            matmul_atdb(X_all, X_all, weights, N, K_total, K_total, XtX);
+        if (extra && extra->XtX) {
+            memcpy(XtX, extra->XtX, (size_t)K_total * K_total * sizeof(ST_double));
+        } else if (weights && weight_type != 0) {
+            matmul_atdb(Xa, Xa, weights, N, K_total, K_total, XtX);
         } else {
-            matmul_atb(X_all, X_all, N, K_total, K_total, XtX);
+            matmul_atb(Xa, Xa, N, K_total, K_total, XtX);
         }
 
         /* Compute X'y */
         if (weights && weight_type != 0) {
             for (i = 0; i < K_total; i++) {
                 ST_double sum = 0.0;
-                const ST_double *x_col = X_all + (size_t)i * N;
+                const ST_double *x_col = Xa + (size_t)i * N;
                 for (k = 0; k < N; k++) {
                     sum += x_col[k] * weights[k] * y[k];
                 }
@@ -1129,7 +1140,7 @@ ST_retcode ivest_fit_core(civ_fit_io *io)
         } else {
             for (i = 0; i < K_total; i++) {
                 ST_double sum = 0.0;
-                const ST_double *x_col = X_all + (size_t)i * N;
+                const ST_double *x_col = Xa + (size_t)i * N;
                 for (k = 0; k < N; k++) {
                     sum += x_col[k] * y[k];
                 }
@@ -1255,7 +1266,7 @@ ST_retcode ivest_fit_core(civ_fit_io *io)
         ST_double pred = 0.0;
         #pragma omp simd reduction(+:pred)
         for (ST_int kk = 0; kk < K_total; kk++) {
-            pred += X_all[(size_t)kk * N + i] * beta[kk];
+            pred += Xa[(size_t)kk * N + i] * beta[kk];
         }
         resid[i] = y[i] - pred;
     }
@@ -1362,7 +1373,7 @@ ST_retcode ivest_fit_core(civ_fit_io *io)
         gmm_ctx.XtPzX = XtPzX;
         gmm_ctx.XtPzy = XtPzy;
         gmm_ctx.temp_kiv_ktotal = temp1;
-        gmm_ctx.X_all = X_all;
+        gmm_ctx.X_all = Xa;
         gmm_ctx.om = &om;
         gmm_ctx.verbose = report ? verbose : 0;
         gmm_ctx.report = report;
@@ -1427,7 +1438,7 @@ ST_retcode ivest_fit_core(civ_fit_io *io)
         cue_ctx.XtPzX = XtPzX;
         cue_ctx.XtPzy = XtPzy;
         cue_ctx.temp_kiv_ktotal = temp1;
-        cue_ctx.X_all = X_all;
+        cue_ctx.X_all = Xa;
         cue_ctx.om = &om;
         cue_ctx.verbose = report ? verbose : 0;
         cue_ctx.report = report;
@@ -1525,7 +1536,8 @@ static ST_double civ_cond_sym(const ST_double *A, ST_int n)
 }
 
 static ST_retcode civ_store_sw(const ST_double *S_main, const ST_double *ZtZ, const ST_double *ZtZ_inv,
-                               const ST_double *X_all, const ST_double *weights, ST_int weight_type,
+                               const ST_double *X_all, const ST_double *XtX_pre,
+                               const ST_double *weights, ST_int weight_type,
                                ST_int N, ST_double N_eff, ST_int K_iv, ST_int K_total,
                                ST_int est_method, const ST_double *W0, ST_int iv_w,
                                ST_double rss, ST_int dofminus)
@@ -1557,7 +1569,8 @@ static ST_retcode civ_store_sw(const ST_double *S_main, const ST_double *ZtZ, co
     if (!rc && X_all && K_total > 0) {
         ST_double *XX = (ST_double *)calloc((size_t)K_total * K_total, sizeof(ST_double));
         if (!XX) return 920;
-        if (weights && weight_type != 0) ctools_matmul_atdb(X_all, X_all, weights, N, K_total, K_total, XX);
+        if (XtX_pre) memcpy(XX, XtX_pre, (size_t)K_total * K_total * sizeof(ST_double));
+        else if (weights && weight_type != 0) ctools_matmul_atdb(X_all, X_all, weights, N, K_total, K_total, XX);
         else ctools_matmul_ata(X_all, N, K_total, XX);
         rc = ctools_scal_save("__civreghdfe_condxx", civ_cond_sym(XX, K_total));
         free(XX);
@@ -1717,6 +1730,7 @@ ST_retcode ivest_compute_2sls(
     W_bread = fio.W_bread;
     W_zx = fio.W_zx;
     om = fio.om;
+    const ST_double *const Xa = extra && extra->X_all ? extra->X_all : X_all;
     if (fio.kclass_set) ctools_scal_save("__civreghdfe_k", fio.kclass);
     if (fio.bw_auto_set) ctools_scal_save("__civreghdfe_bw_auto", fio.bw_auto);
     if (est_rc) goto est_cleanup;
@@ -2231,7 +2245,7 @@ ST_retcode ivest_compute_2sls(
     /* b0(): the CUE objective at b0, also when the model is exactly
        identified (ivreg2 reports it then too) */
     est_rc = civreghdfe_compute_hansen_j(
-        y, X_all, b0 ? 0 : K_total, Z, K_iv,
+        y, Xa, b0 ? 0 : K_total, Z, K_iv,
         weights, weight_type, N, S_main,
         ((s_noniid || gmmw_ineff) && est_method != 4 && est_method != 5 && !b0 && !(S0 && effic1s)) ? NULL : resid,
         &sargan_stat, &overid_df
@@ -2278,7 +2292,7 @@ ST_retcode ivest_compute_2sls(
 
         /* C = J - J_r with the S behind J (ivreg2's smatrix()) */
         est_rc = civreghdfe_compute_cstat(
-            y, X_all, K_total, Z, K_iv, K_exog,
+            y, Xa, K_total, Z, K_iv, K_exog,
             weights, weight_type, N, S_main, sargan_stat,
             test_cols->orthog, test_cols->n_orthog,
             test_cols->orthog_x, test_cols->n_orthog_x,
@@ -2337,10 +2351,16 @@ ST_retcode ivest_compute_2sls(
     /* ivreg2's e(S) and e(W) (its scale: divided by N) and the condition
        numbers e(condzz), e(condxx) of Z'WZ and X'WX, for the main fit */
     if (extra && extra->store_sw) {
-        est_rc = civ_store_sw(S_main, ZtZ, ZtZ_inv, X_all, weights, weight_type, N, N_eff,
+        est_rc = civ_store_sw(S_main, ZtZ, ZtZ_inv, Xa, extra->XtX, weights, weight_type, N, N_eff,
                               K_iv, K_total, est_method, (W0 && !b0) ? W0 : NULL,
                               (est_method == 0 && !S0 && !W0 && !b0), rss, dofminus);
         if (est_rc) goto est_cleanup;
+    }
+
+    if (extra && extra->resid_out) {
+        *extra->resid_out = resid;
+        *extra->rss_out = rss;
+        resid = NULL;
     }
 
 est_cleanup:

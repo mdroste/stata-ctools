@@ -164,6 +164,23 @@ void hdfe_coef_plan_free(hdfe_coef_plan *plan);
  * refuse the state itself (hdfe_coef_applies() is 0), *declined is set, data
  * is left as it is and the result's status is 0: the caller iterates on the
  * rows. */
+/*
+ * The weights of the plan's next calls: while id (nonzero) stays the same,
+ * and S->weights is the same array, the caller guarantees that the values are
+ * unchanged since the plan last saw that id, and the calls take over what was
+ * derived from them (level counts, cell weights, the dense factor) instead
+ * of deriving it again. The residuals are the same to the bit. 0 (a new
+ * plan) derives everything at every call. NULL plan: nothing.
+ */
+void hdfe_coef_plan_weights_id(hdfe_coef_plan *plan, unsigned long long id);
+
+/* The lightest and heaviest positive weight of the array w numbered id, when
+ * the caller has them already (heaviest 0: no weight is positive): the
+ * plan's check of their span then takes no pass over w. NULL plan or id 0:
+ * nothing. */
+void hdfe_coef_plan_weights_range(hdfe_coef_plan *plan, const ST_double *w, unsigned long long id,
+                                  ST_double lightest, ST_double heaviest);
+
 HDFE_SolveResult hdfe_coef_partial_out_plan(const HDFE_State *S, hdfe_coef_plan *plan,
                                             ST_double *data, ST_int N, ST_int K,
                                             hdfe_coef_method method, int *declined);

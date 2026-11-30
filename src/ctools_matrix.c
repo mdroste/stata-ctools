@@ -342,11 +342,11 @@ void ctools_matmul_atdb_full(const ST_double *A, const ST_double *B, const ST_do
 
 /*
  * Sort observations by cluster_id using counting sort.
- * cluster_ids are 0-indexed and contiguous.
+ * cluster_ids are contiguous from base (0 or 1).
  * O(N + num_clusters) time.
  */
-static int vce_sort_by_cluster(const ST_int *cluster_ids, ST_int N, ST_int num_clusters,
-                               ST_int *sort_perm, ST_int *boundaries)
+static int vce_sort_by_cluster(const ST_int *cluster_ids, ST_int base, ST_int N,
+                               ST_int num_clusters, ST_int *sort_perm, ST_int *boundaries)
 {
     ST_int i;
 
@@ -359,7 +359,7 @@ static int vce_sort_by_cluster(const ST_int *cluster_ids, ST_int N, ST_int num_c
     if (!counts) return -1;
 
     for (i = 0; i < N; i++) {
-        ST_int c = cluster_ids[i];
+        ST_int c = cluster_ids[i] - base;
         if (c < 0 || c >= num_clusters) { free(counts); return -1; }
         counts[c]++;
     }
@@ -375,7 +375,7 @@ static int vce_sort_by_cluster(const ST_int *cluster_ids, ST_int N, ST_int num_c
 
     /* Fill sort_perm */
     for (i = 0; i < N; i++) {
-        ST_int c = cluster_ids[i];
+        ST_int c = cluster_ids[i] - base;
         ST_int pos = boundaries[c] + counts[c];
         sort_perm[pos] = i;
         counts[c]++;
@@ -390,6 +390,12 @@ static int vce_sort_by_cluster(const ST_int *cluster_ids, ST_int N, ST_int num_c
  */
 ST_retcode ctools_vce_robust(const ctools_vce_data *d, ST_double dof_adj, ST_double *V)
 {
+    return ctools_vce_robust_shifted(d, NULL, dof_adj, V);
+}
+
+ST_retcode ctools_vce_robust_shifted(const ctools_vce_data *d, const ST_double *shift,
+                                     ST_double dof_adj, ST_double *V)
+{
     ST_int idx, i, j, k;
     ST_int N = d->N;
     ST_int K = d->K;
@@ -402,7 +408,7 @@ ST_retcode ctools_vce_robust(const ctools_vce_data *d, ST_double dof_adj, ST_dou
     const int w_norm = d->normalize_weights && d->weights != NULL &&
                        (d->weight_type == 1 || d->weight_type == 3);
     ST_double scale = 1.0;
-    if (w_norm) {
+    if (w_norm && d->normalize_weights != 2) {
         ST_double sum_w = 0.0;
         for (idx = 0; idx < N; idx++) sum_w += d->weights[idx];
         if (!isfinite(sum_w) || sum_w <= 0) return 498;
@@ -459,7 +465,10 @@ ST_retcode ctools_vce_robust(const ctools_vce_data *d, ST_double dof_adj, ST_dou
      * some platforms. Every element of the upper triangle is an independent
      * sum; ctools_kahan_cross_weighted() takes them all in one blocked pass
      * over the rows, in parallel. */
-    ctools_kahan_cross_weighted(d->X_eff, obs_w, N, K, meat);
+    if (shift)
+        ctools_kahan_cross_weighted_shifted(d->X_eff, shift, obs_w, N, K, meat);
+    else
+        ctools_kahan_cross_weighted(d->X_eff, obs_w, N, K, meat);
     free(obs_w);
     /* Mirror upper triangle to lower */
     for (j = 0; j < K; j++) {
@@ -494,6 +503,94 @@ ST_retcode ctools_vce_robust(const ctools_vce_data *d, ST_double dof_adj, ST_dou
     free(meat);
     free(temp);
     return 0;
+}
+
+/* Column k of the effective regressors. Without shift, column k of X_eff.
+ * With it, X_eff holds the first K - 1 columns, read as x + shift[k] (the
+ * values a stored matrix of them would hold), and column K - 1 is the
+ * constant 1. kind: VCE_PLAIN, VCE_SHIFTED or VCE_ONE */
+enum { VCE_PLAIN, VCE_SHIFTED, VCE_ONE };
+typedef struct {
+    const ST_double *x;
+    ST_double add;
+    int kind;
+} vce_column;
+
+static inline vce_column vce_column_of(const ctools_vce_data *d, const ST_double *shift, ST_int k)
+{
+    vce_column c = {NULL, 0.0, VCE_PLAIN};
+    if (shift && k == d->K - 1) {
+        c.kind = VCE_ONE;
+        return c;
+    }
+    c.x = d->X_eff + (size_t)k * d->N;
+    if (shift) {
+        c.add = shift[k];
+        c.kind = VCE_SHIFTED;
+    }
+    return c;
+}
+
+/* e_w[obs] * the column's value at obs, in long double */
+static CTOOLS_INLINE long double vce_product(const ST_double *e_w, const vce_column c,
+                                             const int kind, ST_int obs)
+{
+    if (kind == VCE_ONE) return (long double)e_w[obs];
+    if (kind == VCE_SHIFTED) {
+        const ST_double v = c.x[obs] + c.add;
+        return (long double)e_w[obs] * (long double)v;
+    }
+    return (long double)e_w[obs] * (long double)c.x[obs];
+}
+
+/* acc plus the products of rows r0 .. r1-1, or of perm[r0 .. r1-1] */
+static CTOOLS_INLINE long double vce_rows_sum(long double acc, const ST_double *e_w,
+                                              const vce_column c, const int kind,
+                                              const ST_int *perm, ST_int r0, ST_int r1)
+{
+    for (ST_int r = r0; r < r1; r++)
+        acc += vce_product(e_w, c, kind, perm ? perm[r] : r);
+    return acc;
+}
+
+static long double vce_sum(long double acc, const ST_double *e_w, const vce_column c,
+                           const ST_int *perm, ST_int r0, ST_int r1)
+{
+    if (c.kind == VCE_ONE) return vce_rows_sum(acc, e_w, c, VCE_ONE, perm, r0, r1);
+    if (c.kind == VCE_SHIFTED) return vce_rows_sum(acc, e_w, c, VCE_SHIFTED, perm, r0, r1);
+    return vce_rows_sum(acc, e_w, c, VCE_PLAIN, perm, r0, r1);
+}
+
+/* sums[c] (zeroed here) = the products of the rows of cluster c, the rows in
+ * order. A run of rows of one cluster (data sorted by it) is added in a
+ * register: the same additions, without a store and a reload of the sum per
+ * row */
+static CTOOLS_INLINE void vce_sums_by_cluster_kind(long double *sums, ST_int num_clusters,
+                                                   const ST_int *ids, ST_int base,
+                                                   const ST_double *e_w, const vce_column col,
+                                                   const int kind, ST_int N)
+{
+    for (ST_int c = 0; c < num_clusters; c++) sums[c] = 0.0L;
+    for (ST_int obs = 0; obs < N;) {
+        const ST_int id = ids[obs];
+        long double acc = sums[id - base];
+        do {
+            acc += vce_product(e_w, col, kind, obs);
+            obs++;
+        } while (obs < N && ids[obs] == id);
+        sums[id - base] = acc;
+    }
+}
+
+static void vce_sums_by_cluster(long double *sums, ST_int num_clusters, const ST_int *ids,
+                                ST_int base, const ST_double *e_w, const vce_column col, ST_int N)
+{
+    if (col.kind == VCE_ONE)
+        vce_sums_by_cluster_kind(sums, num_clusters, ids, base, e_w, col, VCE_ONE, N);
+    else if (col.kind == VCE_SHIFTED)
+        vce_sums_by_cluster_kind(sums, num_clusters, ids, base, e_w, col, VCE_SHIFTED, N);
+    else
+        vce_sums_by_cluster_kind(sums, num_clusters, ids, base, e_w, col, VCE_PLAIN, N);
 }
 
 /* Cluster sums (long doubles) the clustered VCE may hold at once: within
@@ -533,7 +630,8 @@ static void vce_meat_add_all(long double *meat, const long double *sums, ST_int 
 
 /* The clustered meat with the observations sorted by cluster: bounded scratch
  * whatever the number of clusters. Returns 0 or 920. */
-static ST_retcode vce_cluster_meat_sorted(const ctools_vce_data *d, const ST_int *cluster_ids,
+static ST_retcode vce_cluster_meat_sorted(const ctools_vce_data *d, const ST_double *shift,
+                                          const ST_int *cluster_ids, ST_int base,
                                           ST_int num_clusters, const ST_double *e_w,
                                           long double *meat)
 {
@@ -543,7 +641,7 @@ static ST_retcode vce_cluster_meat_sorted(const ctools_vce_data *d, const ST_int
      * row's or one more, every id present): the counting sort would leave
      * the rows where they are, and each cluster's rows are the stretch from
      * its first row to the next cluster's */
-    int in_order = cluster_ids[0] == 0 && cluster_ids[N - 1] == num_clusters - 1;
+    int in_order = cluster_ids[0] == base && cluster_ids[N - 1] == base + num_clusters - 1;
     #pragma omp parallel for schedule(static) reduction(& : in_order) if(N > 200000)
     for (idx = 1; idx < N; idx++) {
         const ST_int step = cluster_ids[idx] - cluster_ids[idx - 1];
@@ -562,7 +660,8 @@ static ST_retcode vce_cluster_meat_sorted(const ctools_vce_data *d, const ST_int
 
     /* Sort observations by cluster using counting sort */
     if ((!in_order && !sort_perm) || !boundaries || !block_sums ||
-        (!in_order && vce_sort_by_cluster(cluster_ids, N, num_clusters, sort_perm, boundaries) != 0)) {
+        (!in_order &&
+         vce_sort_by_cluster(cluster_ids, base, N, num_clusters, sort_perm, boundaries) != 0)) {
         free(sort_perm);
         free(boundaries);
         free(block_sums);
@@ -571,7 +670,8 @@ static ST_retcode vce_cluster_meat_sorted(const ctools_vce_data *d, const ST_int
     if (in_order) {
         #pragma omp parallel for schedule(static) if(N > 200000)
         for (idx = 0; idx < N; idx++)
-            if (idx == 0 || cluster_ids[idx] != cluster_ids[idx - 1]) boundaries[cluster_ids[idx]] = idx;
+            if (idx == 0 || cluster_ids[idx] != cluster_ids[idx - 1])
+                boundaries[cluster_ids[idx] - base] = idx;
         boundaries[num_clusters] = N;
     }
 
@@ -586,13 +686,9 @@ static ST_retcode vce_cluster_meat_sorted(const ctools_vce_data *d, const ST_int
         #pragma omp parallel for schedule(static) if(block_obs * (size_t)K > 100000)
         for (c = c0; c < c1; c++) {
             for (ST_int k = 0; k < K; k++) {
-                const ST_double *xk = d->X_eff + (size_t)k * N;
-                long double acc = 0.0L;
-                for (ST_int pos = boundaries[c]; pos < boundaries[c + 1]; pos++) {
-                    ST_int obs = sort_perm ? sort_perm[pos] : pos;
-                    acc += (long double)e_w[obs] * (long double)xk[obs];
-                }
-                block_sums[(size_t)(c - c0) * K + k] = acc;
+                block_sums[(size_t)(c - c0) * K + k] =
+                    vce_sum(0.0L, e_w, vce_column_of(d, shift, k), sort_perm, boundaries[c],
+                            boundaries[c + 1]);
             }
         }
 
@@ -612,6 +708,13 @@ ST_retcode ctools_vce_cluster(const ctools_vce_data *d,
                         const ST_int *cluster_ids, ST_int num_clusters,
                         ST_double dof_adj, ST_double *V)
 {
+    return ctools_vce_cluster_shifted(d, NULL, cluster_ids, 0, num_clusters, dof_adj, V);
+}
+
+ST_retcode ctools_vce_cluster_shifted(const ctools_vce_data *d, const ST_double *shift,
+                        const ST_int *cluster_ids, ST_int base, ST_int num_clusters,
+                        ST_double dof_adj, ST_double *V)
+{
     ST_int k, idx;
     ST_int N = d->N;
     ST_int K = d->K;
@@ -624,7 +727,7 @@ ST_retcode ctools_vce_cluster(const ctools_vce_data *d,
         int bad = 0;
         #pragma omp parallel for schedule(static) reduction(| : bad) if(N > 200000)
         for (idx = 0; idx < N; idx++)
-            bad |= (cluster_ids[idx] < 0) | (cluster_ids[idx] >= num_clusters);
+            bad |= (cluster_ids[idx] < base) | (cluster_ids[idx] - base >= num_clusters);
         if (bad) return 498;
     }
 
@@ -633,7 +736,7 @@ ST_retcode ctools_vce_cluster(const ctools_vce_data *d,
     const int w_norm = d->normalize_weights && d->weights != NULL &&
                        (d->weight_type == 1 || d->weight_type == 3);
     ST_double scale = 1.0;
-    if (w_norm) {
+    if (w_norm && d->normalize_weights != 2) {
         ST_double sum_w = 0.0;
         for (idx = 0; idx < N; idx++) sum_w += d->weights[idx];
         if (!isfinite(sum_w) || sum_w <= 0) return 498;
@@ -695,8 +798,8 @@ ST_retcode ctools_vce_cluster(const ctools_vce_data *d,
      * every thread busy instead of one per regressor. */
     int grouped = 0;
     #ifdef _OPENMP
-    if (all_sums && N > 200000 && K < omp_get_max_threads() && cluster_ids[0] == 0 &&
-        cluster_ids[N - 1] == num_clusters - 1) {
+    if (all_sums && N > 200000 && K < omp_get_max_threads() && cluster_ids[0] == base &&
+        cluster_ids[N - 1] == base + num_clusters - 1) {
         int in_order = 1;
         #pragma omp parallel for schedule(static) reduction(& : in_order)
         for (idx = 1; idx < N; idx++) {
@@ -719,14 +822,12 @@ ST_retcode ctools_vce_cluster(const ctools_vce_data *d,
             while (r0 > 0 && r0 < N && cluster_ids[r0] == cluster_ids[r0 - 1]) r0++;
             while (r1 > 0 && r1 < N && cluster_ids[r1] == cluster_ids[r1 - 1]) r1++;
             for (ST_int obs = r0; obs < r1;) {
-                const ST_int c = cluster_ids[obs];
+                const ST_int c = cluster_ids[obs] - base;
                 ST_int end = obs + 1;
-                while (end < N && cluster_ids[end] == c) end++;
+                while (end < N && cluster_ids[end] == cluster_ids[obs]) end++;
                 for (ST_int kk = 0; kk < K; kk++) {
-                    const ST_double *xk = d->X_eff + (size_t)kk * N;
-                    long double acc = 0.0L;
-                    for (ST_int r = obs; r < end; r++) acc += (long double)e_w[r] * (long double)xk[r];
-                    all_sums[(size_t)kk * num_clusters + c] = acc;
+                    all_sums[(size_t)kk * num_clusters + c] =
+                        vce_sum(0.0L, e_w, vce_column_of(d, shift, kk), NULL, obs, end);
                 }
                 obs = end;
             }
@@ -736,26 +837,13 @@ ST_retcode ctools_vce_cluster(const ctools_vce_data *d,
     } else if (all_sums) {
         #pragma omp parallel for schedule(static) if(K > 1 && (size_t)N * (size_t)K > 100000)
         for (k = 0; k < K; k++) {
-            const ST_double *xk = d->X_eff + (size_t)k * N;
-            long double *sums_k = all_sums + (size_t)k * num_clusters;
-            for (ST_int c = 0; c < num_clusters; c++) sums_k[c] = 0.0L;
-            /* A run of rows of one cluster (data sorted by it) is added in a
-             * register: the same additions, without a store and a reload of
-             * the sum per row */
-            for (ST_int obs = 0; obs < N;) {
-                const ST_int c = cluster_ids[obs];
-                long double acc = sums_k[c];
-                do {
-                    acc += (long double)e_w[obs] * (long double)xk[obs];
-                    obs++;
-                } while (obs < N && cluster_ids[obs] == c);
-                sums_k[c] = acc;
-            }
+            vce_sums_by_cluster(all_sums + (size_t)k * num_clusters, num_clusters, cluster_ids,
+                                base, e_w, vce_column_of(d, shift, k), N);
         }
         vce_meat_add_all(meat, all_sums, num_clusters, 1, (size_t)num_clusters, K);
         free(all_sums);
     } else if (!sums_fit) {
-        meat_rc = vce_cluster_meat_sorted(d, cluster_ids, num_clusters, e_w, meat);
+        meat_rc = vce_cluster_meat_sorted(d, shift, cluster_ids, base, num_clusters, e_w, meat);
     }
     free(e_w_buf);
     if (meat_rc) {

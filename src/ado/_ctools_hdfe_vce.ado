@@ -21,7 +21,7 @@
 * native missing-value screen), so a markout would be a second pass.
 program define _ctools_hdfe_vce, rclass
     version 14.1
-    syntax, TOUSE(varname) CMD(name) [SPEC(string) NOMARK]
+    syntax, CMD(name) [TOUSE(varname) SPEC(string) NOMARK]
     _ctools_vce kind unused : `spec'
     return local kind `kind'
     local n = 0

@@ -147,11 +147,15 @@ done:
  * regressors before it. That is decided by residual norms on rows of
  * positive weight, where the projection is unique whichever method computes
  * it, so the solve for the coefficients (every thread on the rows) can
- * answer it. Returns 1 only when every regressor's norm, at its turn in the
- * orthogonalization of ppml_simplex(), clears the suspect threshold by
- * PPML_SIMPLEX_SCREEN_MARGIN. Otherwise, and whenever that solve does not
- * apply or fails, 0: the caller then runs the row iteration, whose
- * residuals on the zero rows (the tableau) depend on the solution it picks.
+ * answer it, and with one effect its exact demeaning. The norms at each
+ * regressor's turn in the orthogonalization of ppml_simplex() are the
+ * pivots of the Cholesky factorization of the demeaned regressors' cross
+ * products (one pass over the rows, compensated; the factorization in long
+ * double), to far better than the margin below. Returns 1 only when every
+ * pivot clears the suspect threshold by PPML_SIMPLEX_SCREEN_MARGIN.
+ * Otherwise, and whenever the projection does not apply or fails, 0: the
+ * caller then runs the row iteration, whose residuals on the zero rows (the
+ * tableau) depend on the solution it picks.
  *
  * The full-sample projection of ppml_simplex() is not needed for this. It
  * only takes regressors the effects absorb out of the orthogonalization, so
@@ -160,12 +164,13 @@ done:
  * clear here is clear there.
  *
  * data is the caller's N x K scratch; S->weights and S->tolerance are left
- * for the caller to set again. */
+ * for the caller to set again. plan: the fit's, or NULL. */
 static int ppml_simplex_clear(const PPML_Options *options, HDFE_State *S, const double *y,
                               const double *X, const double *w_user, int weight_type,
-                              const double *w_pos, int N, int K, double *data)
+                              const double *w_pos, int N, int K, double *data,
+                              hdfe_coef_plan *plan)
 {
-    if (S->G < 2 || S->maxiter < HDFE_COEF_MIN_MAXITER || K < 1)
+    if (S->G < 1 || (S->G > 1 && S->maxiter < HDFE_COEF_MIN_MAXITER) || K < 1)
         return 0;
 
     int i, col;
@@ -173,77 +178,108 @@ static int ppml_simplex_clear(const PPML_Options *options, HDFE_State *S, const 
     for (i = 0; i < N; i++)
         S->weights[i] = y[i] > 0 ? (w_pos ? w_pos[i] : (weight_type == 2 && w_user ? w_user[i] : 1))
                                  : 0;
-    ppml_update_fe_weights(S, S->weights, N);
-    if (!hdfe_coef_applies(S))
-        return 0;
     S->tolerance = fmin(1e-12, options->simplex_tol * .1);
 #pragma omp parallel for schedule(static) if ((size_t)N * (size_t)K > 200000)
     for (col = 0; col < K; col++)
         memcpy(data + (size_t)col * N, X + (size_t)col * N, (size_t)N * sizeof(double));
-    if (hdfe_coef_partial_out(S, data, N, K, HDFE_COEF_AUTO).status)
+    if (S->G == 1)
+    {
+        /* exact demeaning, which reads the level counts */
+        ppml_update_fe_weights(S, S->weights, N);
+        if (partial_out_columns(S, data, N, K, 1).status)
+            return 0;
+    }
+    else
+    {
+        /* the solve for the coefficients reads no level counts */
+        int declined = 0;
+        hdfe_coef_plan_weights_id(plan, 0);
+        if (hdfe_coef_partial_out_plan(S, plan, data, N, K, HDFE_COEF_AUTO, &declined).status ||
+            declined)
+            return 0;
+    }
+    /* cross: the cross products (upper triangle), then the factor */
+    long double *cross = (long double *)malloc(2 * (size_t)K * (size_t)K * sizeof(long double));
+    if (!cross)
         return 0;
+    long double *L = cross + (size_t)K * (size_t)K;
+    ctools_kahan_cross_weighted(data, S->weights, N, K, cross);
     double largest = 0;
     for (int j = 0; j < K; j++)
-        largest = fmax(largest,
-                       ppml_quad_dot(data + (size_t)j * N, data + (size_t)j * N, S->weights, N));
-    for (int j = 0; j < K; j++)
+        largest = fmax(largest, (double)cross[(size_t)j * K + j]);
+    int clear = 1;
+    for (int j = 0; j < K && clear; j++)
     {
-        double norm = ppml_quad_dot(data + (size_t)j * N, data + (size_t)j * N, S->weights, N);
-        if (!(norm > fmax(DBL_MIN, largest * 1e-10) * PPML_SIMPLEX_SCREEN_MARGIN))
-            return 0;
-        if (j + 1 == K)
-            break; /* nothing left to orthogonalize against it */
-        norm = sqrt(norm);
-#pragma omp parallel for schedule(static) if (N > 100000)
-        for (i = 0; i < N; i++)
-            data[(size_t)j * N + i] /= norm;
-        for (col = j + 1; col < K; col++)
-            for (int pass = 0; pass < 2; pass++)
-            {
-                const double dot =
-                    ppml_quad_dot(data + (size_t)j * N, data + (size_t)col * N, S->weights, N);
-#pragma omp parallel for schedule(static) if (N > 100000)
-                for (i = 0; i < N; i++)
-                    data[(size_t)col * N + i] -= dot * data[(size_t)j * N + i];
-            }
+        long double pivot = cross[(size_t)j * K + j];
+        for (int m = 0; m < j; m++)
+            pivot -= L[(size_t)j * K + m] * L[(size_t)j * K + m];
+        if (!((double)pivot > fmax(DBL_MIN, largest * 1e-10) * PPML_SIMPLEX_SCREEN_MARGIN))
+        {
+            clear = 0;
+            break;
+        }
+        const long double diagonal = sqrtl(pivot);
+        for (int r = j + 1; r < K; r++)
+        {
+            long double entry = cross[(size_t)j * K + r];
+            for (int m = 0; m < j; m++)
+                entry -= L[(size_t)r * K + m] * L[(size_t)j * K + m];
+            L[(size_t)r * K + j] = entry / diagonal;
+        }
     }
-    return 1;
+    free(cross);
+    return clear;
 }
 
 int ppml_simplex(const PPML_Options *options, HDFE_State *S, const double *y, const double *X,
                  const double *w_user, int weight_type, const double *w_pos, int N, int K,
                  int *separated)
 {
-    double *data = malloc((size_t)N * K * sizeof(double));
-    double *full = malloc((size_t)N * K * sizeof(double));
-    int *suspect = malloc((size_t)K * sizeof(int));
-    int *rows = malloc((size_t)N * sizeof(int));
-    int *mask = calloc((size_t)N, sizeof(int));
-    double *tableau = NULL;
-    int rc = 0, ns = 0, nz = 0;
+    return ppml_simplex_ex(options, S, y, X, w_user, weight_type, w_pos, N, K, separated, NULL,
+                           NULL);
+}
+
+int ppml_simplex_ex(const PPML_Options *options, HDFE_State *S, const double *y, const double *X,
+                    const double *w_user, int weight_type, const double *w_pos, int N, int K,
+                    int *separated, hdfe_coef_plan *plan, double *scratch)
+{
+    double *data = scratch ? scratch : malloc((size_t)N * K * sizeof(double));
+    double *full = NULL, *tableau = NULL;
+    int *suspect = NULL, *rows = NULL, *mask = NULL;
+    int rc = 0, ns = 0, nz = 0, i;
     double saved_tol = S->tolerance;
     memset(separated, 0, (size_t)N * sizeof(int));
-    if (!data || !full || !suspect || !rows || !mask)
+    if (!data)
     {
         rc = -920;
         goto done;
     }
-    for (int i = 0; i < N; i++)
-    {
-        S->weights[i] = w_user ? w_user[i] : 1;
-        if (y[i] == 0)
-            rows[nz++] = i;
-    }
+#pragma omp parallel for schedule(static) reduction(+ : nz) if (N > 100000)
+    for (i = 0; i < N; i++)
+        nz += y[i] == 0;
     if (!nz)
         goto done;
     /* Nothing to do when no regressor comes near being a suspect */
-    if (ppml_simplex_clear(options, S, y, X, w_user, weight_type, w_pos, N, K, data))
+    if (ppml_simplex_clear(options, S, y, X, w_user, weight_type, w_pos, N, K, data, plan))
         goto done;
     if (ctools_cancel_requested())
     {
         rc = -1;
         goto done;
     }
+    /* what only the row iteration and the tableau need */
+    full = malloc((size_t)N * K * sizeof(double));
+    suspect = malloc((size_t)K * sizeof(int));
+    rows = malloc((size_t)nz * sizeof(int));
+    mask = calloc((size_t)nz, sizeof(int));
+    if (!full || !suspect || !rows || !mask)
+    {
+        rc = -920;
+        goto done;
+    }
+    for (int i = 0, z = 0; i < N; i++)
+        if (y[i] == 0)
+            rows[z++] = i;
     for (int i = 0; i < N; i++)
         S->weights[i] = w_user ? w_user[i] : 1;
     S->tolerance = 1e-9;
@@ -322,7 +358,8 @@ int ppml_simplex(const PPML_Options *options, HDFE_State *S, const double *y, co
             separated[rows[i]] = mask[i];
 done:
     S->tolerance = saved_tol;
-    free(data);
+    if (data != scratch)
+        free(data);
     free(full);
     free(suspect);
     free(rows);

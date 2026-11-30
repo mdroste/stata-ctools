@@ -114,7 +114,8 @@ program define _cppmlhdfe_impl, eclass
 
     local __do_timing = (`verbose' > 0 | "`timeit'" != "")
     * wildbootstrap[(wildopts)]: the score bootstrap of the coefficients
-    _cppmlhdfe_wild_opt, `options'
+    if `"`options'"' != "" _cppmlhdfe_wild_opt, `options'
+    else local __wild = 0
     _get_diopts diopts options, `__wild_rest'
     if "`options'" != "" {
         di as error "unsupported option(s): `options'"
@@ -277,7 +278,37 @@ program define _cppmlhdfe_impl, eclass
         !ustrregexm(`"`cmdline_typed'"', "(^|[^A-Za-z0-9_])(e[(]|_b\[|_se\[|_coef\[)") {
         ereturn clear
     }
-    if `__native_screen' marksample touse, novarlist
+    * __all_rows: the sample is every observation of the data (no if, in,
+    * weight or option below that marks out rows; the plugin screens the
+    * missing values), so the marker is 1 throughout and need not be read
+    local __all_rows = 0
+    if `__native_screen' == 1 & `"`if'`in'`weight'"' == "" {
+        local __vrest : subinstr local vce "(" " ", all
+        local __vrest : subinstr local __vrest ")" " ", all
+        gettoken __vw __vrest : __vrest
+        _ctools_vce __vkind __vunused : `__vw'
+        if (`"`__vw'"' == "" | inlist("`__vkind'", "robust", "unadjusted")) & strtrim(`"`__vrest'"') == "" local __all_rows = 1
+        else if "`__vkind'" == "cluster" {
+            * cluster variables that are numeric are passed as they are
+            capture confirm numeric variable `__vrest'
+            local __all_rows = (_rc == 0 & !strpos(`"`__vrest'"', "#") & !strpos(`"`__vrest'"', "."))
+        }
+    }
+    * A plain sample with plain names takes a marker made without a pass over
+    * the data (st_addvar's nofill), which only the plugin reads: its load
+    * writes the 1s, then it clears the rows it drops. Not with multiway
+    * clustering, whose intersections are numbered here on the marker
+    local __fill_marker = (`__all_rows' & !strpos("`__model_varlist'", ".") & ///
+        !strpos("`__model_varlist'", "#"))
+    if `__fill_marker' & "`__vkind'" == "cluster" {
+        capture confirm numeric variable `__vrest', exact
+        local __fill_marker = (_rc == 0 & `: word count `__vrest'' == 1)
+    }
+    if `__fill_marker' {
+        tempvar touse
+        quietly mata: (void) st_addvar("byte", st_local("touse"), 1)
+    }
+    else if `__native_screen' marksample touse, novarlist
     else marksample touse
     local varlist `__model_varlist'
     if `__native_screen' == 2 {
@@ -829,9 +860,12 @@ program define _cppmlhdfe_impl, eclass
     gettoken depvar indepvars : varlist
     local depvar_orig "`depvar'"
 
-    * Expand time-series operators
-    tsrevar `depvar'
-    local depvar "`r(varlist)'"
+    * Expand time-series operators (a plain name is its own expansion)
+    if strpos("`depvar'", ".") {
+        tsrevar `depvar'
+        local depvar "`r(varlist)'"
+    }
+    local __indepops = (strpos("`indepvars'", ".") | strpos("`indepvars'", "#"))
 
     * The plugin checks y >= 0 on the loaded sample before singleton or
     * separation removal, returning r(198). Do not scan the data twice.
@@ -854,6 +888,10 @@ program define _cppmlhdfe_impl, eclass
             * the level of each estimated term (-1: not an indicator)
             _ctools_fvsplit, names(`coef_names_all') vars(`__fvn_levels')
             local __fvn_kept "`r(vars)'"
+        }
+        else if !`__indepops' {
+            local __indepvars_all `indepvars'
+            local coef_names_all `indepvars'
         }
         else {
             fvrevar `indepvars' if `touse'
@@ -916,8 +954,12 @@ program define _cppmlhdfe_impl, eclass
     }
 
     * Only existence is needed here; stop at the first included row.
-    capture assert !`touse', fast
-    if !_rc {
+    if `__fill_marker' local __empty = (_N == 0)
+    else {
+        capture assert !`touse', fast
+        local __empty = (_rc == 0)
+    }
+    if `__empty' {
         di as error "cppmlhdfe: no observations"
         exit 2000
     }
@@ -1000,7 +1042,22 @@ program define _cppmlhdfe_impl, eclass
     }
 
     * Record setup time
-    _ctools_lap __time_setup __ct_lap98 `__ct_lap98'
+    if `__do_timing' _ctools_lap __time_setup __ct_lap98 `__ct_lap98'
+
+    * A cluster term that is also an absorbed effect's variable is read
+    * once: the plugin takes its values from that effect (1-based position)
+    if `vcetype' == 2 {
+        forvalues __term = 1/`num_cluster_terms' {
+            local __clv : word `__term' of `cluster_terms'
+            local __clg = 0
+            local __g = 0
+            foreach __fv of local absorb {
+                local ++__g
+                if `__clg' == 0 & "`__fv'" == "`__clv'" local __clg = `__g'
+            }
+            scalar __cppmlhdfe_cl_fe_`__term' = `__clg'
+        }
+    }
 
     * Build varlist for plugin: depvar indepvars fe_vars [cluster_var] [weight_var] [offset_var]
     local plugin_varlist `varlist_expanded' `absorb'
@@ -1092,6 +1149,7 @@ program define _cppmlhdfe_impl, eclass
     scalar __cppmlhdfe_sample_idx = `: word count `plugin_varlist''
     scalar __cppmlhdfe_touse = 1
     scalar __cppmlhdfe_screen = (`__native_screen' == 1)
+    scalar __cppmlhdfe_marker_all = cond(`__fill_marker', 2, `__all_rows')
 
     * Create V matrix
     local K_x = `nvars' - 1
@@ -1127,6 +1185,8 @@ program define _cppmlhdfe_impl, eclass
             * and one that did not build the i.f indicators would have
             * fitted the factor variables themselves
             if !_rc & "`__fvn_kept'" != "" capture confirm scalar __cppmlhdfe_fvdone
+            * (and one that did not fill the marker would have read it unfilled)
+            if !_rc & `__fill_marker' capture confirm scalar __cppmlhdfe_marker_filled
             if _rc | __cppmlhdfe_api != 3 {
                 di as error "cppmlhdfe: rebuild the ctools plugin alongside the ado files"
                 local reg_rc = 601
@@ -1135,7 +1195,9 @@ program define _cppmlhdfe_impl, eclass
         if `reg_rc' continue, break
         * A separation refit only restricts this complete-case sample.
         * The inputs do not change, so it needs no further missing scan.
+        * It reads the marker, in which the plugin cleared the separated rows.
         scalar __cppmlhdfe_screen = 0
+        scalar __cppmlhdfe_marker_all = 0
         if "`tagsep'"!="" {
             quietly generate byte `tagsep' = `separation_tag'
             label variable `tagsep' "[cppmlhdfe: ReLU] Obs. is separated"
@@ -1215,7 +1277,7 @@ program define _cppmlhdfe_impl, eclass
 
     * Re-expand on the screened sample: singleton/separated-only levels
     * cannot determine a base category for the fitted model.
-    if "`indepvars'" != "" & (`total_singletons' + `total_separated' > 0) {
+    if `__indepops' & (`total_singletons' + `total_separated' > 0) {
         fvexpand `indepvars' if `final_sample'
         local __final_names `r(varlist)'
         if "`__final_names'" != "`coef_names_all'" {
@@ -1309,7 +1371,7 @@ program define _cppmlhdfe_impl, eclass
     }
 
     * Record plugin call time
-    _ctools_lap __time_plugin_call __ct_lap98 `__ct_lap98'
+    if `__do_timing' _ctools_lap __time_plugin_call __ct_lap98 `__ct_lap98'
 
     * The end of ppmlhdfe's iteration log, before the covariance warning
     * (as there, verbose(-1) hides it)
@@ -1504,7 +1566,7 @@ program define _cppmlhdfe_impl, eclass
     }
 
     * Record results building time
-    _ctools_lap __time_build __ct_lap98 `__ct_lap98'
+    if `__do_timing' _ctools_lap __time_build __ct_lap98 `__ct_lap98'
 
     * Post results. With factor variables, buildfvinfo lets margins check
     * estimability, as after ppmlhdfe.
@@ -1662,7 +1724,7 @@ program define _cppmlhdfe_impl, eclass
     }
 
     * Record ereturn posting time
-    _ctools_lap __time_ereturn __ct_lap98 `__ct_lap98'
+    if `__do_timing' _ctools_lap __time_ereturn __ct_lap98 `__ct_lap98'
 
     * Display
     if "$CTOOLS_cppmlhdfe_fault" == "display" error 1
@@ -1695,8 +1757,8 @@ program define _cppmlhdfe_impl, eclass
     _ctools_cleanup cppmlhdfe
 
     * Display timing if verbose
-    _ctools_lap __time_display __ct_lap98 `__ct_lap98'
-    local __time_total = `__time_setup' + `__time_plugin_call' + `__time_build' + `__time_ereturn' + `__time_display'
+    if `__do_timing' _ctools_lap __time_display __ct_lap98 `__ct_lap98'
+    if `__do_timing' local __time_total = `__time_setup' + `__time_plugin_call' + `__time_build' + `__time_ereturn' + `__time_display'
 
     * The timing breakdown (_ctools_timing): the plugin's steps, those of its
     * IRLS loop indented under it; with a refit, the C rows are its last pass
@@ -3299,7 +3361,7 @@ end
 * native missing-value screen), so a markout would be a second pass.
 program define _ctools_hdfe_vce, rclass
     version 14.1
-    syntax, TOUSE(varname) CMD(name) [SPEC(string) NOMARK]
+    syntax, CMD(name) [TOUSE(varname) SPEC(string) NOMARK]
     _ctools_vce kind unused : `spec'
     return local kind `kind'
     local n = 0
@@ -3415,7 +3477,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "4"
+    local __ado_protocol "5"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

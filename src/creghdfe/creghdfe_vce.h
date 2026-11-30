@@ -26,6 +26,11 @@ ST_retcode compute_vce_unadjusted(
     ST_double *V              /* Output: K x K VCE matrix */
 );
 
+/* In the functions below the effective regressors are not stored: they are
+ * the N x (K_with_cons - 1) columns X, each read as x + shift[k] (the
+ * partialled regressors and their means), then a constant (ctools_matrix.h,
+ * ctools_vce_robust_shifted). */
+
 /*
  * Compute robust VCE (HC1): V = D * M * D * dof_adj
  * where D = (X'X)^(-1), M = X'WX, and X includes constant
@@ -35,7 +40,8 @@ ST_retcode compute_vce_unadjusted(
  * - aweight/pweight: W = diag((e * w_norm)^2) where w_norm is normalized to sum to N
  */
 ST_retcode compute_vce_robust(
-    const ST_double *data,    /* N x (K_keep+2) matrix: y, X1...X_K_keep, constant */
+    const ST_double *X,       /* N x K_keep: the partialled regressors */
+    const ST_double *shift,   /* their means */
     const ST_double *resid,   /* N x 1 pre-computed residuals from partialled X */
     const ST_double *inv_xx,  /* K_with_cons x K_with_cons inverse (X vars + constant) */
     const ST_double *weights, /* N x 1 weights (NULL for unweighted) */
@@ -56,12 +62,14 @@ ST_retcode compute_vce_robust(
  * - Cluster sums use: e * w_norm (where w_norm is normalized to sum to N for aw/pw)
  */
 ST_retcode compute_vce_cluster(
-    const ST_double *data,      /* N x (K_keep+2) matrix: y, X1...X_K_keep, constant */
+    const ST_double *X,         /* N x K_keep: the partialled regressors */
+    const ST_double *shift,     /* their means */
     const ST_double *resid,     /* N x 1 pre-computed residuals from partialled X */
     const ST_double *inv_xx,    /* K_with_cons x K_with_cons inverse (X vars + constant) */
     const ST_double *weights,   /* N x 1 weights (NULL for unweighted) */
     ST_int weight_type,         /* 0=none, 1=aweight, 2=fweight, 3=pweight */
-    const ST_int *cluster_ids,  /* N x 1 cluster IDs (0-indexed) */
+    const ST_int *cluster_ids,  /* N x 1 cluster IDs from cluster_base */
+    ST_int cluster_base,        /* 0, or 1 for factor levels */
     ST_int N,
     ST_double N_eff,               /* Effective N (= sum(weights) for fweight, else N) */
     ST_int K_with_cons,         /* Number of X vars + constant (excludes y) */
@@ -84,7 +92,7 @@ ST_retcode compute_vce_cluster(
  * coefficient block and *psd_made is 1 (see fix_psd in creghdfe_vce.c).
  */
 ST_retcode compute_vce_multicluster(
-    const ST_double *data, const ST_double *resid, const ST_double *inv_xx,
+    const ST_double *X, const ST_double *shift, const ST_double *resid, const ST_double *inv_xx,
     const ST_double *weights, ST_int weight_type, const ST_int *cluster_ids,
     const ST_int *num_clusters, ST_int Q, ST_int N, ST_double N_eff, ST_int K_with_cons,
     ST_double *V, ST_int df_m, ST_double df_a, ST_double df_a_nested, ST_int *psd_fixed,
@@ -99,7 +107,7 @@ ST_retcode compute_vce_multicluster(
  * *psd_made as for compute_vce_multicluster).
  */
 ST_retcode compute_vce_dkraay(
-    const ST_double *data, const ST_double *resid, const ST_double *inv_xx,
+    const ST_double *X, const ST_double *shift, const ST_double *resid, const ST_double *inv_xx,
     const ST_double *weights, ST_int weight_type, const ST_int *time_ids, ST_int T,
     ST_int bandwidth, ST_int N, ST_double N_eff, ST_int K_with_cons, ST_double *V,
     ST_int df_m, ST_double df_a, ST_int *bandwidth_used, ST_double *V_psd, ST_int *psd_made);

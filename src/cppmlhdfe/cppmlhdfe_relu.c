@@ -15,7 +15,7 @@
  * iterations, the iteration on the rows. (The residual of each ReLU step
  * itself always comes from the row iteration: see ppml_reference_partial.) */
 static HDFE_SolveResult ppml_relu_partial_basis(HDFE_State *S, double *q, int N, int K,
-                                                int nthreads)
+                                                int nthreads, hdfe_coef_plan *plan)
 {
     if (S->G >= 2 && S->maxiter >= HDFE_COEF_MIN_MAXITER && hdfe_coef_applies(S))
     {
@@ -24,7 +24,12 @@ static HDFE_SolveResult ppml_relu_partial_basis(HDFE_State *S, double *q, int N,
         {
             for (int k = 0; k < K; k++)
                 before[k] = ppml_quad_dot(q + (size_t)k * N, q + (size_t)k * N, NULL, N);
-            HDFE_SolveResult direct = hdfe_coef_partial_out(S, q, N, K, HDFE_COEF_AUTO);
+            int declined = 0;
+            hdfe_coef_plan_weights_id(plan, 0);
+            HDFE_SolveResult direct =
+                hdfe_coef_partial_out_plan(S, plan, q, N, K, HDFE_COEF_AUTO, &declined);
+            if (declined)
+                direct.status = 198;
             if (!direct.status)
                 for (int k = 0; k < K; k++)
                 {
@@ -43,14 +48,15 @@ static HDFE_SolveResult ppml_relu_partial_basis(HDFE_State *S, double *q, int N,
     return ppml_reference_partial(S, q, N, K, nthreads);
 }
 
-int ppml_relu_basis(HDFE_State *S, const double *X, int N, int K, double *q, int nthreads)
+int ppml_relu_basis(HDFE_State *S, const double *X, int N, int K, double *q, int nthreads,
+                    hdfe_coef_plan *plan)
 {
     if (!K)
         return 0;
     int rank = 0;
 
     memcpy(q, X, (size_t)N * K * sizeof(*q));
-    HDFE_SolveResult projection = ppml_relu_partial_basis(S, q, N, K, nthreads);
+    HDFE_SolveResult projection = ppml_relu_partial_basis(S, q, N, K, nthreads, plan);
     if (projection.status)
         return -projection.status;
     ST_int col;
@@ -173,12 +179,19 @@ int ppml_relu_basis(HDFE_State *S, const double *X, int N, int K, double *q, int
  * cannot tell which regressors count (one sits at a threshold of the basis,
  * or is nearly a combination of the others); the basis can, and the step is
  * taken again with it. Negative: minus the status of a failure.
- * q is scratch of N (K + 1) doubles. */
+ * With one effect the projection is the exact demeaning, which reads S's
+ * level counts (the caller updates them), and the basis has no rule for
+ * columns the effect absorbs: only its noise rule counts. ss and wss: each
+ * regressor's sum of squares, plain and with S->weights. plan: the fit's,
+ * or NULL. q is scratch of N (K + 1) doubles. */
 static ST_int ppml_relu_screen(const PPML_Options *options, HDFE_State *S, const ST_double *y,
                                const ST_double *X, const ST_double *u, ST_int N, ST_int K,
-                               ST_int zeros, ST_double ratio, ST_double penalty, ST_double *q)
+                               ST_int zeros, ST_double ratio, ST_double penalty,
+                               const ST_double *ss, const ST_double *wss, hdfe_coef_plan *plan,
+                               ST_double *q)
 {
-    if (S->G < 2 || S->maxiter < HDFE_COEF_MIN_MAXITER || !hdfe_coef_applies(S))
+    if (S->G < 1 ||
+        (S->G > 1 && (S->maxiter < HDFE_COEF_MIN_MAXITER || !hdfe_coef_applies(S))))
         return 2;
     const ST_int K1 = K + 1;
     ST_int result = 2, used = 0, i, k;
@@ -203,8 +216,8 @@ static ST_int ppml_relu_screen(const PPML_Options *options, HDFE_State *S, const
 #pragma omp parallel for schedule(static) if (N > 100000)
         for (i = 0; i < N; i++)
             column[i] = source[i];
-        size[k] = ppml_quad_dot(source, source, NULL, N);
-        size[K1 + k] = ppml_quad_dot(source, source, S->weights, N);
+        size[k] = ss[k];
+        size[K1 + k] = wss[k];
     }
     {
         ST_double *column = q + (size_t)K * N;
@@ -212,7 +225,17 @@ static ST_int ppml_relu_screen(const PPML_Options *options, HDFE_State *S, const
         for (i = 0; i < N; i++)
             column[i] = u[i];
     }
-    const HDFE_SolveResult direct = hdfe_coef_partial_out(S, q, N, K1, HDFE_COEF_AUTO);
+    HDFE_SolveResult direct;
+    if (S->G == 1)
+        direct = partial_out_columns(S, q, N, K1, 1);
+    else
+    {
+        int declined = 0;
+        hdfe_coef_plan_weights_id(plan, 0);
+        direct = hdfe_coef_partial_out_plan(S, plan, q, N, K1, HDFE_COEF_AUTO, &declined);
+        if (declined)
+            direct.status = 198;
+    }
     if (direct.status == 1 || direct.status == 920)
     {
         result = -direct.status;
@@ -225,7 +248,7 @@ static ST_int ppml_relu_screen(const PPML_Options *options, HDFE_State *S, const
     /* Which regressors count: the two rules of the basis (ppml_relu_partial_basis
      * and ppml_relu_basis) on these sums. Within a small factor of either
      * threshold the basis decides. */
-    const ST_double absorbed = fmin(1e-6, S->tolerance / 10);
+    const ST_double absorbed = S->G == 1 ? 0.0 : fmin(1e-6, S->tolerance / 10);
     for (k = 0; k < K; k++)
     {
         const ST_double *column = q + (size_t)k * N;
@@ -366,6 +389,15 @@ ST_int ppml_relu_ex2(const PPML_Options *options, HDFE_State *S, const ST_double
                      const ST_double *X, ST_int N, ST_int K, ST_int *separated, ST_int nthreads,
                      ST_double *certificate, ST_int *iterations)
 {
+    return ppml_relu_ex3(options, S, y, X, N, K, separated, nthreads, certificate, iterations,
+                         NULL, NULL);
+}
+
+ST_int ppml_relu_ex3(const PPML_Options *options, HDFE_State *S, const ST_double *y,
+                     const ST_double *X, ST_int N, ST_int K, ST_int *separated, ST_int nthreads,
+                     ST_double *certificate, ST_int *iterations, hdfe_coef_plan *plan,
+                     ST_double *scratch)
+{
     ST_int zeros = 0, rank = 0, rc = 0;
     if (iterations)
         *iterations = 0;
@@ -377,12 +409,13 @@ ST_int ppml_relu_ex2(const PPML_Options *options, HDFE_State *S, const ST_double
         zeros += y[i] == 0;
     if (!zeros)
         return 0;
-    ST_double *q = malloc((size_t)N * (K + 1) * sizeof(*q));
-    ST_double *u = malloc((size_t)N * sizeof(*u));
-    ST_double *r = malloc((size_t)N * sizeof(*r));
-    ST_double *fit = malloc((size_t)N * sizeof(*fit));
-    ST_double *last = calloc((size_t)N * 4, sizeof(*last));
-    if (!q || !u || !r || !fit || !last)
+    /* q (N (K + 1)) and u (N), from the caller's scratch when there is one;
+     * r, fit and last only past the screen */
+    ST_double *q = scratch ? scratch : malloc((size_t)N * (K + 1) * sizeof(*q));
+    ST_double *u = scratch ? scratch + (size_t)N * (K + 1) : malloc((size_t)N * sizeof(*u));
+    ST_double *r = NULL, *fit = NULL, *last = NULL;
+    ST_double *squares = malloc((size_t)(K > 0 ? K : 1) * 2 * sizeof(*squares));
+    if (!q || !u || !squares)
     {
         rc = -920;
         goto done;
@@ -396,7 +429,10 @@ ST_int ppml_relu_ex2(const PPML_Options *options, HDFE_State *S, const ST_double
         S->weights[i] = y[i] == 0 ? 1.0 : penalty;
         u[i] = y[i] == 0;
     }
-    ppml_update_fe_weights(S, S->weights, N);
+    /* the one-effect screen reads the level counts; the solve for the
+     * coefficients does not */
+    if (S->G == 1)
+        ppml_update_fe_weights(S, S->weights, N);
     S->tolerance = fmax(1e-13, options->relu_tol * options->relu_tol);
     ST_double norm_zero = 0.0, norm_positive = 0.0;
     /* (a column's two sums run over its rows in order; the columns are
@@ -406,18 +442,33 @@ ST_int ppml_relu_ex2(const PPML_Options *options, HDFE_State *S, const ST_double
     for (ST_int k = 0; k < K; k++)
     {
         ST_double zero_norm = 0.0, positive_norm = 0.0;
+        /* the column's sums of squares, plain and weighted, which size the
+         * screen's thresholds (far from them by factors) */
+        ST_double plain = 0.0, weighted = 0.0;
         for (ST_int i = 0; i < N; i++)
         {
+            const ST_double x = X[(size_t)k * N + i];
+            const ST_double square = x * x;
+            plain += square;
             if (y[i] == 0)
-                zero_norm += fabs(X[(size_t)k * N + i]);
+            {
+                zero_norm += fabs(x);
+                weighted += square;
+            }
             else
-                positive_norm += fabs(X[(size_t)k * N + i]);
+            {
+                positive_norm += fabs(x);
+                weighted += penalty * square;
+            }
         }
+        squares[k] = plain;
+        squares[K + k] = weighted;
         norm_zero = fmax(norm_zero, zero_norm);
         norm_positive = fmax(norm_positive, positive_norm);
     }
     ST_double ratio = norm_positive > 0 ? fmax(norm_zero / norm_positive, 1.0) : 1.0;
-    const ST_int screened = ppml_relu_screen(options, S, y, X, u, N, K, zeros, ratio, penalty, q);
+    const ST_int screened = ppml_relu_screen(options, S, y, X, u, N, K, zeros, ratio, penalty,
+                                             squares, squares + K, plan, q);
     if (screened < 0 || screened == 1)
     {
         if (screened < 0)
@@ -426,7 +477,18 @@ ST_int ppml_relu_ex2(const PPML_Options *options, HDFE_State *S, const ST_double
             *iterations = 1;
         goto done;
     }
-    rank = ppml_relu_basis(S, X, N, K, q, nthreads);
+    /* the iteration on the rows reads the level counts */
+    if (S->G > 1)
+        ppml_update_fe_weights(S, S->weights, N);
+    r = malloc((size_t)N * sizeof(*r));
+    fit = malloc((size_t)N * sizeof(*fit));
+    last = calloc((size_t)N * 4, sizeof(*last));
+    if (!r || !fit || !last)
+    {
+        rc = -920;
+        goto done;
+    }
+    rank = ppml_relu_basis(S, X, N, K, q, nthreads, plan);
     if (rank < 0)
     {
         rc = rank;
@@ -443,7 +505,12 @@ ST_int ppml_relu_ex2(const PPML_Options *options, HDFE_State *S, const ST_double
 #pragma omp parallel for schedule(static) if (N > 100000)
         for (i = 0; i < N; i++)
             r[i] = u[i];
-        const HDFE_SolveResult direct = hdfe_coef_partial_out(S, r, N, 1, HDFE_COEF_AUTO);
+        int declined = 0;
+        hdfe_coef_plan_weights_id(plan, 0);
+        HDFE_SolveResult direct =
+            hdfe_coef_partial_out_plan(S, plan, r, N, 1, HDFE_COEF_AUTO, &declined);
+        if (declined)
+            direct.status = 198;
         if (direct.status == 1 || direct.status == 920)
         {
             rc = -direct.status;
@@ -588,7 +655,7 @@ ST_int ppml_relu_ex2(const PPML_Options *options, HDFE_State *S, const ST_double
         if (changed_weights)
         {
             ppml_update_fe_weights(S, S->weights, N);
-            rank = ppml_relu_basis(S, X, N, K, q, nthreads);
+            rank = ppml_relu_basis(S, X, N, K, q, nthreads, plan);
             if (rank < 0)
             {
                 rc = rank;
@@ -602,8 +669,12 @@ ST_int ppml_relu_ex2(const PPML_Options *options, HDFE_State *S, const ST_double
         rc = -9010;
 done:
     S->tolerance = saved_tol;
-    free(q);
-    free(u);
+    if (!scratch)
+    {
+        free(q);
+        free(u);
+    }
+    free(squares);
     free(r);
     free(fit);
     free(last);

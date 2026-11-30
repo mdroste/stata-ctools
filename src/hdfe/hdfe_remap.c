@@ -657,10 +657,12 @@ static int remap_order_fits(size_t range, ST_int N, int B)
  *   4. every row reads its level
  * Also returned: the first row of every level, and the rows alone in their
  * level (ascending). Returns 0, or -1 when an allocation fails; levels_out
- * then still holds the codes.
+ * then still holds the codes. done1 (and fresh1) are step 1 already done by
+ * remap_spec_codes(), with stride1 words a block, and are freed here.
  */
 static int remap_first_order(ST_int *levels_out, ST_int N, uint32_t lo, size_t range, int B,
-                             ST_int *num_levels, HDFE_RemapOrder *order)
+                             ST_int *num_levels, HDFE_RemapOrder *order, uint64_t *done1,
+                             size_t stride1, uint64_t *fresh1)
 {
     const uint32_t *code = (const uint32_t *)levels_out;
     const size_t words = (range + 63) / 64;
@@ -668,7 +670,7 @@ static int remap_first_order(ST_int *levels_out, ST_int N, uint32_t lo, size_t r
      * word those it met more than once (after step 2, block 0's second
      * words hold the codes in one row only). At least two cache lines a
      * block, so that the blocks of a small range never write the same one */
-    const size_t stride = words * 2 < 16 ? 16 : words * 2;
+    const size_t stride = done1 ? stride1 : words * 2 < 16 ? 16 : words * 2;
     /* The code words in B ranges: range p holds the words w with
      * (w * part_mult) >> 32 == p */
     const uint64_t part_mult = (((uint64_t)B) << 32) / (uint64_t)words;
@@ -677,10 +679,11 @@ static int remap_first_order(ST_int *levels_out, ST_int N, uint32_t lo, size_t r
     long long w;
     ST_int *first_row = NULL, *single_rows = NULL, *bucket = NULL, *places = NULL;
     remap_code_id *pairs = NULL;
-    uint64_t *marks = (uint64_t *)calloc((size_t)B * stride, sizeof(uint64_t));
+    uint64_t *marks = done1 ? done1 : (uint64_t *)calloc((size_t)B * stride, sizeof(uint64_t));
     /* fresh: a bit per row, set where its block meets a code for the first
      * time; block b's rows start at word (first row / 64) + b */
-    uint64_t *fresh = (uint64_t *)malloc(((size_t)N / 64 + (size_t)B + 1) * sizeof(uint64_t));
+    uint64_t *fresh = done1 ? fresh1
+                            : (uint64_t *)malloc(((size_t)N / 64 + (size_t)B + 1) * sizeof(uint64_t));
     ST_int *id = (ST_int *)malloc(range * sizeof(ST_int));
     ST_int *base = (ST_int *)calloc((size_t)B + 1, sizeof(ST_int));
     ST_int *sbase = (ST_int *)calloc((size_t)B + 1, sizeof(ST_int));
@@ -688,8 +691,8 @@ static int remap_first_order(ST_int *levels_out, ST_int N, uint32_t lo, size_t r
         goto done;
 
     /* 1. Codes of each block, and the rows where it first meets one */
-#pragma omp parallel for schedule(static)
-    for (b = 0; b < B; b++)
+#pragma omp parallel for schedule(static) if (!done1)
+    for (b = 0; b < (done1 ? 0 : B); b++)
     {
         uint64_t *m = marks + (size_t)b * stride;
         ST_int i0, i1;
@@ -909,18 +912,42 @@ static int remap_first_order(ST_int *levels_out, ST_int N, uint32_t lo, size_t r
     }
 
     /* 4. Levels of the rows; a row alone in its level is in the block that
-     * numbered the level */
-#pragma omp parallel for schedule(static)
-    for (b = 0; b < B; b++)
+     * numbered the level. Without such rows and with every level's code equal
+     * to its number (ids 1, 2, ... in rows in their order) the codes are the
+     * levels already: every row of a level holds the code of its first row */
+    if (singles == 0)
     {
-        ST_int i0, i1, s = sbase[b];
-        ctools_hdfe_block_range(N, B, b, &i0, &i1);
-        for (ST_int i = i0; i < i1; i++)
+        int identity = 1;
+        ST_int l;
+#pragma omp parallel for schedule(static) reduction(& : identity) if (L > 200000)
+        for (l = 0; l < L; l++)
+            identity &= levels_out[first_row[l]] == l + 1;
+        if (!identity)
         {
-            const ST_int v = id[(uint32_t)levels_out[i] - lo];
-            levels_out[i] = v & 0x7fffffff;
-            if (v < 0)
-                single_rows[s++] = i;
+#pragma omp parallel for schedule(static)
+            for (b = 0; b < B; b++)
+            {
+                ST_int i0, i1;
+                ctools_hdfe_block_range(N, B, b, &i0, &i1);
+                for (ST_int i = i0; i < i1; i++)
+                    levels_out[i] = id[(uint32_t)levels_out[i] - lo];
+            }
+        }
+    }
+    else
+    {
+#pragma omp parallel for schedule(static)
+        for (b = 0; b < B; b++)
+        {
+            ST_int i0, i1, s = sbase[b];
+            ctools_hdfe_block_range(N, B, b, &i0, &i1);
+            for (ST_int i = i0; i < i1; i++)
+            {
+                const ST_int v = id[(uint32_t)levels_out[i] - lo];
+                levels_out[i] = v & 0x7fffffff;
+                if (v < 0)
+                    single_rows[s++] = i;
+            }
         }
     }
     *num_levels = L;
@@ -943,6 +970,98 @@ done:
     free(base);
     free(sbase);
     return rc;
+}
+
+/* Codes below which remap_dense_codes() and step 1 of remap_first_order()
+ * are taken in one pass (non-negative integers: firms, years, groups) */
+#ifndef REMAP_SPEC_CODES /* tests set a small one */
+#define REMAP_SPEC_CODES 262144
+#endif
+#define REMAP_SPEC_STRIDE (2 * ((size_t)REMAP_SPEC_CODES / 64 + 1))
+
+/* Whether a sample of the values are integers in 0..REMAP_SPEC_CODES-1, with
+ * some above 63 (a single word of codes has its own faster step 1) */
+static int remap_spec_likely(const double *values, ST_int N)
+{
+    double most = 0.0;
+    for (int s = 0; s < 64; s++)
+    {
+        const double v = values[(size_t)((long long)(N - 1) * s / 63)];
+        if (!(v >= 0.0 && v < (double)REMAP_SPEC_CODES) || (double)(uint32_t)v != v)
+            return 0;
+        if (v > most)
+            most = v;
+    }
+    return most >= 64.0;
+}
+
+/* The two passes in one: the code of every row into code[], and the marks
+ * and fresh bits of step 1 of remap_first_order() for codes 0.. (lo = 0),
+ * which it takes as done. Returns 1, freeing both, when a value is not an
+ * integer in 0..REMAP_SPEC_CODES-1 or memory is short. */
+static int remap_spec_codes(const double *values, ST_int N, uint32_t *code, int B,
+                            uint64_t **marks_out, uint64_t **fresh_out, uint32_t *vmin_out,
+                            uint32_t *vmax_out)
+{
+    const size_t stride = REMAP_SPEC_STRIDE;
+    uint64_t *marks = (uint64_t *)calloc((size_t)B * stride, sizeof(uint64_t));
+    uint64_t *fresh = (uint64_t *)malloc(((size_t)N / 64 + (size_t)B + 1) * sizeof(uint64_t));
+    int failed = !marks || !fresh, b;
+    uint32_t vmin = UINT32_MAX, vmax = 0;
+    if (!failed)
+    {
+#pragma omp parallel for schedule(static) reduction(min : vmin) reduction(max : vmax)
+        for (b = 0; b < B; b++)
+        {
+            uint64_t *m = marks + (size_t)b * stride;
+            ST_int i0, i1;
+            ctools_hdfe_block_range(N, B, b, &i0, &i1);
+            uint64_t *fr = fresh + ((size_t)i0 >> 6) + (size_t)b;
+            const ST_int rows = i1 - i0;
+            uint64_t acc = 0;
+            for (ST_int r = 0; r < rows; r++)
+            {
+                const double v = values[i0 + r];
+                uint32_t c;
+                if (!(v >= 0.0 && v < (double)REMAP_SPEC_CODES) ||
+                    (double)(c = (uint32_t)v) != v)
+                {
+                    CTOOLS_HDFE_STORE(&failed, 1);
+                    break;
+                }
+                code[i0 + r] = c;
+                if (c < vmin)
+                    vmin = c;
+                if (c > vmax)
+                    vmax = c;
+                uint64_t *slot = &m[2 * (size_t)(c >> 6)];
+                const uint64_t bit = (uint64_t)1 << (c & 63), had = slot[0] & bit;
+                slot[1] |= had;
+                slot[0] |= bit;
+                acc |= (uint64_t)!had << (r & 63);
+                if ((r & 63) == 63)
+                {
+                    fr[r >> 6] = acc;
+                    acc = 0;
+                }
+                if ((r & 4095) == 4095 && CTOOLS_HDFE_LOAD(&failed))
+                    break;
+            }
+            if (rows & 63)
+                fr[rows >> 6] = acc;
+        }
+    }
+    if (failed)
+    {
+        free(marks);
+        free(fresh);
+        return 1;
+    }
+    *marks_out = marks;
+    *fresh_out = fresh;
+    *vmin_out = vmin;
+    *vmax_out = vmax;
+    return 0;
 }
 
 int hdfe_remap_levels_ordered(const double *values, ST_int N, ST_int *levels_out,
@@ -972,10 +1091,29 @@ int hdfe_remap_levels_ordered(const double *values, ST_int N, ST_int *levels_out
     }
 
     int64_t vmin = 0, range = 0;
-    if (remap_dense_codes(values, N, (uint32_t *)levels_out, B, &vmin, &range) == 0)
+    uint64_t *marks = NULL, *fresh = NULL;
+    uint32_t spec_min = 0, spec_max = 0;
+    if (remap_order_fits(REMAP_SPEC_CODES, N, B) && remap_spec_likely(values, N) &&
+        remap_spec_codes(values, N, (uint32_t *)levels_out, B, &marks, &fresh, &spec_min,
+                         &spec_max) == 0)
+    {
+        if (remap_first_order(levels_out, N, 0, (size_t)spec_max + 1, B, &L, order, marks,
+                              REMAP_SPEC_STRIDE, fresh) == 0)
+        {
+            *num_levels = L;
+            return 0;
+        }
+        /* as below for a range whose numbering failed */
+        vmin = (int64_t)spec_min;
+        range = (int64_t)spec_max - spec_min + 1;
+        if (remap_dense_table(levels_out, N, vmin, range, &L, B) != 0)
+            return -1;
+    }
+    else if (remap_dense_codes(values, N, (uint32_t *)levels_out, B, &vmin, &range) == 0)
     {
         if (remap_order_fits((size_t)range, N, B) &&
-            remap_first_order(levels_out, N, (uint32_t)vmin, (size_t)range, B, &L, order) == 0)
+            remap_first_order(levels_out, N, (uint32_t)vmin, (size_t)range, B, &L, order, NULL, 0,
+                              NULL) == 0)
         {
             *num_levels = L;
             return 0;
@@ -998,7 +1136,7 @@ int hdfe_remap_levels_ordered(const double *values, ST_int N, ST_int *levels_out
     /* Levels 1..L in another order: renumber them */
     *num_levels = L;
     if (L > 0 && remap_order_fits((size_t)L, N, B) &&
-        remap_first_order(levels_out, N, 1, (size_t)L, B, &L, order) == 0)
+        remap_first_order(levels_out, N, 1, (size_t)L, B, &L, order, NULL, 0, NULL) == 0)
         return 0;
     return 1;
 }

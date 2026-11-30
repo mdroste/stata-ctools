@@ -202,6 +202,12 @@ static void kahan_rows(int nr, const ST_double *x, const ST_double *const *r, ST
     }
 }
 
+void ctools_kahan_continue(const ST_double *x, const ST_double *y, ST_int n, ST_double *sc)
+{
+    const ST_double *r[1] = {y};
+    kahan_rows1(x, r, n, sc);
+}
+
 ST_double kahan_dot(const ST_double * RESTRICT x,
                     const ST_double * RESTRICT y,
                     ST_int N)
@@ -243,12 +249,16 @@ static inline const ST_double *kahan_cross_rhs(const ST_double *X, const ST_doub
 }
 
 /* Where the sums go: doubles (X'X in both triangles, and X'y), or the upper
- * triangle of X'X in long double */
+ * triangle of X'X in long double. shift: the columns are read as
+ * x_k + shift[k] for k < K - 1 and column K - 1 is the constant 1 (X then
+ * holds K - 1 columns; no y) */
 typedef struct {
     ST_double *xtx, *xty;
     long double *wide;
     int has_y;
     ST_int K;
+    const ST_double *shift;
+    ST_double *yty; /* with y: also y'y, in the same pass; or NULL */
 } kahan_cross_out;
 
 /* The pair's value is hi + lo */
@@ -270,6 +280,44 @@ static inline void kahan_cross_store(const kahan_cross_out *o, ST_int j, ST_int 
     const ST_double value = hi + lo;
     o->xtx[(size_t)j * o->K + k] = value;
     o->xtx[(size_t)k * o->K + j] = value;
+}
+
+/* Rows at .. at+rows-1 of column k of the shifted columns, into buf */
+static inline const ST_double *kahan_shifted_column(const ST_double *X, const ST_double *shift,
+                                                    ST_int N, ST_int K, ST_int k, size_t at,
+                                                    ST_int rows, ST_double *buf)
+{
+    if (k == K - 1) {
+        for (ST_int i = 0; i < rows; i++) buf[i] = 1.0;
+    } else {
+        const ST_double *x = X + (size_t)k * N + at;
+        const ST_double m = shift[k];
+        for (ST_int i = 0; i < rows; i++) buf[i] = x[i] + m;
+    }
+    return buf;
+}
+
+/* kahan_cross_rows() for shifted columns: each block's columns are formed
+ * in buffers first (the values a stored matrix of them would hold) */
+static __attribute__((noinline)) void kahan_cross_rows_shifted(
+    const ST_double *X, const ST_double *shift, const ST_double *w, ST_int N, ST_int K, ST_int j,
+    ST_int t, int n_now, size_t lo, ST_int len, ST_double *sc)
+{
+    ST_double buf[5][CTOOLS_KAHAN_ROWS];
+    const ST_double *r[4];
+
+    for (ST_int r0 = 0; r0 < len; r0 += CTOOLS_KAHAN_ROWS) {
+        const ST_int rows = (len - r0 < CTOOLS_KAHAN_ROWS) ? len - r0 : CTOOLS_KAHAN_ROWS;
+        const size_t at = lo + (size_t)r0;
+        const ST_double *x = kahan_shifted_column(X, shift, N, K, j, at, rows, buf[4]);
+        for (int q = 0; q < n_now; q++)
+            r[q] = kahan_shifted_column(X, shift, N, K, j + t + q, at, rows, buf[q]);
+        if (w) {
+            const ST_double *wi = w + at;
+            for (ST_int i = 0; i < rows; i++) buf[4][i] = wi[i] * x[i];
+        }
+        kahan_rows(n_now, x, r, rows, sc);
+    }
 }
 
 /* Rows lo .. lo+len-1 of left column j against its right-hand columns
@@ -300,7 +348,8 @@ static inline void kahan_cross_rows(const ST_double *X, const ST_double *y, cons
 /* Rows lo .. lo+len-1, every pair: sc receives (s, c) per pair, the pairs in
  * the order of the left columns and their right-hand columns */
 static void kahan_cross_block(const ST_double *X, const ST_double *y, const ST_double *w, ST_int N,
-                              ST_int K, ST_int lo, ST_int len, ST_double *sc, size_t npairs)
+                              ST_int K, ST_int lo, ST_int len, ST_double *sc, size_t npairs,
+                              const ST_double *shift, int yty)
 {
     memset(sc, 0, 2 * npairs * sizeof(ST_double));
     for (ST_int r0 = 0; r0 < len; r0 += CTOOLS_KAHAN_ROWS) {
@@ -310,9 +359,18 @@ static void kahan_cross_block(const ST_double *X, const ST_double *y, const ST_d
             const ST_int n_rhs = K - j + (y != NULL);
             for (ST_int t = 0; t < n_rhs; t += 4) {
                 const int n_now = (n_rhs - t < 4) ? (int)(n_rhs - t) : 4;
-                kahan_cross_rows(X, y, w, N, j, t, n_now, (size_t)lo + (size_t)r0, rows, p);
+                if (shift)
+                    kahan_cross_rows_shifted(X, shift, w, N, K, j, t, n_now,
+                                             (size_t)lo + (size_t)r0, rows, p);
+                else
+                    kahan_cross_rows(X, y, w, N, j, t, n_now, (size_t)lo + (size_t)r0, rows, p);
                 p += 2 * n_now;
             }
+        }
+        if (yty) {
+            /* the last pair: y'y */
+            const ST_double *r[1] = {y + (size_t)lo + (size_t)r0};
+            kahan_rows(1, r[0], r, rows, sc + 2 * (npairs - 1));
         }
     }
 }
@@ -323,7 +381,8 @@ static void kahan_cross_core(const ST_double *X, const ST_double *y, const ST_do
     const int has_y = out->has_y;
     /* N + CTOOLS_KAHAN_BLOCK - 1 would overflow int for N near INT_MAX */
     const ST_int nblocks = N / CTOOLS_KAHAN_BLOCK + (N % CTOOLS_KAHAN_BLOCK != 0);
-    const size_t npairs = (size_t)K * ((size_t)K + 1) / 2 + (has_y ? (size_t)K : 0);
+    const int yty = out->yty && y && !w;
+    const size_t npairs = (size_t)K * ((size_t)K + 1) / 2 + (has_y ? (size_t)K : 0) + (size_t)yty;
     const int threaded = (double)N * (double)npairs >= CTOOLS_KAHAN_PARALLEL;
     const ST_int wave = (nblocks < CTOOLS_KAHAN_WAVE) ? nblocks : CTOOLS_KAHAN_WAVE;
     ST_double *part = NULL;
@@ -353,7 +412,8 @@ static void kahan_cross_core(const ST_double *X, const ST_double *y, const ST_do
             for (b = 0; b < nb; b++) {
                 const ST_int lo = (b0 + b) * CTOOLS_KAHAN_BLOCK;
                 const ST_int len = (N - lo < CTOOLS_KAHAN_BLOCK) ? N - lo : CTOOLS_KAHAN_BLOCK;
-                kahan_cross_block(X, y, w, N, K, lo, len, part + (size_t)b * 2 * npairs, npairs);
+                kahan_cross_block(X, y, w, N, K, lo, len, part + (size_t)b * 2 * npairs, npairs,
+                                  out->shift, yty);
             }
             for (b = 0; b < nb; b++) {
                 const ST_double *sc = part + (size_t)b * 2 * npairs;
@@ -369,6 +429,7 @@ static void kahan_cross_core(const ST_double *X, const ST_double *y, const ST_do
                 kahan_cross_store(out, j, rhs, total[p].hi, total[p].lo);
             }
         }
+        if (yty) *out->yty = total[p].hi + total[p].lo;
         free(part);
         free(total);
         return;
@@ -377,6 +438,20 @@ static void kahan_cross_core(const ST_double *X, const ST_double *y, const ST_do
     /* Column arrangement (one block, very many pairs, or no memory for the
      * block sums): the left columns in parallel, each taking its blocks in
      * order. The same sums, with no scratch beyond the stack. */
+    if (yty) {
+        dd_real sum = {0.0, 0.0};
+        ST_double sc[2] = {0.0, 0.0};
+        const ST_double *r[1] = {y};
+        for (ST_int b = 0; b < nblocks; b++) {
+            const ST_int lo = b * CTOOLS_KAHAN_BLOCK;
+            const ST_int len = (N - lo < CTOOLS_KAHAN_BLOCK) ? N - lo : CTOOLS_KAHAN_BLOCK;
+            sc[0] = sc[1] = 0.0;
+            r[0] = y + lo;
+            kahan_rows(1, y + lo, r, len, sc);
+            if (nblocks > 1) sum = dd_add_d(dd_add_d(sum, sc[0]), sc[1]);
+        }
+        *out->yty = nblocks > 1 ? sum.hi + sum.lo : sc[0] + sc[1];
+    }
     ST_int j;
 #ifdef _OPENMP
     #pragma omp parallel for schedule(dynamic, 1) if(threaded && K > 1)
@@ -391,7 +466,11 @@ static void kahan_cross_core(const ST_double *X, const ST_double *y, const ST_do
                 const ST_int lo = b * CTOOLS_KAHAN_BLOCK;
                 const ST_int len = (N - lo < CTOOLS_KAHAN_BLOCK) ? N - lo : CTOOLS_KAHAN_BLOCK;
                 for (int q = 0; q < 8; q++) sc[q] = 0.0;
-                kahan_cross_rows(X, y, w, N, j, t, n_now, (size_t)lo, len, sc);
+                if (out->shift)
+                    kahan_cross_rows_shifted(X, out->shift, w, N, K, j, t, n_now, (size_t)lo, len,
+                                             sc);
+                else
+                    kahan_cross_rows(X, y, w, N, j, t, n_now, (size_t)lo, len, sc);
                 if (nblocks > 1) {
                     for (int q = 0; q < n_now; q++) {
                         sum[q] = dd_add_d(dd_add_d(sum[q], sc[2 * q]), sc[2 * q + 1]);
@@ -413,7 +492,17 @@ void ctools_kahan_cross(const ST_double *X, const ST_double *y, ST_int N, ST_int
     if (K <= 0) return;
     if (N < 0) N = 0;
     if (!xty) y = NULL;
-    const kahan_cross_out out = {xtx, xty, NULL, y != NULL, K};
+    const kahan_cross_out out = {xtx, xty, NULL, y != NULL, K, NULL, NULL};
+    kahan_cross_core(X, y, NULL, N, K, &out);
+}
+
+void ctools_kahan_cross_yy(const ST_double *X, const ST_double *y, ST_int N, ST_int K,
+                           ST_double *xtx, ST_double *xty, ST_double *yty)
+{
+    if (N < 0) N = 0;
+    if (K < 0) K = 0;
+    *yty = 0.0;
+    const kahan_cross_out out = {xtx, xty, NULL, 1, K, NULL, yty};
     kahan_cross_core(X, y, NULL, N, K, &out);
 }
 
@@ -422,8 +511,134 @@ void ctools_kahan_cross_weighted(const ST_double *X, const ST_double *w, ST_int 
 {
     if (K <= 0) return;
     if (N < 0) N = 0;
-    const kahan_cross_out out = {NULL, NULL, upper, 0, K};
+    const kahan_cross_out out = {NULL, NULL, upper, 0, K, NULL, NULL};
     kahan_cross_core(X, NULL, w, N, K, &out);
+}
+
+void ctools_kahan_cross_weighted_shifted(const ST_double *X, const ST_double *shift,
+                                         const ST_double *w, ST_int N, ST_int K,
+                                         long double *upper)
+{
+    if (K <= 0) return;
+    if (N < 0) N = 0;
+    const kahan_cross_out out = {NULL, NULL, upper, 0, K, shift, NULL};
+    kahan_cross_core(X, NULL, w, N, K, &out);
+}
+
+/* Rows [at, at + rows) of X = Z B (N x K) and y = Z b into x (rows x K,
+ * stride rows) and y: each element sums Z[i,l] * B[l,k] over l in order, as
+ * ctools_matmul_xb() does, times sqrt(w[i]) once summed when w is given
+ * (ctools_matmul_xb_sqrtw()) */
+static void kahan_xb_rows(const ST_double *Z, ST_int N, ST_int L, const ST_double *B,
+                          const ST_double *b, const ST_double *w, size_t at, ST_int rows,
+                          ST_int K, ST_double *x, ST_double *y)
+{
+    ST_double sw[CTOOLS_KAHAN_ROWS];
+    if (w) for (ST_int i = 0; i < rows; i++) sw[i] = sqrt(w[at + i]);
+    for (ST_int k = 0; k <= K; k++) {
+        ST_double *out = k < K ? x + (size_t)k * rows : y;
+        const ST_double *coef = k < K ? B + (size_t)k * L : b;
+        for (ST_int i = 0; i < rows; i++) out[i] = 0.0;
+        for (ST_int l = 0; l < L; l++) {
+            const ST_double *z = Z + (size_t)l * N + at;
+            const ST_double c = coef[l];
+            for (ST_int i = 0; i < rows; i++) out[i] += z[i] * c;
+        }
+        if (w) for (ST_int i = 0; i < rows; i++) out[i] = sw[i] * out[i];
+    }
+}
+
+/* kahan_cross_block() on the generated rows lo .. lo+len-1: x and y are
+ * CTOOLS_KAHAN_ROWS rows of scratch (K + 1 columns) */
+static void kahan_cross_xb_block(const ST_double *Z, ST_int N, ST_int L, const ST_double *B,
+                                 const ST_double *b, const ST_double *w, ST_int K, ST_int lo,
+                                 ST_int len, ST_double *buf, ST_double *sc, size_t npairs)
+{
+    memset(sc, 0, 2 * npairs * sizeof(ST_double));
+    for (ST_int r0 = 0; r0 < len; r0 += CTOOLS_KAHAN_ROWS) {
+        const ST_int rows = (len - r0 < CTOOLS_KAHAN_ROWS) ? len - r0 : CTOOLS_KAHAN_ROWS;
+        ST_double *x = buf, *y = buf + (size_t)K * rows;
+        kahan_xb_rows(Z, N, L, B, b, w, (size_t)lo + (size_t)r0, rows, K, x, y);
+        ST_double *p = sc;
+        for (ST_int j = 0; j < K; j++) {
+            const ST_int n_rhs = K - j + 1;
+            for (ST_int t = 0; t < n_rhs; t += 4) {
+                const int n_now = (n_rhs - t < 4) ? (int)(n_rhs - t) : 4;
+                const ST_double *r[4];
+                for (int q = 0; q < n_now; q++) {
+                    const ST_int rhs = t + q;
+                    r[q] = rhs == 0 ? y : x + (size_t)(j + rhs - 1) * rows;
+                }
+                kahan_rows(n_now, x + (size_t)j * rows, r, rows, p);
+                p += 2 * n_now;
+            }
+        }
+    }
+}
+
+int ctools_kahan_cross_xb(const ST_double *Z, ST_int N, ST_int L, const ST_double *B,
+                          const ST_double *b, const ST_double *w, ST_int K, ST_double *xtx,
+                          ST_double *xty)
+{
+    if (K <= 0 || N <= 0) return 1;
+    const ST_int nblocks = N / CTOOLS_KAHAN_BLOCK + (N % CTOOLS_KAHAN_BLOCK != 0);
+    const size_t npairs = (size_t)K * ((size_t)K + 1) / 2 + (size_t)K;
+    if (npairs > CTOOLS_KAHAN_PAIRS) return 1;
+    const int threaded = (double)N * (double)npairs >= CTOOLS_KAHAN_PARALLEL;
+    (void)threaded;
+    const ST_int wave = (nblocks < CTOOLS_KAHAN_WAVE) ? nblocks : CTOOLS_KAHAN_WAVE;
+    int threads = 1;
+#ifdef _OPENMP
+    threads = omp_get_max_threads();
+    if (threads < 1) threads = 1;
+#endif
+    const size_t per = (size_t)CTOOLS_KAHAN_ROWS * ((size_t)K + 1);
+    ST_double *part = (ST_double *)malloc((size_t)wave * 2 * npairs * sizeof(ST_double));
+    ST_double *buf = (ST_double *)malloc((size_t)threads * per * sizeof(ST_double));
+    dd_real *total = (dd_real *)malloc(npairs * sizeof(dd_real));
+    if (!part || !buf || !total) {
+        free(part);
+        free(buf);
+        free(total);
+        return 1;
+    }
+    for (size_t p = 0; p < npairs; p++) total[p] = (dd_real){0.0, 0.0};
+    for (ST_int b0 = 0; b0 < nblocks; b0 += wave) {
+        const ST_int nb = (nblocks - b0 < wave) ? nblocks - b0 : wave;
+        ST_int blk;
+#ifdef _OPENMP
+        #pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if(threaded && nb > 1)
+#endif
+        for (blk = 0; blk < nb; blk++) {
+            int t = 0;
+#ifdef _OPENMP
+            t = omp_get_thread_num();
+#endif
+            const ST_int lo = (b0 + blk) * CTOOLS_KAHAN_BLOCK;
+            const ST_int len = (N - lo < CTOOLS_KAHAN_BLOCK) ? N - lo : CTOOLS_KAHAN_BLOCK;
+            kahan_cross_xb_block(Z, N, L, B, b, w, K, lo, len, buf + (size_t)t * per,
+                                 part + (size_t)blk * 2 * npairs, npairs);
+        }
+        for (blk = 0; blk < nb; blk++) {
+            const ST_double *sc = part + (size_t)blk * 2 * npairs;
+            for (size_t p = 0; p < npairs; p++)
+                total[p] = dd_add_d(dd_add_d(total[p], sc[2 * p]), sc[2 * p + 1]);
+        }
+    }
+    const kahan_cross_out out = {xtx, xty, NULL, 1, K};
+    size_t p = 0;
+    for (ST_int j = 0; j < K; j++) {
+        const ST_int n_rhs = K - j + 1;
+        for (ST_int rhs = 0; rhs < n_rhs; rhs++, p++) {
+            /* one block: the sequential sum's own (s, c) */
+            if (nblocks > 1) kahan_cross_store(&out, j, rhs, total[p].hi, total[p].lo);
+            else kahan_cross_store(&out, j, rhs, part[2 * p], part[2 * p + 1]);
+        }
+    }
+    free(part);
+    free(buf);
+    free(total);
+    return 0;
 }
 
 /* ========================================================================
@@ -682,6 +897,57 @@ void compute_xtx_xty(
  * For aweight/pweight: normalizes weights to sum to N (matches reghdfe.mata line 3598, 3609)
  * ======================================================================== */
 
+/* Rows of a block of xtx_w_rows(), whose columns stay in the cache while
+ * every right-hand column is taken, and the right-hand columns it takes */
+#define CTOOLS_XTWX_ROWS 2048
+#define CTOOLS_XTWX_RHS 64
+
+/* Elements first .. first + count - 1 of row j of the upper triangle (element
+ * 0 is x_j' W y, element t > 0 is x_j' W x_{j+t-1}) into acc[]: every element
+ * its own sum over the rows in order, the rows in blocks, w_i * x_ij formed
+ * once per block and the right-hand columns taken four at a time */
+static void xtx_w_rows(const ST_double *data, const ST_double *weights, int scaled,
+                       ST_double weight_scale, ST_int N, ST_int j, ST_int first, ST_int count,
+                       ST_double *acc)
+{
+    const ST_double *y = &data[0];
+    const ST_double *xj = data + (size_t)(j + 1) * N;
+    ST_double wx[CTOOLS_XTWX_ROWS];
+
+    for (ST_int t = 0; t < count; t++) acc[t] = 0.0;
+    for (ST_int r0 = 0; r0 < N; r0 += CTOOLS_XTWX_ROWS) {
+        const ST_int rows = N - r0 < CTOOLS_XTWX_ROWS ? N - r0 : CTOOLS_XTWX_ROWS;
+        if (scaled) {
+            for (ST_int i = 0; i < rows; i++) {
+                const ST_double w_i = weights[r0 + i] * weight_scale;
+                wx[i] = w_i * xj[r0 + i];
+            }
+        } else {
+            for (ST_int i = 0; i < rows; i++) wx[i] = weights[r0 + i] * xj[r0 + i];
+        }
+        for (ST_int t = 0; t < count; t += 4) {
+            const ST_double *r[4];
+            const ST_int n_now = (count - t < 4) ? count - t : 4;
+            ST_double s[4] = {0.0, 0.0, 0.0, 0.0};
+            for (ST_int q = 0; q < 4; q++) {
+                const ST_int rhs = first + t + (q < n_now ? q : 0);
+                r[q] = ((rhs == 0) ? y : data + (size_t)(j + rhs) * N) + r0;
+                if (q < n_now) s[q] = acc[t + q];
+            }
+            ST_double s0 = s[0], s1 = s[1], s2 = s[2], s3 = s[3];
+            for (ST_int i = 0; i < rows; i++) {
+                const ST_double v = wx[i];
+                s0 += v * r[0][i];
+                s1 += v * r[1][i];
+                s2 += v * r[2][i];
+                s3 += v * r[3][i];
+            }
+            s[0] = s0; s[1] = s1; s[2] = s2; s[3] = s3;
+            for (ST_int q = 0; q < n_now; q++) acc[t + q] = s[q];
+        }
+    }
+}
+
 void compute_xtx_xty_weighted(
     const ST_double *data,     /* N x K matrix in column-major order */
     const ST_double *weights,  /* N x 1 weight vector */
@@ -694,7 +960,6 @@ void compute_xtx_xty_weighted(
 {
     ST_int i, j, k;
     ST_int K_x = K - 1;  /* Number of X columns (excluding y) */
-    const ST_double *y = &data[0];  /* Column 0 is y */
 
     /* For aweight/pweight: normalize weights to sum to N (reghdfe.mata line 3598) */
     const int scaled = (weight_type == 1 || weight_type == 3);
@@ -714,43 +979,20 @@ void compute_xtx_xty_weighted(
      * plain double arithmetic, w_i = weights[i] * weight_scale rounded to a
      * double (formed in the loop: a stored copy of the scaled weights would
      * cost a pass over the rows and N doubles). The elements are independent
-     * sums, so the rows of the upper triangle run in parallel, four
-     * right-hand columns per pass over the data. */
-    #pragma omp parallel for schedule(dynamic) private(i, k) if(K_x > 1 && (size_t)N * (size_t)K_x > 100000)
+     * sums, so the rows of the upper triangle run in parallel, each in row
+     * blocks (xtx_w_rows). */
+    #pragma omp parallel for schedule(dynamic) private(k) if(K_x > 1 && (size_t)N * (size_t)K_x > 100000)
     for (j = 0; j < K_x; j++) {
-        const ST_double *xj = data + (size_t)(j + 1) * N;
         /* right-hand columns: y, then x_j .. x_{K_x-1} */
         const ST_int n_rhs = K_x - j + 1;
-        for (ST_int t = 0; t < n_rhs; t += 4) {
-            const ST_double *r[4];
-            ST_double acc[4] = {0.0, 0.0, 0.0, 0.0};
-            const ST_int n_now = (n_rhs - t < 4) ? n_rhs - t : 4;
-            for (ST_int q = 0; q < 4; q++) {
-                ST_int rhs = t + (q < n_now ? q : 0);
-                r[q] = (rhs == 0) ? y : data + (size_t)(j + rhs) * N;
-            }
-            if (scaled) {
-                for (i = 0; i < N; i++) {
-                    const ST_double w_i = weights[i] * weight_scale;
-                    ST_double wxj = w_i * xj[i];
-                    acc[0] += wxj * r[0][i];
-                    acc[1] += wxj * r[1][i];
-                    acc[2] += wxj * r[2][i];
-                    acc[3] += wxj * r[3][i];
-                }
-            } else {
-                for (i = 0; i < N; i++) {
-                    ST_double wxj = weights[i] * xj[i];
-                    acc[0] += wxj * r[0][i];
-                    acc[1] += wxj * r[1][i];
-                    acc[2] += wxj * r[2][i];
-                    acc[3] += wxj * r[3][i];
-                }
-            }
-            for (ST_int q = 0; q < n_now; q++) {
-                ST_int rhs = t + q;
-                if (rhs == 0) xty[j] = acc[q];
-                else xtx[(size_t)j * K_x + (j + rhs - 1)] = acc[q];
+        for (ST_int first = 0; first < n_rhs; first += CTOOLS_XTWX_RHS) {
+            const ST_int count = n_rhs - first < CTOOLS_XTWX_RHS ? n_rhs - first : CTOOLS_XTWX_RHS;
+            ST_double acc[CTOOLS_XTWX_RHS];
+            xtx_w_rows(data, weights, scaled, weight_scale, N, j, first, count, acc);
+            for (k = 0; k < count; k++) {
+                const ST_int rhs = first + k;
+                if (rhs == 0) xty[j] = acc[k];
+                else xtx[(size_t)j * K_x + (j + rhs - 1)] = acc[k];
             }
         }
     }

@@ -593,7 +593,20 @@ ST_retcode creghdfe_collinear_tss(ST_double *data, ST_int N, ST_int K, const ST_
     ST_double *ss_all = (ST_double *)malloc((size_t)K * sizeof(ST_double));
     if (!ss_all)
         return 920;
-    const ST_int tasks = K + (tss_within ? 1 : 0);
+    /* Unweighted, with tss_within: X'X, X'y and y'y come in one compensated
+     * pass (ctools_kahan_cross_yy), and the partialled sums of squares are
+     * its diagonal; no separate pass over the columns */
+    const int one_pass = tss_within && !weights && !count_w;
+    if (one_pass)
+    {
+        ST_double yy = 0.0;
+        ctools_kahan_cross_yy(data + (size_t)N, data, N, K_x, xtx, xty_all, &yy);
+        ss_all[0] = yy;
+        for (k = 1; k < K; k++)
+            ss_all[k] = xtx[(size_t)(k - 1) * K_x + (k - 1)];
+        *tss_within = yy;
+    }
+    const ST_int tasks = one_pass ? 0 : K + (tss_within ? 1 : 0);
 #pragma omp parallel for schedule(static) if (tasks > 1 && (size_t)N * (size_t)K > 200000)
     for (k = 0; k < tasks; k++)
     {
@@ -646,6 +659,8 @@ ST_retcode creghdfe_collinear_tss(ST_double *data, ST_int N, ST_int K, const ST_
                 /* the sum of squares of the zeroed column */
                 if (tss_within)
                     *tss_within = 0.0;
+                if (one_pass && K_x > 0)
+                    memset(xty_all, 0, (size_t)K_x * sizeof(ST_double));
             }
             continue;
         }
@@ -667,7 +682,7 @@ ST_retcode creghdfe_collinear_tss(ST_double *data, ST_int N, ST_int K, const ST_
     {
         if (weights)
             compute_xtx_xty_weighted(data, weights, weight_type, N, K, xtx, xty_all);
-        else
+        else if (!one_pass)
             compute_xtx_xty(data, N, K, xtx, xty_all);
         ST_double *xx_rm = xtx;
         if (num_fe_collinear > 0)

@@ -229,18 +229,15 @@ static ST_retcode hcm_system_alloc(hcm_system *M)
     return 0;
 }
 
-/* The inverse weighted counts of every level, from the weights in grouped
- * order (M->gw) and in row order (D->w) */
+/* The inverse weighted counts of B, from the weights in grouped order
+ * (M->gw) */
 static void hcm_system_counts(hcm_system *M)
 {
-    const hdfe_coef_rows *D = &M->D;
-    const ST_int N = D->N, nB = D->nB;
-    const int nk = M->nk;
-    const ST_double *w = D->w;
-    const int par = N > HDFE_COEF_PARALLEL_MIN;
+    const ST_int nB = M->D.nB;
+    const int par = M->D.N > HDFE_COEF_PARALLEL_MIN;
     const ST_int *rowptr = M->rowptr;
     const ST_double *gw = M->gw;
-    ST_double *invB = M->invB, *invk = M->invk;
+    ST_double *invB = M->invB;
 #pragma omp parallel for schedule(static) if (par)
     for (ST_int f = 0; f < nB; f++)
     {
@@ -254,6 +251,19 @@ static void hcm_system_counts(hcm_system *M)
             total = (ST_double)(rowptr[f + 1] - rowptr[f]);
         invB[f] = total > 0.0 ? 1.0 / total : 0.0;
     }
+}
+
+/* The inverse weighted counts of the kept levels (M->invk), from the weights
+ * in row order (D->w). The preconditioner of the iteration reads them; the
+ * dense solve does not. */
+static void hcm_system_kept_counts(hcm_system *M)
+{
+    const hdfe_coef_rows *D = &M->D;
+    const ST_int N = D->N;
+    const int nk = M->nk;
+    const ST_double *w = D->w;
+    const int par = N > HDFE_COEF_PARALLEL_MIN;
+    ST_double *invk = M->invk;
     if (!w && par && hdfe_coef_threads() > 1)
     {
         /* Without weights a level's count is its number of rows, the same
@@ -374,10 +384,10 @@ static ST_retcode hcm_system_crosstabs(hcm_system *M)
     return 0;
 }
 
-/* The system for one projection: nothing is kept. need_crosstabs: build the
- * cross-tabulations as well; otherwise the caller adds them with
- * hcm_system_crosstabs() once it knows that it iterates. */
-static ST_retcode hcm_system_build(hcm_system *M, const HDFE_State *S, int need_crosstabs)
+/* The system for one projection: nothing is kept. The caller adds the kept
+ * levels' counts (hcm_system_kept_counts) and the cross-tabulations
+ * (hcm_system_crosstabs) once it knows that it iterates. */
+static ST_retcode hcm_system_build(hcm_system *M, const HDFE_State *S)
 {
     ST_retcode rc = hcm_system_open(M, S);
     if (rc)
@@ -396,9 +406,7 @@ static ST_retcode hcm_system_build(hcm_system *M, const HDFE_State *S, int need_
     if ((rc = hcm_system_alloc(M)))
         return rc;
     hcm_system_counts(M);
-    if ((rc = hcm_system_sweeps(M)))
-        return rc;
-    return need_crosstabs ? hcm_system_crosstabs(M) : 0;
+    return hcm_system_sweeps(M);
 }
 
 /* ========================================================================
@@ -415,6 +423,10 @@ enum
     HCM_BUF_PIN,
     HCM_BUF_SWEEP,
     HCM_BUF_PCG,
+    HCM_BUF_SUMS,  /* hcm_dense()'s chunk matrices */
+    HCM_BUF_LEVEL, /* its level sums, */
+    HCM_BUF_LISTS, /* lists */
+    HCM_BUF_MARKS, /* and marks */
     HCM_BUFS
 };
 
@@ -422,11 +434,16 @@ typedef struct
 {
     hcm_system M;       /* M.X[a][c], a < c, are views of P[a][c].C */
     ST_int *order;      /* N: the row at each position grouped by B; NULL: grouped */
-    int need_crosstabs; /* as the structure was built */
+    int have_crosstabs; /* built by the first call that iterated */
     hdfe_crossplan P[HDFE_COEF_MAX_EFFECTS][HDFE_COEF_MAX_EFFECTS];
     ST_int *tdest[HDFE_COEF_MAX_EFFECTS][HDFE_COEF_MAX_EFFECTS]; /* [c][a]: hcm_transpose()'s */
     hdfe_coef_rowplan R;
     hdfe_coef_buf buf[HCM_BUFS];
+    /* the weights (hdfe_coef_plan_weights_id) that the values, what only
+     * the iteration reads and the dense factor are of; 0: unidentified */
+    unsigned long long values_id, iterate_id, factor_id;
+    const ST_double *values_w;
+    ST_double weakest; /* of the dense factor */
 } hcm_kept;
 
 static void hcm_kept_free(void *kept)
@@ -452,7 +469,7 @@ static void hcm_kept_free(void *kept)
 }
 
 /* The levels' part, once. NULL with *rc set on failure. */
-static hcm_kept *hcm_kept_build(const HDFE_State *S, int need_crosstabs, ST_retcode *rc)
+static hcm_kept *hcm_kept_build(const HDFE_State *S, ST_retcode *rc)
 {
     hcm_kept *T = (hcm_kept *)calloc(1, sizeof(*T));
     if (!T)
@@ -462,7 +479,6 @@ static hcm_kept *hcm_kept_build(const HDFE_State *S, int need_crosstabs, ST_retc
     }
     hcm_system *M = &T->M;
     hdfe_coef_rows *D = &M->D;
-    T->need_crosstabs = need_crosstabs;
     /* the rows in the order of B, and where each came from: the weights
      * follow by that order at every call */
     hdfe_coef_fields moved;
@@ -472,7 +488,6 @@ static hcm_kept *hcm_kept_build(const HDFE_State *S, int need_crosstabs, ST_retc
         goto fail;
     T->order = moved.order;
     const ST_int N = D->N;
-    const int nk = M->nk;
     if (!D->sorted)
     {
         M->gw_own = (ST_double *)malloc((size_t)N * sizeof(ST_double));
@@ -484,23 +499,6 @@ static hcm_kept *hcm_kept_build(const HDFE_State *S, int need_crosstabs, ST_retc
     }
     if ((*rc = hcm_system_alloc(M)) || (*rc = hcm_system_sweeps(M)))
         goto fail;
-    if (need_crosstabs)
-    {
-        for (int a = 0; a < nk; a++)
-        {
-            for (int c = a + 1; c < nk; c++)
-            {
-                *rc = hdfe_crossplan_build(&T->P[a][c], N, D->lvk[a], M->nlev[a], D->lvk[c],
-                                           M->nlev[c]);
-                if (*rc)
-                    goto fail;
-                M->X[a][c] = T->P[a][c].C;
-                *rc = hcm_transpose(&M->X[a][c], 1, &M->X[c][a], &T->tdest[c][a]);
-                if (*rc)
-                    goto fail;
-            }
-        }
-    }
     return T;
 
 fail:
@@ -508,27 +506,65 @@ fail:
     return NULL;
 }
 
-/* The weights' part, every call */
-static void hcm_kept_values(hcm_kept *T, const HDFE_State *S)
+/* The cross-tabulations of a kept system, for the first call that iterates.
+ * On failure the caller drops the whole system. */
+static ST_retcode hcm_kept_crosstabs(hcm_kept *T)
+{
+    hcm_system *M = &T->M;
+    const hdfe_coef_rows *D = &M->D;
+    const int nk = M->nk;
+    for (int a = 0; a < nk; a++)
+    {
+        for (int c = a + 1; c < nk; c++)
+        {
+            ST_retcode rc = hdfe_crossplan_build(&T->P[a][c], D->N, D->lvk[a], M->nlev[a],
+                                                 D->lvk[c], M->nlev[c]);
+            if (rc)
+                return rc;
+            M->X[a][c] = T->P[a][c].C;
+            rc = hcm_transpose(&M->X[a][c], 1, &M->X[c][a], &T->tdest[c][a]);
+            if (rc)
+                return rc;
+        }
+    }
+    T->have_crosstabs = 1;
+    return 0;
+}
+
+/* The weights' part; iterate: what only the iteration reads as well (the
+ * cross-tabulations exist then). With the id of the weights it has (see
+ * hdfe_coef_plan_weights_id), what stands is not formed again. */
+static void hcm_kept_values(hcm_kept *T, const HDFE_State *S, int iterate, unsigned long long id)
 {
     hcm_system *M = &T->M;
     const ST_double *RESTRICT w = S->weights;
     const ST_int N = M->D.N;
-    M->D.w = w;
-    if (T->order)
+    if (!(id && T->values_id == id && T->values_w == w))
     {
-        const ST_int *RESTRICT order = T->order;
-        ST_double *RESTRICT gw = M->gw_own;
+        T->values_id = T->iterate_id = T->factor_id = 0;
+        M->D.w = w;
+        if (T->order)
+        {
+            const ST_int *RESTRICT order = T->order;
+            ST_double *RESTRICT gw = M->gw_own;
 #pragma omp parallel for schedule(static) if (N > HDFE_COEF_PARALLEL_MIN)
-        for (ST_int e = 0; e < N; e++)
-            gw[e] = w[order[e]];
-        M->gw = gw;
+            for (ST_int e = 0; e < N; e++)
+            {
+                if (e + HDFE_COEF_PREFETCH < N)
+                    HDFE_COEF_PREFETCH_READ(w + order[e + HDFE_COEF_PREFETCH]);
+                gw[e] = w[order[e]];
+            }
+            M->gw = gw;
+        }
+        else
+            M->gw = w;
+        hcm_system_counts(M);
+        T->values_id = id;
+        T->values_w = w;
     }
-    else
-        M->gw = w;
-    hcm_system_counts(M);
-    if (!T->need_crosstabs)
+    if (!iterate || (T->values_id && T->iterate_id == T->values_id))
         return;
+    hcm_system_kept_counts(M);
     for (int a = 0; a < M->nk; a++)
     {
         for (int c = a + 1; c < M->nk; c++)
@@ -538,6 +574,7 @@ static void hcm_kept_values(hcm_kept *T, const HDFE_State *S)
             hcm_transpose_values(&M->X[a][c], &M->X[c][a], T->tdest[c][a]);
         }
     }
+    T->iterate_id = T->values_id;
 }
 
 /* ========================================================================
@@ -752,14 +789,165 @@ static void hcm_eliminated(const hcm_system *M, int K, ST_double *a0, const ST_d
  * Dense S
  * ======================================================================== */
 
-/* Lower triangle of S (row-major m x m) */
-static ST_retcode hcm_dense(const hcm_system *M, ST_double *Sd)
+/* One chunk of hcm_dense(): B (m x m, zeroed here) = lower triangle of S
+ * over the active levels of B a0..a1-1. u: 2 m doubles, the first m zero;
+ * list: 2 m integers; seen: m marks, zero. */
+HDFE_COEF_KERNEL void hcm_dense_chunk_body(const hcm_system *M, ST_int a0, ST_int a1,
+                                           ST_double *RESTRICT B, ST_double *RESTRICT u,
+                                           ST_int *RESTRICT list, unsigned char *RESTRICT seen)
 {
     const ST_int m = M->m;
     const int nk = M->nk;
     const size_t m2 = (size_t)m * (size_t)m;
     const ST_int *rowptr = M->rowptr, *off = M->D.off;
     const ST_double *gw = M->gw;
+    ST_double *RESTRICT us = u + m;
+    ST_int *RESTRICT order = list + m;
+    memset(B, 0, m2 * sizeof(ST_double));
+    for (ST_int a = a0; a < a1; a++)
+    {
+        const ST_int f = M->act[a];
+        const ST_double ib = M->invB[f];
+        /* the levels of each kept effect that this level of B meets, in the
+         * order they turn up, and whether that order ascends */
+        ST_int met[HDFE_COEF_MAX_EFFECTS] = {0};
+        int ascends[HDFE_COEF_MAX_EFFECTS];
+        for (int h = 0; h < nk; h++)
+            ascends[h] = 1;
+        for (ST_int e = rowptr[f]; e < rowptr[f + 1]; e++)
+        {
+            const ST_double we = gw ? gw[e] : 1.0;
+            ST_int at[HDFE_COEF_MAX_EFFECTS];
+            for (int h = 0; h < nk; h++)
+            {
+                const ST_int j = off[h] + M->gk[h][e] - 1;
+                at[h] = j;
+                if (!seen[j])
+                {
+                    ST_int *RESTRICT mine = list + off[h];
+                    seen[j] = 1;
+                    if (met[h] > 0 && j < mine[met[h] - 1])
+                        ascends[h] = 0;
+                    mine[met[h]++] = j;
+                }
+                u[j] += we;
+            }
+            /* Dk' W Dk */
+            for (int h = 0; h < nk; h++)
+            {
+                for (int g = 0; g <= h; g++)
+                {
+                    const ST_int hi = at[h] > at[g] ? at[h] : at[g];
+                    const ST_int lo = at[h] > at[g] ? at[g] : at[h];
+                    B[(size_t)hi * m + lo] += we;
+                }
+            }
+        }
+        ST_int distinct = 0;
+        for (int h = 0; h < nk; h++)
+            distinct += met[h];
+        /* less the level's rank-one term */
+        if (2 * distinct > m)
+        {
+            for (ST_int j1 = 0; j1 < m; j1++)
+            {
+                const ST_double v1 = u[j1] * ib;
+                if (v1 == 0.0)
+                    continue;
+                hdfe_coef_row_add(B + (size_t)j1 * m, u, -v1, j1 + 1, m);
+            }
+        }
+        else
+        {
+            /* Every pair (j1, j2), j2 <= j1, of the levels met gets its one
+             * product. An effect's levels all lie below the next effect's,
+             * so the effects' lists, each in ascending order, are the levels
+             * met in ascending order when laid end to end: the pairs are then
+             * each level with those up to it, and no entry has to be
+             * compared (taken in the order met, half of the comparisons
+             * failed, unpredictably). */
+            ST_int n = 0;
+            for (int h = 0; h < nk; h++)
+            {
+                ST_int *RESTRICT mine = list + off[h];
+                const ST_int count = met[h];
+                if (!ascends[h])
+                {
+                    for (ST_int x = 1; x < count; x++)
+                    {
+                        const ST_int j = mine[x];
+                        ST_int y = x;
+                        while (y > 0 && mine[y - 1] > j)
+                        {
+                            mine[y] = mine[y - 1];
+                            y--;
+                        }
+                        mine[y] = j;
+                    }
+                }
+                for (ST_int x = 0; x < count; x++)
+                {
+                    order[n] = mine[x];
+                    us[n] = u[mine[x]];
+                    n++;
+                }
+            }
+            for (ST_int x = 0; x < n; x++)
+            {
+                const ST_double v1 = us[x] * ib;
+                ST_double *RESTRICT Bj = B + (size_t)order[x] * m;
+                for (ST_int y = 0; y <= x; y++)
+                    Bj[order[y]] -= v1 * us[y];
+            }
+        }
+        for (int h = 0; h < nk; h++)
+        {
+            const ST_int *RESTRICT mine = list + off[h];
+            for (ST_int x = 0; x < met[h]; x++)
+            {
+                u[mine[x]] = 0.0;
+                seen[mine[x]] = 0;
+            }
+        }
+    }
+}
+
+static void hcm_dense_chunk_base(const hcm_system *M, ST_int a0, ST_int a1, ST_double *B,
+                                 ST_double *u, ST_int *list, unsigned char *seen)
+{
+    hcm_dense_chunk_body(M, a0, a1, B, u, list, seen);
+}
+
+#if HDFE_COEF_AVX2
+HDFE_COEF_AVX2_TARGET static void hcm_dense_chunk_avx2(const hcm_system *M, ST_int a0, ST_int a1,
+                                                       ST_double *B, ST_double *u, ST_int *list,
+                                                       unsigned char *seen)
+{
+    hcm_dense_chunk_body(M, a0, a1, B, u, list, seen);
+}
+#endif
+
+static void hcm_dense_chunk(const hcm_system *M, ST_int a0, ST_int a1, ST_double *B, ST_double *u,
+                            ST_int *list, unsigned char *seen)
+{
+#if HDFE_COEF_AVX2
+    if (HDFE_COEF_HAS_AVX2())
+    {
+        hcm_dense_chunk_avx2(M, a0, a1, B, u, list, seen);
+        return;
+    }
+#endif
+    hcm_dense_chunk_base(M, a0, a1, B, u, list, seen);
+}
+
+/* Lower triangle of S (row-major m x m). work: buffers of the caller's
+ * (HCM_BUF_SUMS .. HCM_BUF_MARKS), which a plan keeps so that no iteration
+ * maps new pages. */
+static ST_retcode hcm_dense(const hcm_system *M, ST_double *Sd, hdfe_coef_buf *work)
+{
+    const ST_int m = M->m;
+    const size_t m2 = (size_t)m * (size_t)m;
+    const ST_int *rowptr = M->rowptr;
     int nch = M->nch;
     while (nch > 1 && m2 * (size_t)nch * sizeof(ST_double) > 2 * HDFE_COEF_BUFFER_BYTES)
         nch /= 2;
@@ -774,136 +962,26 @@ static ST_retcode hcm_dense(const hcm_system *M, ST_double *Sd)
     const size_t bstride = m2 + HDFE_COEF_PAD, ustride = 2 * (size_t)m + HDFE_COEF_PAD;
     const size_t lstride = 2 * (size_t)m + 2 * HDFE_COEF_PAD;
     const size_t sstride = (size_t)m + 8 * HDFE_COEF_PAD;
-    ST_double *buf = (ST_double *)malloc(bstride * (size_t)nch * sizeof(ST_double));
-    ST_double *sums = (ST_double *)calloc(ustride * (size_t)nch, sizeof(ST_double));
-    ST_int *lists = (ST_int *)malloc(lstride * (size_t)nch * sizeof(ST_int));
-    unsigned char *marks = (unsigned char *)calloc(sstride * (size_t)nch, 1);
+    ST_double *buf = (ST_double *)hdfe_coef_buf_get(&work[HCM_BUF_SUMS],
+                                                   bstride * (size_t)nch * sizeof(ST_double));
+    ST_double *sums = (ST_double *)hdfe_coef_buf_get(&work[HCM_BUF_LEVEL],
+                                                    ustride * (size_t)nch * sizeof(ST_double));
+    ST_int *lists = (ST_int *)hdfe_coef_buf_get(&work[HCM_BUF_LISTS],
+                                                lstride * (size_t)nch * sizeof(ST_int));
+    unsigned char *marks = (unsigned char *)hdfe_coef_buf_get(&work[HCM_BUF_MARKS],
+                                                              sstride * (size_t)nch);
     if (!bound || !buf || !sums || !lists || !marks)
     {
         free(bound_own);
-        free(buf);
-        free(sums);
-        free(lists);
-        free(marks);
         return 920;
     }
+    memset(sums, 0, ustride * (size_t)nch * sizeof(ST_double));
+    memset(marks, 0, sstride * (size_t)nch);
 #pragma omp parallel for schedule(dynamic, 1) if (nch > 1)
     for (int c = 0; c < nch; c++)
-    {
-        ST_double *RESTRICT B = buf + (size_t)c * bstride;
-        ST_double *RESTRICT u = sums + (size_t)c * ustride;
-        ST_double *RESTRICT us = u + m;
-        ST_int *RESTRICT list = lists + (size_t)c * lstride;
-        ST_int *RESTRICT order = list + m;
-        unsigned char *RESTRICT seen = marks + (size_t)c * sstride;
-        memset(B, 0, m2 * sizeof(ST_double));
-        for (ST_int a = bound[c]; a < bound[c + 1]; a++)
-        {
-            const ST_int f = M->act[a];
-            const ST_double ib = M->invB[f];
-            /* the levels of each kept effect that this level of B meets, in
-             * the order they turn up, and whether that order ascends */
-            ST_int met[HDFE_COEF_MAX_EFFECTS] = {0};
-            int ascends[HDFE_COEF_MAX_EFFECTS];
-            for (int h = 0; h < nk; h++)
-                ascends[h] = 1;
-            for (ST_int e = rowptr[f]; e < rowptr[f + 1]; e++)
-            {
-                const ST_double we = gw ? gw[e] : 1.0;
-                ST_int at[HDFE_COEF_MAX_EFFECTS];
-                for (int h = 0; h < nk; h++)
-                {
-                    const ST_int j = off[h] + M->gk[h][e] - 1;
-                    at[h] = j;
-                    if (!seen[j])
-                    {
-                        ST_int *RESTRICT mine = list + off[h];
-                        seen[j] = 1;
-                        if (met[h] > 0 && j < mine[met[h] - 1])
-                            ascends[h] = 0;
-                        mine[met[h]++] = j;
-                    }
-                    u[j] += we;
-                }
-                /* Dk' W Dk */
-                for (int h = 0; h < nk; h++)
-                {
-                    for (int g = 0; g <= h; g++)
-                    {
-                        const ST_int hi = at[h] > at[g] ? at[h] : at[g];
-                        const ST_int lo = at[h] > at[g] ? at[g] : at[h];
-                        B[(size_t)hi * m + lo] += we;
-                    }
-                }
-            }
-            ST_int distinct = 0;
-            for (int h = 0; h < nk; h++)
-                distinct += met[h];
-            /* less the level's rank-one term */
-            if (2 * distinct > m)
-            {
-                for (ST_int j1 = 0; j1 < m; j1++)
-                {
-                    const ST_double v1 = u[j1] * ib;
-                    if (v1 == 0.0)
-                        continue;
-                    hdfe_coef_row_add(B + (size_t)j1 * m, u, -v1, j1 + 1, m);
-                }
-            }
-            else
-            {
-                /* Every pair (j1, j2), j2 <= j1, of the levels met gets its
-                 * one product. An effect's levels all lie below the next
-                 * effect's, so the effects' lists, each in ascending order,
-                 * are the levels met in ascending order when laid end to
-                 * end: the pairs are then each level with those up to it,
-                 * and no entry has to be compared (taken in the order met,
-                 * half of the comparisons failed, unpredictably). */
-                ST_int n = 0;
-                for (int h = 0; h < nk; h++)
-                {
-                    ST_int *RESTRICT mine = list + off[h];
-                    const ST_int count = met[h];
-                    if (!ascends[h])
-                    {
-                        for (ST_int x = 1; x < count; x++)
-                        {
-                            const ST_int j = mine[x];
-                            ST_int y = x;
-                            while (y > 0 && mine[y - 1] > j)
-                            {
-                                mine[y] = mine[y - 1];
-                                y--;
-                            }
-                            mine[y] = j;
-                        }
-                    }
-                    for (ST_int x = 0; x < count; x++)
-                    {
-                        order[n] = mine[x];
-                        us[n] = u[mine[x]];
-                        n++;
-                    }
-                }
-                for (ST_int x = 0; x < n; x++)
-                {
-                    const ST_double v1 = us[x] * ib;
-                    ST_double *RESTRICT Bj = B + (size_t)order[x] * m;
-                    for (ST_int y = 0; y <= x; y++)
-                        Bj[order[y]] -= v1 * us[y];
-                }
-            }
-            for (int h = 0; h < nk; h++)
-            {
-                const ST_int *RESTRICT mine = list + off[h];
-                for (ST_int x = 0; x < met[h]; x++)
-                {
-                    u[mine[x]] = 0.0;
-                    seen[mine[x]] = 0;
-                }
-            }
-        }
-    }
+        hcm_dense_chunk(M, bound[c], bound[c + 1], buf + (size_t)c * bstride,
+                        sums + (size_t)c * ustride, lists + (size_t)c * lstride,
+                        marks + (size_t)c * sstride);
 #pragma omp parallel for schedule(static) if (m2 > HDFE_COEF_PARALLEL_MIN)
     for (ST_int j1 = 0; j1 < m; j1++)
     {
@@ -916,10 +994,6 @@ static ST_retcode hcm_dense(const hcm_system *M, ST_double *Sd)
         }
     }
     free(bound_own);
-    free(buf);
-    free(sums);
-    free(lists);
-    free(marks);
     return 0;
 }
 
@@ -991,44 +1065,50 @@ static ST_retcode hcm_setup(hcm_context *X, const HDFE_State *S, hdfe_coef_plan 
     X->weakest = 1.0;
     hcm_system *M = &X->M;
 
-    /* The cross-tabulations serve the iteration only. A kept system has
-     * them for every method but the forced dense one, whatever is chosen; a
-     * system built for this context gets them once the iteration is chosen. */
-    const int need_crosstabs = method != HDFE_COEF_DENSE;
+    /* The kept levels' counts and the cross-tabulations serve the iteration
+     * only: they are formed when it is chosen (hcm_choose() reads the rows'
+     * grouping alone, which a kept system has from its first call) */
     ST_retcode rc = 0;
+    hdfe_coef_method chosen = HDFE_COEF_PCG;
     if (plan)
     {
         hcm_kept *T = (hcm_kept *)plan->kept;
-        if (T && T->need_crosstabs != need_crosstabs)
-        {
-            hdfe_coef_plan_bind(plan, S, NULL, NULL);
-            T = NULL;
-        }
         if (!T)
         {
-            T = hcm_kept_build(S, need_crosstabs, &rc);
+            T = hcm_kept_build(S, &rc);
             if (!T)
                 return rc;
             hdfe_coef_plan_bind(plan, S, T, hcm_kept_free);
         }
+        chosen = hcm_choose(&T->M, K, method);
+        if (chosen != HDFE_COEF_DENSE && !T->have_crosstabs && (rc = hcm_kept_crosstabs(T)))
+        {
+            hdfe_coef_plan_bind(plan, S, NULL, NULL);
+            return rc;
+        }
         X->T = T;
-        hcm_kept_values(T, S);
+        hcm_kept_values(T, S, chosen != HDFE_COEF_DENSE, plan->weights_id);
         /* a copy that shares the kept arrays: nothing of it is freed here */
         *M = T->M;
         X->R = &T->R;
         X->buf = T->buf;
     }
     else
-        rc = hcm_system_build(M, S, 0);
+        rc = hcm_system_build(M, S);
     if (rc)
         return rc;
     const ST_int nB = M->D.nB, m = M->m;
     if (method == HDFE_COEF_DENSE && m > 46340)
         return 198;
-    const hdfe_coef_method chosen = hcm_choose(M, K, method);
+    if (!X->T)
+        chosen = hcm_choose(M, K, method);
     X->chosen = chosen;
-    if (!X->T && chosen != HDFE_COEF_DENSE && (rc = hcm_system_crosstabs(M)))
-        return rc;
+    if (!X->T && chosen != HDFE_COEF_DENSE)
+    {
+        hcm_system_kept_counts(M);
+        if ((rc = hcm_system_crosstabs(M)))
+            return rc;
+    }
     if (ctools_cancel_requested())
         return 1;
 
@@ -1056,8 +1136,16 @@ static ST_retcode hcm_setup(hcm_context *X, const HDFE_State *S, hdfe_coef_plan 
         X->pin = pin;
         if (!Sd || !dead || !pin)
             return 920;
+        hcm_kept *T = X->T;
+        if (T && T->factor_id && T->factor_id == T->values_id)
+        {
+            X->weakest = T->weakest; /* Sd and dead hold the factor */
+            return ctools_cancel_requested() ? 1 : 0;
+        }
+        if (T)
+            T->factor_id = 0;
         memset(pin, 0, (size_t)m);
-        if ((rc = hcm_dense(M, Sd)))
+        if ((rc = hcm_dense(M, Sd, buf)))
             return rc;
         /* A constant added to every level of one kept effect is absorbed by
          * B, so S is singular at least once per kept effect whatever the
@@ -1078,6 +1166,11 @@ static ST_retcode hcm_setup(hcm_context *X, const HDFE_State *S, hdfe_coef_plan 
         }
         if ((rc = hdfe_coef_chol_factor(Sd, m, pin, dead, &X->weakest)))
             return rc;
+        if (T)
+        {
+            T->factor_id = T->values_id;
+            T->weakest = X->weakest;
+        }
     }
     else
     {

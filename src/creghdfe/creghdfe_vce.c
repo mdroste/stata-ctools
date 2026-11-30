@@ -58,7 +58,8 @@ ST_retcode compute_vce_unadjusted(
  * ======================================================================== */
 
 ST_retcode compute_vce_robust(
-    const ST_double *data,    /* N x (K_keep+2) matrix: y, X1...X_K_keep, constant */
+    const ST_double *X,       /* N x K_keep: the partialled regressors */
+    const ST_double *shift,   /* their means: the regressors are x + shift, then a constant */
     const ST_double *resid,   /* N x 1 pre-computed residuals from partialled X */
     const ST_double *inv_xx,  /* K_with_cons x K_with_cons inverse (X vars + constant) */
     const ST_double *weights, /* N x 1 weights (NULL for unweighted) */
@@ -77,9 +78,8 @@ ST_retcode compute_vce_robust(
     if (N_eff <= df_m + df_a) return zero_vce(K_with_cons, V);
     ST_double dof_adj = N_eff / (N_eff - df_m - df_a);
 
-    /* X_eff = data + N (skip y column, point to X1...X_K_keep, constant) */
     ctools_vce_data d;
-    d.X_eff = data + N;
+    d.X_eff = X;
     d.D = inv_xx;
     d.resid = resid;
     d.weights = weights;
@@ -88,7 +88,7 @@ ST_retcode compute_vce_robust(
     d.K = K_with_cons;
     d.normalize_weights = 1;
 
-    ST_retcode rc = ctools_vce_robust(&d, dof_adj, V);
+    ST_retcode rc = ctools_vce_robust_shifted(&d, shift, dof_adj, V);
     if (!rc) make_symmetric(K_with_cons, V);
     return rc;
 }
@@ -103,12 +103,14 @@ ST_retcode compute_vce_robust(
  * ======================================================================== */
 
 ST_retcode compute_vce_cluster(
-    const ST_double *data,      /* N x (K_keep+2) matrix: y, X1...X_K_keep, constant */
+    const ST_double *X,         /* N x K_keep: the partialled regressors */
+    const ST_double *shift,     /* their means: x + shift, then a constant */
     const ST_double *resid,     /* N x 1 pre-computed residuals from partialled X */
     const ST_double *inv_xx,    /* K_with_cons x K_with_cons inverse (X vars + constant) */
     const ST_double *weights,   /* N x 1 weights (NULL for unweighted) */
     ST_int weight_type,         /* 0=none, 1=aweight, 2=fweight, 3=pweight */
-    const ST_int *cluster_ids,  /* N x 1 cluster IDs (0-indexed) */
+    const ST_int *cluster_ids,  /* N x 1 cluster IDs from cluster_base */
+    ST_int cluster_base,        /* 0, or 1 for factor levels */
     ST_int N,
     ST_double N_eff,               /* Effective N (= sum(weights) for fweight, else N) */
     ST_int K_with_cons,         /* Number of X vars + constant (excludes y) */
@@ -133,9 +135,8 @@ ST_retcode compute_vce_cluster(
     if (N_eff <= nested_adj + df_m + df_a_adjusted) return zero_vce(K_with_cons, V);
     ST_double dof_adj = ((ST_double)(N_eff - 1) / (N_eff - nested_adj - df_m - df_a_adjusted)) * ((ST_double)num_clusters / (num_clusters - 1));
 
-    /* X_eff = data + N (skip y column, point to X1...X_K_keep, constant) */
     ctools_vce_data d;
-    d.X_eff = data + N;
+    d.X_eff = X;
     d.D = inv_xx;
     d.resid = resid;
     d.weights = weights;
@@ -144,7 +145,8 @@ ST_retcode compute_vce_cluster(
     d.K = K_with_cons;
     d.normalize_weights = 1;
 
-    ST_retcode rc = ctools_vce_cluster(&d, cluster_ids, num_clusters, dof_adj, V);
+    ST_retcode rc = ctools_vce_cluster_shifted(&d, shift, cluster_ids, cluster_base, num_clusters,
+                                               dof_adj, V);
     if (!rc) make_symmetric(K_with_cons, V);
     return rc;
 }
@@ -330,7 +332,7 @@ static ST_retcode fix_psd(ST_double *V, ST_int K_with_cons, ST_int *fixed,
 }
 
 ST_retcode compute_vce_multicluster(
-    const ST_double *data, const ST_double *resid, const ST_double *inv_xx,
+    const ST_double *X, const ST_double *shift, const ST_double *resid, const ST_double *inv_xx,
     const ST_double *weights, ST_int weight_type, const ST_int *cluster_ids,
     const ST_int *num_clusters, ST_int Q, ST_int N, ST_double N_eff, ST_int K_with_cons,
     ST_double *V, ST_int df_m, ST_double df_a, ST_double df_a_nested, ST_int *psd_fixed,
@@ -352,7 +354,7 @@ ST_retcode compute_vce_multicluster(
                         ((ST_double)N_clust / (N_clust - 1));
 
     ctools_vce_data d;
-    d.X_eff = data + N;
+    d.X_eff = X;
     d.D = inv_xx;
     d.resid = resid;
     d.weights = weights;
@@ -389,7 +391,7 @@ ST_retcode compute_vce_multicluster(
             }
         }
         if (rc) break;
-        rc = ctools_vce_cluster(&d, cur, groups, dof_adj, term);
+        rc = ctools_vce_cluster_shifted(&d, shift, cur, 0, groups, dof_adj, term);
         ST_double sign = (members % 2) ? 1.0 : -1.0;
         for (size_t i = 0; i < KK && !rc; i++) V[i] += sign * term[i];
     }
@@ -400,7 +402,7 @@ ST_retcode compute_vce_multicluster(
 }
 
 ST_retcode compute_vce_dkraay(
-    const ST_double *data, const ST_double *resid, const ST_double *inv_xx,
+    const ST_double *X, const ST_double *shift, const ST_double *resid, const ST_double *inv_xx,
     const ST_double *weights, ST_int weight_type, const ST_int *time_ids, ST_int T,
     ST_int bandwidth, ST_int N, ST_double N_eff, ST_int K_with_cons, ST_double *V,
     ST_int df_m, ST_double df_a, ST_int *bandwidth_used, ST_double *V_psd, ST_int *psd_made)
@@ -449,10 +451,13 @@ ST_retcode compute_vce_dkraay(
         for (k = 0; k < K; k++) {
             long double *hk = (long double *)calloc((size_t)T, sizeof(*hk));
             if (!hk) { failed = 1; continue; }
-            const ST_double *xk = data + (size_t)(k + 1) * N;
+            /* x + shift, or the constant in column K - 1 */
+            const ST_double *xk = k < K - 1 ? X + (size_t)k * N : NULL;
+            const ST_double mk = xk ? shift[k] : 0.0;
             for (ST_int r = 0; r < N; r++) {
                 ST_double e = resid[r] * (weights ? weights[r] * wscale : 1.0);
-                hk[time_ids[r]] += (long double)e * xk[r];
+                const ST_double v = xk ? xk[r] + mk : 1.0;
+                hk[time_ids[r]] += (long double)e * v;
             }
             for (ST_int t = 0; t < T; t++) h[(size_t)t * K + k] = hk[t];
             free(hk);

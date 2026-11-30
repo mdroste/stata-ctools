@@ -28,6 +28,11 @@ ST_int cg_solve_column_threaded(HDFE_State *S, ST_double *y, ST_int thread_id);
  * solver's (cppmlhdfe) applies the same test to them. */
 int hdfe_weight_span_too_wide(const ST_double *weights, ST_int N);
 
+/* The CG vectors of S's thread slots that are not allocated yet
+ * (ctools_hdfe_alloc_buffers_lazy() leaves them all): nothing to do for a
+ * state whose buffers are allocated. Returns 0, or 920. */
+ST_retcode hdfe_ensure_cg_buffers(HDFE_State *S);
+
 /* 1 when levels[0..N-1] never decreases: the rows of every level are
  * consecutive (a panel sorted by its unit), and the projection on a single
  * effect takes them run by run. A caller with another way to project rows
@@ -104,6 +109,16 @@ HDFE_SolveResult partial_out_columns_prepared(HDFE_State *S, ST_double *data, ST
                                               ST_int num_threads,
                                               struct hdfe_coef_prepared *prepared);
 void partial_out_prepared_free(struct hdfe_coef_prepared *prepared);
+
+/* partial_out_columns_prepared() for a caller that has not counted the levels
+ * of two or more effects: need_rows (with ctx) completes what the iteration
+ * on the rows reads (counts, weighted counts, inverses, thread buffers) and
+ * returns 0; it is called only when that iteration runs, and a nonzero return
+ * is the projection's 920. The solve for the coefficients reads none of
+ * that. */
+HDFE_SolveResult partial_out_columns_lazy(HDFE_State *S, ST_double *data, ST_int N, ST_int K,
+                                          struct hdfe_coef_prepared *prepared,
+                                          int (*need_rows)(void *ctx), void *ctx);
 
 /* Optional transforms: 0 symmetric Kaczmarz, 1 Kaczmarz, 2 Cimmino, 3 random
  * (symmetric) Kaczmarz, hdfe's experimental transform: a new factor order

@@ -119,7 +119,9 @@ typedef struct {
     ST_int weight_type;       /* 0=none, 1=aweight, 2=fweight, 3=pweight */
     ST_int N;                 /* Number of observations */
     ST_int K;                 /* Number of effective regressors */
-    ST_int normalize_weights; /* 1=normalize aw/pw weights (OLS), 0=use raw (IV) */
+    ST_int normalize_weights; /* 1=normalize aw/pw weights (OLS), 0=use raw (IV),
+                               * 2=as 1 for weights that already sum to N: the
+                               * same meat, no sum and no rescaling */
 } ctools_vce_data;
 
 /* Return 0 on success, 920 on allocation failure, 498 on invalid inputs.
@@ -128,6 +130,17 @@ ST_retcode ctools_vce_robust(const ctools_vce_data *d, ST_double dof_adj, ST_dou
 
 ST_retcode ctools_vce_cluster(const ctools_vce_data *d,
                         const ST_int *cluster_ids, ST_int num_clusters,
+                        ST_double dof_adj, ST_double *V);
+
+/* The same with regressors kept centered: with shift not NULL, d->X_eff
+ * holds the first K - 1 columns, read as x_k + shift[k], and column K - 1 is
+ * the constant 1. The values, and so V, are those of the stored matrix; NULL
+ * shift is ctools_vce_robust() and ctools_vce_cluster(). base: the smallest
+ * cluster id (0, or 1 for factor levels used as they are). */
+ST_retcode ctools_vce_robust_shifted(const ctools_vce_data *d, const ST_double *shift,
+                                     ST_double dof_adj, ST_double *V);
+ST_retcode ctools_vce_cluster_shifted(const ctools_vce_data *d, const ST_double *shift,
+                        const ST_int *cluster_ids, ST_int base, ST_int num_clusters,
                         ST_double dof_adj, ST_double *V);
 
 #endif /* CTOOLS_MATRIX_H */

@@ -33,6 +33,15 @@
 /* Loops shorter than this many element operations run on one thread. */
 #define HDFE_COEF_PARALLEL_MIN 100000
 
+/* A gather by row numbers in no order asks for the entry this many places
+ * ahead */
+#define HDFE_COEF_PREFETCH 16
+#if defined(__GNUC__) || defined(__clang__)
+#define HDFE_COEF_PREFETCH_READ(p) __builtin_prefetch((p), 0, 1)
+#else
+#define HDFE_COEF_PREFETCH_READ(p) ((void)0)
+#endif
+
 #if defined(__GNUC__) || defined(__clang__)
 #define HDFE_COEF_KERNEL static inline __attribute__((always_inline))
 #else
@@ -110,6 +119,17 @@ HDFE_COEF_KERNEL void hdfe_coef_row_add(ST_double *RESTRICT y, const ST_double *
     for (; j < lim; j++)
         y[j] += v * u[j];
 }
+
+/* A kernel compiled once more for AVX2 (no fused multiply-add: every lane's
+ * products and sums are the baseline's, and so are the results) and chosen
+ * at run time by HDFE_COEF_HAS_AVX2() */
+#if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))
+#define HDFE_COEF_AVX2 1
+#define HDFE_COEF_AVX2_TARGET __attribute__((target("avx2")))
+#define HDFE_COEF_HAS_AVX2() (__builtin_cpu_supports("avx2") != 0)
+#else
+#define HDFE_COEF_AVX2 0
+#endif
 
 /* Threads a parallel region opened here would get */
 static inline int hdfe_coef_threads(void)
@@ -273,6 +293,12 @@ struct hdfe_coef_plan
     ST_int nlev[HDFE_COEF_MAX_EFFECTS];
     void *kept;
     void (*kept_free)(void *kept);
+    unsigned long long weights_id; /* hdfe_coef_plan_weights_id(); 0: none */
+    /* whether the weights range_w numbered range_id span a range
+     * hdfe_coef_applies() accepts */
+    unsigned long long range_id;
+    const ST_double *range_w;
+    int range_ok;
 };
 /* Records S's factors as the ones plan->kept describes */
 void hdfe_coef_plan_bind(hdfe_coef_plan *plan, const HDFE_State *S, void *kept,

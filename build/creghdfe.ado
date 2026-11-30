@@ -111,12 +111,20 @@ program define _creghdfe_impl, eclass
 
     * residuals(newvar) (also resid2(newvar)), or residuals without a name
     * for _reghdfe_resid, which is replaced, as in reghdfe
-    _creghdfe_resid_opt, `options'
     * As in reghdfe: verbose(#) (a positive level gives the timing
     * breakdown), and the display options of estimation commands
     * wildbootstrap[(wildopts)]: the wild bootstrap of the coefficients
-    _creghdfe_wild_opt, `__resid_rest'
-    _creghdfe_verbose_opt, `__wild_rest'
+    * (without options left over, these find nothing)
+    if `"`options'"' != "" {
+        _creghdfe_resid_opt, `options'
+        _creghdfe_wild_opt, `__resid_rest'
+        _creghdfe_verbose_opt, `__wild_rest'
+    }
+    else {
+        local __resid_default = 0
+        local __wild = 0
+        local __verbose_level = 0
+    }
     local verbose = cond("`verbose'" != "" | `__verbose_level' > 0, "verbose", "")
     _get_diopts diopts __undoc, `__options'
     * reghdfe sets any remaining key(value) on its Mata object; creghdfe
@@ -206,6 +214,8 @@ program define _creghdfe_impl, eclass
         exit 198
     }
     local __do_timing = ("`verbose'" != "")
+    * the Stata phases are timed only for verbose and timeit
+    local __lap = (`__do_timing' | `__timeit')
 
     * Stata can reuse the old e(sample) storage when it is released before
     * marksample allocates a new marker (posting is about 45 ms faster at
@@ -282,8 +292,43 @@ program define _creghdfe_impl, eclass
             if `__screen_ok' local __native_screen = 2
         }
     }
-    if `__native_screen' marksample touse, novarlist
+    * __all_rows: the sample is every observation of the data (no if, in,
+    * weight or option below that marks out rows; the plugin screens the
+    * missing values), so the marker is 1 throughout and need not be read
+    local __all_rows = 0
+    if `__native_screen' == 1 & `"`if'`in'`weight'"' == "" {
+        gettoken __vw __vrest : vce, parse(" (")
+        if inlist(`"`__vw'"', "", "robust", "unadjusted") & strtrim(`"`__vrest'"') == "" local __all_rows = 1
+        else if `"`__vw'"' == "cluster" {
+            * cluster variables that are numeric are passed as they are
+            local __vrest : subinstr local __vrest "(" " ", all
+            local __vrest : subinstr local __vrest ")" " ", all
+            capture confirm numeric variable `__vrest'
+            local __all_rows = (_rc == 0 & !strpos(`"`__vrest'"', "#") & !strpos(`"`__vrest'"', "."))
+        }
+    }
+    * With nosample nothing needs the marker then: none is made (plain
+    * names only, as factor expansion reads the sample; not with
+    * vce(cluster), whose one-cluster diagnostic reads it)
+    local __no_marker = 0
+    if `__all_rows' & "`nosample'" != "" & `"`__vw'"' != "cluster" & ///
+        !strpos("`__model_varlist'", ".") & !strpos("`__model_varlist'", "#") {
+        local __no_marker = 1
+    }
+    * Otherwise a plain sample with plain names takes a marker made without
+    * a pass over the data (st_addvar's nofill), which only the plugin
+    * reads: its load writes the 1s, then it clears the rows it drops
+    local __fill_marker = (`__all_rows' & !`__no_marker' & ///
+        !strpos("`__model_varlist'", ".") & !strpos("`__model_varlist'", "#"))
+    if `__no_marker' local touse
+    else if `__fill_marker' {
+        tempvar touse
+        quietly mata: (void) st_addvar("byte", st_local("touse"), 1)
+    }
+    else if `__native_screen' marksample touse, novarlist
     else marksample touse
+    local __touse_opt
+    if !`__no_marker' local __touse_opt touse(`touse')
     local varlist `__model_varlist'
     if `__native_screen' == 2 {
         local __early_inputs `__screen_inputs'
@@ -298,7 +343,7 @@ program define _creghdfe_impl, eclass
     * interactions are numbered first (the plugin renumbers every effect on
     * the estimation sample). absorb_names holds the effects as reghdfe
     * names them, for e(absorb) and the output.
-    capture noisily _ctools_hdfe_absorb `absorb_vars', touse(`touse') cmd(creghdfe) slopes `__absorb_mark' ///
+    capture noisily _ctools_hdfe_absorb `absorb_vars', `__touse_opt' cmd(creghdfe) slopes `__absorb_mark' ///
         `=cond(`absorb_replace', "replace", "")'
     if _rc {
         local __rc = _rc
@@ -670,7 +715,7 @@ program define _creghdfe_impl, eclass
 
     if `"`vce'"' != "" {
         * with the native screen the plugin drops missing cluster values
-        _ctools_hdfe_vce, spec(`"`vce'"') touse(`touse') cmd(creghdfe) `=cond(`__native_screen' == 1, "nomark", "")'
+        _ctools_hdfe_vce, spec(`"`vce'"') `__touse_opt' cmd(creghdfe) `=cond(`__native_screen' == 1, "nomark", "")'
         local vce_kind `r(kind)'
         if "`vce_kind'" == "cluster" {
             local vcetype = 2
@@ -756,15 +801,20 @@ program define _creghdfe_impl, eclass
     * Expand factor-variable and time-series operators on depvar (creates
     * a temporary variable if needed); as in reghdfe, a factor-variable
     * depvar must name one indicator (1.foreign, not i.foreign)
+    * (syntax has spelled out a plain name)
     if strpos("`depvar'", ".") {
         fvexpand `depvar'
         if `: word count `r(varlist)'' > 1 {
             di as error "more than one depvar specified: `r(varlist)'"
             exit 9
         }
+        fvrevar `depvar'
+        local depvar "`r(varlist)'"
     }
-    fvrevar `depvar'
-    local depvar "`r(varlist)'"
+
+    * Factor-variable or time-series operators among the regressors; plain
+    * names are their own expansion
+    local __indepops = (strpos("`indepvars'", ".") | strpos("`indepvars'", "#"))
 
     * Expand factor variables to temporary numeric variables
     local __fvn_ok 0
@@ -782,6 +832,10 @@ program define _creghdfe_impl, eclass
         if `__fvn_ok' {
             local __indepvars_all `__fvn_vars'
             local coef_names_all `__fvn_names'
+        }
+        else if !`__indepops' {
+            local __indepvars_all `indepvars'
+            local coef_names_all `indepvars'
         }
         else {
             * Expand factor variables to temp numeric vars
@@ -870,8 +924,12 @@ program define _creghdfe_impl, eclass
     }
 
     * An empty sample (assert stops at the first observation in the sample)
-    capture assert !`touse', fast
-    if !_rc {
+    if `__no_marker' | `__fill_marker' local __empty = (_N == 0)
+    else {
+        capture assert !`touse', fast
+        local __empty = (_rc == 0)
+    }
+    if `__empty' {
         di as error "creghdfe: no observations"
         exit 2000
     }
@@ -1017,7 +1075,7 @@ program define _creghdfe_impl, eclass
     }
 
     * Record setup time
-    _ctools_lap __time_setup __ct_lap98 `__ct_lap98'
+    if `__lap' _ctools_lap __time_setup __ct_lap98 `__ct_lap98'
 
     * A cluster variable that is also an absorbed effect's variable is read
     * once: the plugin takes its values from that effect (1-based position)
@@ -1085,10 +1143,13 @@ program define _creghdfe_impl, eclass
 
     * The plugin returns the final sample after internal row removals: the
     * sample marker itself, in which it clears the rows it removes
+    * (without a marker there is no sample variable either: nosample)
     local final_sample `touse'
-    scalar __creghdfe_sample_prefilled = 1
+    scalar __creghdfe_sample_prefilled = !`__no_marker'
+    scalar __creghdfe_no_sample = `__no_marker'
     local plugin_varlist `plugin_varlist' `final_sample'
-    local sample_idx : word count `plugin_varlist'
+    local sample_idx = 0
+    if !`__no_marker' local sample_idx : word count `plugin_varlist'
     scalar __creghdfe_sample_idx = `sample_idx'
 
     * vce(bootstrap): the resampling units and strata (numbered in sorted
@@ -1131,8 +1192,9 @@ program define _creghdfe_impl, eclass
     * The sample marker goes last, in place of if `touse': the plugin reads
     * it in parallel, where Stata answers an if one observation at a time
     local plugin_varlist `plugin_varlist' `touse'
-    scalar __creghdfe_touse = 1
+    scalar __creghdfe_touse = !`__no_marker'
     scalar __creghdfe_screen = (`__native_screen' == 1)
+    scalar __creghdfe_marker_all = cond(`__fill_marker', 2, `__all_rows')
 
     * Create matrix to store results (plugin will fill __creghdfe_V)
     local K_x = `nvars' - 1  // number of indepvars (excluding depvar)
@@ -1154,6 +1216,8 @@ program define _creghdfe_impl, eclass
         * and one that did not build the i.f indicators would have
         * regressed on the factor variables themselves
         if !_rc & "`__fvn_kept'" != "" capture confirm scalar __creghdfe_fvdone
+        * (and one that did not fill the marker would have read it unfilled)
+        if !_rc & `__fill_marker' capture confirm scalar __creghdfe_marker_filled
         if _rc {
             di as error "creghdfe: rebuild the ctools plugin alongside the ado files"
             local reg_rc = 601
@@ -1177,7 +1241,7 @@ program define _creghdfe_impl, eclass
     }
 
     * Record plugin call time
-    _ctools_lap __time_plugin_call __ct_lap98 `__ct_lap98'
+    if `__lap' _ctools_lap __time_plugin_call __ct_lap98 `__ct_lap98'
 
     * Retrieve results from scalars set by C plugin
     local N_final = __creghdfe_N
@@ -1188,7 +1252,7 @@ program define _creghdfe_impl, eclass
     * sample when that changes the terms, e.g. a level or the base level that
     * occurs only on singleton rows. Singletons are a fixed point, so the
     * refit drops none; it reports the first run's count.
-    if `num_singletons' > 0 & "`indepvars'" != "" & "`__refit_sample'" == "" {
+    if `num_singletons' > 0 & `__indepops' & "`__refit_sample'" == "" {
         local __names_final
         if `__fvn_ok' {
             * the same terms' levels on the final sample (one plugin pass)
@@ -1289,7 +1353,7 @@ program define _creghdfe_impl, eclass
     }
 
     * Record post-processing time (nested FE now computed in C plugin)
-    _ctools_lap __time_postproc __ct_lap98 `__ct_lap98'
+    if `__lap' _ctools_lap __time_postproc __ct_lap98 `__ct_lap98'
 
     * Adjust df_a for nested FEs
     local df_a_adjusted = `df_a' - `df_a_nested'
@@ -1480,7 +1544,7 @@ program define _creghdfe_impl, eclass
     }
 
     * Record results building time
-    _ctools_lap __time_build __ct_lap98 `__ct_lap98'
+    if `__lap' _ctools_lap __time_build __ct_lap98 `__ct_lap98'
 
     * Post results. With factor variables, buildfvinfo lets margins check
     * estimability, as after reghdfe.
@@ -1681,7 +1745,7 @@ program define _creghdfe_impl, eclass
     ereturn local cmdline "creghdfe `0'"
 
     * Record ereturn posting time
-    _ctools_lap __time_ereturn __ct_lap98 `__ct_lap98'
+    if `__lap' _ctools_lap __time_ereturn __ct_lap98 `__ct_lap98'
 
     * Display singleton and convergence messages (before header, like reghdfe)
     if `num_singletons' > 0 & !`__quiet' {
@@ -1736,8 +1800,8 @@ program define _creghdfe_impl, eclass
     _creghdfe_show, `header' `table' `footnote' `nowildtable' `diopts'
 
     * Record display time and compute total
-    _ctools_lap __time_display __ct_lap98 `__ct_lap98'
-    local __time_total = `__time_setup' + `__time_plugin_call' + `__time_postproc' + `__time_build' + `__time_ereturn' + `__time_display'
+    if `__lap' _ctools_lap __time_display __ct_lap98 `__ct_lap98'
+    if `__lap' local __time_total = `__time_setup' + `__time_plugin_call' + `__time_postproc' + `__time_build' + `__time_ereturn' + `__time_display'
 
     * Display timing if requested
     if `__do_timing' {
@@ -3457,7 +3521,8 @@ end
 * variables together with the model variables in marksample.
 program define _ctools_hdfe_absorb, rclass
     version 14.1
-    syntax anything(name=terms id="absorb()" equalok), TOUSE(varname) CMD(name) [SLOPES REPLACE NOMARK]
+    * (touse() is used only without nomark: creghdfe's nosample has no marker)
+    syntax anything(name=terms id="absorb()" equalok), CMD(name) [TOUSE(varname) SLOPES REPLACE NOMARK]
     local n = 0
     * Plain terms are marked out in one pass over the data at the end
     local markvars
@@ -3492,7 +3557,7 @@ program define _ctools_hdfe_absorb, rclass
                 continue
             }
             local before = `n'
-            PlainTerm `cmd' `"`term'"' `touse' `n'
+            PlainTerm `cmd' `"`term'"' `n'
             local n = `r_n'
             local markvars `markvars' `r_markvars'
             forvalues g = `=`before'+1'/`n' {
@@ -3569,11 +3634,11 @@ end
 * One term without slopes (the default parser above), for the slopes mode:
 * caller locals r_n and r_name_g, r_vars_g, r_group_g for the new effects
 program define PlainTerm
-    args cmd term touse n
+    args cmd term n
     if strpos(`"`term'"', "##") | strpos(`"`term'"', "(") | strpos(`"`term'"', ",") {
         Unsupported `cmd' `"`term'"'
     }
-    _ctools_hdfe_absorb `term', touse(`touse') cmd(`cmd') nomark
+    _ctools_hdfe_absorb `term', cmd(`cmd') nomark
     c_local r_markvars `r(markvars)'
     forvalues g = 1/`r(n)' {
         local ++n
@@ -3846,7 +3911,7 @@ end
 * native missing-value screen), so a markout would be a second pass.
 program define _ctools_hdfe_vce, rclass
     version 14.1
-    syntax, TOUSE(varname) CMD(name) [SPEC(string) NOMARK]
+    syntax, CMD(name) [TOUSE(varname) SPEC(string) NOMARK]
     _ctools_vce kind unused : `spec'
     return local kind `kind'
     local n = 0
@@ -3962,7 +4027,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "4"
+    local __ado_protocol "5"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

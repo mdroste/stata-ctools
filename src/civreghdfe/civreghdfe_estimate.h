@@ -52,7 +52,7 @@ typedef struct {
     ST_double *temp_kiv_ktotal; /* Temp storage: (Z'Z)^-1 Z'X (K_iv x K_total) */
 
     /* Combined data arrays (owned by context) */
-    ST_double *X_all;       /* [X_exog, X_endog] (N x K_total) */
+    const ST_double *X_all; /* [X_exog, X_endog] (N x K_total) */
 
     /* Estimation method parameters */
     ST_int est_method;      /* CIVREGHDFE_EST_* constant */
@@ -173,6 +173,21 @@ typedef struct {
     const ST_double *conley;
     ST_int conley_nvars;
     ST_double N_diag;
+    /* Cross products of the estimation columns the caller has formed already,
+       the sums the estimation would form itself (ctools' cross products
+       depend only on their two columns, the weights and N; the weighted ones
+       weight the left column): Z'WZ (K_iv x K_iv), Z'WX (K_iv x K_total),
+       Z'Wy (K_iv) and X'WX (K_total x K_total), X = [X_exog, X_endog].
+       NULL: formed by the estimation. */
+    const ST_double *ZtZ, *ZtX, *Zty, *XtX;
+    /* [X_exog, X_endog] laid out together by the caller (N x K_total);
+       NULL: the estimation copies them into one matrix */
+    const ST_double *X_all;
+    /* When resid_out is not NULL, a successful fit hands the caller its
+       residuals y - X beta (N, to be freed) and their sum of squares
+       (weighted) through resid_out and rss_out */
+    ST_double **resid_out;
+    ST_double *rss_out;
 } civreghdfe_extra;
 
 /*

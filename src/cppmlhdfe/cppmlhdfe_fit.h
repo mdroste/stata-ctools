@@ -38,6 +38,18 @@ typedef struct
      * or NULL: every projection then stands alone. The caller owns it, and
      * the factors of S must stay as they are while it is in use. */
     ppml_projection *kept;
+    /* The unrounded X'WX (K x K) and X'Wz of the last iteration's solve, over
+     * the columns normal_cols (normal_K of them; NULL cols: the first
+     * normal_K), valid while aug_copy and the weights they were summed from
+     * stand. NULL: not kept. */
+    dd_real *normal_xtx, *normal_xty;
+    const ST_int *normal_cols;
+    ST_int normal_K;
+    int normal_valid;
+    /* N, or NULL: a second weight array, into which the means' pass forms the
+     * next weights (not with separation(mu)); the loop then swaps the two,
+     * and irls_w (and S->weights) is the current one when it returns */
+    ST_double *irls_w_next;
     ST_int *irls_keep_idx;    /* their columns, or NULL for all */
     /* Workspace (caller's) */
     ST_double *mu, *eta, *irls_w, *z_orig, *aug_copy, *previous_working;
@@ -60,6 +72,9 @@ typedef struct
     ST_double *beta_final, *w_reg, *xtx_keep, *xty_keep, *inv_xx_final, *V_keep;
     dd_real *xty_dd;
     ST_double N_ref, rss;
+    /* the final means' deviance sum, twice sum(w d), in the units of the fit
+     * and before the user weights' scale */
+    ST_double deviance_raw;
     /* Input, may be NULL: N values that receive the residual of the final
      * regression, partialled z less the partialled regressors times b, each
      * row a double-double sum (what the sandwich reads). It is written in

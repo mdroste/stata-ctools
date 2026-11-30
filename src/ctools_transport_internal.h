@@ -183,8 +183,9 @@ int ctools_io_probe_for_identity(ST_int obs1, ST_int obs2, size_t n_range);
 int ctools_io_load_filtered_variable(stata_variable *var, int var_idx, perm_idx_t *obs_map,
                                      size_t n_filtered, int is_string, int str_width);
 void *ctools_io_load_filtered_variable_thread(void *arg);
+/* fill: a numeric variable to set to 1 on every loaded row, or 0 */
 int ctools_io_load_tiled_variables(stata_data *data, int *indices, const perm_idx_t *map,
-                                   const int *widths);
+                                   const int *widths, ST_int fill);
 stata_retcode ctools_data_select(ctools_filtered_data *result, size_t obs_start, size_t obs_end,
                                  int flags);
 stata_retcode ctools_data_load_ex(ctools_filtered_data *result, int *var_indices, size_t nvars,

@@ -27,7 +27,8 @@
 * variables together with the model variables in marksample.
 program define _ctools_hdfe_absorb, rclass
     version 14.1
-    syntax anything(name=terms id="absorb()" equalok), TOUSE(varname) CMD(name) [SLOPES REPLACE NOMARK]
+    * (touse() is used only without nomark: creghdfe's nosample has no marker)
+    syntax anything(name=terms id="absorb()" equalok), CMD(name) [TOUSE(varname) SLOPES REPLACE NOMARK]
     local n = 0
     * Plain terms are marked out in one pass over the data at the end
     local markvars
@@ -62,7 +63,7 @@ program define _ctools_hdfe_absorb, rclass
                 continue
             }
             local before = `n'
-            PlainTerm `cmd' `"`term'"' `touse' `n'
+            PlainTerm `cmd' `"`term'"' `n'
             local n = `r_n'
             local markvars `markvars' `r_markvars'
             forvalues g = `=`before'+1'/`n' {
@@ -139,11 +140,11 @@ end
 * One term without slopes (the default parser above), for the slopes mode:
 * caller locals r_n and r_name_g, r_vars_g, r_group_g for the new effects
 program define PlainTerm
-    args cmd term touse n
+    args cmd term n
     if strpos(`"`term'"', "##") | strpos(`"`term'"', "(") | strpos(`"`term'"', ",") {
         Unsupported `cmd' `"`term'"'
     }
-    _ctools_hdfe_absorb `term', touse(`touse') cmd(`cmd') nomark
+    _ctools_hdfe_absorb `term', cmd(`cmd') nomark
     c_local r_markvars `r(markvars)'
     forvalues g = 1/`r(n)' {
         local ++n

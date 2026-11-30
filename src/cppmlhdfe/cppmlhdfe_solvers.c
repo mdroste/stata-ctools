@@ -299,6 +299,8 @@ HDFE_SolveResult ppml_reference_partial(HDFE_State *S, double *data, int N, int 
     if (ctools_cancel_requested()) return (HDFE_SolveResult){1, 0, 0};
     if (S->G == 1)
         return partial_out_columns(S, data, N, K, 1);
+    if (hdfe_ensure_cg_buffers(S))
+        return (HDFE_SolveResult){920, 0, 0};
     /* This stays the iteration on the rows, stopped at its tolerance: the
      * ReLU separation check reads the residuals of rows a million times
      * lighter than the others, and what it concludes on quasi-separated
@@ -751,6 +753,8 @@ HDFE_SolveResult ppml_partial_kept(const PPML_Options *options, HDFE_State *S,
     if (options->acceleration || options->transform)
         return ppml_map_options(options, S, data, N, K);
     ppml_rows_sync sync = {S, kept};
+    if (kept)
+        hdfe_coef_plan_weights_id(kept->plan, kept->weights_id);
     int pool = options->pool > 0 ? options->pool : K;
     HDFE_SolveResult out = {0, 1, 0};
     for (int k = 0; k < K; k += pool)

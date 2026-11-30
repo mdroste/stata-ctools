@@ -77,7 +77,9 @@ ST_retcode hdfe_markout_main(const char *args)
 
 ST_retcode hdfe_screen_missing(ctools_filtered_data *fd, ST_int marker)
 {
-    if (!fd || marker < 1 || fd->data.sort_order) return 198;
+    /* marker 0: no sample marker (creghdfe's nosample), rows are dropped
+     * from the loaded data only */
+    if (!fd || marker < 0 || fd->data.sort_order) return 198;
     const size_t n = fd->data.nobs, k = fd->data.nvars;
     if (!n) return 0;
     if (!k || !fd->data.vars || !fd->obs_map) return 198;
@@ -149,6 +151,7 @@ ST_retcode hdfe_screen_missing(ctools_filtered_data *fd, ST_int marker)
         for (size_t i = first; i < last; i++) {
             if (!keep[i]) {
                 dropped++;
+                if (!marker) continue;
                 int rc = store_marker(marker, (ST_int)fd->obs_map[i], 0.0);
                 if (rc > write_rc) write_rc = rc;
             }

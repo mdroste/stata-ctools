@@ -1004,7 +1004,11 @@ void hdfe_crossplan_values(hdfe_crossplan *P, const ST_double *w)
     {
 #pragma omp parallel for schedule(static) if (par)
         for (ST_int e = 0; e < N; e++)
+        {
+            if (e + HDFE_COEF_PREFETCH < N)
+                HDFE_COEF_PREFETCH_READ(w + order[e + HDFE_COEF_PREFETCH]);
             val[e] = w[order[e]];
+        }
     }
     else
     {
@@ -1021,8 +1025,13 @@ void hdfe_crossplan_values(hdfe_crossplan *P, const ST_double *w)
                 val[x] = 0.0;
             if (order)
             {
-                for (ST_int e = grouprow[r0]; e < grouprow[r1]; e++)
+                const ST_int end = grouprow[r1];
+                for (ST_int e = grouprow[r0]; e < end; e++)
+                {
+                    if (e + HDFE_COEF_PREFETCH < end)
+                        HDFE_COEF_PREFETCH_READ(w + order[e + HDFE_COEF_PREFETCH]);
                     val[cell[e]] += w[order[e]];
+                }
             }
             else
             {
@@ -1058,6 +1067,46 @@ static void hcc_dots(const ST_double *a, const ST_double *b, const ST_double *m,
             const ST_double mj = m ? m[j] : 1.0;
             for (int k = 0; k < K; k++)
                 acc[k] += aj[k] * bj[k] * mj;
+        }
+        for (int k = 0; k < K; k++)
+            part[(size_t)blk * K + k] = acc[k];
+    }
+    for (int k = 0; k < K; k++)
+    {
+        ST_double total = 0.0;
+        for (ST_int blk = 0; blk < nblk; blk++)
+            total += part[(size_t)blk * K + k];
+        s[k] = total;
+    }
+}
+
+/* x += alpha p, r -= alpha q, and in the same pass s[k] =
+ * hcc_dots(r, r, m)[k] of the updated r: the same blocks, the same terms in
+ * the same order */
+static void hcc_step_dots(ST_double *RESTRICT x, ST_double *RESTRICT r,
+                          const ST_double *RESTRICT p, const ST_double *RESTRICT q,
+                          const ST_double *alpha, const ST_double *m, ST_int n, int K,
+                          ST_double *part, ST_double *s, int par)
+{
+    const ST_int nblk = (n + HDFE_COEF_PCG_BLOCK - 1) / HDFE_COEF_PCG_BLOCK;
+#pragma omp parallel for schedule(static) if (par)
+    for (ST_int blk = 0; blk < nblk; blk++)
+    {
+        const ST_int j0 = blk * HDFE_COEF_PCG_BLOCK;
+        const ST_int j1 = n - j0 > HDFE_COEF_PCG_BLOCK ? j0 + HDFE_COEF_PCG_BLOCK : n;
+        ST_double acc[HDFE_COEF_KMAX];
+        for (int k = 0; k < K; k++)
+            acc[k] = 0.0;
+        for (ST_int j = j0; j < j1; j++)
+        {
+            const ST_double mj = m ? m[j] : 1.0;
+            for (int k = 0; k < K; k++)
+            {
+                const size_t ix = (size_t)j * K + k;
+                x[ix] += alpha[k] * p[ix];
+                r[ix] -= alpha[k] * q[ix];
+                acc[k] += r[ix] * r[ix] * mj;
+            }
         }
         for (int k = 0; k < K; k++)
             part[(size_t)blk * K + k] = acc[k];
@@ -1192,23 +1241,23 @@ ST_retcode hdfe_coef_pcg(const hdfe_coef_pcg_problem *P, const ST_double *g, ST_
             alpha[k] = (!done[k] && pq[k] > 0.0) ? rz[k] / pq[k] : 0.0;
 
         /* x += alpha p, r -= alpha q */
-#pragma omp parallel for schedule(static) if (par)
-        for (ST_int j = 0; j < n; j++)
-        {
-            for (int k = 0; k < K; k++)
-            {
-                const size_t ix = (size_t)j * K + k;
-                x[ix] += alpha[k] * p[ix];
-                r[ix] -= alpha[k] * q[ix];
-            }
-        }
         if (P->precond)
         {
+#pragma omp parallel for schedule(static) if (par)
+            for (ST_int j = 0; j < n; j++)
+            {
+                for (int k = 0; k < K; k++)
+                {
+                    const size_t ix = (size_t)j * K + k;
+                    x[ix] += alpha[k] * p[ix];
+                    r[ix] -= alpha[k] * q[ix];
+                }
+            }
             P->precond(P->precond_ctx, r, z);
             hcc_dots(r, z, NULL, n, K, part, next, par);
         }
         else
-            hcc_dots(r, r, minv, n, K, part, next, par);
+            hcc_step_dots(x, r, p, q, alpha, minv, n, K, part, next, par);
 
         for (int k = 0; k < K; k++)
         {

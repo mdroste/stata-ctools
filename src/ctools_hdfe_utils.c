@@ -252,6 +252,62 @@ cleanup:
     return result;
 }
 
+/* The remap of ctools_remap_cluster_ids() in B row blocks: each id's first
+   row, then the ids numbered in the order of their first rows (a block's
+   count of first rows gives the next block its starting number). Returns 0,
+   or 1 when memory runs out (the serial passes then run). */
+static int remap_cluster_ids_blocks(ST_int *ids, ST_int N, ST_int max_id, int B,
+                                    ST_int *num_clusters)
+{
+    ST_int *first = (ST_int *)malloc(((size_t)max_id + 1) * sizeof(ST_int));
+    ST_int *next = (ST_int *)malloc(((size_t)max_id + 1) * sizeof(ST_int));
+    ST_int *before = (ST_int *)calloc((size_t)B + 1, sizeof(ST_int));
+    if (!first || !next || !before) {
+        free(first);
+        free(next);
+        free(before);
+        return 1;
+    }
+    ST_int l;
+    #pragma omp parallel for schedule(static) if (max_id > 100000)
+    for (l = 0; l <= max_id; l++) first[l] = N;
+    int b;
+    #pragma omp parallel for schedule(static)
+    for (b = 0; b < B; b++) {
+        ST_int i0, i1;
+        ctools_hdfe_block_range(N, B, b, &i0, &i1);
+        for (ST_int i = i0; i < i1; i++) {
+            ST_int *slot = &first[ids[i]];
+            ST_int cur = CTOOLS_HDFE_LOAD(slot);
+            while (i < cur && !CTOOLS_HDFE_CAS(slot, &cur, i)) {
+            }
+        }
+    }
+    #pragma omp parallel for schedule(static)
+    for (b = 0; b < B; b++) {
+        ST_int i0, i1, n = 0;
+        ctools_hdfe_block_range(N, B, b, &i0, &i1);
+        for (ST_int i = i0; i < i1; i++) n += first[ids[i]] == i;
+        before[b + 1] = n;
+    }
+    for (b = 0; b < B; b++) before[b + 1] += before[b];
+    #pragma omp parallel for schedule(static)
+    for (b = 0; b < B; b++) {
+        ST_int i0, i1, n = before[b];
+        ctools_hdfe_block_range(N, B, b, &i0, &i1);
+        for (ST_int i = i0; i < i1; i++)
+            if (first[ids[i]] == i) next[ids[i]] = ++n;
+    }
+    *num_clusters = before[B];
+    ST_int i;
+    #pragma omp parallel for schedule(static)
+    for (i = 0; i < N; i++) ids[i] = next[ids[i]];
+    free(first);
+    free(next);
+    free(before);
+    return 0;
+}
+
 /*
     Remap cluster IDs to contiguous 1-based indices.
 */
@@ -262,16 +318,22 @@ ST_int ctools_remap_cluster_ids(
 )
 {
     ST_int i;
+    const int B = ctools_hdfe_row_blocks(N);
 
     /* Find max cluster ID and check for invalid (negative) values */
     ST_int max_id = 0;
+    int negative = 0;
+    #pragma omp parallel for schedule(static) reduction(max : max_id) reduction(| : negative) if (B > 1)
     for (i = 0; i < N; i++) {
         /* Defensive check: negative IDs indicate missing values or corruption */
-        if (cluster_ids[i] < 0) {
-            return -1;  /* Error: invalid cluster ID */
-        }
+        negative |= cluster_ids[i] < 0;
         if (cluster_ids[i] > max_id) max_id = cluster_ids[i];
     }
+    if (negative) return -1;  /* Error: invalid cluster ID */
+
+    if (B > 1 && max_id < N &&
+        remap_cluster_ids_blocks(cluster_ids, N, max_id, B, num_clusters) == 0)
+        return 0;
 
     /* Create remap array */
     ST_int *remap = (ST_int *)calloc(max_id + 1, sizeof(ST_int));
@@ -689,6 +751,14 @@ static inline ST_int cc_find(ST_int *parent, ST_int x)
     return cur;
 }
 
+/* 1 when a and b already have the same parent, which they then share a tree
+ * with for good (links only join trees and move to ancestors): most rows of a
+ * connected graph, and two loads instead of the two finds */
+static inline int cc_same_parent(const ST_int *parent, ST_int a, ST_int b)
+{
+    return CTOOLS_HDFE_LOAD(&parent[a]) == CTOOLS_HDFE_LOAD(&parent[b]);
+}
+
 /* Links the trees of a and b; returns 1 when they were two */
 static inline int cc_unite(ST_int *parent, ST_int a, ST_int b)
 {
@@ -707,6 +777,16 @@ static inline int cc_unite(ST_int *parent, ST_int a, ST_int b)
         rb = cc_find(parent, rb);
     }
     return 0;
+}
+
+/* Rows between the checks for one component: the power of two at or above
+ * the number of nodes, from 256 to 8192 (a graph of few levels is joined
+ * within a few hundred rows; the check reads one count per block) */
+static ST_int cc_check_every(ST_int nodes)
+{
+    ST_int every = 256;
+    while (every < 8192 && every < nodes) every *= 2;
+    return every;
 }
 
 ST_int ctools_count_connected_components(
@@ -734,16 +814,17 @@ ST_int ctools_count_connected_components(
     /* Every link joins two components, so nodes - 1 links leave one, and
        the rows not yet read cannot change that: two effects of few levels
        are joined within the first rows of a block. Each block counts its
-       links (the counts a cache line apart) and adds them all up every 8192
-       rows. Without the counts every row is read. */
+       links (the counts a cache line apart) and adds them all up every so
+       many rows (cc_check_every). Without the counts every row is read. */
     ST_int *links = (ST_int *)calloc((size_t)B * 16, sizeof(ST_int));
     int joined = 0;
+    const ST_int check = cc_check_every(nodes) - 1;
     #pragma omp parallel for schedule(static) if (B > 1)
     for (b = 0; b < B; b++) {
         ST_int i0, i1, mine = 0;
         ctools_hdfe_block_range(N, B, b, &i0, &i1);
         for (ST_int i = i0; i < i1; i++) {
-            if (links && ((i - i0) & 8191) == 8191) {
+            if (links && ((i - i0) & check) == check) {
                 long long all = 0;
                 CTOOLS_HDFE_STORE(&links[(size_t)b * 16], mine);
                 if (CTOOLS_HDFE_LOAD(&joined)) break;
@@ -753,7 +834,8 @@ ST_int ctools_count_connected_components(
                     break;
                 }
             }
-            mine += cc_unite(parent, fe1_levels[i] - 1, num_levels1 + fe2_levels[i] - 1);
+            const ST_int u = fe1_levels[i] - 1, v = num_levels1 + fe2_levels[i] - 1;
+            if (!cc_same_parent(parent, u, v)) mine += cc_unite(parent, u, v);
         }
     }
     free(links);
@@ -770,6 +852,82 @@ ST_int ctools_count_connected_components(
 
     free(parent);
     return num_components;
+}
+
+/*
+    ctools_count_connected_components() of (a, b) and of (a, c) in one pass,
+    reading a once: the same union-find on two forests. Returns 0, or -1 on
+    memory allocation error.
+*/
+static int cc_count_two(const ST_int *a, const ST_int *b, const ST_int *c, ST_int N, ST_int La,
+                        ST_int Lb, ST_int Lc, ST_int *count_ab, ST_int *count_ac)
+{
+    const long long nodes1 = (long long)La + Lb, nodes2 = (long long)La + Lc;
+    if (La < 0 || Lb < 0 || Lc < 0 || nodes1 > 0x7fffffffLL || nodes2 > 0x7fffffffLL) return -1;
+    ST_int *p1 = (ST_int *)malloc((size_t)(nodes1 > 0 ? nodes1 : 1) * sizeof(ST_int));
+    ST_int *p2 = (ST_int *)malloc((size_t)(nodes2 > 0 ? nodes2 : 1) * sizeof(ST_int));
+    const int B = ctools_hdfe_row_blocks(N);
+    ST_int *links = (ST_int *)calloc((size_t)B * 16, sizeof(ST_int));
+    if (!p1 || !p2) {
+        free(p1);
+        free(p2);
+        free(links);
+        return -1;
+    }
+    ST_int x;
+    #pragma omp parallel for schedule(static) if (B > 1)
+    for (x = 0; x < (ST_int)nodes1; x++) p1[x] = x;
+    #pragma omp parallel for schedule(static) if (B > 1)
+    for (x = 0; x < (ST_int)nodes2; x++) p2[x] = x;
+    int joined1 = 0, joined2 = 0, blk;
+    const ST_int check = cc_check_every((ST_int)(nodes1 > nodes2 ? nodes1 : nodes2)) - 1;
+    #pragma omp parallel for schedule(static) if (B > 1)
+    for (blk = 0; blk < B; blk++) {
+        ST_int i0, i1, mine1 = 0, mine2 = 0, done1 = 0, done2 = 0;
+        ctools_hdfe_block_range(N, B, blk, &i0, &i1);
+        for (ST_int i = i0; i < i1; i++) {
+            if (links && ((i - i0) & check) == check) {
+                long long all1 = 0, all2 = 0;
+                CTOOLS_HDFE_STORE(&links[(size_t)blk * 16], mine1);
+                CTOOLS_HDFE_STORE(&links[(size_t)blk * 16 + 1], mine2);
+                for (int t = 0; t < B; t++) {
+                    all1 += CTOOLS_HDFE_LOAD(&links[(size_t)t * 16]);
+                    all2 += CTOOLS_HDFE_LOAD(&links[(size_t)t * 16 + 1]);
+                }
+                if (all1 >= nodes1 - 1) CTOOLS_HDFE_STORE(&joined1, 1);
+                if (all2 >= nodes2 - 1) CTOOLS_HDFE_STORE(&joined2, 1);
+                done1 = CTOOLS_HDFE_LOAD(&joined1);
+                done2 = CTOOLS_HDFE_LOAD(&joined2);
+                if (done1 && done2) break;
+            }
+            const ST_int u = a[i] - 1;
+            if (!done1) {
+                const ST_int v = La + b[i] - 1;
+                if (!cc_same_parent(p1, u, v)) mine1 += cc_unite(p1, u, v);
+            }
+            if (!done2) {
+                const ST_int v = La + c[i] - 1;
+                if (!cc_same_parent(p2, u, v)) mine2 += cc_unite(p2, u, v);
+            }
+        }
+    }
+    ST_int n1 = 0, n2 = 0;
+    if (joined1) n1 = 1;
+    else {
+        #pragma omp parallel for schedule(static) reduction(+ : n1) if (B > 1)
+        for (x = 0; x < La; x++) n1 += p1[x] == x;
+    }
+    if (joined2) n2 = 1;
+    else {
+        #pragma omp parallel for schedule(static) reduction(+ : n2) if (B > 1)
+        for (x = 0; x < La; x++) n2 += p2[x] == x;
+    }
+    free(links);
+    free(p1);
+    free(p2);
+    *count_ab = n1;
+    *count_ac = n2;
+    return 0;
 }
 
 /*
@@ -801,8 +959,10 @@ ST_int ctools_connected_component_roots(
     for (b = 0; b < B; b++) {
         ST_int i0, i1;
         ctools_hdfe_block_range(N, B, b, &i0, &i1);
-        for (ST_int i = i0; i < i1; i++)
-            (void)cc_unite(parent, fe1_levels[i] - 1, num_levels1 + fe2_levels[i] - 1);
+        for (ST_int i = i0; i < i1; i++) {
+            const ST_int u = fe1_levels[i] - 1, v = num_levels1 + fe2_levels[i] - 1;
+            if (!cc_same_parent(parent, u, v)) (void)cc_unite(parent, u, v);
+        }
     }
     /* every tree's root is its smallest node, an FE1 level */
     #pragma omp parallel for schedule(static) if (B > 1)
@@ -929,6 +1089,16 @@ ST_int ctools_hdfe_redundant_intercepts(
     for (ST_int g = 0; g < G; g++)
         if (nested && nested[g]) any_nested = 1;
 
+    /* Every pair is examined and the first three effects are not nested:
+     * the pairs (0, 1) and (0, 2) are counted together */
+    ST_int two[2] = {-1, -1};
+    if (G >= 3 && (flags & CTOOLS_DOF_PAIRWISE) && !(flags & CTOOLS_DOF_FIRSTPAIR) &&
+        !(nested && (nested[0] || nested[1] || nested[2])) &&
+        cc_count_two(factors[0].levels, factors[1].levels, factors[2].levels, N,
+                     factors[0].num_levels, factors[1].num_levels, factors[2].num_levels,
+                     &two[0], &two[1]) != 0)
+        return -1;
+
     for (ST_int g = 0; g < G; g++) {
         if (nested && nested[g]) {
             redundant[g] = factors[g].num_levels;
@@ -941,9 +1111,10 @@ ST_int ctools_hdfe_redundant_intercepts(
         for (ST_int h = 0; h < g; h++) {
             if (nested && nested[h]) continue;
             if ((flags & CTOOLS_DOF_FIRSTPAIR) && pairs) break;
-            ST_int groups = ctools_count_connected_components(
-                factors[h].levels, factors[g].levels,
-                N, factors[h].num_levels, factors[g].num_levels);
+            ST_int groups = (h == 0 && g <= 2 && two[g - 1] >= 0) ? two[g - 1]
+                : ctools_count_connected_components(
+                      factors[h].levels, factors[g].levels,
+                      N, factors[h].num_levels, factors[g].num_levels);
             if (groups < 0) return -1;
             pairs++;
             if (groups > redundant[g]) redundant[g] = groups;
@@ -962,21 +1133,10 @@ ST_int ctools_hdfe_redundant_intercepts(
     This also caps state->num_threads so the OMP pragmas in partial_out_columns
     don't launch more threads than we have buffers for.
 */
-ST_int ctools_hdfe_alloc_buffers(HDFE_State *state, ST_int alloc_proj, ST_int max_columns)
+/* inv_counts and inv_weighted_counts of every factor, from its counts */
+ST_int ctools_hdfe_compute_inv_counts(HDFE_State *state)
 {
-    ST_int G = state->G;
-    ST_int N = state->N;
-    ST_int num_threads = state->num_threads;
-
-    /* Cap threads to number of columns — the CG solver parallelizes over columns,
-       so we never need more buffer sets than columns to partial out */
-    if (max_columns > 0 && num_threads > max_columns) {
-        num_threads = max_columns;
-        state->num_threads = num_threads;
-    }
-
-    /* Compute inv_counts and inv_weighted_counts for each factor */
-    for (ST_int g = 0; g < G; g++) {
+    for (ST_int g = 0; g < state->G; g++) {
         ST_int num_lev = state->factors[g].num_levels;
 
         state->factors[g].inv_counts = (ST_double *)malloc((size_t)num_lev * sizeof(ST_double));
@@ -1005,6 +1165,29 @@ ST_int ctools_hdfe_alloc_buffers(HDFE_State *state, ST_int alloc_proj, ST_int ma
             state->factors[g].inv_weighted_counts = NULL;
         }
     }
+    return 0;
+}
+
+ST_int ctools_hdfe_alloc_buffers(HDFE_State *state, ST_int alloc_proj, ST_int max_columns)
+{
+    return ctools_hdfe_alloc_buffers_ex(state, alloc_proj, max_columns, 1);
+}
+
+ST_int ctools_hdfe_alloc_buffers_ex(HDFE_State *state, ST_int alloc_proj, ST_int max_columns,
+                                    int cg_vectors)
+{
+    ST_int G = state->G;
+    ST_int N = state->N;
+    ST_int num_threads = state->num_threads;
+
+    /* Cap threads to number of columns — the CG solver parallelizes over columns,
+       so we never need more buffer sets than columns to partial out */
+    if (max_columns > 0 && num_threads > max_columns) {
+        num_threads = max_columns;
+        state->num_threads = num_threads;
+    }
+
+    if (ctools_hdfe_compute_inv_counts(state) != 0) return -1;
 
     /* Allocate thread buffer arrays */
     state->thread_cg_r = (ST_double **)calloc((size_t)num_threads, sizeof(ST_double *));
@@ -1020,11 +1203,13 @@ ST_int ctools_hdfe_alloc_buffers(HDFE_State *state, ST_int alloc_proj, ST_int ma
 
     /* Allocate per-thread buffers */
     for (ST_int t = 0; t < num_threads; t++) {
-        state->thread_cg_r[t] = (ST_double *)malloc((size_t)N * sizeof(ST_double));
-        state->thread_cg_u[t] = (ST_double *)malloc((size_t)N * sizeof(ST_double));
-        state->thread_cg_v[t] = (ST_double *)malloc((size_t)N * sizeof(ST_double));
-        if (!state->thread_cg_r[t] || !state->thread_cg_u[t] || !state->thread_cg_v[t])
-            return -1;
+        if (cg_vectors) {
+            state->thread_cg_r[t] = (ST_double *)malloc((size_t)N * sizeof(ST_double));
+            state->thread_cg_u[t] = (ST_double *)malloc((size_t)N * sizeof(ST_double));
+            state->thread_cg_v[t] = (ST_double *)malloc((size_t)N * sizeof(ST_double));
+            if (!state->thread_cg_r[t] || !state->thread_cg_u[t] || !state->thread_cg_v[t])
+                return -1;
+        }
 
         if (alloc_proj) {
             state->thread_proj[t] = (ST_double *)malloc((size_t)N * sizeof(ST_double));
@@ -1039,6 +1224,11 @@ ST_int ctools_hdfe_alloc_buffers(HDFE_State *state, ST_int alloc_proj, ST_int ma
     }
 
     return 0;
+}
+
+ST_int ctools_hdfe_alloc_buffers_lazy(HDFE_State *state, ST_int max_columns)
+{
+    return ctools_hdfe_alloc_buffers_ex(state, 0, max_columns, 0);
 }
 
 /*

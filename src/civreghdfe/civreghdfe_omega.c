@@ -258,11 +258,48 @@ static ST_retcode omega_groups(const civ_omega *om, const ST_double *E, ST_int K
     ST_double *h = (ST_double *)ctools_safe_calloc3((size_t)G, (size_t)D, sizeof(ST_double));
     if (!h) return 920;
 
-    /* Every component accumulates over the observations in order, so the
-       components are independent passes (one moment per thread) */
+    /* Every component of every group accumulates over the group's
+       observations in order. With fewer components than threads and the rows
+       grouped (ids never decreasing: every group one run, as in a panel
+       sorted by its unit) the threads take stretches of rows that end where a
+       run ends instead, each adding every component of its groups. */
+    int grouped = 0;
+#ifdef _OPENMP
+    const int threads = ctools_get_openmp_threads();
+    if (gid && !om->mult && !omp_in_parallel() && D < threads &&
+        (size_t)N * (size_t)D > 200000) {
+        int down = 0;
+        ST_int i;
+        #pragma omp parallel for schedule(static) reduction(| : down)
+        for (i = 1; i < N; i++) down |= gid[i] < gid[i - 1];
+        grouped = !down && gid[0] >= 1 && gid[N - 1] <= G;
+    }
+    if (grouped) {
+        #pragma omp parallel num_threads(threads)
+        {
+            const int team = omp_get_num_threads(), me = omp_get_thread_num();
+            ST_int r0 = (ST_int)((long long)N * me / team);
+            ST_int r1 = (ST_int)((long long)N * (me + 1) / team);
+            while (r0 > 0 && r0 < N && gid[r0] == gid[r0 - 1]) r0++;
+            while (r1 > 0 && r1 < N && gid[r1] == gid[r1 - 1]) r1++;
+            for (ST_int c = 0; c < D; c++) {
+                const ST_double *e = E + (size_t)(c / L) * N;
+                const ST_double *z = Z + (size_t)(c % L) * N;
+                ST_double *hd = h + (size_t)c * G;
+                const ST_double md = mc ? mc[c] : 0.0;
+                /* om->mult is NULL here: one copy of each row */
+                if (om->w) {
+                    for (ST_int i = r0; i < r1; i++) hd[gid[i] - 1] += om->w[i] * (e[i] * z[i]) - md;
+                } else {
+                    for (ST_int i = r0; i < r1; i++) hd[gid[i] - 1] += e[i] * z[i] - md;
+                }
+            }
+        }
+    }
+#endif
     ST_int d;
     #pragma omp parallel for schedule(static) if (D > 1 && (size_t)N * (size_t)D > 200000)
-    for (d = 0; d < D; d++) {
+    for (d = 0; d < (grouped ? 0 : D); d++) {
         const ST_double *e = E + (size_t)(d / L) * N;
         const ST_double *z = Z + (size_t)(d % L) * N;
         ST_double *hd = h + (size_t)d * G;
@@ -297,26 +334,24 @@ static ST_retcode omega_groups(const civ_omega *om, const ST_double *E, ST_int K
         ST_double kw = civreghdfe_kernel_weight(om->kernel, tau, om->bw);
         if (kw == 0.0) continue;
         ST_double f = sign * kw;
-        /* S[r, c] adds the groups' products in group order; the columns of S
-           are independent */
-        ST_int c;
+        /* S[r, c] adds the groups' products in group order; the elements of
+           S are independent */
+        ST_int e;
         #pragma omp parallel for schedule(static) if (D > 1 && (size_t)G * (size_t)D * (size_t)D > 200000)
-        for (c = 0; c < D; c++) {
-            ST_double *Sc = S + (size_t)c * D;
+        for (e = 0; e < D * D; e++) {
+            const ST_int c = e / D, r = e % D;
             const ST_double *hc = h + (size_t)c * G;
-            for (ST_int r = 0; r < D; r++) {
-                const ST_double *hr = h + (size_t)r * G;
-                ST_double acc = Sc[r];
-                if (tau == 0 && gm) {
-                    for (ST_int g = 0; g < G; g++) acc += f * hr[g] * hc[g] / gm[g];
-                } else if (tau == 0) {
-                    for (ST_int g = 0; g < G; g++) acc += f * hr[g] * hc[g];
-                } else {
-                    for (ST_int g = tau; g < G; g++)
-                        acc += f * (hr[g] * hc[g - tau] + hr[g - tau] * hc[g]);
-                }
-                Sc[r] = acc;
+            const ST_double *hr = h + (size_t)r * G;
+            ST_double acc = S[e];
+            if (tau == 0 && gm) {
+                for (ST_int g = 0; g < G; g++) acc += f * hr[g] * hc[g] / gm[g];
+            } else if (tau == 0) {
+                for (ST_int g = 0; g < G; g++) acc += f * hr[g] * hc[g];
+            } else {
+                for (ST_int g = tau; g < G; g++)
+                    acc += f * (hr[g] * hc[g - tau] + hr[g - tau] * hc[g]);
             }
+            S[e] = acc;
         }
     }
     free(h);

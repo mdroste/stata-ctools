@@ -43,6 +43,7 @@
 #include "../ctools_release.h"
 #include "../ctools_threads.h"
 #include "../hdfe/hdfe_solver.h"
+#include "../hdfe/hdfe_coef.h"
 
 static HDFE_State *iv_state = NULL;
 
@@ -58,6 +59,48 @@ ST_double civ_wss(const ST_double *x, const ST_double *w, ST_int N)
     if (w) { for (ST_int i = 0; i < N; i++) s += w[i] * x[i] * x[i]; }
     else   { for (ST_int i = 0; i < N; i++) s += x[i] * x[i]; }
     return s;
+}
+
+/* The cross products G = M'WM of the partialled columns M (Kg of them),
+   formed once and sliced where the estimation needs a block. G(a, b) is the
+   sum of (w m_a) m_b, as ctools' cross products form it, so a block taken
+   here holds the bits of the same block formed on its own. */
+typedef struct {
+    ST_double *g; /* Kg x Kg column-major */
+    ST_int Kg;
+} civ_gram;
+
+/* Columns ra[0..nr) by cb[0..nc) of G into out (nr x nc): the products a
+   two-matrix cross product weights by the row column */
+static void civ_gram_block(const civ_gram *G, const ST_int *ra, ST_int nr, const ST_int *cb,
+                           ST_int nc, ST_double *out)
+{
+    for (ST_int c = 0; c < nc; c++)
+        for (ST_int r = 0; r < nr; r++)
+            out[(size_t)c * nr + r] = G->g[(size_t)cb[c] * G->Kg + ra[r]];
+}
+
+/* The symmetric cross product of the columns ix[0..n) into out (n x n), as
+   a self cross product forms it: element i <= j weights column i, and is
+   mirrored */
+static void civ_gram_sym(const civ_gram *G, const ST_int *ix, ST_int n, ST_double *out)
+{
+    for (ST_int j = 0; j < n; j++)
+        for (ST_int i = 0; i <= j; i++)
+            out[(size_t)j * n + i] = out[(size_t)i * n + j] =
+                G->g[(size_t)ix[j] * G->Kg + ix[i]];
+}
+
+/* civ_wss() of n columns of x (N rows apart), a column per thread */
+static void civ_wss_columns(const ST_double *x, ST_int n, const ST_double *w, ST_int N,
+                            ST_double *out)
+{
+    ST_int k;
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(dynamic) \
+        if (n > 1 && (size_t)N * (size_t)n > 200000 && !omp_in_parallel())
+#endif
+    for (k = 0; k < n; k++) out[k] = civ_wss(x + (size_t)k * N, w, N);
 }
 
 /* Weighted sum of squared deviations from the weighted mean; w may be NULL */
@@ -129,8 +172,8 @@ static ST_retcode civ_gather_kept(ST_double *dst, const ST_double *src, const ST
 }
 
 /* The loaded rows that are valid and kept, ascending, into rows[0..N):
-   kept holds the flags of the valid rows in order, or is NULL when all are
-   kept. Row blocks in parallel, each starting where the valid rows and the
+   valid NULL: every loaded row is valid; kept holds the flags of the valid
+   rows in order, or is NULL when all are kept. Row blocks in parallel, each starting where the valid rows and the
    kept rows before it end. Returns 0, 198 when the rows do not number N, or
    920. */
 static ST_retcode civ_kept_rows(ST_int *rows, const ST_int *valid, const ST_int *kept,
@@ -150,7 +193,8 @@ static ST_retcode civ_kept_rows(ST_int *rows, const ST_int *valid, const ST_int 
     for (b = 0; b < B; b++) {
         ST_int i0, i1, n = 0;
         ctools_hdfe_block_range(N_total, B, b, &i0, &i1);
-        for (ST_int ii = i0; ii < i1; ii++) n += valid[ii] != 0;
+        if (valid) for (ST_int ii = i0; ii < i1; ii++) n += valid[ii] != 0;
+        else n = i1 - i0;
         valid_before[b + 1] = n;
     }
     for (b = 0; b < B; b++) valid_before[b + 1] += valid_before[b];
@@ -159,7 +203,7 @@ static ST_retcode civ_kept_rows(ST_int *rows, const ST_int *valid, const ST_int 
         ST_int i0, i1, v = valid_before[b], n = 0;
         ctools_hdfe_block_range(N_total, B, b, &i0, &i1);
         for (ST_int ii = i0; ii < i1; ii++) {
-            if (!valid[ii]) continue;
+            if (valid && !valid[ii]) continue;
             n += !kept || kept[v];
             v++;
         }
@@ -174,7 +218,7 @@ static ST_retcode civ_kept_rows(ST_int *rows, const ST_int *valid, const ST_int 
             ST_int i0, i1, v = valid_before[b], idx = kept_before[b];
             ctools_hdfe_block_range(N_total, B, b, &i0, &i1);
             for (ST_int ii = i0; ii < i1; ii++) {
-                if (!valid[ii]) continue;
+                if (valid && !valid[ii]) continue;
                 if (!kept || kept[v]) rows[idx++] = ii;
                 v++;
             }
@@ -229,6 +273,7 @@ typedef struct {
     ST_double sw, sum;    /* sum of the weights (N without), (weighted) sum */
     ST_double ss_unc;     /* civ_wss() of the column */
     ST_double ss_pre;     /* civ_wss_dev() of the column */
+    int need_pre;         /* 0: ss_pre is not read (no partial()) and stays 0 */
     ST_double scale;      /* the power of two the column is divided by; 1: left as it is */
 } civ_column;
 
@@ -321,7 +366,11 @@ static void civ_column_center(civ_column *c)
         return;
     }
     const ST_double m = c->sum / c->sw;
-    if (w) {
+    if (!c->need_pre) {
+        if (rescale) {
+            for (ST_int i = 0; i < N; i++) x[i] = CIV_SCALED(x[i], scale, inv, by_inv);
+        }
+    } else if (w) {
         for (ST_int i = 0; i < N; i++) {
             const ST_double v = x[i], d = v - m;
             s += w[i] * d * d;
@@ -360,7 +409,12 @@ static void civ_column_absorb(civ_column *c, const FE_Factor *f, ST_double *REST
     const ST_double m = centered ? c->sum / c->sw : 0.0;
     ST_double s = 0.0;
     memset(sums, 0, (size_t)num_levels * sizeof(ST_double));
-    if (w) {
+    if (!c->need_pre) {
+        for (ST_int i = 0; i < N; i++) {
+            const ST_double vs = rescale ? CIV_SCALED(x[i], scale, inv, by_inv) : x[i];
+            sums[levels[i] - 1] += w ? vs * w[i] : vs;
+        }
+    } else if (w) {
         for (ST_int i = 0; i < N; i++) {
             const ST_double v = x[i], d = v - m;
             const ST_double vs = rescale ? CIV_SCALED(v, scale, inv, by_inv) : v;
@@ -425,11 +479,23 @@ static void civ_columns_restore(civ_column *cols, ST_int ncols, ST_int N)
     }
 }
 
-/* A column's passes between the gather and the projection, as a task of the
-   helper threads (the solver is prepared meanwhile) or of a loop */
+/* The column's rows gathered, when that is still to do (src set) */
+static void civ_column_fetch(civ_column *c)
+{
+    if (!c->src) return;
+    /* the sums are taken on the way without weights (c->w set by then) */
+    civ_column_gather(c, c->w == NULL);
+    c->src = NULL;
+    c->rows = NULL;
+}
+
+/* A column's passes up to the projection (the gather when pending, then the
+   sums and the centring), as a task of the helper threads (the solver is
+   prepared meanwhile) or of a loop */
 static void *civ_column_center_run(void *arg)
 {
     civ_column *c = (civ_column *)arg;
+    civ_column_fetch(c);
     if (c->w) civ_column_sums(c);
     civ_column_center(c);
     return NULL;
@@ -443,6 +509,13 @@ static void *civ_variable_free_run(void *arg)
     return NULL;
 }
 
+/* free() as a task of the helper threads */
+static void *civ_free_run(void *arg)
+{
+    free(*(void **)arg);
+    return NULL;
+}
+
 static void civ_release_prepared(void *prepared)
 {
     partial_out_prepared_free((struct hdfe_coef_prepared *)prepared);
@@ -451,6 +524,27 @@ static void civ_release_prepared(void *prepared)
 /* Values (rows times columns) from which the columns' passes run on the
    helper threads beside the solver's preparation */
 #define CIV_AHEAD_MIN_VALUES ((size_t)1000000)
+
+/* Once every regression column is gathered: the retained-row list and,
+   unless they were freed earlier (keep_raw), the first n loaded variables go
+   back, as tasks of the helper threads when they can (*pool: waited for at
+   the exit) */
+static void civ_release_gathered(ctools_filtered_data *filtered, ST_int n, int keep_raw,
+                                 ST_int **rows, ctools_persistent_pool **pool)
+{
+    free(*rows);
+    *rows = NULL;
+    if (keep_raw || !filtered->data.vars) return;
+    ctools_persistent_pool *p = filtered->data.nobs >= CTOOLS_FREE_THREADED_ROWS ?
+        ctools_get_global_pool() : NULL;
+    if (p && ctools_persistent_pool_submit_batch(p, civ_variable_free_run, filtered->data.vars,
+                                                 (size_t)n, sizeof(filtered->data.vars[0])) == 0) {
+        *pool = p;
+        return;
+    }
+    /* *pool stays as it is: earlier frees may still be queued on it */
+    for (ST_int v = 0; v < n; v++) stata_variable_free(&filtered->data.vars[v]);
+}
 
 /* The slope description creghdfe's slope routines read: factor g is a
    slope when slope_idx[g] != 0, of the absorbed effect fe_absvar[g] */
@@ -724,6 +818,28 @@ ST_int civ_invsym_drops(const ST_double *A, ST_int K, ST_int n_ordered, ST_int *
     return n_new;
 }
 
+/* 1 / counts and, with weights, 1 / weighted counts of the single effect f,
+   as ctools_hdfe_alloc_buffers() forms them, for civ_column_absorb() (which
+   needs nothing else of the solver's buffers). Returns 0 or 920; freed with
+   the state. */
+static ST_retcode civ_effect_inverses(FE_Factor *f, ST_int has_weights)
+{
+    const ST_int L = f->num_levels;
+    const int weighted = has_weights && f->weighted_counts != NULL;
+    f->inv_counts = (ST_double *)malloc((size_t)(L > 0 ? L : 1) * sizeof(ST_double));
+    f->inv_weighted_counts =
+        weighted ? (ST_double *)malloc((size_t)(L > 0 ? L : 1) * sizeof(ST_double)) : NULL;
+    if (!f->inv_counts || (weighted && !f->inv_weighted_counts)) return 920;
+    ST_int l;
+    #pragma omp parallel for schedule(static) if (L > 200000)
+    for (l = 0; l < L; l++) {
+        f->inv_counts[l] = f->counts[l] > 0 ? 1.0 / f->counts[l] : 0.0;
+        if (weighted)
+            f->inv_weighted_counts[l] = f->weighted_counts[l] > 0 ? 1.0 / f->weighted_counts[l] : 0.0;
+    }
+    return 0;
+}
+
 /*
     Full IV regression with HDFE.
 
@@ -888,10 +1004,13 @@ static ST_retcode do_iv_regression(void)
     ST_double *y_c = NULL, *X_endog_c = NULL, *X_exog_c = NULL, *Z_c = NULL, *weights_c = NULL;
     ST_double *slope_c[10] = {0};  /* compacted slope variables (slope factors only) */
     ST_int *cluster_ids_c = NULL, *cluster2_ids_c = NULL;
+    int cl_borrowed[2] = {0, 0};   /* cluster_ids_c is a factor's levels */
     ST_double *all_data = NULL, *beta = NULL, *V = NULL, *first_stage_F = NULL, *abw_fe = NULL;
     civ_column *part_cols = NULL;             /* the partialled columns of all_data */
     struct hdfe_coef_prepared *prepared = NULL; /* the projection's part done ahead of the columns */
     ctools_persistent_pool *free_pool = NULL; /* helper threads returning the loaded variables */
+    ST_int *gather_rows = NULL;  /* retained rows, until the columns are gathered */
+    void *dead[3];               /* arrays freed by the helper threads */
     perm_idx_t *est_obs = NULL;
     HDFE_State *state = NULL;
     /* vce(bootstrap): what the retained model needs beyond the fit's arrays */
@@ -900,6 +1019,10 @@ static ST_retcode do_iv_regression(void)
     ST_double *bs_tilde = NULL, *bs_b = NULL;
     ST_double *center_means = NULL;
     ST_double *conley_c = NULL;  /* vce(conley): N x conley_nvars */
+    civ_gram gram = {NULL, 0};   /* of the partialled columns */
+    ST_int *gram_ix = NULL;      /* their places in it, see below */
+    ST_double *pre = NULL;       /* the blocks handed to the estimation */
+    ST_double *fit_resid = NULL; /* the fit's residuals */
     ST_int bs_endo_in_z = 0;
 
     /* Start total timing */
@@ -946,6 +1069,11 @@ static ST_retcode do_iv_regression(void)
         SF_error("civreghdfe: at most 46340 regressors and instruments are supported\n");
         return 198;
     }
+
+    /* the residual variable (0: none) */
+    ST_double resid_idx_value = 0;
+    SF_scal_use("__civreghdfe_resid_idx", &resid_idx_value);
+    const ST_int resid_idx = (ST_int)resid_idx_value;
 
     /* Calculate variable positions */
     /* Layout: [y, X_endog (Ke), X_exog (Kx), excluded instruments (Kz - Kx), FE (G),
@@ -999,12 +1127,42 @@ static ST_retcode do_iv_regression(void)
         var_indices[i] = i + 1;  /* 1-based Stata variable indices */
     }
 
+    /* A cluster variable that is an absorbed factor's variable (the wrapper
+     * sets __civreghdfe_cl_fe_d to that factor's position, 1-based, when the
+     * names are the same) is not loaded again: its column is the factor's */
+    ST_int cl_fe[2] = {0, 0};
+    ST_int n_cl_fe = 0;
+    for (ST_int d = 0; d < 2; d++) {
+        if (!(d == 0 ? has_cluster : has_cluster2)) continue;
+        char name[32];
+        ST_double pos = 0;
+        snprintf(name, sizeof(name), "__civreghdfe_cl_fe_%d", (int)(d + 1));
+        if (SF_scal_use(name, &pos) == 0 && pos >= 1 && pos <= G && pos == floor(pos)) {
+            cl_fe[d] = (ST_int)pos;
+            n_cl_fe++;
+        }
+    }
+    const ST_int cl_pos[2] = {var_cluster_idx, var_cluster2_idx};
+#define CIV_DUP_CLUSTER(i) (((i) == cl_pos[0] && cl_fe[0]) || ((i) == cl_pos[1] && cl_fe[1]))
+    if (n_cl_fe) {
+        ST_int out = 0;
+        for (ST_int i = 0; i < total_vars; i++)
+            if (!CIV_DUP_CLUSTER(i)) var_indices[out++] = var_indices[i];
+    }
+
     /* Load all variables in parallel with if/in filtering */
     ctools_filtered_data filtered;
     ctools_filtered_data_init(&filtered);
 
-    int load_flags = CTOOLS_LOAD_NO_SORT_ORDER | (input.touse ? CTOOLS_LOAD_MARKER : CTOOLS_LOAD_CHECK_IF);
-    stata_retcode load_rc = ctools_data_load(&filtered, var_indices, total_vars, 0, 0, load_flags);
+    /* __civreghdfe_marker_all: the wrapper's marker is 1 on every
+     * observation (no if, in or weight), so it need not be read; 2, it is
+     * not filled yet and the load writes the 1s */
+    ST_double marker_all = 0;
+    if (!input.touse || SF_scal_use("__civreghdfe_marker_all", &marker_all) != 0) marker_all = 0;
+    int load_flags = CTOOLS_LOAD_NO_SORT_ORDER |
+        (marker_all >= 1 ? CTOOLS_LOAD_SKIP_IF : input.touse ? CTOOLS_LOAD_MARKER : CTOOLS_LOAD_CHECK_IF) |
+        (marker_all == 2 ? CTOOLS_LOAD_FILL_MARKER : 0);
+    stata_retcode load_rc = ctools_data_load(&filtered, var_indices, total_vars - n_cl_fe, 0, 0, load_flags);
     free(var_indices);
 
     /* Capture pure SPI data load time */
@@ -1015,6 +1173,39 @@ static ST_retcode do_iv_regression(void)
         SF_error("civreghdfe: Parallel data load failed\n");
         return ctools_stata_rc(load_rc);
     }
+    if (marker_all == 2) {
+        ST_retcode filled_rc = ctools_scal_save("__civreghdfe_marker_filled", 1.0);
+        if (filled_rc) { ctools_filtered_data_free(&filtered); return filled_rc; }
+    }
+
+    /* The loaded columns in the wrapper's layout again: a cluster dimension
+     * that is an effect borrows the effect's column */
+    if (n_cl_fe && filtered.data.vars) {
+        stata_variable *full =
+            (stata_variable *)ctools_safe_cacheline_alloc2((size_t)total_vars, sizeof(stata_variable));
+        if (!full) {
+            ctools_filtered_data_free(&filtered);
+            SF_error("civreghdfe: Memory allocation failed\n");
+            return 920;
+        }
+        ST_int from = 0;
+        for (ST_int i = 0; i < total_vars; i++) {
+            if (CIV_DUP_CLUSTER(i)) {
+                const ST_int g = (i == cl_pos[0] && cl_fe[0]) ? cl_fe[0] : cl_fe[1];
+                /* the effects come before the cluster variables */
+                full[i] = full[var_fe_start_idx + g - 1];
+                full[i].buffer_storage = CTOOLS_BUFFER_BORROWED;
+                full[i].string_storage = CTOOLS_STRINGS_BORROWED;
+                full[i]._arena = NULL;
+            } else {
+                full[i] = filtered.data.vars[from++];
+            }
+        }
+        ctools_aligned_free(filtered.data.vars);
+        filtered.data.vars = full;
+        filtered.data.nvars = (size_t)total_vars;
+    }
+#undef CIV_DUP_CLUSTER
 
     /* Start extraction timer */
     double t_extract_start = ctools_timer_seconds();
@@ -1028,53 +1219,33 @@ static ST_retcode do_iv_regression(void)
         goto iv_cleanup;
     }
 
-    /* Allocate cluster ID arrays (needed for string conversion + sentinel marking).
-     * All other data (y, X, Z, FE, weights) is read directly from filtered.data
-     * during missing check and compaction, avoiding redundant N_total-sized copies. */
-    cluster_ids = has_cluster ? (ST_int *)ctools_safe_malloc2((size_t)N_total, sizeof(ST_int)) : NULL;
-    cluster2_ids = has_cluster2 ? (ST_int *)ctools_safe_malloc2((size_t)N_total, sizeof(ST_int)) : NULL;
-
-    if ((has_cluster && !cluster_ids) || (has_cluster2 && !cluster2_ids)) {
-        SF_error("civreghdfe: Memory allocation failed\n");
-        iv_rc = 920;
-        goto iv_cleanup;
-    }
-
-    /* Extract cluster IDs (needs early processing for string variables) */
-    if (has_cluster) {
-        if (filtered.data.vars[var_cluster_idx].type == STATA_TYPE_STRING) {
-            ST_int n_groups = 0;
-            if (ctools_strings_to_cluster_ids(filtered.data.vars[var_cluster_idx].data.str,
-                                               N_total, cluster_ids, &n_groups) != 0) {
-                SF_error("civreghdfe: Failed to convert string cluster variable to group IDs\n");
-                iv_rc = 920;
-                goto iv_cleanup;
-            }
-        } else {
-            double *src = filtered.data.vars[var_cluster_idx].data.dbl;
-            ST_int n_groups = 0;
-            if (ctools_numeric_to_cluster_ids(src, N_total, cluster_ids, &n_groups) != 0) {
-                iv_rc = 920;
-                goto iv_cleanup;
-            }
+    /* How each cluster dimension is numbered:
+     * - an absorbed intercept's variable: from that factor's levels, once the
+     *   factors are built;
+     * - another numeric variable: from the retained rows, once they are known;
+     * - a string variable: here, every loaded row (missing ones -1). */
+    const ST_int has_cl[2] = {has_cluster, has_cluster2};
+    int cl_reuse[2] = {0, 0}, cl_string[2] = {0, 0};
+    for (ST_int d = 0; d < 2; d++) {
+        if (!has_cl[d]) continue;
+        cl_reuse[d] = cl_fe[d] && !input.slope_flag[cl_fe[d] - 1];
+        cl_string[d] = !cl_reuse[d] && filtered.data.vars[cl_pos[d]].type == STATA_TYPE_STRING;
+        if (!cl_string[d]) continue;
+        ST_int *ids = (ST_int *)ctools_safe_malloc2((size_t)N_total, sizeof(ST_int));
+        if (d == 0) cluster_ids = ids;
+        else cluster2_ids = ids;
+        if (!ids) {
+            SF_error("civreghdfe: Memory allocation failed\n");
+            iv_rc = 920;
+            goto iv_cleanup;
         }
-    }
-    if (has_cluster2) {
-        if (filtered.data.vars[var_cluster2_idx].type == STATA_TYPE_STRING) {
-            ST_int n_groups = 0;
-            if (ctools_strings_to_cluster_ids(filtered.data.vars[var_cluster2_idx].data.str,
-                                               N_total, cluster2_ids, &n_groups) != 0) {
-                SF_error("civreghdfe: Failed to convert string cluster2 variable to group IDs\n");
-                iv_rc = 920;
-                goto iv_cleanup;
-            }
-        } else {
-            double *src = filtered.data.vars[var_cluster2_idx].data.dbl;
-            ST_int n_groups = 0;
-            if (ctools_numeric_to_cluster_ids(src, N_total, cluster2_ids, &n_groups) != 0) {
-                iv_rc = 920;
-                goto iv_cleanup;
-            }
+        ST_int n_groups = 0;
+        if (ctools_strings_to_cluster_ids(filtered.data.vars[cl_pos[d]].data.str,
+                                          N_total, ids, &n_groups) != 0) {
+            SF_error(d == 0 ? "civreghdfe: Failed to convert string cluster variable to group IDs\n"
+                            : "civreghdfe: Failed to convert string cluster2 variable to group IDs\n");
+            iv_rc = 920;
+            goto iv_cleanup;
         }
     }
 
@@ -1086,51 +1257,80 @@ static ST_retcode do_iv_regression(void)
 
     /* Drop observations with missing values. Columns are scanned one at a
      * time over blocks of rows (sequential reads; blocks in parallel),
-     * directly from filtered.data. */
-    valid_mask = (ST_int *)malloc((size_t)N_total * sizeof(ST_int));
-    if (!valid_mask) {
-        SF_error("civreghdfe: Memory allocation failed for valid_mask\n");
-        iv_rc = 920;
-        goto iv_cleanup;
-    }
+     * directly from filtered.data. A column the load found no missing value
+     * in (missing_state) is not read again; when that is every column, and
+     * no weight or cluster value can disqualify a row, there is no mask
+     * (valid_mask NULL) and every row is valid. */
     ST_int N_valid = 0;
     {
         const ST_double missval = SV_missval;
         /* y, X_endog, X_exog, excluded instruments and FE variables are the
-           first var_fe_start_idx + G columns */
+           first var_fe_start_idx + G columns; tsset, slope and Conley
+           variables follow elsewhere */
         const ST_int n_lead = var_fe_start_idx + G;
-        const ST_int block = 16384;
-        /* N_total + block - 1 would overflow int near INT_MAX rows */
-        const ST_int num_blocks = N_total / block + (N_total % block != 0);
-        ST_int blk;
-        #pragma omp parallel for schedule(static) reduction(+ : N_valid) if (N_total > 100000)
-        for (blk = 0; blk < num_blocks; blk++) {
-            const ST_int i0 = blk * block;
-            const ST_int i1 = (N_total - i0 < block) ? N_total : i0 + block;
-            for (ST_int ii = i0; ii < i1; ii++) valid_mask[ii] = 1;
-            for (ST_int c = 0; c < n_lead; c++)
-                civ_drop_missing(filtered.data.vars[c].data.dbl, i0, i1, missval, valid_mask);
-            for (ST_int k = 0; k < ts_cols; k++)
-                civ_drop_missing(filtered.data.vars[var_ts_start_idx + k].data.dbl, i0, i1, missval, valid_mask);
-            for (ST_int k = 0; k < num_slopes; k++)
-                civ_drop_missing(filtered.data.vars[var_slope_start_idx + k].data.dbl, i0, i1, missval, valid_mask);
-            for (ST_int k = 0; k < conley_nvars; k++)
-                civ_drop_missing(filtered.data.vars[var_conley_start_idx + k].data.dbl, i0, i1, missval, valid_mask);
-            if (has_weights) {
-                const ST_double *w = filtered.data.vars[var_weight_idx].data.dbl;
-                for (ST_int ii = i0; ii < i1; ii++) {
-                    if (!(w[ii] < missval) || w[ii] <= 0) valid_mask[ii] = 0;
-                }
-            }
-            /* missing cluster values were marked -1 during extraction */
-            if (has_cluster) {
-                for (ST_int ii = i0; ii < i1; ii++) if (cluster_ids[ii] < 0) valid_mask[ii] = 0;
-            }
-            if (has_cluster2) {
-                for (ST_int ii = i0; ii < i1; ii++) if (cluster2_ids[ii] < 0) valid_mask[ii] = 0;
-            }
-            for (ST_int ii = i0; ii < i1; ii++) N_valid += valid_mask[ii];
+        const ST_int n_check = n_lead + ts_cols + num_slopes + conley_nvars;
+        const ST_double **scan =
+            (const ST_double **)malloc((size_t)(n_check + 2) * sizeof(*scan));
+        if (!scan) {
+            SF_error("civreghdfe: Memory allocation failed for valid_mask\n");
+            iv_rc = 920;
+            goto iv_cleanup;
         }
+        ST_int n_scan = 0;
+        for (ST_int c = 0; c < n_check; c++) {
+            const ST_int v = c < n_lead ? c :
+                c < n_lead + ts_cols ? var_ts_start_idx + (c - n_lead) :
+                c < n_lead + ts_cols + num_slopes ? var_slope_start_idx + (c - n_lead - ts_cols) :
+                var_conley_start_idx + (c - n_lead - ts_cols - num_slopes);
+            if (filtered.data.vars[v].missing_state != CTOOLS_MISSING_NONE)
+                scan[n_scan++] = filtered.data.vars[v].data.dbl;
+        }
+        /* A numeric cluster column numbered later is checked here like the
+           others (an absorbed one is among the effects); a string one has its
+           missing values marked -1 */
+        for (ST_int d = 0; d < 2; d++) {
+            if (has_cl[d] && !cl_reuse[d] && !cl_string[d] &&
+                filtered.data.vars[cl_pos[d]].missing_state != CTOOLS_MISSING_NONE)
+                scan[n_scan++] = filtered.data.vars[cl_pos[d]].data.dbl;
+        }
+        const int check_cl = cl_string[0], check_cl2 = cl_string[1];
+        if (!n_scan && !has_weights && !check_cl && !check_cl2) {
+            N_valid = N_total;
+        } else {
+            valid_mask = (ST_int *)malloc((size_t)N_total * sizeof(ST_int));
+            if (!valid_mask) {
+                free((void *)scan);
+                SF_error("civreghdfe: Memory allocation failed for valid_mask\n");
+                iv_rc = 920;
+                goto iv_cleanup;
+            }
+            const ST_int block = 16384;
+            /* N_total + block - 1 would overflow int near INT_MAX rows */
+            const ST_int num_blocks = N_total / block + (N_total % block != 0);
+            ST_int blk;
+            #pragma omp parallel for schedule(static) reduction(+ : N_valid) if (N_total > 100000)
+            for (blk = 0; blk < num_blocks; blk++) {
+                const ST_int i0 = blk * block;
+                const ST_int i1 = (N_total - i0 < block) ? N_total : i0 + block;
+                for (ST_int ii = i0; ii < i1; ii++) valid_mask[ii] = 1;
+                for (ST_int c = 0; c < n_scan; c++)
+                    civ_drop_missing(scan[c], i0, i1, missval, valid_mask);
+                if (has_weights) {
+                    const ST_double *w = filtered.data.vars[var_weight_idx].data.dbl;
+                    for (ST_int ii = i0; ii < i1; ii++) {
+                        if (!(w[ii] < missval) || w[ii] <= 0) valid_mask[ii] = 0;
+                    }
+                }
+                if (check_cl) {
+                    for (ST_int ii = i0; ii < i1; ii++) if (cluster_ids[ii] < 0) valid_mask[ii] = 0;
+                }
+                if (check_cl2) {
+                    for (ST_int ii = i0; ii < i1; ii++) if (cluster2_ids[ii] < 0) valid_mask[ii] = 0;
+                }
+                for (ST_int ii = i0; ii < i1; ii++) N_valid += valid_mask[ii];
+            }
+        }
+        free((void *)scan);
     }
 
     /* Factor-variable indicators (the ado's _ctools_fvnative): with
@@ -1303,9 +1503,10 @@ static ST_retcode do_iv_regression(void)
        then y, X_endog and X_exog. The retained rows of every column go
        straight to its place in it; Z's copy of X_exog is filled from the
        partialled X_exog, which gives exactly what partialling it separately
-       would. Two spare rows (total_cols values each after the N x total_cols
-       block) hold each column's pre-partialling sums of squares, centred and
-       uncentred; they share all_data's lifetime. */
+       would. After the N x total_cols block come K_endog spare columns (used
+       for the estimation's [X_exog, X_endog]) and two spare rows of
+       total_cols values, each column's pre-partialling sums of squares,
+       centred and uncentred; all share all_data's lifetime. */
     const ST_int total_cols = 1 + K_endog + K_exog + K_iv;
     const ST_int col_excl = K_exog;
     const ST_int col_y = K_iv;
@@ -1313,7 +1514,10 @@ static ST_retcode do_iv_regression(void)
     const ST_int col_exog = K_iv + 1 + K_endog;
     /* columns partialled: every one from the excluded instruments on */
     const ST_int n_part = total_cols - col_excl;
-    all_data = (ST_double *)ctools_safe_malloc3((size_t)N + 2, (size_t)total_cols, sizeof(ST_double));
+    /* K_endog more columns, where X_endog is copied behind X_exog for the
+       estimation's [X_exog, X_endog], and the two spare rows below */
+    all_data = (ST_double *)ctools_safe_malloc2(
+        (size_t)N * ((size_t)total_cols + K_endog) + 2 * (size_t)total_cols + 1, sizeof(ST_double));
     part_cols = (civ_column *)calloc((size_t)n_part, sizeof(civ_column));
     /* The unpartialled columns are read again by the bootstrap's refits
        and, without absorbed effects, by bw(auto): only then are they kept
@@ -1331,13 +1535,16 @@ static ST_retcode do_iv_regression(void)
     Z_c = z_cols > 0 ? (ST_double *)ctools_safe_malloc3((size_t)N, (size_t)z_cols, sizeof(ST_double)) : NULL;
     ST_double *ts_c = Z_c ? Z_c + (size_t)N * (keep_raw ? K_iv : 0) : NULL;
     weights_c = has_weights ? (ST_double *)ctools_safe_malloc2((size_t)N, sizeof(ST_double)) : NULL;
-    cluster_ids_c = has_cluster ? (ST_int *)ctools_safe_malloc2((size_t)N, sizeof(ST_int)) : NULL;
-    cluster2_ids_c = has_cluster2 ? (ST_int *)ctools_safe_malloc2((size_t)N, sizeof(ST_int)) : NULL;
+    /* a dimension that reuses a factor's levels is set once they are built */
+    cluster_ids_c = has_cluster && !cl_reuse[0] && !cl_string[0] ?
+        (ST_int *)ctools_safe_malloc2((size_t)N, sizeof(ST_int)) : NULL;
+    cluster2_ids_c = has_cluster2 && !cl_reuse[1] && !cl_string[1] ?
+        (ST_int *)ctools_safe_malloc2((size_t)N, sizeof(ST_int)) : NULL;
 
     if (!all_data || !part_cols || (z_cols > 0 && !Z_c) ||
         (keep_raw && (!y_c || (K_endog > 0 && !X_endog_c) || (K_exog > 0 && !X_exog_c))) ||
-        (has_weights && !weights_c) || (has_cluster && !cluster_ids_c) ||
-        (has_cluster2 && !cluster2_ids_c)) {
+        (has_weights && !weights_c) || (has_cluster && !cl_reuse[0] && !cl_string[0] && !cluster_ids_c) ||
+        (has_cluster2 && !cl_reuse[1] && !cl_string[1] && !cluster2_ids_c)) {
         SF_error("civreghdfe: Memory allocation failed for compacted arrays\n");
         iv_rc = 920;
         goto iv_cleanup;
@@ -1386,21 +1593,59 @@ static ST_retcode do_iv_regression(void)
                 }
             }
         }
-        if (rows) {
-            /* obs_map in place and in order (a row moves down); the
-               clusters into arrays of their own */
+        if (rows && (resid_idx > 0 || bs_retain)) {
+            /* obs_map in place and in order (a row moves down), for the
+               residuals and the bootstrap; nothing else reads it below */
             for (ST_int j = 0; j < N; j++) filtered.obs_map[j] = filtered.obs_map[rows[j]];
-            if (has_cluster || has_cluster2) {
-                ST_int j;
-                #pragma omp parallel for schedule(static) if (N > 200000)
-                for (j = 0; j < N; j++) {
-                    if (has_cluster) cluster_ids_c[j] = cluster_ids[rows[j]];
-                    if (has_cluster2) cluster2_ids_c[j] = cluster2_ids[rows[j]];
+        }
+        /* The cluster numbers of the retained rows: a string variable's from
+           the ids of every loaded row, a numeric one's from its values */
+        for (ST_int d = 0; d < 2; d++) {
+            if (!has_cl[d] || cl_reuse[d]) continue;
+            if (cl_string[d]) {
+                /* every row retained: the ids as they are */
+                ST_int **const ids = d == 0 ? &cluster_ids : &cluster2_ids;
+                ST_int *to = *ids;
+                if (rows) {
+                    to = (ST_int *)ctools_safe_malloc2((size_t)(N > 0 ? N : 1), sizeof(ST_int));
+                    if (!to) {
+                        SF_error("civreghdfe: Memory allocation failed for the cluster ids\n");
+                        free(rows);
+                        iv_rc = 920;
+                        goto iv_cleanup;
+                    }
+                    const ST_int *const from = *ids;
+                    ST_int j;
+                    #pragma omp parallel for schedule(static) if (N > 200000)
+                    for (j = 0; j < N; j++) to[j] = from[rows[j]];
+                } else {
+                    *ids = NULL;
                 }
+                if (d == 0) cluster_ids_c = to;
+                else cluster2_ids_c = to;
+                continue;
             }
-        } else {
-            if (has_cluster) memcpy(cluster_ids_c, cluster_ids, (size_t)N * sizeof(ST_int));
-            if (has_cluster2) memcpy(cluster2_ids_c, cluster2_ids, (size_t)N * sizeof(ST_int));
+            ST_int *const to = d == 0 ? cluster_ids_c : cluster2_ids_c;
+            const ST_double *values = filtered.data.vars[cl_pos[d]].data.dbl;
+            ST_double *gathered = NULL;
+            if (rows) {
+                gathered = (ST_double *)ctools_safe_malloc2((size_t)(N > 0 ? N : 1), sizeof(ST_double));
+                if (gathered) {
+                    ST_int j;
+                    #pragma omp parallel for schedule(static) if (N > 200000)
+                    for (j = 0; j < N; j++) gathered[j] = values[rows[j]];
+                }
+                values = gathered;
+            }
+            ST_int n_groups = 0;
+            const int failed = !values || ctools_numeric_to_cluster_ids(values, N, to, &n_groups) != 0;
+            free(gathered);
+            if (failed) {
+                SF_error("civreghdfe: Memory allocation failed for the cluster ids\n");
+                free(rows);
+                iv_rc = 920;
+                goto iv_cleanup;
+            }
         }
         /* vce(conley): the retained rows' coordinates (and time, panel) */
         if (conley_nvars > 0) {
@@ -1417,7 +1662,10 @@ static ST_retcode do_iv_regression(void)
                            rows, N);
         }
         /* y, X_endog, X_exog, excluded instruments, tsset columns, weights
-           (whose total, in row order, the same task adds up) */
+           (whose total, in row order, the same task adds up). The regression's
+           columns are only described here and gathered by their own passes
+           before the projection (beside its preparation), unless they are
+           kept apart as they are (keep_raw). */
         const ST_int n_gather = 1 + K_endog + K_exog + K_excl_in + ts_cols + (has_weights ? 1 : 0);
         ST_int c;
         /* The regression's columns go to their places in all_data, with the
@@ -1455,9 +1703,11 @@ static ST_retcode do_iv_regression(void)
             /* Z's copy of an exogenous regressor */
             pc->copy = col >= col_exog ? all_data + (size_t)(col - col_exog) * N : NULL;
             pc->N = N;
-            civ_column_gather(pc, !has_weights);
-            pc->src = NULL;
-            pc->rows = NULL;
+            if (keep_raw) {
+                civ_column_gather(pc, !has_weights);
+                pc->src = NULL;
+                pc->rows = NULL;
+            }
         }
         if (keep_raw) {
             /* the columns as they are now, for the readers named above */
@@ -1499,7 +1749,11 @@ static ST_retcode do_iv_regression(void)
             }
             civ_gather(slope_c[g], filtered.data.vars[var_slope_start_idx + k++].data.dbl, rows, N);
         }
-        free(rows);
+        if (keep_raw) {
+            free(rows);
+        } else {
+            gather_rows = rows;   /* read by the columns' passes */
+        }
         if (iv_rc) goto iv_cleanup;
     }
 
@@ -1531,21 +1785,32 @@ static ST_retcode do_iv_regression(void)
     est_obs = filtered.obs_map;
     filtered.obs_map = NULL;
 
-    /* Free original arrays and filtered data (kept alive for direct reads during compaction) */
-    free(cluster_ids); free(cluster2_ids); free(valid_mask);
-    cluster_ids = cluster2_ids = valid_mask = NULL;
-    /* The loaded variables, each as a task of the helper threads while the
-       factors are built: handing 560 MB back takes 14 ms in turn here. What
-       is left of filtered goes when the tasks are done (before the
-       projection, or at the exit). Without the helpers, now. */
+    /* Free original arrays and filtered data (kept alive for direct reads during compaction).
+       The loaded variables, each as a task of the helper threads while the
+       factors are built: handing 560 MB back takes 14 ms in turn here. The
+       regression's columns, the first var_fe_start_idx variables, stay until
+       their passes have gathered them (gather_rows and !keep_raw); what is
+       left of filtered goes at the exit. Without the helpers, now. */
+    const ST_int first_free = keep_raw ? 0 : var_fe_start_idx;
     if (filtered.data.vars && filtered.data.nvars > 1 &&
         filtered.data.nobs >= CTOOLS_FREE_THREADED_ROWS && (free_pool = ctools_get_global_pool()) &&
-        ctools_persistent_pool_submit_batch(free_pool, civ_variable_free_run, filtered.data.vars,
-                                            filtered.data.nvars, sizeof(filtered.data.vars[0])) == 0) {
-        /* free_pool: waited for below */
+        ((dead[0] = cluster_ids), (dead[1] = cluster2_ids), (dead[2] = valid_mask),
+         ctools_persistent_pool_submit_batch(free_pool, civ_free_run, dead, 3, sizeof(dead[0])) == 0)) {
+        cluster_ids = cluster2_ids = valid_mask = NULL;
+        if (filtered.data.nvars > (size_t)first_free &&
+            ctools_persistent_pool_submit_batch(free_pool, civ_variable_free_run,
+                                                filtered.data.vars + first_free,
+                                                filtered.data.nvars - (size_t)first_free,
+                                                sizeof(filtered.data.vars[0])) != 0) {
+            for (size_t v = (size_t)first_free; v < filtered.data.nvars; v++)
+                stata_variable_free(&filtered.data.vars[v]);
+        }
     } else {
         free_pool = NULL;
-        ctools_filtered_data_free(&filtered);
+        free(cluster_ids); free(cluster2_ids); free(valid_mask);
+        cluster_ids = cluster2_ids = valid_mask = NULL;
+        for (size_t v = (size_t)first_free; filtered.data.vars && v < filtered.data.nvars; v++)
+            stata_variable_free(&filtered.data.vars[v]);
     }
 
     /* Check we still have enough observations */
@@ -1596,7 +1861,14 @@ static ST_retcode do_iv_regression(void)
                                                       NULL, has_weights, &counts_pending);
     /* a level array that became a factor's is no longer this function's */
     for (ST_int g = 0; g < G; g++) fe_levels_c[g] = fe_loaded[g].levels;
-    if (!factor_rc) {
+    /* The level counts and the per-thread buffers serve the projections on
+     * the rows (one effect, slopes, a solver option, an iteration limit or
+     * weights the coefficient solver does not take). The solve for the
+     * effects' coefficients reads neither (hdfe_solver.h). */
+    const int rows_solve = !factor_rc && G >= 1 &&
+        (G == 1 || num_slopes > 0 || input.map || maxiter < HDFE_COEF_MIN_MAXITER ||
+         !hdfe_coef_applies(state));
+    if (rows_solve) {
         if (counts_pending) {
             hdfe_count_factors(state, fe_order, N, NULL, has_weights ? weights_c : NULL);
         } else if (has_weights) {
@@ -1608,6 +1880,26 @@ static ST_retcode do_iv_regression(void)
     for (ST_int g = 0; g < G; g++) free(fe_levels_c[g]);
     free(fe_levels_c);
     fe_levels_c = NULL;
+    /* With no row dropped and every effect's loaded levels used as they are,
+     * a factor's levels number its variable's values in order of first
+     * appearance, as the cluster numbering below would: a cluster dimension
+     * that is that variable borrows them */
+    int levels_as_loaded = num_singletons_total == 0;
+    for (ST_int g = 0; g < G; g++) levels_as_loaded &= fe_order[g].ordered != 0;
+    for (ST_int d = 0; d < 2 && !factor_rc; d++) {
+        if (!has_cl[d] || !cl_reuse[d]) continue;
+        ST_int *const lev = state->factors[cl_fe[d] - 1].levels;
+        ST_int *ids = lev;
+        if (levels_as_loaded) {
+            cl_borrowed[d] = 1;
+        } else if ((ids = (ST_int *)ctools_safe_malloc2((size_t)(N > 0 ? N : 1), sizeof(ST_int)))) {
+            memcpy(ids, lev, (size_t)N * sizeof(ST_int));
+        } else {
+            factor_rc = 920;
+        }
+        if (d == 0) cluster_ids_c = ids;
+        else cluster2_ids_c = ids;
+    }
     hdfe_factor_order_free(fe_order, 10);
     hdfe_singletons_free(&fe_sing);
     if (factor_rc) {
@@ -1636,7 +1928,9 @@ static ST_retcode do_iv_regression(void)
         }
     }
 
-    /* Allocate inv_counts, inv_weighted_counts, and CG solver buffers */
+    /* Allocate what the projection uses: nothing for the coefficient
+       solve, the effect's inverse counts for the single-effect pass below,
+       inv_counts and the CG solver buffers otherwise */
     ST_int num_threads = ctools_get_max_threads();
     if (num_threads < 1) num_threads = 1;
     state->num_threads = num_threads;
@@ -1644,7 +1938,18 @@ static ST_retcode do_iv_regression(void)
     /* Columns partialled out: y, endogenous, exogenous and excluded
        instruments (the buffer count is capped at this number) */
     ST_int max_partial_cols = 1 + K_endog + K_iv;
-    if (ctools_hdfe_alloc_buffers(state, 0, max_partial_cols) != 0) {
+    /* one absorbed effect, projected in the columns' own passes */
+    const int one_effect = state->G == 1 && !state->factors[0].slope && !input.map &&
+        state->N == N && maxiter >= 1 && isfinite(tolerance) && tolerance > 0;
+    int alloc_failed = 0;
+    if (rows_solve && !one_effect) {
+        alloc_failed = ctools_hdfe_alloc_buffers(state, 0, max_partial_cols) != 0;
+    } else {
+        if (state->num_threads > max_partial_cols && max_partial_cols > 0)
+            state->num_threads = max_partial_cols;
+        if (one_effect) alloc_failed = civ_effect_inverses(&state->factors[0], has_weights) != 0;
+    }
+    if (alloc_failed) {
         SF_error("civreghdfe: Memory allocation failed for HDFE buffers\n");
         iv_rc = 920;
         goto iv_cleanup;
@@ -1692,16 +1997,13 @@ static ST_retcode do_iv_regression(void)
     t_fwl = ctools_timer_seconds() - t_fwl_start;
     double t_partial_start = ctools_timer_seconds();
 
-    /* The loaded variables have gone back by now, or do so here */
-    if (free_pool) {
-        ctools_persistent_pool_wait(free_pool);
-        free_pool = NULL;
-        ctools_filtered_data_free(&filtered);
-    }
-
     /* Partial out FEs from all variables. The columns are in all_data since
-       the compaction; they are weighted as the regression is. */
-    for (ST_int p = 0; p < n_part; p++) part_cols[p].w = weights_c;
+       the compaction, or gathered by their first pass here; they are weighted
+       as the regression is. */
+    for (ST_int p = 0; p < n_part; p++) {
+        part_cols[p].w = weights_c;
+        part_cols[p].need_pre = is_partial != NULL;
+    }
 
     /* Pre-partialling (weighted) sums of squares of every column: about the
        mean (ss_pre, for partial()'s redundancy rule, absorb_tol being
@@ -1709,8 +2011,8 @@ static ST_retcode do_iv_regression(void)
        scale of the rounding noise that the projection leaves in a column
        the fixed effects absorb; see CIV_FE_NOISE) */
     const ST_double absorb_tol = (tolerance / 10.0 < 1e-6) ? tolerance / 10.0 : 1e-6;
-    ST_double *ss_pre = all_data + (size_t)N * total_cols;
-    ST_double *ss_unc = all_data + (size_t)(N + 1) * total_cols;
+    ST_double *ss_pre = all_data + (size_t)N * ((size_t)total_cols + K_endog);
+    ST_double *ss_unc = ss_pre + total_cols;
 
     /* Partial out the FEs from every column in one pass, then the partial()
        variables by weighted FWL on the FE-demeaned data: the residual of the
@@ -1724,9 +2026,7 @@ static ST_retcode do_iv_regression(void)
        larger than the column itself. */
     HDFE_SolveResult projection = {0, 1, 0};
     ST_double *const part_data = all_data + (size_t)N * col_excl;
-    if (state->G == 1 && !state->factors[0].slope && !input.map && state->N == N &&
-        state->num_threads >= 1 && maxiter >= 1 && isfinite(tolerance) && tolerance > 0 &&
-        !ctools_cancel_requested()) {
+    if (one_effect && !ctools_cancel_requested()) {
         /* A single absorbed effect, which partial_out_columns() projects on
            in one step: each column's remaining passes with that projection
            and the return to its units done in them (civ_column_absorb). The
@@ -1746,10 +2046,12 @@ static ST_retcode do_iv_regression(void)
         #pragma omp parallel for schedule(static) if (n_part > 1 && (size_t)N * (size_t)n_part > 200000)
         for (p = 0; p < n_part; p++) {
             civ_column *pc = &part_cols[p];
+            civ_column_fetch(pc);
             if (pc->w) civ_column_sums(pc);
             civ_column_absorb(pc, f, level_sums + (size_t)omp_get_thread_num() * (size_t)f->num_levels);
         }
         free(level_sums);
+        civ_release_gathered(&filtered, var_fe_start_idx, keep_raw, &gather_rows, &free_pool);
         projection = ctools_cancel_requested() ? (HDFE_SolveResult){1, 0, 1}
                                                : (HDFE_SolveResult){0, 1, 1};
     } else {
@@ -1771,6 +2073,8 @@ static ST_retcode do_iv_regression(void)
             #pragma omp parallel for schedule(static) if (n_part > 1 && (size_t)N * (size_t)n_part > 200000)
             for (p = 0; p < n_part; p++) civ_column_center_run(&part_cols[p]);
         }
+        /* gathered: the loaded columns go back while the solver runs */
+        civ_release_gathered(&filtered, var_fe_start_idx, keep_raw, &gather_rows, &free_pool);
         /* a solver option of reghdfe's given: its default iteration, on the
            rows; otherwise with what was prepared, if anything */
         projection = input.map ? partial_out_columns_options(state, part_data, N, n_part, 0, 1)
@@ -1835,6 +2139,32 @@ static ST_retcode do_iv_regression(void)
     t_partial_out = ctools_timer_seconds() - t_partial_start;
     double t_postproc_start = ctools_timer_seconds();
 
+    /* The cross products of every distinct column, from the block that was
+       projected: [excluded instruments, y, X_endog, X_exog] (Z's first
+       columns are copies of X_exog). gram_ix holds the place in G of every
+       current column: X_endog, then X_exog, then Z's columns. */
+    ST_int *g_endog = NULL, *g_exog = NULL, *g_z = NULL;
+    const ST_int g_y = K_excl_in;
+    {
+        gram.Kg = n_part;
+        gram.g = (ST_double *)ctools_safe_malloc3((size_t)n_part, (size_t)n_part, sizeof(ST_double));
+        gram_ix = (ST_int *)malloc((size_t)(K_endog + K_exog + K_iv + 1) * sizeof(ST_int));
+        if (!gram.g || !gram_ix) {
+            SF_error("civreghdfe: Memory allocation failed for the cross products\n");
+            iv_rc = 920;
+            goto iv_cleanup;
+        }
+        const ST_double *M = all_data + (size_t)N * col_excl;
+        if (weights_c) ctools_matmul_atdb_full(M, M, weights_c, N, n_part, n_part, gram.g);
+        else ctools_matmul_ata(M, N, n_part, gram.g);
+        g_endog = gram_ix;
+        g_exog = g_endog + K_endog;
+        g_z = g_exog + K_exog;
+        for (ST_int k = 0; k < K_endog; k++) g_endog[k] = K_excl_in + 1 + k;
+        for (ST_int k = 0; k < K_exog; k++) g_exog[k] = K_excl_in + 1 + K_endog + k;
+        for (ST_int c = 0; c < K_iv; c++) g_z[c] = c < K_exog ? g_exog[c] : c - K_exog;
+    }
+
     /* Extract demeaned data */
     ST_double *y_dem = all_data + (size_t)N * col_y;
     ST_double *X_endog_dem = (K_endog > 0) ? all_data + (size_t)N * col_endog : NULL;
@@ -1887,6 +2217,17 @@ static ST_retcode do_iv_regression(void)
             new_idx++;
         }
 
+        /* the places in G of the remaining columns */
+        {
+            ST_int n = 0;
+            for (ST_int k = 0; k < K_exog; k++)
+                if (!is_partial[k]) g_exog[n++] = g_exog[k];
+            n = 0;
+            for (ST_int k = 0; k < K_exog; k++)
+                if (!is_partial[k]) g_z[n++] = g_z[k];
+            for (ST_int k = 0; k < K_excl; k++) g_z[n++] = g_z[K_exog + k];
+        }
+
         K_exog = K_exog_new;
         K_iv = K_exog_new + K_excl;
         X_exog_dem = (K_exog > 0) ? all_data + (size_t)N * col_exog : NULL;
@@ -1897,8 +2238,9 @@ static ST_retcode do_iv_regression(void)
     /* Compute df_a (absorbed degrees of freedom) and mobility groups. The
        redundant coefficients of each effect are counted as reghdfe counts
        them (the HDFE object behind ivreghdfe's absorb_ct), with every pair of
-       effects examined; the counts are redone below once the cluster nesting
-       is known. */
+       effects examined; with effects nested in the clusters they are counted
+       with the nested ones set aside, the mobility groups still from the
+       first two intercepts. */
     ST_int df_a = 0;
     ST_int df_a_nested = 0;  /* Levels from FE nested within cluster */
     ST_int mobility_groups = 0;
@@ -1913,26 +2255,133 @@ static ST_retcode do_iv_regression(void)
         (dof_type_d == 2 ? CTOOLS_DOF_FIRSTPAIR : CTOOLS_DOF_PAIRWISE);
     const ST_int dof_clusters = dof_clusters_d != 0;
 
+    /* Remap cluster IDs to contiguous 1-based indices using shared utility */
+    ST_int num_clusters = 0;
+    if (has_cluster && cl_borrowed[0]) {
+        num_clusters = state->factors[cl_fe[0] - 1].num_levels;
+    } else if (has_cluster) {
+        if (ctools_remap_cluster_ids(cluster_ids_c, N, &num_clusters) != 0) {
+            SF_error("civreghdfe: Failed to remap cluster IDs (memory allocation error)\n");
+            iv_rc = 920;
+            goto iv_cleanup;
+        }
+    }
+
+    /* Remap cluster2 IDs for two-way clustering */
+    ST_int num_clusters2 = 0;
+    if (has_cluster2 && cl_borrowed[1]) {
+        num_clusters2 = state->factors[cl_fe[1] - 1].num_levels;
+    } else if (has_cluster2) {
+        if (ctools_remap_cluster_ids(cluster2_ids_c, N, &num_clusters2) != 0) {
+            SF_error("civreghdfe: Failed to remap cluster2 IDs (memory allocation error)\n");
+            iv_rc = 920;
+            goto iv_cleanup;
+        }
+    }
+
+    if (!kiefer && (vce_type == 2 || vce_type == 3) &&
+        (num_clusters < 2 || (has_cluster2 && num_clusters2 < 2))) {
+        SF_error("civreghdfe: clustered VCE requires at least two retained clusters in each dimension\n");
+        iv_rc = 459;
+        goto iv_cleanup;
+    }
+
     fe_redundant = (ST_int *)ctools_safe_calloc2((size_t)(G > 0 ? G : 1), sizeof(ST_int));
     fe_nested = (ST_int *)ctools_safe_calloc2((size_t)(G > 0 ? G : 1), sizeof(ST_int));
     fe_exact = (ST_int *)ctools_safe_calloc2((size_t)(G > 0 ? G : 1), sizeof(ST_int));
-    if (!fe_redundant || !fe_nested || !fe_exact ||
-        civ_redundant(state, &input, NULL, dof_pairs, fe_redundant, fe_exact)) {
+    if (!fe_redundant || !fe_nested || !fe_exact) {
         SF_error("civreghdfe: Memory allocation failed for the absorbed degrees of freedom\n");
         iv_rc = 920;
         goto iv_cleanup;
     }
-    for (ST_int g = 0; g < G; g++) df_a += state->factors[g].num_levels - fe_redundant[g];
+
+    /* Detect FEs nested within cluster variable using data-based check.
+     * This works for both numeric and string cluster variables. As in
+     * reghdfe, an effect nested in either dimension of a two-way cluster is
+     * wholly redundant, and the redundant coefficients of the other effects
+     * are counted with the nested ones set aside. df_a keeps the nested
+     * levels; df_a_for_vce = df_a - df_a_nested is reghdfe's df_a. Kiefer's
+     * "cluster" is the panel variable of the HAC lag structure, not a
+     * clustering, so nothing is nested there (ivreghdfe's absorb_ct is the
+     * full df_a). */
+    /* A failed allocation must not silently skip the detection: it changes
+     * the cluster dof */
+    if (has_cluster && !kiefer && dof_clusters) {
+        for (ST_int g = 0; g < G; g++) {
+            /* a slope is never nested in the clusters */
+            if (input.slope_flag[g]) continue;
+            ST_int is_nested = 0;
+            for (ST_int d = 0; d < 2 && !is_nested; d++) {
+                if (d == 1 && !has_cluster2) break;
+                const ST_int ncl = d == 0 ? num_clusters : num_clusters2;
+                /* the cluster variable itself is nested; an effect with fewer
+                   levels than there are clusters cannot be (every cluster
+                   has rows) */
+                if (cl_reuse[d] && cl_fe[d] - 1 == g) is_nested = 1;
+                else if (state->factors[g].num_levels >= ncl)
+                    is_nested = ctools_fe_nested_in_cluster(
+                        state->factors[g].levels, state->factors[g].num_levels,
+                        d == 0 ? cluster_ids_c : cluster2_ids_c, N);
+            }
+            if (is_nested < 0) {
+                SF_error("civreghdfe: Memory allocation failed for the nesting check\n");
+                iv_rc = 920;
+                goto iv_cleanup;
+            }
+            fe_nested[g] = is_nested;
+            if (is_nested) df_a_nested += state->factors[g].num_levels;
+        }
+    }
+
     {
         /* the mobility groups of the second intercept factor, and one
            redundant coefficient for each further one (pairwise) */
-        ST_int n_int = 0, second = -1;
+        ST_int n_int = 0, first = -1, second = -1;
         for (ST_int g = 0; g < G; g++) {
             if (input.slope_flag[g]) continue;
-            if (++n_int == 2) second = g;
+            if (++n_int == 1) first = g;
+            else if (n_int == 2) second = g;
         }
-        if (second >= 0 && dof_pairs)
-            mobility_groups = fe_redundant[second] + (dof_pairs == CTOOLS_DOF_PAIRWISE ? n_int - 2 : 0);
+        const int mobility = second >= 0 && dof_pairs;
+        /* Without slopes the count with the nested effects set aside gives
+           the second effect's groups too, unless one of the first two is
+           nested; with slopes, and without nesting, count without first */
+        const int count_without = df_a_nested == 0 || num_slopes > 0;
+        ST_int second_red = 0;
+        if (count_without) {
+            if (civ_redundant(state, &input, NULL, dof_pairs, fe_redundant, fe_exact)) {
+                SF_error("civreghdfe: Memory allocation failed for the absorbed degrees of freedom\n");
+                iv_rc = 920;
+                goto iv_cleanup;
+            }
+            if (mobility) second_red = fe_redundant[second];
+        }
+        if (df_a_nested > 0) {
+            if (civ_redundant(state, &input, fe_nested, dof_pairs, fe_redundant, fe_exact)) {
+                SF_error("civreghdfe: Memory allocation failed for the absorbed degrees of freedom\n");
+                iv_rc = 920;
+                goto iv_cleanup;
+            }
+            if (!count_without && mobility) {
+                if (!fe_nested[first] && !fe_nested[second]) {
+                    second_red = fe_redundant[second];
+                } else {
+                    const ST_int groups = ctools_count_connected_components(
+                        state->factors[first].levels, state->factors[second].levels, N,
+                        state->factors[first].num_levels, state->factors[second].num_levels);
+                    if (groups < 0) {
+                        SF_error("civreghdfe: Memory allocation failed for the absorbed degrees of freedom\n");
+                        iv_rc = 920;
+                        goto iv_cleanup;
+                    }
+                    second_red = groups > 1 ? groups : 1;
+                }
+            }
+        }
+        for (ST_int g = 0; g < G; g++)
+            df_a += state->factors[g].num_levels - (fe_nested[g] ? 0 : fe_redundant[g]);
+        if (mobility)
+            mobility_groups = second_red + (dof_pairs == CTOOLS_DOF_PAIRWISE ? n_int - 2 : 0);
     }
 
     for (ST_int g = 0; g < G; g++) {
@@ -1952,82 +2401,6 @@ static ST_retcode do_iv_regression(void)
        - nested_adj = 1 to account for the constant */
     ST_int df_a_for_vce = df_a - df_a_nested;
     ST_int nested_adj = (df_a_nested > 0) ? 1 : 0;
-
-    /* Remap cluster IDs to contiguous 1-based indices using shared utility */
-    ST_int num_clusters = 0;
-    if (has_cluster) {
-        if (ctools_remap_cluster_ids(cluster_ids_c, N, &num_clusters) != 0) {
-            SF_error("civreghdfe: Failed to remap cluster IDs (memory allocation error)\n");
-            iv_rc = 920;
-            goto iv_cleanup;
-        }
-    }
-
-    /* Remap cluster2 IDs for two-way clustering */
-    ST_int num_clusters2 = 0;
-    if (has_cluster2) {
-        if (ctools_remap_cluster_ids(cluster2_ids_c, N, &num_clusters2) != 0) {
-            SF_error("civreghdfe: Failed to remap cluster2 IDs (memory allocation error)\n");
-            iv_rc = 920;
-            goto iv_cleanup;
-        }
-    }
-
-    if (!kiefer && (vce_type == 2 || vce_type == 3) &&
-        (num_clusters < 2 || (has_cluster2 && num_clusters2 < 2))) {
-        SF_error("civreghdfe: clustered VCE requires at least two retained clusters in each dimension\n");
-        iv_rc = 459;
-        goto iv_cleanup;
-    }
-
-    /* Detect FEs nested within cluster variable using data-based check.
-     * This works for both numeric and string cluster variables. As in
-     * reghdfe, an effect nested in either dimension of a two-way cluster is
-     * wholly redundant, and the redundant coefficients of the other effects
-     * are counted with the nested ones set aside. df_a keeps the nested
-     * levels; df_a_for_vce = df_a - df_a_nested is reghdfe's df_a. Kiefer's
-     * "cluster" is the panel variable of the HAC lag structure, not a
-     * clustering, so nothing is nested there (ivreghdfe's absorb_ct is the
-     * full df_a). */
-    /* A failed allocation must not silently skip the detection: it changes
-     * the cluster dof */
-    if (has_cluster && !kiefer && dof_clusters) {
-        df_a_nested = 0;
-        for (ST_int g = 0; g < G; g++) {
-            /* a slope is never nested in the clusters */
-            if (input.slope_flag[g]) {
-                fe_nested[g] = 0;
-                continue;
-            }
-            ST_int is_nested = ctools_fe_nested_in_cluster(
-                state->factors[g].levels, state->factors[g].num_levels,
-                cluster_ids_c, N);
-            if (is_nested == 0 && has_cluster2)
-                is_nested = ctools_fe_nested_in_cluster(
-                    state->factors[g].levels, state->factors[g].num_levels,
-                    cluster2_ids_c, N);
-            if (is_nested < 0) {
-                SF_error("civreghdfe: Memory allocation failed for the nesting check\n");
-                iv_rc = 920;
-                goto iv_cleanup;
-            }
-            fe_nested[g] = is_nested;
-            if (is_nested) df_a_nested += state->factors[g].num_levels;
-        }
-        if (df_a_nested > 0) {
-            if (civ_redundant(state, &input, fe_nested, dof_pairs, fe_redundant, fe_exact)) {
-                SF_error("civreghdfe: Memory allocation failed for the absorbed degrees of freedom\n");
-                iv_rc = 920;
-                goto iv_cleanup;
-            }
-            df_a = 0;
-            for (ST_int g = 0; g < G; g++)
-                df_a += state->factors[g].num_levels - (fe_nested[g] ? 0 : fe_redundant[g]);
-        }
-        /* Recompute VCE DOF with data-based nesting results */
-        df_a_for_vce = df_a - df_a_nested;
-        nested_adj = (df_a_nested > 0) ? 1 : 0;
-    }
     for (ST_int g = 0; g < G; g++) {
         char scalar_name[64];
         snprintf(scalar_name, sizeof(scalar_name), "__civreghdfe_fe_nested_%d", (int)(g + 1));
@@ -2085,19 +2458,25 @@ static ST_retcode do_iv_regression(void)
        absorbed excluded instrument makes ivreghdfe's statistics missing
        (exact zero), so there the model without it is the reference. */
     ST_int n_abs_x_exog = 0, n_abs_x_endog = 0, n_abs_z_excl = 0, n_abs_exog_all = 0;
-    for (ST_int k = 0; k < K_exog; k++) {
-        ST_double xx_partial = civ_wss(X_exog_dem + (size_t)k * N, weights_c, N);
-        if (!(xx_partial > CIV_FE_NOISE * ss_unc_exog[k])) {
-            is_collinear_x[k] = 1;
-            num_collinear_x++;
+    {
+        /* the partialled SS of [X_exog, X_endog] and of the excluded
+           instruments, for the rule below and the instruments' */
+        ST_double *wss = (ST_double *)malloc((size_t)(K_total + K_iv + 1) * sizeof(ST_double));
+        if (!wss) {
+            SF_error("civreghdfe: Memory allocation failed for collinearity arrays\n");
+            iv_rc = 920;
+            goto iv_cleanup;
         }
-    }
-    for (ST_int k = 0; k < K_endog; k++) {
-        ST_double xx_partial = civ_wss(X_endog_dem + (size_t)k * N, weights_c, N);
-        if (!(xx_partial > CIV_FE_NOISE * ss_unc_endog[k])) {
-            is_collinear_x[K_exog + k] = 1;
-            num_collinear_x++;
+        civ_wss_columns(X_exog_dem, K_exog, weights_c, N, wss);
+        civ_wss_columns(X_endog_dem, K_endog, weights_c, N, wss + K_exog);
+        for (ST_int k = 0; k < K_total; k++) {
+            const ST_double unc = k < K_exog ? ss_unc_exog[k] : ss_unc_endog[k - K_exog];
+            if (!(wss[k] > CIV_FE_NOISE * unc)) {
+                is_collinear_x[k] = 1;
+                num_collinear_x++;
+            }
         }
+        free(wss);
     }
     free(is_partial);
     is_partial = NULL;
@@ -2112,9 +2491,11 @@ static ST_retcode do_iv_regression(void)
         ST_double *XtX = (ST_double *)ctools_safe_calloc3((size_t)K_total, (size_t)K_total, sizeof(ST_double));
         ST_int *drop = (ST_int *)calloc((size_t)K_total, sizeof(ST_int));
         ST_int n_drop = -1;
-        if (XtX && drop) {
-            const ST_double *X_ne = (K_endog > 0) ? X_endog_dem : X_exog_dem;
-            ctools_matmul_atdb(X_ne, X_ne, weights_c, N, K_total, K_total, XtX);
+        ST_int *g_ne = (ST_int *)malloc((size_t)K_total * sizeof(ST_int));
+        if (XtX && drop && g_ne) {
+            for (ST_int k = 0; k < K_endog; k++) g_ne[k] = g_endog[k];
+            for (ST_int k = 0; k < K_exog; k++) g_ne[K_endog + k] = g_exog[k];
+            civ_gram_sym(&gram, g_ne, K_total, XtX);
             for (ST_int k = 0; k < K_endog; k++) drop[k] = is_collinear_x[K_exog + k];
             for (ST_int k = 0; k < K_exog; k++) drop[K_endog + k] = is_collinear_x[k];
             n_drop = civ_invsym_drops(XtX, K_total, 0, drop);
@@ -2123,6 +2504,7 @@ static ST_retcode do_iv_regression(void)
         }
         free(XtX);
         free(drop);
+        free(g_ne);
         if (n_drop < 0) {
             SF_error("civreghdfe: Memory allocation failed for the collinearity check\n");
             iv_rc = 920;
@@ -2192,6 +2574,20 @@ static ST_retcode do_iv_regression(void)
             new_z_idx++;
         }
 
+        /* the places in G, compacted as the columns */
+        {
+            ST_int n = 0;
+            for (ST_int k = 0; k < K_endog; k++)
+                if (!is_collinear_x[K_exog + k]) g_endog[n++] = g_endog[k];
+            ST_int nz = 0;
+            for (ST_int k = 0; k < K_exog; k++)
+                if (!is_collinear_x[k]) g_z[nz++] = g_z[k];
+            for (ST_int k = 0; k < K_excl; k++) g_z[nz++] = g_z[K_exog + k];
+            n = 0;
+            for (ST_int k = 0; k < K_exog; k++)
+                if (!is_collinear_x[k]) g_exog[n++] = g_exog[k];
+        }
+
         K_exog = new_K_exog;
         K_endog = new_K_endog;
         K_total = K_exog + K_endog;
@@ -2207,17 +2603,24 @@ static ST_retcode do_iv_regression(void)
     ST_int num_collinear_z = 0;
 
     if (is_collinear_z) {
-        for (ST_int j = 0; j < K_excl_z; j++) {
-            ST_double zz_partial = civ_wss(Z_dem + (size_t)(K_exog + j) * N, weights_c, N);
-            if (!(zz_partial > CIV_FE_NOISE * ss_unc_excl[j])) is_collinear_z[K_exog + j] = 1;
+        ST_double *wss = (ST_double *)malloc((size_t)(K_excl_z > 0 ? K_excl_z : 1) * sizeof(ST_double));
+        if (!wss) {
+            free(is_collinear_z);
+            SF_error("civreghdfe: Memory allocation failed for collinearity arrays\n");
+            iv_rc = 920;
+            goto iv_cleanup;
         }
+        civ_wss_columns(Z_dem + (size_t)K_exog * N, K_excl_z, weights_c, N, wss);
+        for (ST_int j = 0; j < K_excl_z; j++)
+            if (!(wss[j] > CIV_FE_NOISE * ss_unc_excl[j])) is_collinear_z[K_exog + j] = 1;
+        free(wss);
 
         /* invsym() of Z'WZ: the kept exogenous regressors are swept first,
            so only excluded instruments are dropped */
         ST_double *ZtZ = (ST_double *)ctools_safe_calloc3((size_t)K_iv, (size_t)K_iv, sizeof(ST_double));
         ST_int z_drops = ZtZ ? 0 : -1;
         if (ZtZ) {
-            ctools_matmul_atdb(Z_dem, Z_dem, weights_c, N, K_iv, K_iv, ZtZ);
+            civ_gram_sym(&gram, g_z, K_iv, ZtZ);
             z_drops = civ_invsym_drops(ZtZ, K_iv, K_exog, is_collinear_z);
         }
         free(ZtZ);
@@ -2235,6 +2638,7 @@ static ST_retcode do_iv_regression(void)
                 if (new_K_iv != k) {
                     memcpy(Z_dem + (size_t)new_K_iv * N, Z_dem + (size_t)k * N, N * sizeof(ST_double));
                 }
+                g_z[new_K_iv] = g_z[k];
                 new_K_iv++;
             }
         }
@@ -2273,9 +2677,9 @@ static ST_retcode do_iv_regression(void)
             ST_double *blk_zz = J;  /* filled in place below */
             ST_double *zz = (ST_double *)ctools_safe_calloc3((size_t)K_iv, (size_t)K_iv, sizeof(ST_double));
             if (zz) {
-                ctools_matmul_atdb(Z_dem, Z_dem, weights_c, N, K_iv, K_iv, zz);
-                ctools_matmul_atdb(Z_dem, X_endog_dem, weights_c, N, K_iv, K_endog, blk_zx);
-                ctools_matmul_atdb(X_endog_dem, X_endog_dem, weights_c, N, K_endog, K_endog, blk_xx);
+                civ_gram_sym(&gram, g_z, K_iv, zz);
+                civ_gram_block(&gram, g_z, K_iv, g_endog, K_endog, blk_zx);
+                civ_gram_sym(&gram, g_endog, K_endog, blk_xx);
                 for (ST_int c = 0; c < KJ; c++)
                     for (ST_int r = 0; r < KJ; r++) {
                         ST_double v;
@@ -2551,6 +2955,52 @@ static ST_retcode do_iv_regression(void)
     }
 
     ST_double lambda = 1.0;
+    pre = (ST_double *)ctools_safe_malloc2((size_t)K_iv * ((size_t)K_iv + K_total + 1) +
+                                           (size_t)K_total * K_total + 1, sizeof(ST_double));
+    if (!rc && !pre) rc = 920;
+    ST_int *g_x = (ST_int *)malloc((size_t)(K_total > 0 ? K_total : 1) * sizeof(ST_int));
+    if (!rc && !g_x) rc = 920;
+    /* the columns are as they were projected unless the constant's
+       translation below changed them */
+    if (!rc && center_cons < 0) {
+        ST_double *const ZtZ = pre, *const ZtX = ZtZ + (size_t)K_iv * K_iv;
+        ST_double *const Zty = ZtX + (size_t)K_iv * K_total, *const XtX = Zty + K_iv;
+        for (ST_int k = 0; k < K_exog; k++) g_x[k] = g_exog[k];
+        for (ST_int k = 0; k < K_endog; k++) g_x[K_exog + k] = g_endog[k];
+        civ_gram_sym(&gram, g_z, K_iv, ZtZ);
+        civ_gram_block(&gram, g_z, K_iv, g_x, K_total, ZtX);
+        civ_gram_block(&gram, g_z, K_iv, &g_y, 1, Zty);
+        civ_gram_sym(&gram, g_x, K_total, XtX);
+        xb.ex.ZtZ = ZtZ;
+        xb.ex.ZtX = ZtX;
+        xb.ex.Zty = Zty;
+        xb.ex.XtX = XtX;
+    }
+    free(g_x);
+    /* [X_exog, X_endog] for the estimation: X_endog copied behind X_exog
+       (their places in all_data are endog first), or X_endog alone */
+    if (!rc && K_total > 0) {
+        if (K_exog == 0) {
+            xb.ex.X_all = X_endog_dem;
+        } else {
+            ST_double *const tail = X_exog_dem + (size_t)K_exog * N;
+            const int B = ctools_hdfe_row_blocks(N);
+            for (ST_int k = 0; k < K_endog; k++) {
+                int b;
+                #pragma omp parallel for schedule(static) if (B > 1)
+                for (b = 0; b < B; b++) {
+                    ST_int i0, i1;
+                    ctools_hdfe_block_range(N, B, b, &i0, &i1);
+                    memcpy(tail + (size_t)k * N + i0, X_endog_dem + (size_t)k * N + i0,
+                           (size_t)(i1 - i0) * sizeof(ST_double));
+                }
+            }
+            xb.ex.X_all = X_exog_dem;
+        }
+    }
+    ST_double fit_rss = 0.0;
+    xb.ex.resid_out = &fit_resid;
+    xb.ex.rss_out = &fit_rss;
     if (!rc) rc = ivest_compute_2sls(
         y_dem, X_exog_dem, X_endog_dem, Z_dem,
         weights_c, weight_type,
@@ -2609,56 +3059,43 @@ static ST_retcode do_iv_regression(void)
     ST_double y_mean = 0.0;
     ST_double sum_w = 0.0;
 
-    /* Compute weighted mean of y_dem */
-    for (ST_int i = 0; i < N; i++) {
-        ST_double w = (weights_c && weight_type != 0) ? weights_c[i] : 1.0;
-        y_mean += w * y_dem[i];
-        sum_w += w;
-    }
     ST_int absorbed_intercept = 0;
     for (ST_int g = 0; g < G; g++) if (state->factors[g].has_intercept) absorbed_intercept = 1;
-    y_mean = (absorbed_intercept || (G == 0 && has_cons_value != 0)) ? y_mean / sum_w : 0.0;
+    if (absorbed_intercept) {
+        /* y is demeaned (its mean is rounding noise): the TSS about the mean
+           is y'Wy of the partialled columns' cross products */
+        tss = gram.g[(size_t)g_y * gram.Kg + g_y];
+    } else {
+        /* Compute weighted mean of y_dem */
+        for (ST_int i = 0; i < N; i++) {
+            ST_double w = (weights_c && weight_type != 0) ? weights_c[i] : 1.0;
+            y_mean += w * y_dem[i];
+            sum_w += w;
+        }
+        y_mean = (G == 0 && has_cons_value != 0) ? y_mean / sum_w : 0.0;
 
-    /* Compute TSS (centered) = sum(w * (y - ybar)^2) */
-    for (ST_int i = 0; i < N; i++) {
-        ST_double w = (weights_c && weight_type != 0) ? weights_c[i] : 1.0;
-        ST_double dev = y_dem[i] - y_mean;
-        tss += w * dev * dev;
+        /* Compute TSS (centered) = sum(w * (y - ybar)^2) */
+        for (ST_int i = 0; i < N; i++) {
+            ST_double w = (weights_c && weight_type != 0) ? weights_c[i] : 1.0;
+            ST_double dev = y_dem[i] - y_mean;
+            tss += w * dev * dev;
+        }
     }
 
-    ST_double resid_idx_value = 0;
-    SF_scal_use("__civreghdfe_resid_idx", &resid_idx_value);
-    ST_int resid_idx = (ST_int)resid_idx_value;
     ST_retcode residual_rc = 0;
-    /* Residuals y - (X_exog * beta[0:K_exog-1] + X_endog * beta[K_exog:K_total-1]),
-       each fitted value accumulated in that column order, then
-       RSS = sum(w * resid^2) in row order */
-    ST_double *fit = (ST_double *)ctools_safe_calloc2((size_t)N, sizeof(ST_double));
-    if (!fit) {
-        SF_error("civreghdfe: Memory allocation failed for residuals\n");
-        iv_rc = 920;
-        goto iv_cleanup;
-    }
-    if (K_exog > 0) ctools_matvec_add(X_exog_dem, N, K_exog, beta, fit);
-    if (K_endog > 0) ctools_matvec_add(X_endog_dem, N, K_endog, beta + K_exog, fit);
-    {
-        ST_int row;
-        #pragma omp parallel for schedule(static) if (N > 200000)
-        for (row = 0; row < N; row++) fit[row] = y_dem[row] - fit[row];
-    }
-    /* The rows of the estimation sample are distinct observations: stored on
+    /* The residuals y - X beta and RSS = sum(w * resid^2) are the fit's.
+     * The rows of the estimation sample are distinct observations: stored on
      * all threads (ctools_store_filtered_rowpar proves that first) */
     if (resid_idx > 0)
         residual_rc = ctools_stata_rc(
-            ctools_store_filtered_rowpar(fit, (size_t)N, resid_idx, est_obs));
-    for (ST_int i = 0; i < N; i++) {
-        ST_double resid = fit[i];
-        ST_double w = (weights_c && weight_type != 0) ? weights_c[i] : 1.0;
-        rss += w * resid * resid;
-    }
-    free(fit);
+            ctools_store_filtered_rowpar(fit_resid, (size_t)N, resid_idx, est_obs));
+    rss = fit_rss;
 
-    if ((iv_rc = ctools_scal_save("__civreghdfe_tss_centered", civ_wss_dev(y_dem, weights_c, N))))
+    /* when y_mean is the weighted mean of y_dem, tss is civ_wss_dev() of it:
+       the same sums in the same order */
+    const ST_double tss_centered =
+        (absorbed_intercept || (G == 0 && has_cons_value != 0)) ? tss : civ_wss_dev(y_dem, weights_c, N);
+    if ((iv_rc = ctools_scal_save("__civreghdfe_tss_centered", tss_centered)))
         goto iv_cleanup;
     ST_double r2 = (tss > 0) ? 1.0 - rss / tss : 0.0;
 
@@ -2887,6 +3324,9 @@ iv_cleanup:
         ctools_persistent_pool_wait(free_pool);
         free_pool = NULL;
     }
+    ctools_release_later(gather_rows);
+    ctools_release_later(gram.g); ctools_release_later(gram_ix); ctools_release_later(pre);
+    ctools_release_later(fit_resid);
     if (prepared) ctools_release_later_call(civ_release_prepared, prepared);
     ctools_release_later(part_cols);
     ctools_release_later(cluster_ids); ctools_release_later(cluster2_ids);
@@ -2915,7 +3355,9 @@ iv_cleanup:
     ctools_release_later(bs_tilde); ctools_release_later(bs_b); ctools_release_later(conley_c);
     ctools_release_later(all_data); ctools_release_later(y_c); ctools_release_later(X_endog_c);
     ctools_release_later(X_exog_c); ctools_release_later(Z_c);
-    ctools_release_later(weights_c); ctools_release_later(cluster_ids_c); ctools_release_later(cluster2_ids_c);
+    ctools_release_later(weights_c);
+    if (!cl_borrowed[0]) ctools_release_later(cluster_ids_c);
+    if (!cl_borrowed[1]) ctools_release_later(cluster2_ids_c);
     ctools_release_later(beta); ctools_release_later(V);
     ctools_release_later(first_stage_F); ctools_release_later(abw_fe);
     if (state) ctools_release_later_call(civ_release_state, state);
