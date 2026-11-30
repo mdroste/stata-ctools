@@ -1,4 +1,4 @@
-*! version 1.4.0 20261127 github.com/mdroste/stata-ctools
+*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
 *! _ctools_group — group identifiers from the ctools plugin, in place of egen group()
 *!
 *! Usage:  _ctools_group varlist [if] [in], generate(newvar) [label]

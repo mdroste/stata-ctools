@@ -1,4 +1,4 @@
-*! version 1.4.0 20261127 github.com/mdroste/stata-ctools
+*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
 *! Failure-handling mode in a ctools wrapper's options.
 * Sets local mode in the caller to snapshot, fast or empty (the default: an
 * exact undo without a snapshot of the dataset). Options are parsed after the

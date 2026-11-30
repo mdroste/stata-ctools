@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.4.0 20261127}{...}
+{* *! version 1.5.0 20261129}{...}
 {viewerjumpto "Syntax" "cgeonear##syntax"}{...}
 {viewerjumpto "Description" "cgeonear##description"}{...}
 {viewerjumpto "Options for nearest neighbors" "cgeonear##options_near"}{...}

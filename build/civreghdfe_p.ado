@@ -1,4 +1,4 @@
-*! version 1.4.0 20261127 github.com/mdroste/stata-ctools
+*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
 
 program define civreghdfe_p, rclass
     version 14.1

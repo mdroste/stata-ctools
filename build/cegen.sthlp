@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.4.0 20261127}{...}
+{* *! version 1.5.0 20261129}{...}
 {viewerjumpto "Syntax" "cegen##syntax"}{...}
 {viewerjumpto "Description" "cegen##description"}{...}
 {viewerjumpto "Functions" "cegen##functions"}{...}
