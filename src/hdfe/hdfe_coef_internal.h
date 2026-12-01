@@ -384,7 +384,23 @@ typedef struct
      * within HDFE_COEF_NEAR of its stopping rule (a trial run that is about
      * to finish is not cut short) */
     ST_int extend;
+    /* Nonzero: the run goes on past maxiter (to maxiter + extend) when every
+     * unfinished column's rate over its last HDFE_COEF_RATE_STEPS decreases
+     * says it reaches its stopping rule within this many more iterations.
+     * Judged once, at maxiter: a column's decreases stall now and then, and
+     * a stall later on would stop a run that was going to finish. */
+    int predict;
+    /* With predict, when some column is not expected to finish in time:
+     * called at maxiter with the most iterations expected for one (HUGE_VAL
+     * when its decreases stalled); nonzero stops the run there (to go on
+     * with something better), zero lets it go on to maxiter + extend.
+     * NULL: the run stops. */
+    int (*escalate)(void *ctx, ST_double need);
+    void *escalate_ctx;
 } hdfe_coef_pcg_problem;
+
+/* Steps over which predict measures a column's rate of convergence */
+#define HDFE_COEF_RATE_STEPS 8
 
 /* A column is about to converge when its last step's decrease is at most
  * this multiple of what the stopping rule accepts: two orders of magnitude
@@ -471,7 +487,16 @@ typedef struct hdfe_lap hdfe_lap;
  * vertices 0..n-1. The edge arrays are scratch (they are rewritten).
  * Deterministic: the sampling uses a fixed seed. NULL when memory runs out. */
 hdfe_lap *hdfe_lap_factor(ST_int n, ST_int m, ST_int *eu, ST_int *ev, ST_double *ew);
+/* The same, given up (NULL with *over set) before it is made when the
+ * merged graph has more than max_entries / 2 edges, or as it is made once it
+ * holds more than max_entries entries: graphs of firms in regions or along
+ * chains end with 1.2-1.8 entries per edge, well-connected graphs fill in to
+ * 3-8, and their factors cost more to make and apply than they save */
+hdfe_lap *hdfe_lap_factor_limited(ST_int n, ST_int m, ST_int *eu, ST_int *ev, ST_double *ew,
+                                  size_t max_entries, int *over);
 void hdfe_lap_free(hdfe_lap *L);
+/* The entries a factor holds */
+size_t hdfe_lap_entries(const hdfe_lap *L);
 
 /* y = (approximate) pseudo-inverse of the Laplacian times y, in place, for K
  * interleaved columns. One vertex of each component is held at zero. */

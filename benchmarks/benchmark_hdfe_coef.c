@@ -12,7 +12,18 @@
  *
  * design   one effect: one onefirm onefew (rows grouped by it) onecyc onernd;
  *          two: readme fy panel wy rr sparse akmchain akmrand akmreg akmhard
- *          akmsmall school; three: wfy rry fgy pyg trade
+ *          akmsmall school; three: wfy wfyh wfyc wfym rry fgy pyg trade u3;
+ *          four: u4 wfyg wfyhg wfyr; five: u5 u5r u5b wfygg (u: units of ten
+ *          periods, N/250 random groups, 1000 and 100 random groups; u5r
+ *          with the rows in random order, u5b with N/25 groups; wfyh:
+ *          workers who rarely change firm, wfyc: firms linked in a chain,
+ *          wfym: half of the workers move each year, mostly within regions
+ *          (the dearest firm factor for the fewest iterations saved), wfyr:
+ *          firms in regions with N/10 random groups, whose factor would fill
+ *          in)
+ *
+ * BENCH_NOREF set in the environment skips the tight-tolerance reference
+ * solve (err is then the distance from the input)
  * weights  0 none, 1 uniform(0.5, 1.5), 2 lognormal, 3 one or 2^26, 4 a
  *          third of the rows weigh nothing
  * methods  comma-separated: map (the rows), default (partial_out_columns),
@@ -148,8 +159,8 @@ static int clamp(int x, int lo, int hi)
 typedef struct
 {
     int N, G;
-    int *id[4]; /* 0-based levels */
-    int nlev[4];
+    int *id[8]; /* 0-based levels */
+    int nlev[8];
 } design;
 
 /* Levels renumbered 0..n-1 in ascending order of their codes */
@@ -212,7 +223,7 @@ static int design_make(design *P, const char *name, int N)
     memset(P, 0, sizeof(*P));
     P->N = N;
     P->G = 2;
-    for (int g = 0; g < 4; g++)
+    for (int g = 0; g < 8; g++)
         P->id[g] = (int *)malloc((size_t)N * sizeof(int));
     int *a = P->id[0], *b = P->id[1], *c = P->id[2];
     const int firms = N / 200 > 1 ? N / 200 : 2;
@@ -302,6 +313,92 @@ static int design_make(design *P, const char *name, int N)
             a[i] = i / 3;
             b[i] = clamp(s * 30 + below(30), 0, nt - 1);
         }
+    }
+    else if (!strcmp(name, "u3") || !strcmp(name, "u4") || !strcmp(name, "u5") ||
+             !strcmp(name, "u5r") || !strcmp(name, "u5b"))
+    {
+        /* a panel of units over ten periods (rows sorted), N/250 random
+         * groups (N/25 for u5b), 1000 and 100 random groups; u5r: rows in
+         * random order */
+        const int G = name[1] - '0';
+        const int n1 = name[2] == 'b' ? N / 25 : N / 250 > 2 ? N / 250 : 2;
+        for (int i = 0; i < N; i++)
+        {
+            a[i] = i / 10;
+            b[i] = i % 10;
+            c[i] = below(n1);
+            if (G > 3)
+                P->id[3][i] = below(1000);
+            if (G > 4)
+                P->id[4][i] = below(100);
+        }
+        if (name[2] == 'r')
+        {
+            for (int i = N - 1; i > 0; i--)
+            {
+                const int j = (int)(uniform() * (i + 1));
+                for (int g = 0; g < G; g++)
+                {
+                    const int t = P->id[g][i];
+                    P->id[g][i] = P->id[g][j];
+                    P->id[g][j] = t;
+                }
+            }
+        }
+        P->G = G;
+    }
+    else if (!strcmp(name, "wfyh") || !strcmp(name, "wfyhg") || !strcmp(name, "wfyc"))
+    {
+        /* worker-firm-year with few moves (wfyh: 5%, mostly within regions
+         * of 20 firms; wfyhg adds 1000 random groups) or moves along a
+         * chain of firms (wfyc): poorly connected firms */
+        if (name[3] == 'c')
+            workers_firms(P, 10, firms, 0.15, 1, 0.0, 1);
+        else
+            workers_firms(P, 10, firms, 0.05, 20, 0.01, 0);
+        int s = 0;
+        for (int i = 0; i < N; i++)
+        {
+            if (i % 10 == 0)
+                s = below(11);
+            c[i] = s + i % 10;
+            if (name[4] == 'g')
+                P->id[3][i] = below(1000);
+        }
+        P->G = name[4] == 'g' ? 4 : 3;
+    }
+    else if (!strcmp(name, "wfyg") || !strcmp(name, "wfygg"))
+    {
+        /* worker-firm-year (regional moves) plus one or two random groups */
+        workers_firms(P, 10, firms, 0.10, 20, 0.05, 0);
+        int s = 0;
+        for (int i = 0; i < N; i++)
+        {
+            if (i % 10 == 0)
+                s = below(11);
+            c[i] = s + i % 10;
+            P->id[3][i] = below(1000);
+            if (name[4] == 'g')
+                P->id[4][i] = below(100);
+        }
+        P->G = name[4] == 'g' ? 5 : 4;
+    }
+    else if (!strcmp(name, "wfym") || !strcmp(name, "wfyr"))
+    {
+        if (name[3] == 'm')
+            workers_firms(P, 10, firms, 0.50, 20, 0.01, 0);
+        else
+            workers_firms(P, 10, firms, 0.30, 20, 0.01, 0);
+        int s = 0;
+        for (int i = 0; i < N; i++)
+        {
+            if (i % 10 == 0)
+                s = below(11);
+            c[i] = s + i % 10;
+            if (name[3] == 'r')
+                P->id[3][i] = below(N / 10 > 1 ? N / 10 : 2);
+        }
+        P->G = name[3] == 'r' ? 4 : 3;
     }
     else if (!strcmp(name, "wfy"))
     {
@@ -581,11 +678,15 @@ int main(int argc, char **argv)
             double v = normal() + 0.7 * sin(c0 * P.id[0][i]) + 0.7 * cos(c1 * P.id[1][i]);
             if (P.G > 2)
                 v += 0.5 * sin(c2 * P.id[2][i]);
+            for (int g = 3; g < P.G; g++)
+                v += 0.4 * cos(c2 * (g + 1) * P.id[g][i]);
             X0[(size_t)k * N + i] = v + shift * (1 + P.id[0][i] % 7);
         }
     }
-    printf("# %s N=%d K=%d G=%d levels=%d,%d,%d threads=%d tol=%g weights=%d\n", name, N, K, P.G,
-           P.nlev[0], P.nlev[1], P.G > 2 ? P.nlev[2] : 0, threads, tolerance, weights);
+    printf("# %s N=%d K=%d G=%d levels=", name, N, K, P.G);
+    for (int g = 0; g < P.G; g++)
+        printf("%s%d", g ? "," : "", P.nlev[g]);
+    printf(" threads=%d tol=%g weights=%d\n", threads, tolerance, weights);
 
     HDFE_State S;
     if (P.G == 1)
@@ -614,6 +715,8 @@ int main(int argc, char **argv)
         free(den);
         printf("# reference: level means, orth=%.2e\n", orthogonality(&P, R, K, w));
     }
+    else if (getenv("BENCH_NOREF"))
+        memcpy(R, X0, len * sizeof(double));
     else
     {
         /* reference: the strongest coefficient-space method at a tight tolerance */
@@ -627,9 +730,7 @@ int main(int argc, char **argv)
                 most = P.nlev[g];
         }
         kept -= most;
-        const hdfe_coef_method m = kept <= 1000 ? HDFE_COEF_DENSE
-                                   : P.G == 2   ? HDFE_COEF_PCG_LAP
-                                                : HDFE_COEF_PCG;
+        const hdfe_coef_method m = kept <= 1000 ? HDFE_COEF_DENSE : HDFE_COEF_PCG_LAP;
         const HDFE_SolveResult r = hdfe_coef_partial_out(&S, R, N, K, m);
         printf("# reference: status=%d method=%d iters=%d orth=%.2e\n", (int)r.status, (int)m,
                (int)r.iterations, orthogonality(&P, R, K, w));
@@ -705,7 +806,7 @@ int main(int argc, char **argv)
     free(X0);
     free(X);
     free(R);
-    for (int g = 0; g < 4; g++)
+    for (int g = 0; g < 8; g++)
         free(P.id[g]);
     return 0;
 }

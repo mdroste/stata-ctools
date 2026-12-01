@@ -1625,10 +1625,19 @@ count. It has two solvers behind it:
   eliminated from its level means; the coefficients of the others solve
   `S b = Dk' W M_B x` by dense Cholesky (about 1,000 kept levels or fewer), or
   by conjugate gradients on the distinct cells for up to 16 columns at once.
-  Two effects use the diagonal of `S` as preconditioner and switch to an
+  The diagonal of `S` is the preconditioner; two effects switch to an
   approximate Cholesky factor of the graph Laplacian when 60 iterations were
-  not enough; three or more use a symmetric block Gauss-Seidel sweep. A column
-  that reaches the rounding of its own size before the tolerance is solved
+  not enough, three or more to such a factor of each large kept effect's
+  block of `S` (block Jacobi) when the rate over the last of 20 iterations
+  says more than 60 are left and a factor fits in what those iterations would
+  cost (an effect crossed at random fills in, so it keeps the diagonal);
+  otherwise they go on as the diagonal alone would, to the same result.
+  Three or more sweep the rows grouped by the eliminated effect: a kept
+  effect with 2^17 levels or more (and the largest others once the rest pass
+  2^18 levels) adds its terms through bins by block of levels rather than
+  through private copies per chunk, so the additions stay within the cache
+  however many levels there are. A column that reaches the rounding of its
+  own size before the tolerance is solved
   again from its residuals (at most three rounds).
 - **Row space** (`hdfe_solver.c`): conjugate gradients on the symmetric
   Kaczmarz sweep, reghdfe's default. It handles slopes, more than eight

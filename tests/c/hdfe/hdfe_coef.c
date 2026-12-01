@@ -2,6 +2,10 @@
  * the dummies on small designs, the dispatch of partial_out_columns(), the
  * iteration limit, Break, thread-count invariance on large designs, and every
  * allocation failure without a leak. */
+/* Three or more effects: every effect of more than four levels gets an
+ * approximate Cholesky factor in the block preconditioner (2048 in the
+ * plugin), so that the small designs below exercise it */
+#define HCM_BLOCK_MIN_LEVELS 4
 #include "../support/newcommands_mock.h"
 void ctools_msg(const char *m, const char *f, ...)
 {
@@ -94,6 +98,32 @@ static void design_make(design *d, int N, int G, const int *nlev, int layout, in
         }
         free(cells);
         free(counts);
+    }
+    else if (layout == 5)
+    {
+        /* workers of ten rows (effect 0) who move to the next firm of a
+         * chain (effect 1) with probability 0.15: a graph the diagonal
+         * preconditioner needs thousands of steps for */
+        d->nlev[0] = (N + 9) / 10;
+        for (int g = 0; g < G; g++)
+        {
+            d->lv[g] = malloc((size_t)N * sizeof(int));
+            assert(d->lv[g]);
+        }
+        const int W = d->nlev[0];
+        int firm = 0;
+        for (int i = 0; i < N; i++)
+        {
+            const int wk = i / 10;
+            if (i % 10 == 0)
+                firm = (int)((long long)wk * nlev[1] / W);
+            else if (uniform() < 0.15 && firm + 1 < nlev[1])
+                firm++;
+            d->lv[0][i] = wk;
+            d->lv[1][i] = firm;
+            for (int g = 2; g < G; g++)
+                d->lv[g][i] = below(nlev[g]);
+        }
     }
     else
     {
@@ -306,7 +336,7 @@ static void small_designs(void)
                     HDFE_State S;
                     state_open(&S, &d, K, 1e-11, 10000);
                     assert(hdfe_coef_applies(&S));
-                    for (int m = 0; m < (G == 2 ? 4 : 3); m++)
+                    for (int m = 0; m < 4; m++)
                     {
                         memcpy(got, X, (size_t)d.N * K * sizeof(double));
                         const HDFE_SolveResult r =
@@ -478,7 +508,7 @@ static void cancellation(void)
         HDFE_State S;
         state_open(&S, &d, 3, 1e-12, 100000);
         const int base = live;
-        for (int m = 0; m < (G == 2 ? 4 : 3); m++)
+        for (int m = 0; m < 4; m++)
         {
             int finished = 0;
             for (int after = 1; !finished; after++)
@@ -556,7 +586,7 @@ static void allocation_sweeps(void)
                 const int G = shapes[s][0];
                 design d;
                 design_make(&d, 260, G, shapes[s] + 1, layout, weights);
-                for (int m = 0; m < (G == 2 ? 4 : 3); m++)
+                for (int m = 0; m < 4; m++)
                     allocation_failures(&d, 18, methods[m]);
                 design_free(&d);
             }
@@ -861,7 +891,7 @@ static void plan_allocation_sweeps(void)
             design_make(&d, 260, G, shapes[s] + 1, layout == 4 ? 2 : layout, 1);
             if (layout == 4)
                 design_shuffle(&d);
-            for (int m = 0; m < (G == 2 ? 4 : 3); m++)
+            for (int m = 0; m < 4; m++)
                 plan_allocation_failures(&d, 18, methods[m]);
             design_free(&d);
         }
@@ -934,6 +964,19 @@ static void thread_counts(void)
         {300000, 3, {20000, 1500, 30, 0}, 0, 1, 5, HDFE_COEF_AUTO},
         {300000, 3, {3000, 300, 30, 0}, 3, 0, 4, HDFE_COEF_AUTO},
         {300000, 4, {20000, 900, 30, 7}, 0, 0, 3, HDFE_COEF_PCG},
+        /* a kept effect of more than HCM_BIN_LEVELS levels: its sums go
+         * through the bins; in the second, weighted, it has rows on 30 of
+         * its levels (nested in the effect before it), which converges in a
+         * few steps and leaves most blocks empty */
+        {300000, 3, {150000, 140000, 30, 0}, 0, 0, 2, HDFE_COEF_PCG},
+        {300000, 3, {150000, 30, 140000, 0}, 3, 1, 3, HDFE_COEF_AUTO},
+        /* the block preconditioner: asked for, on binned levels, and
+         * escalated to by the automatic method on a chain of firms; asked
+         * for where no kept effect has enough levels for a factor, which
+         * leaves the diagonal */
+        {300000, 3, {150000, 140000, 30, 0}, 0, 0, 2, HDFE_COEF_PCG_LAP},
+        {300000, 3, {30000, 3000, 20, 0}, 5, 1, 3, HDFE_COEF_AUTO},
+        {300000, 3, {30000, 4, 3, 0}, 0, 1, 3, HDFE_COEF_PCG_LAP},
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++)
     {
@@ -983,7 +1026,17 @@ static void thread_counts(void)
          * solves well. It measures its progress against the raw column, so
          * it stops short on those whose level means are a million times the
          * noise (1e-4 off here at this tolerance); the small designs above
-         * hold such columns to the orthogonalized reference instead. */
+         * hold such columns to the orthogonalized reference instead. On the
+         * chain of firms it would take minutes. */
+        if (cases[c].layout == 5)
+        {
+            state_close(&S);
+            free(X);
+            free(one);
+            free(four);
+            design_free(&d);
+            continue;
+        }
         memcpy(one, X, bytes);
         assert(!partial_out_columns_options(&S, one, d.N, K, 0, 1).status);
         for (int k = 0; k < K; k++)
@@ -1015,6 +1068,10 @@ static void thread_counts(void)
     design_free(&d);
     const int three[] = {20000, 1500, 30};
     design_make(&d, 300000, 3, three, 0, 1);
+    allocation_failures(&d, 2, HDFE_COEF_PCG);
+    design_free(&d);
+    const int binned[] = {150000, 30, 140000};
+    design_make(&d, 300000, 3, binned, 3, 1);
     allocation_failures(&d, 2, HDFE_COEF_PCG);
     design_free(&d);
 }

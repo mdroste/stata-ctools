@@ -1132,6 +1132,32 @@ static int hcc_refine(ST_double tol2, ST_double f0, ST_double pot, ST_double sca
     return HDFE_COEF_ROUNDING * HDFE_COEF_ROUNDING * scale > tol2 * left && 4.0 * pot < scale;
 }
 
+/* P->predict: the iterations a column whose last HDFE_COEF_RATE_STEPS
+ * decreases are recent (in turn, the latest at it) needs to reach the rule
+ * decrease <= target, should its decreases keep shrinking at the rate of the
+ * newer half of them against the older half (sums of each: single decreases
+ * jump about, and a rate from two of them misjudged runs by a factor of
+ * three either way); HUGE_VAL when they stalled. Conjugate gradients usually
+ * speed up, so this errs high. */
+static ST_double hcc_need(const ST_double *recent, ST_int it, ST_double target)
+{
+    if (it < HDFE_COEF_RATE_STEPS)
+        return HUGE_VAL;
+    const int half = HDFE_COEF_RATE_STEPS / 2;
+    ST_double older = 0.0, newer = 0.0;
+    for (int s = 0; s < half; s++)
+    {
+        older += recent[(it + 1 + s) % HDFE_COEF_RATE_STEPS];
+        newer += recent[(it + 1 + half + s) % HDFE_COEF_RATE_STEPS];
+    }
+    if (!(newer > target * half))
+        return 0.0;
+    if (!(older > newer))
+        return HUGE_VAL;
+    /* steps from the newer half's mean decrease down to the target */
+    return log(target * half / newer) * half / log(newer / older);
+}
+
 ST_retcode hdfe_coef_pcg(const hdfe_coef_pcg_problem *P, const ST_double *g, ST_double *x,
                          const ST_double *f0, const ST_double *scale, ST_double *work,
                          unsigned char *state, ST_int *iterations)
@@ -1148,6 +1174,8 @@ ST_retcode hdfe_coef_pcg(const hdfe_coef_pcg_problem *P, const ST_double *g, ST_
     ST_double pot[HDFE_COEF_KMAX], next[HDFE_COEF_KMAX], noise[HDFE_COEF_KMAX];
     int done[HDFE_COEF_KMAX];
     ST_int stopped[HDFE_COEF_KMAX];
+    /* predict: every column's last decreases, in turn */
+    ST_double recent[HDFE_COEF_KMAX][HDFE_COEF_RATE_STEPS];
 
     *iterations = 0;
     for (int k = 0; k < K; k++)
@@ -1234,7 +1262,11 @@ ST_retcode hdfe_coef_pcg(const hdfe_coef_pcg_problem *P, const ST_double *g, ST_
         if (ctools_cancel_requested())
             return 1;
         it++;
-        closing = 1;
+        /* with predict, the columns are judged once, at maxiter */
+        const int judge = !P->predict || it <= P->maxiter;
+        ST_double worst = 0.0;
+        if (judge)
+            closing = 1;
         P->apply(P->apply_ctx, p, q);
         hcc_dots(p, q, NULL, n, K, part, pq, par);
         for (int k = 0; k < K; k++)
@@ -1289,13 +1321,27 @@ ST_retcode hdfe_coef_pcg(const hdfe_coef_pcg_problem *P, const ST_double *g, ST_
             else
             {
                 beta[k] = next[k] / rz[k];
-                if (decrease > HDFE_COEF_NEAR * tol2 * left)
-                    closing = 0;
+                if (P->predict)
+                    recent[k][it % HDFE_COEF_RATE_STEPS] = decrease;
+                if (judge && decrease > HDFE_COEF_NEAR * tol2 * left)
+                {
+                    const ST_double need =
+                        P->predict ? hcc_need(recent[k], it, tol2 * left) : HUGE_VAL;
+                    if (!(need <= (ST_double)P->predict))
+                        closing = 0;
+                    if (need > worst)
+                        worst = need;
+                }
             }
             if (done[k])
                 active--;
             rz[k] = next[k];
         }
+        /* the end of the probe: a column will not finish in time; the caller
+         * may rather let it go on than have it stop */
+        if (P->predict && it == P->maxiter && !closing && active > 0 && P->escalate &&
+            !P->escalate(P->escalate_ctx, worst))
+            closing = 1;
 
         /* p = z + beta p; a finished column's direction is zeroed */
 #pragma omp parallel for schedule(static) if (par)

@@ -20,10 +20,11 @@
  * S is solved
  *   - by a dense Cholesky factorization when the kept effects have few
  *     levels (year, industry, state): no iteration and no tolerance;
- *   - otherwise by conjugate gradients on the distinct cells of the effects,
- *     for all columns in one sweep. Preconditioned by the level counts this
- *     would be, in exact arithmetic, the row-space iteration; the diagonal
- *     of S (two effects) takes a quarter to a third fewer steps;
+ *   - otherwise by conjugate gradients on the distinct cells of the effects
+ *     (on the rows for three or more), for all columns in one sweep,
+ *     preconditioned by the diagonal of S. Preconditioned by the level
+ *     counts this would be, in exact arithmetic, the row-space iteration;
+ *     the diagonal takes a quarter to a half fewer steps;
  *   - for two effects whose graph is poorly connected (workers who rarely
  *     change firm), by conjugate gradients preconditioned with an
  *     approximate Cholesky factor of the Laplacian (Kyng and Sachdeva 2016),
@@ -55,14 +56,16 @@
 
 typedef enum
 {
-    /* Dense when the kept effects are few; otherwise iterate, and for two
-     * effects switch to the Laplacian preconditioner when the plain
-     * iteration has not converged after HDFE_COEF_PROBE_ITERATIONS. */
+    /* Dense when the kept effects are few; otherwise iterate, and switch to
+     * the Laplacian preconditioner when the plain iteration has not
+     * converged after HDFE_COEF_PROBE_ITERATIONS (two effects), or, for three
+     * or more, when after 20 it is expected to need more than 60 more and a
+     * factor fits in what they would cost (hdfe_coef_multi.c). */
     HDFE_COEF_AUTO = 0,
     HDFE_COEF_DENSE,  /* dense Cholesky of S */
-    HDFE_COEF_PCG,    /* conjugate gradients: diagonal of S (two effects) or
-                         symmetric block Gauss-Seidel (three or more) */
-    HDFE_COEF_PCG_LAP /* two effects: approximate-Cholesky preconditioner */
+    HDFE_COEF_PCG,    /* conjugate gradients preconditioned by the diagonal of S */
+    HDFE_COEF_PCG_LAP /* approximate-Cholesky preconditioner of the Laplacian
+                         (two effects) or of each large kept effect's block */
 } hdfe_coef_method;
 
 /* Largest number of effects solved here; more keep the row-space iteration */

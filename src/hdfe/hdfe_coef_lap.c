@@ -295,11 +295,27 @@ done:
 
 hdfe_lap *hdfe_lap_factor(ST_int n, ST_int m, ST_int *eu, ST_int *ev, ST_double *ew)
 {
+    return hdfe_lap_factor_limited(n, m, eu, ev, ew, 0, NULL);
+}
+
+hdfe_lap *hdfe_lap_factor_limited(ST_int n, ST_int m, ST_int *eu, ST_int *ev, ST_double *ew,
+                                  size_t max_entries, int *over)
+{
+    if (over)
+        *over = 0;
     if (n < 1 || m < 0)
         return NULL;
     m = hcl_merge_edges(n, m, eu, ev, ew);
     if (m < 0)
         return NULL;
+    /* every edge is eliminated once, so the factor holds about as many
+     * entries as the merged graph has edges, or more */
+    if (max_entries && (size_t)m > max_entries / 2)
+    {
+        if (over)
+            *over = 1;
+        return NULL;
+    }
 
     hdfe_lap *L = (hdfe_lap *)calloc(1, sizeof(*L));
     if (!L)
@@ -462,6 +478,12 @@ hdfe_lap *hdfe_lap_factor(ST_int n, ST_int m, ST_int *eu, ST_int *ev, ST_double 
                 goto fail;
             L->d[i] = cs[len - 1].val * scale;
         }
+        if (max_entries && L->nnz > max_entries)
+        {
+            if (over)
+                *over = 1;
+            goto fail;
+        }
     }
     L->ncol = ncol;
     L->colptr[ncol] = L->nnz;
@@ -559,6 +581,11 @@ HDFE_COEF_KERNEL void hcl_solve_kernel(const hdfe_lap *L, ST_double *y, const in
         for (int k = 0; k < K; k++)
             pi[k] = yi[k];
     }
+}
+
+size_t hdfe_lap_entries(const hdfe_lap *L)
+{
+    return L ? L->nnz : 0;
 }
 
 void hdfe_lap_solve(const hdfe_lap *L, ST_double *y, int K)

@@ -1131,7 +1131,7 @@ static HDFE_SolveResult hc2_solve(hc2_context *X, const HDFE_State *S, ST_double
             {
                 hc2_lap_ctx lap_ctx = {X->lap, nS, kb};
                 hdfe_coef_pcg_problem P = {nS,   kb,           hc2_apply,  W, NULL, NULL,
-                                           minv, S->tolerance, S->maxiter, 0, 0};
+                                           minv, S->tolerance, S->maxiter, 0, 0, 0, NULL, NULL};
                 ST_retcode solve = 430;
                 ST_int used = 0;
                 int resume = X->lap != NULL;
