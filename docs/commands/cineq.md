@@ -46,7 +46,7 @@ frequency weight r(401).
 | `level(#)`, `percentile` | Confidence level; percentile instead of normal intervals. |
 | `clear`, `saving()`, `frame()` | Keep the results as a dataset with one observation per group: by() variables, `N`, `sumw`, one variable per statistic and decomposition term, and `_se`, `_lb`, `_ub` with `reps()`. |
 | `noprint`, `format(%fmt)` | No tables; display format of every statistic. |
-| `threads(#)` | Thread limit (ctools addition). |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown after the results. |
 
 ## Statistics
@@ -90,35 +90,16 @@ and decomposition term), `r(se)`, `r(lb)`, `r(ub)`, `r(nreps)`; with `by()`
 
 ## How it works
 
-One plugin call loads the variables in row tiles, applies `ineqdeco`'s
-sample rules, finds the `by()` groups with `ccollapse`'s grouping (runs,
-dense integer keys, hashing or a sort) and sorts each group's incomes once
-with an LSD radix sort over the bytes in which they differ; a group too large
-for one thread is first split into buckets of equal size on the bits below
-its keys' common prefix. Every statistic of a group then comes from two
-passes over blocks of its sorted values: totals, then the sums that need the
-mean (Gini, entropy terms, moments), with percentile and Lorenz targets found
-from the running totals. Blocks are fixed whatever the number of threads and
-their sums are added in order, so results do not depend on the team.
-
-A `bygroup()` decomposition reorders each sorted group by subgroup with a
-stable counting pass, so subgroups come out sorted without a second sort.
-Bootstrap replications reuse the sorted values: each is a pass of weighted
-sums with the draw counts as weights, the logs and powers of income taken
-once per group. Draws come from xoshiro256** streams seeded by seed, group,
-replication and block; without clusters or strata a replication's draws are
-split among blocks by conditional binomial draws, so a large group draws in
-parallel.
-
-The ado file holds no Mata: the plugin names the result columns and builds
-the row names, and the tables print one template per block of columns.
+`cineq` computes group statistics in parallel. Results are independent of
+thread count. With a fixed seed, bootstrap draws are also independent of
+thread count. See the [developer guide](../development/README.md) for implementation details.
 
 ## Differences from ineqdeco
 
 - Results agree with `ineqdeco`'s to about 15 significant digits. `ineqdeco`
   stores the weight, A_k(1) and (`ineqdec0`) subgroup weight sums as floats;
-  with weights a float does not hold exactly, those results differ after
-  about the seventh digit, and `cineq`'s are the accurate ones.
+  `cineq` retains double precision for these intermediates. With weights
+  a float does not hold exactly, results can differ after about seven digits.
 - The entropy indices are summed as terms of one sign, which keeps their
   accuracy for nearly equal distributions where `ineqdeco`'s sums lose digits.
 - Percentiles follow `summarize, detail` exactly, including its tolerance: a

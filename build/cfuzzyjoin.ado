@@ -175,6 +175,7 @@ end
 * =============================================================================
 program define _cfuzzyjoin_match, rclass
     version 14.1
+    local original `"`0'"'
     syntax varlist(min=2 max=2) [using/] [, IDUsing(name) TXTUsing(name) ///
         SIMilmethod(string asis) Weights(string) WGTFile(string) Score(string) ///
         Threshold(real .5) Flag(real 20) DIagnose STOPWordsauto SWThreshold(real .2) ///
@@ -182,6 +183,27 @@ program define _cfuzzyjoin_match, rclass
     if !inrange(`threads', 0, 256) {
         di as error "threads() must be between 0 and 256"
         exit 198
+    }
+    * matchit resolves user-defined simf_*, weight_* and score_* Mata
+    * callbacks dynamically. Delegate only those extensions; built-in
+    * methods keep the compiled path, including their argument checks.
+    gettoken method : similmethod, parse(", ")
+    local builtin bigram ngram ngram_circ token tkngram firstgram soundex soundex_nara soundex_fk soundex_ext nysiis_fk token_soundex tokenwrap
+    local custom = ("`method'" != "" & !`: list method in builtin') | ///
+        !inlist("`weights'", "", "noweights", "simple", "root", "log") | ///
+        !inlist("`score'", "", "jaccard", "simple", "minsimple")
+    if "`method'" == "tokenwrap" {
+        gettoken method rest : similmethod, parse(",")
+        gettoken comma rest : rest, parse(",")
+        local wrapped = strtrim(`"`rest'"')
+        if !inlist("`wrapped'", "soundex", "soundex_nara", "soundex_fk", "soundex_ext", "nysiis_fk") local custom 1
+    }
+    if `custom' {
+        local 0 `"`original'"'
+        syntax anything(everything) [, THReads(integer 0) Verbose *]
+        matchit `macval(anything)', `macval(options)'
+        return add
+        exit
     }
     * verbose: wall-clock stamps around each plugin call (__ct_*), and the
     * plugin's phase times (scalars _cfuzzyjoin_t_*)
@@ -504,7 +526,12 @@ program define _cfuzzyjoin_link, rclass
         EXClude(str) UVarlist(str) MINScore(real 0.6) MINBigram(real 0.6) ORBLock(str) ///
         REQuired(str) _Merge(str) UPRefix(str) EXActstr(str) DEBug(str) ///
         Verbose THReads(integer 0)]
-    if `"`debug'"' != "" confirm new file `"`macval(debug)'"'
+    if `"`debug'"' != "" {
+        * Check the dataset save() will create, including its default suffix.
+        _getfilename `"`macval(debug)'"'
+        if !strpos(`"`r(filename)'"', ".") local debug `"`macval(debug)'.dta"'
+        confirm new file `"`macval(debug)'"'
+    }
     if !inrange(`threads', 0, 256) {
         di as error "threads() must be between 0 and 256"
         exit 198
@@ -800,17 +827,15 @@ program define _cfuzzyjoin_link, rclass
         capture plugin call ctools_plugin, "cfuzzyjoin clear"
         exit `rc'
     }
-    restore, not
     if `timing' quietly _ctools_clock __ct_fin
 
     if `"`debug'"' != "" {
-        preserve
-        quietly keep if `_merge' == 3
-        keep `idmaster' `gen' `idusing'
-        sort `idmaster'
-        quietly save `"`debug'"', replace
-        restore
+        * A separate program owns the temporary result preserve. The master
+        * remains preserved here until the debug save has also succeeded.
+        _cfuzzyjoin_debug_save using `"`macval(debug)'"', ///
+            idmaster(`idmaster') idusing(`idusing') score(`gen') merge(`_merge')
     }
+    restore, not
     quietly count if missing(`idusing')
     local nomatch = r(N)
     noi di as result _n "`perfectn' perfect matches found" _n
@@ -857,6 +882,21 @@ program define _cfuzzyjoin_link, rclass
             threads(`=scalar(_cfuzzyjoin_threads)') openmp(`=scalar(_cfuzzyjoin_openmp_enabled)')
     }
     capture _ctools_cleanup cfuzzyjoin
+end
+
+program define _cfuzzyjoin_debug_save
+    version 14.1
+    syntax using/ , IDMaster(name) IDUsing(name) SCORE(name) MERGE(name)
+    preserve
+    quietly keep if `merge' == 3
+    keep `idmaster' `score' `idusing'
+    sort `idmaster'
+    * Validation hook, like the other wrappers' late publication faults.
+    if "$CTOOLS_cfuzzyjoin_fault" == "debug_save" exit 603
+    * Do not replace: the final write must also protect a file created after
+    * the initial existence check.
+    quietly save `"`macval(using)'"'
+    restore
 end
 
 * minscore() and minbigram() as reclink's version 8.2 syntax gives them

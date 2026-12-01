@@ -324,6 +324,30 @@ static void fill_all(double *out, size_t n, double value)
         out[i] = value;
 }
 
+/* Rare mdev overflow repair. Scaling before summing or subtracting keeps
+ * intermediates bounded even when the original sum or deviations overflow.
+ * Ordinary inputs retain their existing accumulation order and fast path. */
+static double mdev_scaled(const double *x, size_t n, size_t count, double miss)
+{
+    double scale = 0.0;
+    for (size_t i = 0; i < n; i++)
+        if (x[i] < miss && fabs(x[i]) > scale)
+            scale = fabs(x[i]);
+    if (!count)
+        return miss;
+    if (scale == 0.0)
+        return 0.0;
+    sum_acc sum = {0.0, 0.0}, dev = {0.0, 0.0};
+    for (size_t i = 0; i < n; i++)
+        if (x[i] < miss)
+            sum_add(&sum, x[i] / scale);
+    const double mean = (sum.sum + sum.comp) / (double)count;
+    for (size_t i = 0; i < n; i++)
+        if (x[i] < miss)
+            sum_add(&dev, fabs(x[i] / scale - mean));
+    return scale * ((dev.sum + dev.comp) / (double)count);
+}
+
 static stata_retcode stats_single(const cegen_job *job, const stata_data *data, double *out)
 {
     const size_t n = data->nobs;
@@ -433,7 +457,7 @@ static stata_retcode stats_single(const cegen_job *job, const stata_data *data, 
         {
             if (!blocked_sum(x, n, SUM_ABSDEV, mean, miss, &mk, &unused))
                 return STATA_ERR_MEMORY;
-            value = mk / (double)count;
+            value = isfinite(mk) ? mk / (double)count : mdev_scaled(x, n, count, miss);
         }
         break;
     case CEGEN_FN_SKEW:
@@ -601,7 +625,7 @@ static double group_scalar(const cegen_job *job, const double *v, size_t count, 
         for (size_t i = 0; i < count; i++)
             if (v[i] < miss)
                 dev += fabs(v[i] - mean);
-        return dev / (double)n;
+        return isfinite(dev) ? dev / (double)n : mdev_scaled(v, count, n, miss);
     }
     case CEGEN_FN_SKEW:
     case CEGEN_FN_KURT:
@@ -804,6 +828,50 @@ static int fn_is_moment(cegen_fn fn)
     return !fn_is_order_statistic(fn);
 }
 
+/* Repair only overflowing numeric-key groups, using three linear passes
+ * rather than gathering each group with a separate full-data scan. a keeps
+ * the nonfinite result as the repair marker until all passes finish; b and
+ * c are the caller's existing scratch arrays. No allocation or extra row
+ * pass occurs when the ordinary mdev calculation succeeds. */
+static int mdev_scaled_ids(const double *x, size_t n, const ST_int *ids, size_t ngroups,
+                          const uint32_t *count, double *a, double *b, double *c, double miss)
+{
+    sum_acc *sums = (sum_acc *)ctools_safe_calloc2(ngroups, sizeof(sum_acc));
+    if (!sums)
+        return 0;
+    for (size_t g = 0; g < ngroups; g++)
+        b[g] = 0.0;
+    for (size_t i = 0; i < n; i++)
+    {
+        const size_t g = (size_t)ids[i] - 1;
+        if (!isfinite(a[g]) && x[i] < miss && fabs(x[i]) > b[g])
+            b[g] = fabs(x[i]);
+    }
+    for (size_t i = 0; i < n; i++)
+    {
+        const size_t g = (size_t)ids[i] - 1;
+        if (!isfinite(a[g]) && x[i] < miss && b[g] > 0.0)
+            sum_add(&sums[g], x[i] / b[g]);
+    }
+    for (size_t g = 0; g < ngroups; g++)
+    {
+        if (!isfinite(a[g]))
+            c[g] = (sums[g].sum + sums[g].comp) / (double)count[g];
+        sums[g] = (sum_acc){0.0, 0.0};
+    }
+    for (size_t i = 0; i < n; i++)
+    {
+        const size_t g = (size_t)ids[i] - 1;
+        if (!isfinite(a[g]) && x[i] < miss && b[g] > 0.0)
+            sum_add(&sums[g], fabs(x[i] / b[g] - c[g]));
+    }
+    for (size_t g = 0; g < ngroups; g++)
+        if (!isfinite(a[g]))
+            a[g] = b[g] * ((sums[g].sum + sums[g].comp) / (double)count[g]);
+    free(sums);
+    return 1;
+}
+
 /*
     The functions that need no order within a group: each pass visits the
     rows once, in observation order, and adds to the row's group. The result
@@ -816,6 +884,8 @@ static stata_retcode stats_by_ids(const cegen_job *job, const stata_data *data,
     const double miss = SV_missval;
     const ST_int *ids = groups->ids;
     const cegen_fn fn = job->fn;
+    stata_retcode rc = STATA_OK;
+    int repair_mdev = 0;
     const stata_variable *src = job->nsrc ? &data->vars[0] : NULL;
     const double *x = (src && src->type == STATA_TYPE_DOUBLE) ? src->data.dbl : NULL;
     const int threads = cegen_threads_for(n);
@@ -921,7 +991,10 @@ static stata_retcode stats_by_ids(const cegen_job *job, const stata_data *data,
         {
             const double m = (double)count[g];
             if (fn == CEGEN_FN_MDEV)
+            {
                 a[g] = count[g] ? b[g] / m : miss;
+                repair_mdev |= !isfinite(a[g]);
+            }
             else if (fn == CEGEN_FN_SKEW || fn == CEGEN_FN_KURT)
             {
                 if (!count[g])
@@ -951,6 +1024,11 @@ static stata_retcode stats_by_ids(const cegen_job *job, const stata_data *data,
         break;
     }
 
+    if (repair_mdev && !mdev_scaled_ids(x, n, ids, ngroups, count, a, b, c, miss))
+    {
+        rc = STATA_ERR_MEMORY;
+        goto done;
+    }
     if (fn == CEGEN_FN_STD)
     {
         const double scale = job->std_sd, shift = job->std_mean;
@@ -981,7 +1059,7 @@ done:
     free(b);
     free(c);
     free(count);
-    return STATA_OK;
+    return rc;
 }
 
 stata_retcode cegen_stats_run(const cegen_job *job, stata_data *data, cegen_result *result,

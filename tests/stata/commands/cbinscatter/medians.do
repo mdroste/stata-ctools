@@ -1,0 +1,50 @@
+do tests/stata/lib/validate_setup.do
+do tests/stata/lib/weighted_percentile_cases.do
+rename x y
+generate double y2=2*y+3
+generate double x=g
+* Each discrete bin is one fixture, including the case where two adjacent
+* cumulative weights both lie within the weighted percentile tolerance.
+foreach wt in aw pw iw {
+    quietly cbinscatter y y2 x [`wt'=w], discrete medians linetype(none) nograph
+    matrix bins=e(bindata)
+    matrix bins2=e(bindata_y2)
+    forvalues g=1/12 {
+        quietly _pctile y [aw=w] if g==`g' & !missing(y2,x,w) & w>0, p(50)
+        assert reldif(bins[`g',4],r(r1))<1e-12
+        assert reldif(bins2[`g',4],2*r(r1)+3)<1e-12
+    }
+}
+
+clear
+input double x double y double w byte group
+1 0 10000000 1
+1 10 10000001 1
+2 0 10000000 1
+2 10 10000001 1
+1 0 10000000 2
+1 10 10000001 2
+2 0 10000000 2
+2 10 10000001 2
+end
+foreach wt in aw fw pw iw {
+    quietly cbinscatter y x [`wt'=w], discrete medians by(group) linetype(none) nograph
+    matrix bins=e(bindata)
+    forvalues j=1/4 {
+        assert bins[`j',4]==5
+    }
+}
+replace w=w*1e-20
+quietly cbinscatter y x [aw=w], discrete medians linetype(none) nograph
+matrix bins=e(bindata)
+assert bins[1,4]==5 & bins[2,4]==5
+
+* xq() permits an independent median check of both coordinates, without
+* changing the method that assigns observations to quantile bins.
+generate byte bin=group
+replace x=y/10
+quietly cbinscatter y x [aw=w], xq(bin) medians linetype(none) nograph
+matrix bins=e(bindata)
+assert bins[1,3]==.5 & bins[1,4]==5
+assert bins[2,3]==.5 & bins[2,4]==5
+global CTOOLS_TEST_COMPLETE "asserts"

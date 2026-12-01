@@ -65,6 +65,7 @@
 #include <stdatomic.h>
 
 #include "cfuzzyjoin_internal.h"
+#include "cfuzzyjoin_link_index.h"
 #include "ctools_config.h"
 #include "ctools_cancel.h"
 #include "ctools_runtime.h"
@@ -319,13 +320,6 @@ typedef struct
     double minscore, minbigram, biscale;
 } params;
 
-/* The using side of a bigram variable: each combination's distinct bigrams */
-typedef struct
-{
-    uint32_t *start; /* ncomb + 1 */
-    uint16_t *code;
-} ubigrams;
-
 static inline uint16_t bigram_code(const unsigned char *s)
 {
     return (uint16_t)((s[0] << 8) | s[1]);
@@ -347,7 +341,7 @@ static int contains(const char *hay, size_t lh, const char *needle, size_t ln)
 /* bigram1: the master string ms (mlen bytes, its bigram counts in mcnt)
  * against the using string us */
 static float bigram_score(const char *ms, size_t mlen, const uint16_t *mcnt, const char *us,
-                          size_t slen, const uint16_t *ucode, uint32_t nucode)
+                          size_t slen, const uint16_t *ucode, size_t nucode)
 {
     if (slen == 0)
         return 0.0f;
@@ -357,7 +351,7 @@ static float bigram_score(const char *ms, size_t mlen, const uint16_t *mcnt, con
     if (mlen > 2)
     {
         uint32_t c = 0;
-        for (uint32_t j = 0; j < nucode; j++)
+        for (size_t j = 0; j < nucode; j++)
             c += mcnt[ucode[j]];
         gen = (float)c;
         /* gen*2/(slen+mlen-2), read by Stata as gen*(2/(slen+mlen-2)) */
@@ -454,7 +448,7 @@ static float pair_score(const ctx *c, const mprep *mp, size_t mrow, uint32_t com
                     const ubigrams *ub = &c->ub[i];
                     bi = bigram_score(mp->mstr[b], mp->mlen[b], mp->mcnt[b], us, strlen(us),
                                       ub->code + ub->start[comb],
-                                      ub->start[comb + 1] - ub->start[comb]);
+                                      cfj_bigram_count(ub, comb));
                 }
                 else
                     bi = same_value(mv, mrow, uv, urow) ? 1.0f : 0.0f;
@@ -935,7 +929,12 @@ ST_retcode cfj_link_using(const char *args)
         if (bslot[i] < 0)
             continue;
         const stata_variable *uv = &lk.ufd.data.vars[1 + i];
-        ub[i].start = (uint32_t *)calloc(ncomb + 1, sizeof(uint32_t));
+        if (ncomb >= SIZE_MAX / sizeof(size_t))
+        {
+            rc = STATA_ERR_MEMORY;
+            break;
+        }
+        ub[i].start = (size_t *)calloc(ncomb + 1, sizeof(size_t));
         if (!ub[i].start)
         {
             rc = STATA_ERR_MEMORY;
@@ -945,8 +944,13 @@ ST_retcode cfj_link_using(const char *args)
         for (size_t c = 0; c < ncomb; c++)
         {
             size_t l = strlen(sval(uv, crow[c]));
-            total += l > 1 ? l - 1 : 0;
+            if (!cfj_bigram_add(&total, l > 1 ? l - 1 : 0))
+            {
+                rc = STATA_ERR_MEMORY;
+                break;
+            }
         }
+        if (rc) break;
         ub[i].code = (uint16_t *)malloc((total ? total : 1) * sizeof(uint16_t));
         if (!ub[i].code)
         {
@@ -980,7 +984,7 @@ ST_retcode cfj_link_using(const char *args)
                 if (!a || run[a] != run[w - 1])
                     run[w++] = run[a];
             at = from + w;
-            ub[i].start[c + 1] = (uint32_t)at;
+            ub[i].start[c + 1] = at;
         }
     }
     const double t1 = ctools_timer_seconds();

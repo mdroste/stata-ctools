@@ -166,6 +166,7 @@ program define cdestring
     * outputs. The variables are created after the plugin has parsed the
     * values and reported the storage type each one needs.
     unab original_order : _all
+    local original_order : list original_order - iftouse
     local dest_varlist ""
     local i = 0
     foreach v of local varlist {
@@ -317,7 +318,10 @@ program define cdestring
                     local pseen_`i' : word `j' of `cdestring_seen'
                     local pseen_`i' : subinstr local pseen_`i' "," " ", all
                     if "`ptype_`i''" != "." {
-                        quietly generate `ptype_`i'' `tmp`i'' = .
+                        * With every row selected, store overwrites the whole
+                        * column. Avoid Stata's redundant missing-value pass.
+                        if `nobs_read' == _N mata: (void) st_addvar("`ptype_`i''", "`tmp`i''", 1)
+                        else quietly generate `ptype_`i'' `tmp`i'' = .
                         local plugin_publish `plugin_publish' `tmp`i''
                     }
                 }
@@ -585,9 +589,9 @@ program define cdestring
                     gettoken final final_names : final_names
                     char rename `backup' `final'
                 }
-                drop `backups'
-                * (order rewrites the whole dataset: skip it when the new
-                * variables already stand where the old ones did)
+                * Remove the originals and the no-longer-needed sample marker
+                * together, then reorder the smaller dataset only if needed.
+                drop `backups' `iftouse'
                 unab current_order : _all
                 if "`current_order'" != "`original_order'" order `original_order'
             }

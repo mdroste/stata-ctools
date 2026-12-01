@@ -283,19 +283,41 @@ program define _cdecode_impl, rclass
     * st_varrename() is built in; rename is an ado file whose first use in a
     * session costs about 10 ms. One order for all outputs moves the data once.
     nobreak {
+        local backups
+        local repeated : list dups varlist
+        if "`replace'" != "" & "`repeated'" == "" {
+            foreach v of local varlist {
+                tempvar backup
+                local backups `backups' `backup'
+                mata: st_varrename("`v'", "`backup'")
+            }
+        }
         local i = 0
         foreach v of local varlist {
             local ++i
             local decoded : word `i' of `staged'
             * replace keeps the source's notes and characteristics
             if "`replace'" != "" {
-                char rename `v' `decoded'
-                drop `v'
+                if "`repeated'" == "" {
+                    local backup : word `i' of `backups'
+                    char rename `backup' `decoded'
+                }
+                else {
+                    char rename `v' `decoded'
+                    drop `v'
+                }
             }
             else local v : word `i' of `generate'
             mata: st_varrename("`decoded'", "`v'")
         }
-        if "`replace'" != "" order `original_order'
+        if "`replace'" != "" {
+            * Drop the originals together before restoring output order, so
+            * neither deletion nor reordering moves them one at a time.
+            if "`backups'" != "" drop `backups'
+            unab current_order : _all
+            local after_drop : list current_order & original_order
+            if "`after_drop'" != "`original_order'" order `original_order'
+        }
         * decode's outputs were made after the plugin's; put them in order.
         else if `moved' order `generate', last
     }

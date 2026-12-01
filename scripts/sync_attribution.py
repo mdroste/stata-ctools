@@ -200,10 +200,10 @@ def feedback(d, c):
 
 
 def credit(c):
-    """The paragraph that opens the Description of a help file."""
+    """A short reference after the command's description."""
     cmd = c["command"]
-    what = listing((brief(o) for o in c["originals"]), separator=";")
-    return f"`{cmd}` reimplements {what}. See [Acknowledgments](help:{cmd}##acknowledgments) for details."
+    what = listing(f"`{o['name']}`" for o in c["originals"])
+    return f"See [Acknowledgments](help:{cmd}##acknowledgments) for the authors and versions of {what}."
 
 
 def supporting(d, c):
@@ -423,22 +423,29 @@ def place_help(text, block, name):
 
 
 def place_credit(text, block, name):
-    """Open the Description section with the credit paragraph."""
+    """Place the credit after the first Description paragraph."""
     lines = text.split("\n")
     begins = [i for i, line in enumerate(lines) if line.startswith("{* ctools-credit:begin")]
     ends = [i for i, line in enumerate(lines) if line.startswith("{* ctools-credit:end")]
     if begins or ends:
         if len(begins) != 1 or len(ends) != 1 or ends[0] < begins[0]:
             raise SystemExit(f"build/{name}.sthlp: damaged ctools-credit markers")
-        lines[begins[0]:ends[0] + 1] = block
-        return "\n".join(lines)
+        del lines[begins[0]:ends[0] + 1]
     titles = [i for i, line in enumerate(lines) if line.startswith("{title:Description}")]
     if len(titles) != 1:
         raise SystemExit(f"build/{name}.sthlp: expected one Description section")
     at = titles[0] + 1
-    while at < len(lines) and lines[at] == "":
+    while at < len(lines) and not lines[at].strip():
         at += 1
-    lines[titles[0] + 1:at] = [""] + block + [""]
+    end = at
+    while end < len(lines) and lines[end].strip():
+        end += 1
+    if at == end or lines[at].startswith(("{marker ", "{title:")):
+        raise SystemExit(f"build/{name}.sthlp: missing Description paragraph")
+    after = end
+    while after < len(lines) and not lines[after].strip():
+        after += 1
+    lines[titles[0] + 1:after] = [""] + lines[at:end] + [""] + block + [""]
     return "\n".join(lines)
 
 

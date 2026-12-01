@@ -1,0 +1,125 @@
+"""Check documentation links, command discovery, tables, and local help jumps."""
+
+import re
+import subprocess
+from urllib.parse import unquote
+
+from tests import ROOT
+
+
+def markdown_lines(text):
+    """Ignore fenced examples when checking headings, links, and tables."""
+    fence = None
+    for number, line in enumerate(text.splitlines(), 1):
+        match = re.match(r"\s*(`{3,}|~{3,})", line)
+        if match:
+            if fence is None:
+                fence = match[1][0]
+            elif match[1][0] == fence:
+                fence = None
+            continue
+        if fence is None:
+            yield number, line
+
+
+def heading_slug(text):
+    text = re.sub(r"<[^>]*>", "", text).lower().strip()
+    return re.sub(r"[^\w\- ]", "", text).replace(" ", "-")
+
+
+def markdown_anchors(text):
+    found, counts = set(), {}
+    for _, line in markdown_lines(text):
+        match = re.match(r"^#{1,6}\s+(.+?)\s*#*\s*$", line)
+        if match:
+            key = heading_slug(match[1])
+            count = counts.get(key, 0)
+            counts[key] = count + 1
+            found.add(key + (f"-{count}" if count else ""))
+        found.update(re.findall(r'<a\s+(?:id|name)=["\']([^"\']+)', line))
+    return found
+
+
+def documentation_errors():
+    names = subprocess.run(
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    markdown = [ROOT / n for n in names if n.endswith(".md") and (ROOT / n).is_file()]
+    errors, anchors = [], {}
+    for path in markdown:
+        text = path.read_text(encoding="utf-8")
+        table_width = None
+        for number, line in markdown_lines(text):
+            location = f"{path.relative_to(ROOT).as_posix()}:{number}"
+            for match in re.finditer(r"\]\(([^\s)]+)(?:\s+\"[^\"]*\")?\)", line):
+                target = unquote(match[1].strip("<>"))
+                if re.match(r"[a-zA-Z][\w+.-]*:", target) or target.startswith("//"):
+                    continue
+                relative, _, anchor = target.partition("#")
+                destination = (path.parent / relative).resolve() if relative else path
+                if not destination.exists():
+                    errors.append(f"{location}: missing link target {target}")
+                elif anchor and destination.suffix == ".md":
+                    if destination not in anchors:
+                        anchors[destination] = markdown_anchors(
+                            destination.read_text(encoding="utf-8")
+                        )
+                    if anchor not in anchors[destination]:
+                        errors.append(f"{location}: missing heading {target}")
+            if line.startswith("|") and line.rstrip().endswith("|"):
+                width = len(re.split(r"(?<!\\)\|", line)) - 2
+                if table_width is not None and width != table_width:
+                    errors.append(f"{location}: table has {width} cells; expected {table_width}")
+                table_width = width
+            else:
+                table_width = None
+
+    helps = {p.stem: p.read_text(encoding="utf-8") for p in (ROOT / "build").glob("*.sthlp")}
+    markers = {
+        name: set(re.findall(r"\{marker ([^}]+)\}", text)) for name, text in helps.items()
+    }
+    public = set(helps) - {"ctools", "ctools_licenses"}
+    index = (ROOT / "docs/README.md").read_text(encoding="utf-8")
+    for command in sorted(public):
+        if f"(commands/{command}.md)" not in index:
+            errors.append(f"docs/README.md: missing command guide {command}")
+    for name, text in helps.items():
+        for number, line in enumerate(text.splitlines(), 1):
+            if "{marker " in line and not re.fullmatch(r"\{marker [^}]+\}\{\.\.\.\}", line):
+                errors.append(f"build/{name}.sthlp:{number}: marker must be on its own line")
+            if "{viewerjumpto " in line and not re.fullmatch(
+                r'\{viewerjumpto "[^"]+" "[^"]+"\}\{\.\.\.\}', line
+            ):
+                errors.append(f"build/{name}.sthlp:{number}: malformed navigation entry")
+        if text.count("{") != text.count("}"):
+            errors.append(f"build/{name}.sthlp: unbalanced SMCL braces")
+        declared = re.findall(r"\{marker ([^}]+)\}", text)
+        if len(declared) != len(set(declared)):
+            errors.append(f"build/{name}.sthlp: duplicate markers")
+        jumps = re.findall(
+            r'(?:\{helpb?\s+|\{viewerjumpto\s+"[^"]+"\s+")(\w+)##([^}:\s"]+)', text
+        )
+        for target, anchor in jumps:
+            if target in helps and anchor not in markers[target]:
+                errors.append(f"build/{name}.sthlp: missing help target {target}##{anchor}")
+        if name in public:
+            for required in ("syntax", "description", "examples"):
+                if required not in markers[name]:
+                    errors.append(f"build/{name}.sthlp: missing {required} marker")
+                if f'"{name}##{required}"' not in text:
+                    errors.append(f"build/{name}.sthlp: missing {required} navigation")
+    return errors
+
+
+def test_documentation():
+    errors = documentation_errors()
+    assert not errors, "\n".join(errors)
+
+
+if __name__ == "__main__":
+    test_documentation()
+    print("Documentation links, tables, command index, and help navigation checked")

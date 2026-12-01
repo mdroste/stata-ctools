@@ -189,6 +189,32 @@ def test_group_windows_native():
         )
 
 
+def test_percentile_boundaries_native():
+    """Distinct collapse/_pctile/gstats rules and rare cegen overflow repair.
+
+    Use the release floating-point contract, assertions on all platforms,
+    and fatal undefined-behavior diagnostics where the toolchain supports it.
+    """
+    compiler = shlex.split(os.environ.get("CTOOLS_TEST_CC", os.environ.get("CC", "cc")))
+    flags = ["-std=c11", "-O2", "-flto", "-UNDEBUG", "-fno-sanitize-recover=all",
+             "-fno-fast-math", "-ffp-contract=off",
+             "-ffunction-sections", "-fdata-sections", "-I" + str(ROOT / "src")]
+    if platform.system() == "Windows":
+        flags += ["-DSYSTEM=STWIN32", "-Wl,--gc-sections"]
+    elif platform.system() == "Darwin":
+        flags += ["-DSYSTEM=APPLEMAC", "-Wl,-dead_strip", "-fsanitize=undefined"]
+    else:
+        flags += ["-DSYSTEM=STUNIX", "-D_GNU_SOURCE", "-Wl,--gc-sections",
+                  "-fsanitize=" + os.environ.get("CTOOLS_SANITIZERS", "undefined")]
+    with tempfile.TemporaryDirectory(prefix="ctools-percentile-boundaries-") as tmp:
+        source = unit(Path(tmp), "percentile_boundaries")
+        for case in ("COLLAPSE", "RANGE", "WINSOR", "EGEN"):
+            binary = Path(tmp) / (case + (".exe" if os.name == "nt" else ""))
+            compile_native([*compiler, *flags, "-DTEST_" + case, str(source), "-lm", "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=60)
+            print("PASS percentile boundaries " + case, flush=True)
+
+
 def test_labels_paths_native():
     """Full encoder/decoder protocol and failure-path native coverage.
 

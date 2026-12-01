@@ -40,7 +40,7 @@ single cluster exits with error 460 ("singleton cluster detected").
 | `cluster(varlist)` | Resample whole clusters instead of observations |
 | `idcluster(newvar)` | Number each drawn copy of a cluster, so a cluster drawn twice becomes two clusters; requires `cluster()`, cannot be combined with `weight()`. An existing variable of that name is replaced |
 | `weight(varname)` | Keep all observations and overwrite this existing numeric variable with the number of times each was drawn (0 if not drawn) |
-| `threads(#)` | Maximum threads; zero uses the ctools thread setting |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown |
 
 `strata()` and `cluster()` variables may be `strL` (including binary values).

@@ -517,6 +517,7 @@ program define _cbinscatter_impl, eclass
     * With rd(), one fit per group and interval
     if `linetype_num' > 0 {
         matrix __cbinscatter_coefs = J(`num_by_groups' * (`n_rd' + 1), 4, .)
+        matrix __cbinscatter_fit_basis = J(`num_by_groups' * (`n_rd' + 1), 6, .)
         matrix __cbinscatter_fit_stats = J(`num_by_groups' * (`n_rd' + 1), 2, .)
     }
 
@@ -666,7 +667,7 @@ program define _cbinscatter_impl, eclass
             if `"`legend'"' != "" local save_gropts `"`save_gropts' legend(`legend')"'
             local save_gropts `"`save_gropts' `options'"'
             local save_coefs
-            if `linetype_num' > 0 local save_coefs coefs(__cbinscatter_coefs)
+            if `linetype_num' > 0 local save_coefs coefs(__cbinscatter_fit_basis)
             local save_discrete
             if "`discrete'" != "" | `discrete_used' local save_discrete discrete
             local save_connect
@@ -767,20 +768,9 @@ program define _cbinscatter_impl, eclass
             if `linetype_num' > 0 & `"`coords'"' != "" {
                 forval r = 1/`nint' {
                     local row = (`g' - 1) * `nint' + `r'
-                    local coef_const = __cbinscatter_coefs[`row', 1]
-                    local coef_linear = __cbinscatter_coefs[`row', 2]
-                    if missing(`coef_const', `coef_linear') continue
-                    local f "`coef_linear'*x+`coef_const'"
-                    if `linetype_num' >= 2 {
-                        local coef_quad = __cbinscatter_coefs[`row', 3]
-                        if missing(`coef_quad') continue
-                        local f "`coef_quad'*x^2+`f'"
-                    }
-                    if `linetype_num' == 3 {
-                        local coef_cubic = __cbinscatter_coefs[`row', 4]
-                        if missing(`coef_cubic') continue
-                        local f "`coef_cubic'*x^3+`f'"
-                    }
+                    _cbinscatter_fit_expression __cbinscatter_fit_basis `row' `linetype_num'
+                    local f `"`r(expression)'"'
+                    if `"`f'"' == "" continue
                     local lo = `grp_x_min'
                     local hi = `grp_x_max'
                     if `r' > 1 local lo : word `=`r' - 1' of `rd'
@@ -879,6 +869,7 @@ program define _cbinscatter_impl, eclass
     ereturn matrix bindata = __cbinscatter_bins
     if `linetype_num' > 0 {
         ereturn matrix coefs = __cbinscatter_coefs
+        ereturn matrix fit_basis = __cbinscatter_fit_basis
         ereturn matrix fit_stats = __cbinscatter_fit_stats
     }
     if "`reportreg'" != "" {
@@ -965,6 +956,23 @@ program define _cbinscatter_impl, eclass
     }
 
     _ctools_cleanup cbinscatter
+end
+
+* Evaluate in the solver's coordinate system. Raw x powers can cancel even
+* when the fit is exact. Preserve doubles when serializing saved graph code.
+program define _cbinscatter_fit_expression, rclass
+    args basis row order
+    return local expression ""
+    if missing(`basis'[`row', 1], `basis'[`row', 5], `basis'[`row', 6]) exit
+    local center : display %24.17g `basis'[`row', 5]
+    local scale : display %24.17g `basis'[`row', 6]
+    local z "((x-(`center'))/(`scale'))"
+    local f : display %24.17g `basis'[`row', `order'+1]
+    forvalues j = `order'(-1)1 {
+        local a : display %24.17g `basis'[`row', `j']
+        local f "(`f')*`z'+(`a')"
+    }
+    return local expression `"`f'"'
 end
 
 * binscatter's e(y#_coefs) from cbinscatter's coefficients (columns: constant,
@@ -1222,7 +1230,7 @@ end
 * each by() group, then each y for each group, one row per bin up to
 * binscatter's number of bins) and <file>.do reads it, labels the variables
 * and redraws the graph with binscatter's twoway command. bins() and coefs()
-* name one matrix per y in cbinscatter's layout (e(bindata), e(coefs));
+* name one matrix per y (e(bindata), e(fit_basis));
 * bykeys() holds each group's value or value label, as compound-quoted words.
 program define _cbinscatter_savecsv
     version 14.1
@@ -1360,17 +1368,11 @@ program define _cbinscatter_savecsv
                 local bounds `lb' `rd' `ub'
                 forvalues counter_rd = 1/`rdnum' {
                     local i = `row0' + `counter_rd'
-                    local coef_cubic = 0
-                    local coef_quad = 0
-                    local coef_lin = `cm'[`i', 2]
-                    local coef_cons = `cm'[`i', 1]
-                    if `linetype' >= 2 local coef_quad = `cm'[`i', 3]
-                    if `linetype' == 3 local coef_cubic = `cm'[`i', 4]
-                    if !missing(`coef_cubic', `coef_quad', `coef_lin', `coef_cons') {
+                    _cbinscatter_fit_expression `cm' `i' `linetype'
+                    local f `"`r(expression)'"'
+                    if `"`f'"' != "" {
                         local leftbound : word `counter_rd' of `bounds'
                         local rightbound : word `=`counter_rd'+1' of `bounds'
-                        local f `coef_quad'*x^2+`coef_lin'*x+`coef_cons'
-                        if `linetype' == 3 local f `coef_cubic'*x^3+`f'
                         local fits `fits' (function `f', range(`leftbound' `rightbound') lcolor(`: word `c' of `lcolors''))
                     }
                 }
@@ -1574,12 +1576,13 @@ program define _cbinscatter_multi, eclass
             if !_rc drop `genxq'
             exit `run_rc'
         }
-        tempname bins`k' coefs`k'
+        tempname bins`k' coefs`k' basis`k'
         matrix `bins`k'' = e(bindata)
         local has_fit = 0
         capture confirm matrix e(coefs)
         if !_rc {
             matrix `coefs`k'' = e(coefs)
+            matrix `basis`k'' = e(fit_basis)
             local has_fit = 1
         }
         tempname ycoefs`k'
@@ -1600,6 +1603,8 @@ program define _cbinscatter_multi, eclass
         local ngroups = e(num_groups)
         local nq = e(nquantiles)
         local ltype `e(linetype)'
+        local lt_num = cond(inlist("`ltype'", "none", "n", "connect"), 0, ///
+            cond(inlist("`ltype'", "quadratic", "qfit"), 2, cond("`ltype'" == "cubic", 3, 1)))
         if "`rd'" != "" {
             tempname rdintervals
             matrix `rdintervals' = e(rdintervals)
@@ -1659,7 +1664,7 @@ program define _cbinscatter_multi, eclass
             }
             forval j = 1/`ynum' {
                 local bins_list `bins_list' `bins`j''
-                if `has_fit' local coefs_list `coefs_list' `coefs`j''
+                if `has_fit' local coefs_list `coefs_list' `basis`j''
             }
             local lt = lower("`ltype'")
             local lt_num = cond(inlist("`lt'", "none", "n", "connect"), 0, ///
@@ -1739,18 +1744,9 @@ program define _cbinscatter_multi, eclass
                 if `has_fit' & "`ltype'" != "connect" & "`ltype'" != "none" {
                     forval r = 1/`nint' {
                         local row = (`g' - 1) * `nint' + `r'
-                        local b0 = `coefs`j''[`row', 1]
-                        local b1 = `coefs`j''[`row', 2]
-                        if missing(`b0', `b1') continue
-                        local f "`b1'*x+`b0'"
-                        if colsof(`coefs`j'') >= 3 {
-                            local b2 = `coefs`j''[`row', 3]
-                            if !missing(`b2') local f "`b2'*x^2+`f'"
-                        }
-                        if colsof(`coefs`j'') >= 4 {
-                            local b3 = `coefs`j''[`row', 4]
-                            if !missing(`b3') local f "`b3'*x^3+`f'"
-                        }
+                        _cbinscatter_fit_expression `basis`j'' `row' `lt_num'
+                        local f `"`r(expression)'"'
+                        if `"`f'"' == "" continue
                         local lo = `xmin'
                         local hi = `xmax'
                         if `r' > 1 local lo : word `=`r' - 1' of `rd'
@@ -1810,7 +1806,10 @@ program define _cbinscatter_multi, eclass
     ereturn scalar discrete = `discrete_used'
     forval j = 1/`ynum' {
         ereturn matrix bindata_y`j' = `bins`j''
-        if `has_fit' ereturn matrix coefs_y`j' = `coefs`j''
+        if `has_fit' {
+            ereturn matrix coefs_y`j' = `coefs`j''
+            ereturn matrix fit_basis_y`j' = `basis`j''
+        }
     }
     if `has_ycoefs' {
         forval j = `ynum'(-1)1 {

@@ -124,9 +124,10 @@ class performance_ProfileEvidence(unittest.TestCase):
     def test_refresh_names_and_best_of_passes(self):
         select = bench_profiles.profile_select
         self.assertEqual(select(["sort"]), ["sort", "sort_str"])
-        self.assertEqual(select(["csort"]), ["sort", "sort_str"])  # hashsort is not charted
-        self.assertEqual(select(["hashsort", "reghdfe_3fe"]), ["hashsort", "reghdfe_3fe"])
-        self.assertIn("gregress", select(["creghdfe"]))
+        self.assertEqual(select(["csort"]), ["sort", "sort_str"])
+        self.assertEqual(select(["cmerge"]), ["merge", "merge_11"])  # join is not charted
+        self.assertEqual(select(["join", "reghdfe_3fe"]), ["join", "reghdfe_3fe"])
+        self.assertIn("fereg_5fe", select(["creghdfe"]))
         for wrong in ("cfuzzyjoin", "reclink", "nosuchcommand"):
             with self.assertRaises(ValueError):
                 select([wrong])

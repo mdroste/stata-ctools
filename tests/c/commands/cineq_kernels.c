@@ -460,6 +460,117 @@ static void test_boot(void)
     free(cols);
 }
 
+
+/* Evaluate exact draw counts, independently materializing their observations
+   for the ordinary statistic/decomposition path. Empty categories are omitted
+   from the reference, and undrawn zeros/negatives are absent from its input. */
+static void check_boot_support(const double *x, size_t n, const uint32_t *cnt, int grouped)
+{
+    ci_column *cols = NULL;
+    size_t K = 0, shown = 0;
+    char bad[64];
+    const char *why = NULL;
+    assert(!ci_parse_columns("gini ge0 gem1 ge1 ge2 a1 a2 vlog", "", &cols, &K, &shown,
+                             bad, sizeof(bad), &why));
+    ci_stat stats[8];
+    assert(K == 8);
+    for (size_t j = 0; j < K; j++) stats[j] = cols[j].stat;
+    ci_plan plan;
+    assert(!ci_plan_build(&plan, stats, K, 1, MV));
+    uint32_t subid[3] = {0, n == 2 ? 1 : 0, 1}, fpos[3] = {0, 1, 2};
+    size_t fstart[3] = {0, n - 1, n};
+    double lr[3], m0 = 0.0;
+    for (size_t i = 0; i < n; i++) m0 += x[i] / (double)n;
+    assert(m0 > 0.0);
+    for (size_t i = 0; i < n; i++) lr[i] = log(x[i] / m0);
+    ci_bgroup grp = {0};
+    grp.n = n; grp.x = x; grp.m0 = m0; grp.lr = lr;
+    grp.sub = grouped ? subid : NULL;
+    grp.K = grouped ? 2 : 0;
+    grp.fpos = fpos; grp.fstart = fstart;
+    size_t nd = grouped ? ci_decomp_columns(&plan) : 0;
+    ci_bsums block[1];
+    double subsums[2 * (4 + CI_MAX_ALPHA)], subgini[2], actual[32], expected[32];
+    ci_brep_values(&plan, nd, &grp, cnt, block, 1, grouped ? subsums : NULL,
+                   4 + plan.nalpha, subgini, actual, 1);
+    double draw[16]; size_t count = 0;
+    for (size_t i = 0; i < n; i++)
+        for (uint32_t k = 0; k < cnt[i]; k++) draw[count++] = x[i];
+    ci_moments total;
+    assert(ci_segment_stats(&plan, draw, NULL, count, expected, &total, 1) == STATA_OK);
+    if (grouped)
+    {
+        ci_moments moments[2]; double sub[16]; size_t active = 0;
+        for (uint32_t g = 0; g < 2; g++)
+        {
+            count = 0;
+            for (size_t i = 0; i < n; i++)
+                if (subid[i] == g)
+                    for (uint32_t k = 0; k < cnt[i]; k++) draw[count++] = x[i];
+            if (!count) continue;
+            assert(ci_segment_stats(&plan, draw, NULL, count, sub + active * K,
+                                    moments + active, 1) == STATA_OK);
+            active++;
+        }
+        ci_decomp_input in = {0};
+        in.K = active; in.mom = moments; in.sub = sub; in.whole = expected; in.total = total;
+        ci_decomp_compute(&plan, &in, expected + K);
+    }
+    for (size_t j = 0; j < K + nd; j++)
+    {
+        if (expected[j] == MV) assert(actual[j] == MV);
+        else assert(fabs(actual[j] - expected[j]) <= 1e-11 * fmax(1.0, fabs(expected[j])));
+    }
+    free(cols);
+}
+
+static void test_boot_support(void)
+{
+    const uint32_t counts[][3] = {{2, 0, 0}, {1, 1, 0}, {0, 2, 0}};
+    const double zero[2] = {0, 2}, negative[2] = {-1, 3}, positive[2] = {1, 3};
+    for (size_t i = 0; i < 3; i++)
+    {
+        check_boot_support(zero, 2, counts[i], 0);
+        check_boot_support(negative, 2, counts[i], 0);
+        check_boot_support(positive, 2, counts[i], 1);
+    }
+    const double subgroup[3] = {0, 2, 4};
+    const uint32_t without_zero[3] = {0, 1, 2}, with_zero[3] = {1, 1, 1};
+    check_boot_support(subgroup, 3, without_zero, 1);
+    check_boot_support(subgroup, 3, with_zero, 1);
+}
+
+static void test_income_scales(void)
+{
+    ci_stat stats[] = {{CI_GE, 0, 0, 0, 0}, {CI_GE, -1, 0, 0, 0},
+                       {CI_VLOG, 0, 0, 0, 0}};
+    ci_plan plan;
+    assert(!ci_plan_build(&plan, stats, 3, 0, MV));
+    const double scales[] = {1e-100, 1.0, 1e100};
+    for (size_t i = 0; i < 3; i++)
+    {
+        double x[] = {scales[i], scales[i] * 1e20}, out[3];
+        ci_moments mom;
+        assert(ci_segment_stats(&plan, x, NULL, 2, out, &mom, 1) == STATA_OK);
+        assert(near(out[0], log(5e19) - log(1e20) / 2.0, 1e-12));
+        assert(near(out[1], 1.25e19, 1e-12));
+        assert(near(out[2], pow(log(1e20) / 2.0, 2), 1e-12));
+    }
+    const double units[] = {1e-300, 1e-8, 1.0, 1e300};
+    for (size_t i = 0; i < 4; i++)
+    {
+        double x[] = {units[i], 2 * units[i]}, source[] = {2 * units[i], 4 * units[i]};
+        const double *sources[] = {source}; size_t bad;
+        assert(!ci_sources_check(x, sources, 1, 2, &bad) && bad == 0);
+        sources[0] = x;
+        assert(ci_sources_check(x, sources, 1, 2, &bad));
+    }
+    /* Cancellation among large sources must not overflow their validation. */
+    double x[] = {1e300}, a[] = {8e307}, b[] = {-8e307}, c[] = {1e300};
+    const double *sources[] = {a, b, c}; size_t bad;
+    assert(ci_sources_check(x, sources, 3, 1, &bad));
+}
+
 #define STEP(f)                                                                                    \
     do                                                                                             \
     {                                                                                              \
@@ -474,6 +585,8 @@ int main(void)
     STEP(test_segment);
     STEP(test_sources);
     STEP(test_boot);
+    STEP(test_boot_support);
+    STEP(test_income_scales);
     puts("cineq_kernels: ok");
     return 0;
 }

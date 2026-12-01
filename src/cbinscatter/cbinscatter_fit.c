@@ -56,7 +56,7 @@ static void poly_to_x_basis(const ST_double *a, ST_int p, ST_double center,
  * and the kept terms interpolate the weighted mean of y at each value.
  * Returns 1 after fitting so, 0 when x has more distinct values. */
 static int fit_few_values(const ST_double *y, const ST_double *x, const ST_double *weights,
-                          ST_int N, ST_int order, ST_double *coefs, ST_double *r2)
+                          ST_int N, ST_int order, ST_double *coefs, ST_double *basis_out, ST_double *r2)
 {
     ST_double vals[4], sw[4] = {0.0}, swy[4] = {0.0}, mean[4];
     ST_double col[4][4], basis[4][4], system[4][5];
@@ -131,7 +131,10 @@ static int fit_few_values(const ST_double *y, const ST_double *x, const ST_doubl
         for (ST_int t = j + 1; t < d; t++) z -= system[j][t] * system[t][d];
         system[j][d] = z / system[j][j];
         coefs[power[kept[j]]] = system[j][d] / pow(scale, (double)power[kept[j]]);
+        basis_out[power[kept[j]]] = system[j][d];
     }
+    basis_out[4] = 0.0;
+    basis_out[5] = scale;
     ST_double ybar = total_wy / total_w, tss = 0.0, rss = 0.0;
     for (ST_int i = 0; i < N; i++) {
         ST_int k = 0;
@@ -160,7 +163,8 @@ static ST_retcode fit_polynomial_joint(
     const ST_int *fe_vars,       /* G x N column-major levels 1..L, or NULL */
     ST_int G,
     const BinscatterConfig *config,
-    ST_double *coefs,            /* order + 1 */
+    ST_double *coefs,            /* order + 1, raw powers for compatibility */
+    ST_double *basis_out,        /* a0..a3, center, scale for curve evaluation */
     ST_double *r2
 ) {
     ST_retcode rc = CBINSCATTER_OK;
@@ -176,8 +180,10 @@ static ST_retcode fit_polynomial_joint(
     }
     if (!controls) K = 0;
     for (j = 0; j <= order; j++) coefs[j] = 0.0;
+    for (j = 0; j < 5; j++) basis_out[j] = 0.0;
+    basis_out[5] = 1.0;
     *r2 = 0.0;
-    if (K == 0 && G == 0 && fit_few_values(y, x, weights, N, order, coefs, r2))
+    if (K == 0 && G == 0 && fit_few_values(y, x, weights, N, order, coefs, basis_out, r2))
         return CBINSCATTER_OK;
 
     const ST_int num_blocks = cbs_num_blocks(N);
@@ -368,6 +374,9 @@ static ST_retcode fit_polynomial_joint(
         if (G > 0) a[0] -= a[j] * dmean[j];
     }
     poly_to_x_basis(a, p, xbar, scale, coefs);
+    for (j = 0; j <= p && j < 4; j++) basis_out[j] = a[j];
+    basis_out[4] = xbar;
+    basis_out[5] = scale;
 
 cleanup:
     free(wbar); free(XtX); free(Xty); free(b); free(v);
@@ -401,7 +410,7 @@ ST_retcode fit_group_polynomial(
     if (!group->fit_coefs) return CBINSCATTER_ERR_MEMORY;
 
     ST_retcode rc = fit_polynomial_joint(y, x, weights, N, order, controls, K,
-                                         fe_vars, G, config, group->fit_coefs,
+                                         fe_vars, G, config, group->fit_coefs, group->fit_basis,
                                          &group->fit_r2);
     if (rc == CBINSCATTER_OK) {
         group->fit_order = order;
@@ -473,9 +482,11 @@ ST_retcode fit_all_groups_rd(
     const ST_int nint = config->n_rd + 1;
     size_t rows = (size_t)G * (size_t)nint;
     results->rd_coefs = (ST_double *)malloc(rows * 4 * sizeof(ST_double) + 1);
+    results->rd_basis = (ST_double *)malloc(rows * 6 * sizeof(ST_double) + 1);
     results->rd_stats = (ST_double *)malloc(rows * 2 * sizeof(ST_double) + 1);
-    if (!results->rd_coefs || !results->rd_stats) return CBINSCATTER_ERR_MEMORY;
+    if (!results->rd_coefs || !results->rd_basis || !results->rd_stats) return CBINSCATTER_ERR_MEMORY;
     for (size_t k = 0; k < rows * 4; k++) results->rd_coefs[k] = SV_missval;
+    for (size_t k = 0; k < rows * 6; k++) results->rd_basis[k] = SV_missval;
     for (size_t k = 0; k < rows * 2; k++) results->rd_stats[k] = SV_missval;
     if (order < 1 || order > 3) return CBINSCATTER_OK;
 
@@ -515,10 +526,12 @@ ST_retcode fit_all_groups_rd(
                 break;
             }
             ST_double coefs[4] = {0.0, 0.0, 0.0, 0.0}, r2 = 0.0;
-            rc = fit_polynomial_joint(ys, xs, ws, n, order, NULL, 0, NULL, 0, config, coefs, &r2);
+            ST_double basis[6];
+            rc = fit_polynomial_joint(ys, xs, ws, n, order, NULL, 0, NULL, 0, config, coefs, basis, &r2);
             if (rc != CBINSCATTER_OK) break;
             size_t row = (size_t)g * nint + r;
             for (ST_int j = 0; j <= order; j++) results->rd_coefs[row * 4 + j] = coefs[j];
+            memcpy(results->rd_basis + row * 6, basis, sizeof(basis));
             results->rd_stats[row * 2] = r2;
             results->rd_stats[row * 2 + 1] = (ST_double)n;
         }

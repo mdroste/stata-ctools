@@ -19,7 +19,6 @@
 
 #include "ctools_alloc.h"
 #include "ctools_config.h"
-#include "ctools_select.h"
 #include "cegen_internal.h"
 
 /* egen group(, label) defines at most this many label values */
@@ -374,31 +373,38 @@ static stata_retcode keys_cut(const cegen_job *job, const stata_data *data, doub
         if (m)
         {
             cuts[ncuts++] = lo;
-            /* Ascending quantiles: each selection leaves everything before
-             * its position no larger, so the next one only works to its right */
-            size_t done = 0;
+            /* Select all needed ranks together. Repeatedly selecting from
+             * the remaining tail made many bins cost almost one scan of the
+             * sample per bin. Keep cut's exact integer rank formula and its
+             * averaging rule; only rank selection is shared with xtile. */
+            const size_t cap = nq - 1 > m / 2 ? m : 2 * (nq - 1);
+            size_t *ranks = (size_t *)ctools_safe_malloc2(cap ? cap : 1, sizeof(size_t));
+            if (!ranks)
+            {
+                free(work);
+                free(cuts);
+                return STATA_ERR_MEMORY;
+            }
+            size_t nr = 0;
             for (size_t k = 1; k < nq; k++)
             {
                 int pair = 0;
                 const size_t pos = cut_quantile_position(m, k, nq, &pair);
-                if (pos < done)
-                {
-                    /* the same value as the quantile before */
-                    cuts[ncuts] = cuts[ncuts - 1];
-                    ncuts++;
-                    continue;
-                }
-                double q = ctools_quickselect_double(work + done, m - done, pos - done);
+                if (!nr || ranks[nr - 1] < pos)
+                    ranks[nr++] = pos;
+                if (pair && pos + 1 < m && ranks[nr - 1] < pos + 1)
+                    ranks[nr++] = pos + 1;
+            }
+            cegen_select_ranks(work, m, ranks, nr, cegen_threads_for(n));
+            free(ranks);
+            for (size_t k = 1; k < nq; k++)
+            {
+                int pair = 0;
+                const size_t pos = cut_quantile_position(m, k, nq, &pair);
+                double q = work[pos];
                 if (pair && pos + 1 < m)
-                {
-                    double next = work[pos + 1];
-                    for (size_t j = pos + 2; j < m; j++)
-                        if (work[j] < next)
-                            next = work[j];
-                    q = (q + next) / 2.0;
-                }
+                    q = (q + work[pos + 1]) / 2.0;
                 cuts[ncuts++] = q;
-                done = pos;
             }
             cuts[ncuts++] = hi + 1.0;
         }

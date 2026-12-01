@@ -48,9 +48,9 @@ static int strl_has_long(int idx)
     return found;
 }
 
-/* Fill column j of fd with strL variable idx, each value cut to its first
- * CFJ_STR_MAXLEN bytes (the column the loader read in its place is freed) */
-static stata_retcode load_strl_cut(ctools_filtered_data *fd, size_t j, int idx)
+/* Fill a stand-in column with complete strL text. Only match opts into
+ * long values; link/group retain their existing input contract. */
+static stata_retcode load_strl_cut(ctools_filtered_data *fd, size_t j, int idx, int allow_long)
 {
     stata_variable *v = &fd->data.vars[j];
     const size_t n = fd->data.nobs;
@@ -92,12 +92,13 @@ static stata_retcode load_strl_cut(ctools_filtered_data *fd, size_t j, int idx)
             rc = STATA_ERR_STATA_READ;
             break;
         }
-        if ((size_t)len > CFJ_STR_MAXLEN) {
+        if (!allow_long && (size_t)len > CFJ_STR_MAXLEN) {
             SF_error("cfuzzyjoin: strL text longer than 2045 bytes is not supported; shorten the matching variable explicitly\n");
             rc = STATA_ERR_INVALID_INPUT;
             break;
         }
         size_t keep = (size_t)len;
+        if (keep > v->str_maxlen) v->str_maxlen = keep;
         char *s = (char *)malloc(keep + 1);
         if (!s)
         {
@@ -114,6 +115,8 @@ static stata_retcode load_strl_cut(ctools_filtered_data *fd, size_t j, int idx)
 
 stata_retcode cfj_load(ctools_filtered_data *fd, int first, int count, int flags)
 {
+    const int allow_long = (flags & CFJ_LOAD_LONG) != 0;
+    flags &= ~CFJ_LOAD_LONG;
     if (count < 1 || count > 4096)
         return STATA_ERR_INVALID_INPUT;
     int idx[4096];
@@ -169,7 +172,7 @@ stata_retcode cfj_load(ctools_filtered_data *fd, int first, int count, int flags
 
     for (int j = 0; j < count && ncut && !rc; j++)
         if (cut[j])
-            rc = load_strl_cut(fd, (size_t)j, first + j);
+            rc = load_strl_cut(fd, (size_t)j, first + j, allow_long);
     if (rc)
         ctools_filtered_data_free(fd);
     return rc;

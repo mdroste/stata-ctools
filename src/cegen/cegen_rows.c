@@ -434,6 +434,38 @@ static void rows_chain(const cegen_job *job, const double **x, size_t k, size_t 
    Driver
    --------------------------------------------------------------------------- */
 
+/* The regular row kernel shares whole rows between workers, so its work is
+ * proportional to the number of cells, not just the number of rows. Keep
+ * roughly MIN_OBS_PER_THREAD cells per worker without multiplying n*k (which
+ * could overflow). Early-exit functions retain the row-based policy: they
+ * often read only the first column, however wide the varlist is. Integer
+ * promotion chains also keep their existing policy, since each of their
+ * separate parallel regions processes just one column.
+ *
+ * benchmarks/cegen_improvements.py covers 4..512 columns and the old
+ * 199999/200000-row boundary: at 512 columns, leaving about 102 million
+ * cell visits serial made the median roughly ten times slower below it. */
+static int rows_threads_for(size_t n, size_t k, cegen_fn fn)
+{
+    const int existing = cegen_threads_for(n);
+#ifdef _OPENMP
+    if (existing > 1 || !n || !k)
+        return existing;
+    if (fn == CEGEN_FN_ROWFIRST || fn == CEGEN_FN_ROWLAST ||
+        fn == CEGEN_FN_ANYMATCH || fn == CEGEN_FN_ANYVALUE || fn == CEGEN_FN_DIFF)
+        return existing;
+    const size_t rows_per_thread = MIN_OBS_PER_THREAD / k + (MIN_OBS_PER_THREAD % k != 0);
+    const size_t useful = n / rows_per_thread;
+    const int limit = ctools_get_max_threads();
+    if (useful >= 2 && limit > 1)
+        return useful < (size_t)limit ? (int)useful : limit;
+#else
+    (void)k;
+    (void)fn;
+#endif
+    return existing;
+}
+
 stata_retcode cegen_rows_run(const cegen_job *job, stata_data *data, cegen_result *result,
                              cegen_report *report)
 {
@@ -489,7 +521,7 @@ stata_retcode cegen_rows_run(const cegen_job *job, stata_data *data, cegen_resul
     context.stepwise = job->fn == CEGEN_FN_ROWTOTAL && job->type == CEGEN_T_FLOAT;
 
     const int needs_buffer = job->fn == CEGEN_FN_ROWMEDIAN || job->fn == CEGEN_FN_ROWPCTILE;
-    const int threads = cegen_threads_for(n);
+    const int threads = rows_threads_for(n, k, job->fn);
     double *out = result->num;
     int failed = 0;
 #pragma omp parallel num_threads(threads) if (threads > 1)

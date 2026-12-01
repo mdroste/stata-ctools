@@ -40,6 +40,15 @@ program define creghdfe_p, rclass
         }
     }
 
+    local depvar `e(depvar)'
+    if "`d'`xbd'`dresiduals'" != "" {
+        * An absent y must not abbreviate to a different variable such as y_old.
+        local base = regexr("`depvar'", "^.*[.]", "")
+        confirm numeric variable `base', exact
+        quietly tsrevar `depvar'
+        local depvar `r(varlist)'
+    }
+
     if "`xb'" != "" | "`stdp'" != "" {
         * xb/stdp: use standard predict
         PredictXB `varlist' `if' `in', `xb' `stdp'
@@ -56,19 +65,19 @@ program define creghdfe_p, rclass
         * d: y - xb - resid = fixed effects
         tempvar xbvar
         PredictXB `xbvar' `if' `in', xb
-        gen double `varlist' = `e(depvar)' - `xbvar' - `e(resid)' `if' `in'
+        gen double `varlist' = `depvar' - `xbvar' - `e(resid)' `if' `in'
         label var `varlist' "d[`fixed_effects']"
     }
     else if "`xbd'" != "" {
         * xbd: y - resid = xb + d = fitted values including FE
-        gen double `varlist' = `e(depvar)' - `e(resid)' `if' `in'
+        gen double `varlist' = `depvar' - `e(resid)' `if' `in'
         label var `varlist' "Xb + d[`fixed_effects']"
     }
     else if "`dresiduals'" != "" {
         * dresiduals: y - xb = d + resid
         tempvar xbvar
         PredictXB `xbvar' `if' `in', xb
-        gen double `varlist' = `e(depvar)' - `xbvar' `if' `in'
+        gen double `varlist' = `depvar' - `xbvar' `if' `in'
     }
     else {
         error 100

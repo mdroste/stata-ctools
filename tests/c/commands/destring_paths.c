@@ -37,7 +37,11 @@ static ST_retcode error_message(char *message){(void)message;return 0;}
 stata_retcode ctools_store_filtered_rowpar(double *x,size_t n,int col,perm_idx_t *map)
 { return ctools_store_filtered(x,n,col,map); }
 #include "ctools_types.c"
+/* This fixture's loader uses tracked_malloc for the row map. Production
+ * transfers its aligned allocation to the stage instead. */
+#define ctools_aligned_free tracked_free
 #include "cdestring/cdestring_impl.c"
+#undef ctools_aligned_free
 
 static void init(int rows,int vars)
 {

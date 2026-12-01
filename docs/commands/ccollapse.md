@@ -26,7 +26,7 @@ with `stat` one of `mean` (the default), `median`, `p1` to `p99`, `sd`, `semean`
 | `fast` | Accepted; no effect (see below) |
 | `clabel` | Label targets "stat of varname" (an undocumented option of `collapse`) |
 | `frame(name)` | Accepted and has no effect, as in `collapse` |
-| `threads(#)` | Maximum number of threads, 1 to 256 |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown |
 
 ## Saved results
@@ -50,7 +50,7 @@ with `stat` one of `mean` (the default), `median`, `p1` to `p99`, `sd`, `semean`
 `ccollapse` gives the same results as `collapse`, except as follows.
 
 - **Exact agreement.** `count`, `percent`, `min`, `max`, `first`, `last`, `firstnm`, `lastnm`, the percentiles and `iqr` are identical, apart from the weighted percentiles described next. `sum`, `rawsum`, `mean`, `sebinomial` and `sepoisson` are identical on data sorted by the `by()` variables.
-- **Weighted percentiles at an exact boundary.** When a weighted percentile falls exactly between two values (the running weight reaches P·W/100 exactly) and the weights are not exactly representable (0.1, 0.7, ...), `collapse`'s result depends on the order of the observations and on `set processors`: it is either the mean of the two values or the lower one. `ccollapse` gives the same result for any order and number of threads, which can be the other of `collapse`'s two answers. With weights whose sums are exact (integers, halves, `float` values), the results are identical. Groups whose `iweight`s sum to zero or less are rescaled as in `collapse` (each weight becomes w·n/W, and the percentile is found on that running total to within 1e-6); a total of exactly zero gives missing.
+- **Weighted percentiles.** Positive weights use `collapse`'s boundary rule, including its absolute 1e-6 tolerance just above a cumulative-weight boundary. Rounding of inexact weights can still change which adjacent values are selected; the difference can be half their gap. These percentiles are independent of observation order and thread count. Nonpositive iweight totals use `collapse`'s rescaled rule; a zero total gives missing.
 - **Order of summation.** On data not sorted by the `by()` variables, `collapse` sums each group in an order that changes from run to run, so two runs can give sums that differ in the last digits. `ccollapse` sums in the order of the observations and gives the same result on every run and for any number of threads.
 - **Standard deviations.** Stata/MP forms the sum of squared deviations of a group in as many pieces as it has processors, so `sd` and `semean` from `collapse` change in the last digit with `set processors`. With one processor `ccollapse` matches `collapse` exactly for unweighted, `fweight`ed and `iweight`ed data; with `aweight`s the two can differ in the last digit.
 - **`fast`** has no effect: there is no copy of the data to skip.

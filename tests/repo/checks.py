@@ -442,6 +442,11 @@ def docs_main(argv=None):
             errors.append(f"{name}: not regenerated evidence; see docs/development/README.md")
     if errors:
         raise SystemExit("\n".join(errors))
+    from tests.repo.check_docs import documentation_errors
+
+    errors = documentation_errors()
+    if errors:
+        raise SystemExit("\n".join(errors))
     print(f"docs tree checked ({len(files)} files)")
 
 

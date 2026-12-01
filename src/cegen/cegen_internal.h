@@ -263,6 +263,13 @@ double cegen_percentile(double *work, size_t n, double p, int by_formula);
 /* Median of the n nonmissing values in work (reordered); missing when n is 0 */
 double cegen_median(double *work, size_t n);
 
+/* Select ascending, distinct zero-based ranks of n nonmissing values in work
+ * (cegen_xtile.c). Afterwards work[ranks[j]] is the requested order statistic;
+ * other entries are unspecified, not necessarily a partition/permutation.
+ * Uses the parallel selector when useful, with allocation-free serial
+ * multiselection as its fallback. nr == 0 is a no-op. */
+void cegen_select_ranks(double *work, size_t n, const size_t *ranks, size_t nr, int threads);
+
 /* ---------------------------------------------------------------------------
    Storage types and the store phase (cegen_store.c)
    --------------------------------------------------------------------------- */

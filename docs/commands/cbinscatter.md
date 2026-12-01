@@ -14,7 +14,8 @@ cbinscatter yvar [yvar ...] xvar [if] [in] [weight] [, options]
 
 ## Options
 
-### Main Options
+### Main options
+
 | Option | Description |
 |--------|-------------|
 | `nquantiles(#)` (`n()`) | Number of bins (default 20, at least 2; the bins of all `by()` groups together may not exceed `c(max_matdim)`). Unlike binscatter, more than 100 bins are allowed |
@@ -22,14 +23,16 @@ cbinscatter yvar [yvar ...] xvar [if] [in] [weight] [, options]
 | `absorb(varlist)` | Fixed effects to absorb via HDFE (numeric or string; any codes) |
 | `by(varname)` | Create separate series by group |
 | `method(string)` | `classic` (default) residualizes x and y; `binsreg` bins raw x and adjusts bin means jointly with controls |
-| `threads(#)` | Maximum threads; zero uses the ctools thread setting |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 
-### Line Fitting Options
+### Line fitting options
+
 | Option | Description |
 |--------|-------------|
 | `linetype(type)` | Fit line type: `none`, `linear` (default), `qfit`/`quadratic`, `cubic` |
 
-### Data Options
+### Data options
+
 | Option | Description |
 |--------|-------------|
 | `discrete` | Treat x as discrete (one bin per unique value) |
@@ -45,7 +48,8 @@ cbinscatter yvar [yvar ...] xvar [if] [in] [weight] [, options]
 `medians`, `noaddmean`, `rd()`, `xq()` and the random-subsample options belong to the classic method and
 are not allowed with `method(binsreg)`. They can be combined with several y variables, `by()`, `controls()` and `absorb()`.
 
-### Graph Options
+### Graph options
+
 | Option | Description |
 |--------|-------------|
 | `nograph` | Suppress graph output |
@@ -81,7 +85,8 @@ With `method(binsreg)`, singleton fixed-effect groups are kept, both in the bins
 center the adjusted means. To compare with `binsreg`, run `binsreg` with `reghdfeopt(keepsingletons)` and the
 same bins; dropping singletons can shift the adjusted means even when the bin contrasts agree.
 
-### Reporting Options
+### Reporting options
+
 | Option | Description |
 |--------|-------------|
 | `reportreg` | Report underlying regression |
@@ -125,11 +130,12 @@ cbinscatter price mpg, nograph savedata(mybins)
 cbinscatter price mpg, linetype(cubic) verbose
 ```
 
-## Stored Results
+## Stored results
 
 `cbinscatter` stores the following in `e()`:
 
 ### Scalars
+
 | Result | Description |
 |--------|-------------|
 | `e(N)` | Number of observations used |
@@ -139,6 +145,7 @@ cbinscatter price mpg, linetype(cubic) verbose
 | `e(discrete)` | 1 if the bins are the values of x |
 
 ### Macros
+
 | Result | Description |
 |--------|-------------|
 | `e(cmd)` | `cbinscatter` |
@@ -153,21 +160,24 @@ cbinscatter price mpg, linetype(cubic) verbose
 | `e(graphcmd)` | The `twoway` command that drew the graph |
 
 ### Matrices
+
 | Result | Description |
 |--------|-------------|
 | `e(bindata)` | Bin statistics: by_group, bin_id, x_mean, y_mean, n_obs |
 | `e(coefs)` | Fit line coefficients per by-group (and `rd()` interval): constant, x, x^2, x^3 (if linetype specified) |
+| `e(fit_basis)` | Stable curve coefficients a0, a1, a2, a3, center, scale; evaluate in z = (x - center) / scale |
 | `e(fit_stats)` | R-squared and number of observations of each fit |
 | `e(rdintervals)` | With `rd()`, each interval's bounds (`gt`, `lt_eq`), as in binscatter |
 | `e(y#_coefs)` | Fit coefficients of the #th y variable, as in binscatter: x terms from the highest power down, then `_cons`; one row per `by#:rd#` |
 | `e(byvalues)` | With a numeric `by()`, its values (rows `by1`, `by2`, ...), as in binscatter |
 
 ### Functions
+
 | Result | Description |
 |--------|-------------|
 | `e(sample)` | The estimation sample, as in binscatter |
 
-## How Binning Works
+## How binning works
 
 1. **Residualization** (if controls or absorb specified):
    - OLS residualization for controls
@@ -185,12 +195,13 @@ cbinscatter price mpg, linetype(cubic) verbose
    - Supports linear, quadratic, and cubic fits
    - Powers of centered, scaled x; redundant terms are omitted, as `regress` does
 
-## Technical Notes
+## Technical notes
 
 - Missing values in x, y, controls, or absorb variables drop observations
 - `absorb()` values only label groups: negative, fractional, large (e.g. 11-digit) and string codes are allowed
 - With `by()`, all groups use the quantile bins of the pooled sample, as in `binscatter`, and each group gets its own fit line. With `method(binsreg)`, each group is binned separately.
 - The `discrete` option creates one bin per unique x value; with `method(binsreg)` those means are adjusted for controls/absorb like quantile bins
+- Graphs and saved graph commands evaluate the centered polynomial in `e(fit_basis)` to avoid cancellation when x has a large offset. The raw-power coefficients remain in `e(coefs)` for compatibility. Multiple outcomes store `e(fit_basis_y#)` for each outcome.
 - `method(classic)` with controls/absorb fits the line to the residualized data with the sample means added back (binscatter's convention), so `e(coefs)` matches binscatter's `e(y1_coefs)` (which lists `_cons` last)
 - `method(binsreg)` fits the polynomial jointly with the controls and absorbed effects and evaluates it at the controls' means (binsreg's `polyreg()` convention)
 
@@ -209,7 +220,7 @@ With `method(binsreg)`, collinear controls are omitted, also with `absorb()`, so
 a duplicate control does not change the bin means. If the adjustment cannot be
 computed, `cbinscatter` exits with an error.
 
-## See Also
+## See also
 
 - [ctools Overview](../../README.md)
 - [creghdfe](creghdfe.md) - Regression with HDFE

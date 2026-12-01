@@ -94,6 +94,7 @@ typedef struct {
     BinStats *bins;          /* Array of bin statistics */
     /* Fit coefficients (if line requested) */
     ST_int fit_order;        /* Polynomial order (1=linear, 2=quad, etc.) */
+    ST_double fit_basis[6]; /* a0..a3 in z=(x-center)/scale, center, scale */
     ST_double *fit_coefs;    /* Coefficients [fit_order+1] */
     ST_double fit_r2;        /* R-squared of fit */
     ST_int fit_n;            /* Observations used in fit */
@@ -111,6 +112,7 @@ typedef struct {
     ST_int obs_dropped;      /* Observations dropped (missing, etc.) */
     /* With rd(): (num_by_groups * (n_rd + 1)) rows of 4 coefficients and of
      * (r2, N), by-group major; missing where an interval has no observations */
+    ST_double *rd_basis;     /* Six centered-fit values per group/interval */
     ST_double *rd_coefs;
     ST_double *rd_stats;
 } BinscatterResults;

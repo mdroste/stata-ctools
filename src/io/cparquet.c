@@ -4,11 +4,17 @@
  *   cparquet describe       the same; then every page is decoded, and an
  *                           unreadable file reports -1 rows, as Stata's
  *                           describe does
+ *   cparquet start          starts what scan does on threads that keep
+ *                           running after the call returns, while Stata
+ *                           copies the data in memory for undo; reports
+ *                           nothing (scan does)
  *   cparquet scan           decodes the selected columns over the row range
- *                           (in parallel) and reports each one's Stata
- *                           storage type, format and dictionary size
+ *                           (in parallel), or waits for the decode start
+ *                           began, and reports each one's Stata storage
+ *                           type, format and dictionary size
  *   cparquet load           stores numeric and str# columns into the
- *                           variables named on the plugin call
+ *                           variables named on the plugin call (all of a
+ *                           dataset whose observations set obs just made)
  *   cparquet blobfile j     writes column j's values, length-prefixed, for
  *                           Mata to store (strL and text holding NUL bytes)
  *   cparquet dictfile j     writes column j's dictionary entries, for its
@@ -97,8 +103,11 @@ static void free_state(pq_scan_state *s)
     memset(s, 0, sizeof(*s));
 }
 
+static void drop_started(void);
+
 void cparquet_cleanup(void)
 {
+    drop_started();
     free_state(&state);
 }
 
@@ -113,6 +122,7 @@ static void release_state(void *held)
  * may erase or replace it as soon as this returns. */
 static void release_scan(void)
 {
+    drop_started();
     if (state.open && state.file.fp)
     {
         fclose(state.file.fp);
@@ -302,12 +312,32 @@ static void *decode_task(void *arg)
     return NULL;
 }
 
+/* The expected cost of decoding row groups [g0, g1) of a column: the bytes
+ * of its chunks and its rows, text the dearest of both */
+static double groups_cost(const pq_file *f, const pq_field *fd, int g0, int g1)
+{
+    const int text = fd->arrow == PA_UTF8 || fd->arrow == PA_LARGE_UTF8;
+    double cost = 0;
+    for (int g = g0; g < g1; g++)
+        cost += (double)f->groups[g].chunks[fd->leaf].total_compressed +
+                (text ? 16.0 : 2.0) * (double)f->groups[g].num_rows;
+    return cost;
+}
+
+static double task_cost(const pq_task *t)
+{
+    return groups_cost(t->file, t->field, t->g0, t->g1);
+}
+
 /* Parts per column: one, unless there are several row groups and either the
  * columns are few against the threads (at most a quarter as many) or the
- * column is text, the costliest to decode; then the column's groups are
- * shared out in runs of about equal rows. A dictionary column is read whole
- * (its entries are numbered in the order of every row group). */
-static int parts_for(const pq_file *f, const pq_field *fd, int ncols)
+ * column is text, the costliest to decode, or it costs more than half of
+ * share (each thread's share of all the columns: such a column, decoded
+ * whole, would leave the other threads waiting at the end); then the
+ * column's groups are shared out in runs of about equal rows. A dictionary
+ * column is read whole (its entries are numbered in the order of every row
+ * group). */
+static int parts_for(const pq_file *f, const pq_field *fd, int ncols, double share)
 {
     size_t threads = (size_t)ctools_get_max_threads(), parts = 1;
     if (f->ngroups < 2 || fd->arrow == PA_DICT || ncols < 1)
@@ -316,21 +346,14 @@ static int parts_for(const pq_file *f, const pq_field *fd, int ncols)
         parts = (2 * threads + (size_t)ncols - 1) / (size_t)ncols;
     else if (fd->arrow == PA_UTF8 || fd->arrow == PA_LARGE_UTF8)
         parts = threads / 2;
+    else if (share > 0)
+    {
+        double halves = 2 * groups_cost(f, fd, 0, f->ngroups) / share;
+        parts = halves < (double)threads ? (size_t)ceil(halves) : threads;
+    }
     if (parts < 1)
         parts = 1;
     return parts < (size_t)f->ngroups ? (int)parts : f->ngroups;
-}
-
-/* A task's expected cost: the bytes of its chunks and its rows, text the
- * dearest of both */
-static double task_cost(const pq_task *t)
-{
-    const int text = t->field->arrow == PA_UTF8 || t->field->arrow == PA_LARGE_UTF8;
-    double cost = 0;
-    for (int g = t->g0; g < t->g1; g++)
-        cost += (double)t->file->groups[g].chunks[t->field->leaf].total_compressed +
-                (text ? 16.0 : 2.0) * (double)t->file->groups[g].num_rows;
-    return cost;
 }
 
 typedef struct
@@ -353,10 +376,11 @@ static void *decode_queued(void *arg)
 }
 
 /* Runs the tasks on the pool, the costliest first: a long one started last
- * would leave the other threads waiting for it */
-static void run_tasks(pq_task *tasks, int ntasks)
+ * would leave the other threads waiting for it. A task's reader buffers go
+ * on to the next task. */
+static void run_tasks(pq_task *tasks, int ntasks, ctools_persistent_pool *pool)
 {
-    ctools_persistent_pool *pool = ntasks > 1 ? ctools_get_global_pool() : NULL;
+    pq_buffers_keep();
     pq_queued *queue = pool ? malloc((size_t)ntasks * sizeof(*queue)) : NULL;
     if (queue)
     {
@@ -371,6 +395,7 @@ static void run_tasks(pq_task *tasks, int ntasks)
         for (int t = 0; t < ntasks; t++)
             decode_task(&tasks[t]);
     free(queue);
+    pq_buffers_release();
 }
 
 /* The parts' row groups: part k is groups [cut[k], cut[k+1]) */
@@ -403,8 +428,12 @@ static int plan_tasks(pq_file *f, const pq_field *const *fields, int n, int64_t 
     int total = 0, *parts = calloc(n ? (size_t)n : 1, sizeof(int));
     if (!parts)
         return -1;
+    double share = 0;
     for (int j = 0; j < n; j++)
-        total += parts[j] = parts_for(f, fields[j], n);
+        share += groups_cost(f, fields[j], 0, f->ngroups);
+    share /= (double)ctools_get_max_threads();
+    for (int j = 0; j < n; j++)
+        total += parts[j] = parts_for(f, fields[j], n, share);
     pq_task *tasks = calloc(total ? (size_t)total : 1, sizeof(pq_task));
     int *cut = malloc(((size_t)f->ngroups + 2) * sizeof(int));
     if (!tasks || !cut)
@@ -439,7 +468,7 @@ static int plan_tasks(pq_file *f, const pq_field *const *fields, int n, int64_t 
                 base = cols[j].n;
             pq_task *task = &tasks[t++];
             *task = (pq_task){f, fields[j], cut[k], cut[k + 1], lo, hi, NULL, j, base, {0}, rc, ""};
-            if (!task->rc && cols[j].valid)
+            if (!task->rc)
                 task->rc = pq_part_view(&cols[j], base, n_rows, &task->part);
             task->out = &task->part;
         }
@@ -487,34 +516,60 @@ static inline int run_of(const column_text *t, size_t i, int r)
     return r;
 }
 
-static int scan(void)
+/* What scan sets up before it decodes: the file, the columns' arrays and
+ * one task per column or part. rc is 0, or the failure scan reports
+ * (open_failed: from opening the file, reported as scan reports it). */
+typedef struct
 {
-    cparquet_cleanup();
-    char err[1024] = "", text[64];
-    int rc = open_file(&state.file, err, sizeof(err));
+    pq_task *tasks;
+    int ntasks;
+    int rc, open_failed;
+    char err[1024];
+} pq_plan;
+
+static void plan_scan(pq_plan *pl)
+{
+    char text[64];
+    memset(pl, 0, sizeof(*pl));
+    int rc = open_file(&state.file, pl->err, sizeof(pl->err));
     if (rc)
     {
         pq_close(&state.file);
-        return rc == 603 ? 603 : report(rc, err);
+        pl->rc = rc;
+        pl->open_failed = 1;
+        return;
     }
     state.open = 1;
     long long first, last;
     if (local_text("CTOOLS_PQ_first", text, sizeof(text)) || sscanf(text, "%lld", &first) != 1 ||
         local_text("CTOOLS_PQ_last", text, sizeof(text)) || sscanf(text, "%lld", &last) != 1)
-        return 198;
+    {
+        pl->rc = 198;
+        return;
+    }
     /* Reject the requested SPI row count before allocating or decoding columns. */
     if (first < 1 || last < first || last > state.file.num_rows)
-        return 198;
+    {
+        pl->rc = 198;
+        return;
+    }
     if ((uint64_t)last - (uint64_t)first + 1 > INT32_MAX)
-        return 920;
+    {
+        pl->rc = 920;
+        return;
+    }
     size_t cap = (size_t)state.file.nfields * 12 + 64;
     char *list = malloc(cap);
     if (!list)
-        return 909;
+    {
+        pl->rc = 909;
+        return;
+    }
     if (local_text("CTOOLS_PQ_cols", list, (int)(cap > 0x7fffffff ? 0x7fffffff : cap)))
     {
         free(list);
-        return 198;
+        pl->rc = 198;
+        return;
     }
     int n = 0;
     for (char *p = list; *p;)
@@ -530,16 +585,13 @@ static int scan(void)
     state.cols = calloc(n ? (size_t)n : 1, sizeof(pq_values));
     state.storage = calloc(n ? (size_t)n : 1, sizeof(pq_storage));
     state.text = calloc(n ? (size_t)n : 1, sizeof(column_text));
-    if (!state.cols || !state.storage || !state.text)
-    {
-        free(list);
-        return 909;
-    }
     const pq_field **fields = calloc(n ? (size_t)n : 1, sizeof(*fields));
-    if (!fields)
+    if (!state.cols || !state.storage || !state.text || !fields)
     {
         free(list);
-        return 909;
+        free(fields);
+        pl->rc = 909;
+        return;
     }
     char *p = list;
     for (int j = 0; j < n && !rc; j++)
@@ -551,19 +603,128 @@ static int scan(void)
         else
             fields[j] = &state.file.fields[index];
     }
-    state.ncols = rc ? 0 : n;
-    pq_task *tasks = NULL;
-    int ntasks = rc ? 0 : plan_tasks(&state.file, fields, n, first - 1, last - 1, state.cols, &tasks);
-    free(fields);
-    if (ntasks < 0)
+    free(list);
+    if (rc)
     {
-        free(list);
-        cparquet_cleanup();
-        return 909;
+        free(fields);
+        pl->rc = rc;
+        return;
     }
-    /* Columns, and runs of a column's row groups, decode independently, each
-       with its own file handle */
-    run_tasks(tasks, ntasks);
+    state.ncols = n;
+    pl->ntasks = plan_tasks(&state.file, fields, n, first - 1, last - 1, state.cols, &pl->tasks);
+    free(fields);
+    if (pl->ntasks < 0)
+    {
+        pl->ntasks = 0;
+        pl->tasks = NULL;
+        pl->rc = 909;
+    }
+}
+
+/* Frees a plan's tasks and the text of parts no column took over */
+static void free_tasks(pq_task *tasks, int ntasks)
+{
+    for (int t = 0; tasks && t < ntasks; t++)
+        if (tasks[t].out == &tasks[t].part)
+        {
+            free(tasks[t].part.off);
+            free(tasks[t].part.bytes);
+        }
+    free(tasks);
+}
+
+/* A decode that cparquet start began: it runs on a thread of its own, with
+ * a pool of its own (the shared pool ends with each plugin call), while
+ * Stata copies the data for undo; scan joins it */
+static struct
+{
+    int active, thread;
+    pthread_t id;
+    size_t threads;
+    pq_plan plan;
+} started;
+
+static void *decode_thread(void *arg)
+{
+    (void)arg;
+    ctools_persistent_pool pool;
+    if (started.threads > 1 && started.plan.ntasks > 1 &&
+        !ctools_persistent_pool_init(&pool, started.threads))
+    {
+        run_tasks(started.plan.tasks, started.plan.ntasks, &pool);
+        ctools_persistent_pool_destroy(&pool);
+    }
+    else
+        run_tasks(started.plan.tasks, started.plan.ntasks, NULL);
+    return NULL;
+}
+
+/* Waits for a started decode and frees its tasks; the columns stay in state */
+static void drop_started(void)
+{
+    if (!started.active)
+        return;
+    if (started.thread)
+        pthread_join(started.id, NULL);
+    free_tasks(started.plan.tasks, started.plan.ntasks);
+    memset(&started, 0, sizeof(started));
+}
+
+/* cparquet start: plans the scan and decodes on a thread of its own; it
+ * reports nothing, scan does */
+static int start(void)
+{
+    cparquet_cleanup();
+    started.active = 1;
+    plan_scan(&started.plan);
+    if (started.plan.rc || !started.plan.ntasks)
+        return 0;
+    started.threads = (size_t)ctools_get_max_threads();
+    pthread_attr_t attr;
+    if (!ctools_worker_attr_init(&attr))
+    {
+        if (!pthread_create(&started.id, &attr, decode_thread, NULL))
+            started.thread = 1;
+        pthread_attr_destroy(&attr);
+    }
+    return 0;
+}
+
+static int scan(void)
+{
+    pq_plan pl;
+    if (started.active)
+    {
+        if (started.thread)
+            pthread_join(started.id, NULL);
+        else if (!started.plan.rc)
+            run_tasks(started.plan.tasks, started.plan.ntasks,
+                      started.plan.ntasks > 1 ? ctools_get_global_pool() : NULL);
+        pl = started.plan;
+        memset(&started, 0, sizeof(started));
+    }
+    else
+    {
+        cparquet_cleanup();
+        plan_scan(&pl);
+        /* Columns, and runs of a column's row groups, decode independently,
+           each with its own file handle */
+        if (!pl.rc)
+            run_tasks(pl.tasks, pl.ntasks, pl.ntasks > 1 ? ctools_get_global_pool() : NULL);
+    }
+    if (pl.rc)
+    {
+        free_tasks(pl.tasks, pl.ntasks);
+        if (pl.open_failed)
+            return pl.rc == 603 ? 603 : report(pl.rc, pl.err);
+        if (pl.rc == 909)
+            cparquet_cleanup();
+        return pl.rc;
+    }
+    int rc = 0, n = state.ncols;
+    char err[1024] = "";
+    pq_task *tasks = pl.tasks;
+    int ntasks = pl.ntasks;
     /* The first failing column, in order, reports (and within it the first
        failing run of row groups); a column's parts are then summed up into it */
     for (int t = 0; t < ntasks;)
@@ -588,13 +749,7 @@ static int scan(void)
         t = t1;
     }
     /* Parts of columns that failed */
-    for (int t = 0; t < ntasks; t++)
-        if (tasks[t].out == &tasks[t].part)
-        {
-            free(tasks[t].part.off);
-            free(tasks[t].part.bytes);
-        }
-    free(tasks);
+    free_tasks(tasks, ntasks);
     for (int j = 0; j < n && !rc; j++)
     {
         const pq_field *fd = state.cols[j].field;
@@ -634,7 +789,6 @@ static int scan(void)
         snprintf(key, sizeof(key), "CTOOLS_PQ_blob_%d", j + 1);
         rc = rc ? rc : save_number(key, st == ST_STRL || (st == ST_STR && state.cols[j].has_nul));
     }
-    free(list);
     if (rc)
     {
         cparquet_cleanup();
@@ -678,25 +832,31 @@ static int spi_column(int j)
 #define PQ_VSTORE(i, j, v) ((_stata_)->safestore((i), (j), (v)))
 
 /* Stores rows [i0, i1) of column j; buf holds the longest str# value (its
- * column's max_len, at most 2045 bytes, plus the NUL). */
+ * column's max_len, at most 2045 bytes, plus the NUL). The observations are
+ * new (set obs), so they hold missing and empty already: those rows are
+ * skipped. */
 static int store_rows(int j, size_t i0, size_t i1, char *buf)
 {
     const pq_values *v = &state.cols[j];
     const pq_storage st = state.storage[j];
     const int var = j + 1;
     int rc = 0;
+    /* read only where a row is missing: untouched pages stay unmapped */
+    const uint8_t *nulls = v->any_null ? v->nulls : NULL;
     if (st == ST_HEX)
     {
         for (size_t i = i0; i < i1 && !rc; i++)
         {
-            char hex[24] = "";
-            if (v->valid[i])
-                snprintf(hex, sizeof(hex), "%llx", (unsigned long long)v->i64[i]);
+            char hex[24];
+            if (nulls && nulls[i])
+                continue;
+            snprintf(hex, sizeof(hex), "%llx", (unsigned long long)v->i64[i]);
             rc = SF_sstore(var, (int)i + 1, hex);
         }
     }
     else if (st == ST_STR)
     {
+        /* a missing value is empty, as Stata stores it */
         const column_text *t = &state.text[j];
         int r = 0;
         for (size_t i = i0; i < i1 && !rc;)
@@ -708,27 +868,69 @@ static int store_rows(int j, size_t i0, size_t i1, char *buf)
             {
                 const size_t a = i - u->r0;
                 size_t len = (size_t)(u->off[a + 1] - u->off[a]);
-                if (!v->valid[i] || !len)
-                {
-                    rc = SF_sstore(var, (int)i + 1, "");
+                if (!len)
                     continue;
-                }
                 memcpy(buf, u->bytes + u->off[a], len);
                 buf[len] = 0;
                 rc = SF_sstore(var, (int)i + 1, buf);
             }
         }
     }
-    else if (v->i64)
-    {
-        for (size_t i = i0; i < i1 && !rc; i++)
-            rc = PQ_VSTORE(var, (int)i + 1,
-                           v->valid[i] ? stored(st, (double)v->i64[i]) : SV_missval);
-    }
     else
     {
-        for (size_t i = i0; i < i1 && !rc; i++)
-            rc = PQ_VSTORE(var, (int)i + 1, v->valid[i] ? stored(st, v->num[i]) : SV_missval);
+        /* A missing float or double is NaN, which stored() makes missing;
+           a missing integer is marked in nulls */
+#define PQ_STORE_LOOP(T, ADD)                                                                      \
+    {                                                                                              \
+        const T *x = (const T *)v->raw;                                                            \
+        for (size_t i = i0; i < i1 && !rc; i++)                                                    \
+        {                                                                                          \
+            if (nulls && nulls[i])                                                                 \
+                continue;                                                                          \
+            const double y = stored(st, (double)x[i] ADD);                                         \
+            if (y != miss)                                                                         \
+                rc = PQ_VSTORE(var, (int)i + 1, y);                                                \
+        }                                                                                          \
+    }
+        const double miss = SV_missval;
+        switch (v->hold)
+        {
+        case PQ_HOLD_F64:
+            PQ_STORE_LOOP(double, )
+            break;
+        case PQ_HOLD_F32:
+            PQ_STORE_LOOP(float, )
+            break;
+        case PQ_HOLD_I8:
+            PQ_STORE_LOOP(int8_t, )
+            break;
+        case PQ_HOLD_U8:
+            PQ_STORE_LOOP(uint8_t, )
+            break;
+        case PQ_HOLD_I16:
+            PQ_STORE_LOOP(int16_t, )
+            break;
+        case PQ_HOLD_U16:
+            PQ_STORE_LOOP(uint16_t, )
+            break;
+        case PQ_HOLD_I32:
+            /* dates count days from 1970 in the file and from 1960 in Stata */
+            if (v->field->arrow == PA_DATE32)
+                PQ_STORE_LOOP(int32_t, +3653.0)
+            else
+                PQ_STORE_LOOP(int32_t, )
+            break;
+        case PQ_HOLD_U32:
+            PQ_STORE_LOOP(uint32_t, )
+            break;
+        case PQ_HOLD_I64:
+            PQ_STORE_LOOP(int64_t, )
+            break;
+        default:
+            rc = 198;
+            break;
+        }
+#undef PQ_STORE_LOOP
     }
     return rc;
 }
@@ -840,7 +1042,7 @@ static int blobfile(int j, int dict)
         r = run_of(t, i, r);
         const text_run *u = &t->run[r];
         const size_t a = i - u->r0;
-        uint64_t len = v->valid[i] ? u->off[a + 1] - u->off[a] : 0;
+        uint64_t len = u->off[a + 1] - u->off[a];
         if (len > UINT32_MAX)
         {
             rc = 109;
@@ -866,6 +1068,8 @@ ST_retcode cparquet_main(const char *args)
         return describe(1);
     if (!strcmp(op, "schema"))
         return describe(0);
+    if (!strcmp(op, "start"))
+        return start();
     if (!strcmp(op, "scan"))
         return scan();
     if (!strcmp(op, "load"))

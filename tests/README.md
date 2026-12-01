@@ -181,3 +181,15 @@ python3 -c "from pathlib import Path; from tests.harness.parquet_native_fixtures
 
 set `CTOOLS_PARQUET_CORPUS` to its absolute path and run
 `tests/stata/lib/parquet_malformed.do`.
+
+
+## Documentation checks
+
+Run `python -m tests.repo.checks docs` after editing documentation. It checks
+local Markdown links and headings, table widths, command-guide coverage, and
+SMCL navigation and markers, as well as the documentation tree. Run
+`python scripts/sync_attribution.py --check` for generated credits.
+
+Run changed examples in Stata and inspect rendered help before release.
+The static checks cannot establish that examples run or that descriptions
+match command behavior.

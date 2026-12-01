@@ -8,6 +8,14 @@ variables and stores the absorbed degrees of freedom.
 file header `reghdfe 3.2.9 21feb2016`). See
 [Attribution](../ATTRIBUTION.md#chdfe) for details.
 
+## Quick start
+
+```stata
+sysuse auto, clear
+chdfe price weight, absorb(foreign) generate(within_)
+summarize within_price within_weight
+```
+
 ## Syntax
 
 ```stata
@@ -59,7 +67,7 @@ remain, `chdfe` exits with error 2000.
 | `poolsize(#)` | Number of variables from which fixed effects are removed together; default 10 |
 | `transform(str)`, `tra()` | `symmetric_kaczmarz` (default), `kaczmarz`, `cimmino`, or hdfe's experimental `random_kaczmarz`/`rand_kaczmarz` (a symmetric sweep in a random but reproducible order; Stata's random-number state is not changed) |
 | `acceleration(str)` | `conjugate_gradient`/`cg` (default), `steepest_descent`/`sd`, `aitken`, `none`, or hdfe's experimental `hybrid` (three plain sweeps, then conjugate gradient) |
-| `threads(#)` | Maximum threads; zero uses the ctools setting |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose`, `verbose(#)`, `timeit` | Display a timing breakdown after the results |
 
 As in `hdfe`, `chdfe` reports the singletons it drops and the number of

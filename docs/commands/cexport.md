@@ -4,7 +4,9 @@ C writers for delimited text, Excel (.xls/.xlsx), Apache Parquet, dBase,
 SAS7BDAT, SAS XPORT5/8, SPSS SAV, and ESRI shapefiles. See
 [import and export formats](../IO_PARITY.md) for what's supported and how it differs from `export`.
 
-## Other file formats
+## Format examples
+
+These templates use your own files and variables.
 
 ```stata
 cexport excel using "output.xls", firstrow(variables) replace
@@ -41,7 +43,7 @@ cexport parquet [varlist] using filename [if] [in] [, options]
 | `nolabel` | Leave the value labels out of the file's Stata metadata |
 | `nometadata` | Write no Stata metadata |
 | `verbose` | Display a timing breakdown after the export |
-| `threads(#)` | Maximum threads; zero uses the ctools thread setting |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 
 ```stata
 sysuse auto, clear
@@ -49,6 +51,10 @@ cexport parquet using auto.parquet, replace
 cexport parquet make price mpg using foreign.parquet if foreign == 1, compression(gzip) replace
 cimport parquet using auto.parquet, clear
 ```
+
+`cimport parquet` reads the values but does not restore Stata labels and
+formats. Use `csql` when you need those metadata. Extended numeric missing
+values (`.a`–`.z`) become ordinary missing values on this round trip.
 
 Column types: `byte` INT8, `int` INT16, `long` INT32, `float` FLOAT, `double`
 DOUBLE, `str#` and `strL` UTF-8 STRING (strL values of any length, NUL bytes
@@ -79,25 +85,25 @@ DuckDB writer; Gzip takes about 1.6 s.
 
 ## Delimited text
 
-## Overview
-
 `cexport delimited` writes the data in memory to a delimited text file, like `export delimited`.
 
-## Syntax
+### Syntax
 
 ```stata
 cexport delimited [varlist] using filename [if] [in] [, options]
 ```
 
-## Options
+### Options
 
-### Main Options
+#### Main options
+
 | Option | Description |
 |--------|-------------|
 | `delimiter(char)` | Field delimiter (default: comma). Use `tab` for tab-delimited |
 | `replace` | Overwrite existing file |
 
-### Formatting Options
+#### Formatting options
+
 | Option | Description |
 |--------|-------------|
 | `novarnames` | Do not write variable names as header row (`novar`, as with `export delimited`) |
@@ -107,13 +113,14 @@ cexport delimited [varlist] using filename [if] [in] [, options]
 | `nolabel` | Write numeric codes instead of value-label text |
 | `datestring(fmt)` | Write date/time variables as strings using a common Stata format |
 
-### Reporting Options
+#### Reporting options
+
 | Option | Description |
 |--------|-------------|
 | `verbose` | Display a timing breakdown after the export |
-| `threads(#)` | Maximum threads; zero uses the ctools thread setting |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 
-## Examples
+### Examples
 
 ```stata
 * Export all variables to a CSV file
@@ -141,23 +148,25 @@ cexport delimited using sample.csv in 1/1000, replace
 cexport delimited using output.csv, quote replace
 ```
 
-## Stored Results
+### Stored results
 
 `cexport delimited` stores the following in `r()`:
 
-### Scalars
+#### Scalars
+
 | Result | Description |
 |--------|-------------|
 | `r(N)` | Number of observations exported |
 | `r(k)` | Number of variables exported |
 | `r(time)` | Elapsed time in seconds |
 
-### Macros
+#### Macros
+
 | Result | Description |
 |--------|-------------|
 | `r(filename)` | Name of the output file |
 
-## Quoting Behavior
+### Quoting behavior
 
 | Mode | Behavior |
 |------|----------|
@@ -167,25 +176,20 @@ cexport delimited using output.csv, quote replace
 
 Embedded quotes within strings are escaped by doubling them (`"` becomes `""`).
 
-## Output Format
+### Output format
 
 - Ordinary numeric missing values are written as empty fields; `.a`–`.z` retain their codes
 - String missing values are written as empty strings
 - Lines end with LF on every platform; the `crlf` option writes CRLF instead
 - UTF-8 encoding is used for output
 
-## Technical Notes
+### Technical notes
 
 - Value labels can be decoded to their text representation
 - `cexport delimited` writes value-label text and the usual `%t` date and time formats (`%td`, `%tc`, `%tw`, `%tm`, `%tq`, `%th`, `%ty` with the documented display codes) straight from the numeric variable. Other formats (`datafmt` on plain numbers, fractions of a second, `%tC`, `%tb`, legacy `%d` codes), dates outside the years 100 to 9999, and labels longer than 2,045 bytes are formatted by Stata into a temporary string variable first, which costs one pass over the data per variable
 - Variables are exported in the order specified (or dataset order if `varlist` is omitted)
 - `cexport` does not wait for the file to reach the disk, so a system crash or power loss right after an export can leave the file incomplete. `nofsync` is accepted and has no effect.
 - `direct` opens the file with write-through on Windows; it does not bypass the page cache. It is ignored on macOS and Linux.
-
-## See Also
-
-- [ctools Overview](../../README.md)
-- [cimport](cimport.md) - Fast CSV import
 
 ## Excel export
 
@@ -215,6 +219,11 @@ Cell formats follow `export excel`: `m/d/yy` for dates, `m/d/yy h:mm` for dateti
 
 `keepcellfmt` keeps the existing cell formats in the written rectangle when a worksheet is modified; variables with `%t` formats still get their formats, and other numbers get none, as with `export excel`. Use `sheet(..., modify)` to edit a worksheet and `sheet(..., replace)` to replace it. With `replace` (the whole workbook), `keepcellfmt` keeps only the style definitions; the old cells and other sheets are not kept.
 
-## More details
+### Workbook behavior
 
 Excel export writes data in the first row by default, matching Stata. Use `firstrow(variables)` for variable names or `firstrow(varlabels)` for labels.
+
+## See also
+
+- [ctools Overview](../../README.md)
+- [cimport](cimport.md) - Fast CSV import

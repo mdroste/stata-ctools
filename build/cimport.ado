@@ -72,6 +72,8 @@ program define _cimport_dispatch, rclass
 
     * Now parse the rest with import delimited-style syntax
     * Support both "using filename" and just "filename" (like import delimited does)
+    local __native_args `"`macval(0)'"'
+    local __native_caller = _caller()
     syntax [anything] [using/] [, Delimiters(string asis) VARNames(string) CLEAR ///
         CASE(string) ENCoding(string) BINDQuotes(string) ///
         STRIPQuotes(string) ROWRange(string) COLRange(string) Verbose THReads(integer 0) ///
@@ -408,11 +410,25 @@ program define _cimport_dispatch, rclass
     * =========================================================================
 
     local __cimport_filename `"`macval(using)'"'
+    local __cimport_native_encoding 0
     if `__timing' quietly _ctools_clock __ct_scan
     capture noisily plugin call ctools_plugin, ///
         "cimport `threads_code' scan @filename `plugin_delim' `opt_noheader' `opt_headerrow' `opt_verbose' `opt_bindquotes' `opt_asfloat' `opt_asdouble' `opt_decimalsep' `opt_groupsep' `opt_emptylines' `opt_maxquotedrows' `encoding_opt'"
 
     local scan_rc = _rc
+    if `scan_rc' & `__cimport_native_encoding' {
+        * This is a capability failure, not bad syntax or malformed input.
+        * The scan has not changed the dataset; use Stata's Java converter
+        * with the original import options and return its complete results.
+        capture plugin call ctools_plugin, "cimport clear"
+        local 0 `"`macval(__native_args)'"'
+        syntax [anything] [using/] [, THReads(integer 0) Verbose SNAPshot FAST TEMPDTA *]
+        local use
+        if `"`macval(using)'"' != "" local use `"using `"`macval(using)'"'"'
+        version `__native_caller': import delimited `macval(anything)' `macval(use)', `macval(options)'
+        return add
+        exit
+    }
     if !`scan_rc' & "$CTOOLS_cimport_fault" == "scan" exit 1
     if `__timing' {
         quietly _ctools_clock __ct_scanned
@@ -2212,19 +2228,30 @@ program define _cimport_parquet, rclass
     local nout $CTOOLS_PQ_nout
     * The undo copy, as in _cio_import: a frame from Stata 16 when there are
     * data, otherwise preserve; snapshot always preserves; fast keeps none.
+    * While Stata copies data, the plugin decodes the columns on threads of
+    * its own (cparquet start, which fails only in a plugin without it);
+    * scan waits for them and reports what failed. A range the load rejects
+    * below is not decoded.
+    local nobs = $CTOOLS_PQ_last - $CTOOLS_PQ_first + 1
+    local start = (_N > 0 | c(k) > 0) & !$CTOOLS_PQ_badrows & `nobs' >= 1 & `nobs' <= 2147483647
     local snap 0
     local snapframe ""
     if "`fast'" == "" {
         if "`snapshot'" == "" & c(stata_version) >= 16 & (_N > 0 | c(k) > 0) {
             tempname snapframe
-            capture noisily frame copy `c(frame)' `snapframe'
+            capture noisily {
+                if `start' capture plugin call ctools_plugin, "cparquet start"
+                frame copy `c(frame)' `snapframe'
+            }
         }
         else {
+            if `start' capture plugin call ctools_plugin, "cparquet start"
             capture noisily preserve
             local snap 1
         }
         if _rc {
             local rc = _rc
+            capture plugin call ctools_plugin, "cparquet clear"
             macro drop CTOOLS_PQ_*
             exit `rc'
         }

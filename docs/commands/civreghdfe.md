@@ -17,13 +17,15 @@ Without a variable list (or with `estimates replay`), `civreghdfe` redisplays th
 
 ## Options
 
-### Main Options
+### Main options
+
 | Option | Description |
 |--------|-------------|
 | `absorb(varlist)` | Categorical fixed effects to absorb (optional). Heterogeneous slopes are specified as in reghdfe (`id#c.x`, `id##c.x`, `id##c.(x z)`; at most ten intercepts and slopes) and are not allowed with `vce(bootstrap)`, `fevce()` or `wildbootstrap()` |
 | `absorb(newvar=absvar ...)`, `absorb(..., savefe)` | Save the estimated fixed effects in `newvar` (or in `__hdfe#__` with `savefe`), as in reghdfe. The effects are those of y - Xb - e, normalized as in reghdfe with the constant in the first effect, as ivreghdfe saves them. With `partial()`, the coefficients of the partialled-out variables are recovered (FWL), so the effects are the same as without `partial()` |
 
-### Variance/Standard Error Options
+### Variance and standard error options
+
 | Option | Description |
 |--------|-------------|
 | `vce(vcetype)` | Variance estimation: `unadjusted`, `robust`, `cluster clustvar`, or `cluster clustvar1 clustvar2` |
@@ -139,7 +141,8 @@ coordinates, time or panel are left out; with fweights the copies of an
 observation share its location and are correlated with each other (as in
 `acreg`).
 
-### Estimation Options
+### Estimation options
+
 | Option | Description |
 |--------|-------------|
 | `tolerance(#)` | Fixed-effect solver convergence tolerance (default: 1e-8) |
@@ -156,9 +159,10 @@ observation share its location and are correlated with each other (as in
 | `technique()`, `transform()`, `acceleration()`, `preconditioner()`, `prune`, `poolsize()`, `nosample`, `nowarn` | `reghdfe`'s options that `ivreghdfe` passes on, checked as `reghdfe` checks them. Any of `technique()`, `transform()`, `acceleration()` or `preconditioner()` selects reghdfe's iteration, whatever its value. The others have no effect; `nosample` still sets `e(sample)`, as in `ivreghdfe` |
 | `orthog()`, `endogtest()`, `redundant()` | Instrument orthogonality (excluded or included instruments), regressor endogeneity, and instrument redundancy tests |
 | `residuals(newvar)` | Save residuals |
-| `threads(#)` | Maximum threads; zero uses the ctools thread setting |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 
-### Reporting Options
+### Reporting options
+
 | Option | Description |
 |--------|-------------|
 | `first` | Report the first-stage regressions and `ivreg2`'s first-stage statistics |
@@ -213,7 +217,7 @@ civreghdfe y (x1 = z1 z2) x2 x3, absorb(firm year industry)
 civreghdfe ln_wage (tenure = union) age, absorb(idcode) verbose
 ```
 
-## Syntax Details
+## Syntax details
 
 The endogenous variables and their instruments are specified in parentheses:
 ```
@@ -230,23 +234,23 @@ The full instrument set consists of the excluded instruments plus all exogenous 
 
 `civreghdfe` implements 2SLS estimation in four steps:
 
-### Step 1: HDFE Absorption
+### Step 1: HDFE absorption
 Absorb the fixed effects from all variables (y, endogenous X, exogenous X, instruments Z), as in `creghdfe`.
 
-### Step 2: First Stage
+### Step 2: First stage
 Regress each endogenous variable on all instruments (excluded + exogenous) using demeaned data.
 
-### Step 3: Second Stage (2SLS)
+### Step 3: Second stage (2SLS)
 Compute the 2SLS estimator on demeaned data:
 ```
 β = (X'Pz X)⁻¹ X'Pz y
 ```
 where Pz = Z(Z'Z)⁻¹Z' is the projection onto the instrument space.
 
-### Step 4: Variance Estimation
+### Step 4: Variance estimation
 Residuals are computed with the original (demeaned) endogenous regressors, and the covariance with the selected VCE.
 
-## First-Stage Statistics
+## First-stage statistics
 
 With the `first` option, `civreghdfe` reports:
 - First-stage F-statistics for each endogenous variable
@@ -257,7 +261,7 @@ probability-weighted fits it is the Wald test of the excluded instruments under 
 covariance, scaled as `ivreg2`'s `e(first)["F",]`; with clusters its denominator degrees of
 freedom are G-1.
 
-## Variance-Covariance Estimation
+## Variance-covariance estimation
 
 | VCE Type | Description |
 |----------|-------------|
@@ -285,11 +289,26 @@ The kernel-based estimators follow `ivreg2`:
 
 The J statistic, the `orthog()` C statistic, the `endogtest()` statistic and the `gmm2s`/`cue` weighting matrix use the moment covariance S of the chosen VCE (robust, one- and two-way cluster, AC/HAC, Driscoll-Kraay, Kiefer). The Kleibergen-Paap rk LM and Wald statistics (`e(idstat)`, `e(widstat)`) are computed as `ranktest` does for any number of endogenous regressors. As in `ivreghdfe`, the identification and redundancy statistics and the model re-estimated for `endogtest()` use the Bartlett kernel whatever `kernel()` is, and are iid with `kiefer`. When S is rank deficient (e.g. fewer clusters than instruments), the J, C and endogeneity statistics are missing, as in `ivreg2`, and `gmm2s`/`cue` exit with error 506 (`ivreg2` also stops: with error 506 for `gmm2s`, and with an optimizer error for `cue`).
 
-## Stored Results
+## Prediction
+
+`predict, xb` uses the reported coefficients. `predict, xbd` includes
+absorbed effects. Save residuals during estimation when you also need `d` or
+`dresiduals`. Prediction after `partial()` has additional restrictions; see
+`help civreghdfe`.
+
+```stata
+sysuse auto, clear
+civreghdfe price (weight = length) mpg, absorb(foreign) residuals(price_resid)
+predict double fitted if e(sample), xbd
+predict double residual if e(sample), residuals
+```
+
+## Stored results
 
 `civreghdfe` stores the following in `e()`:
 
 ### Scalars
+
 | Result | Description |
 |--------|-------------|
 | `e(N)` | Number of observations |
@@ -317,6 +336,7 @@ The J statistic, the `orthog()` C statistic, the `endogtest()` statistic and the
 | `e(conley_tdelta)` | The delta the `tsset`/`xtset` times were divided by, if not 1 (if `vce(conley)`) |
 
 ### Macros
+
 | Result | Description |
 |--------|-------------|
 | `e(cmd)` | `civreghdfe` |
@@ -347,6 +367,7 @@ The J statistic, the `orthog()` C statistic, the `endogtest()` statistic and the
 | `e(firsteqs)`, `e(rfeq)`, `e(sfirsteq)` | Names of the stored first-stage, reduced-form and system equations (default prefix `_ivreg2_`, as `ivreg2`; each stored equation has `e(S)`, `ivreg2`'s subtitles, and `civreghdfe` replays it after `estimates restore`) |
 
 ### Matrices
+
 | Result | Description |
 |--------|-------------|
 | `e(b)` | Coefficient vector |
@@ -360,9 +381,9 @@ The J statistic, the `orthog()` C statistic, the `endogtest()` statistic and the
 | `e(ccev)`, `e(cdev)` | Squared canonical correlations and Cragg-Donald eigenvalues |
 | `e(dof_table)` | `reghdfe`'s absorbed degrees of freedom table (with `absorb()`) |
 
-## Technical Notes
+## Technical notes
 
-### HDFE Absorption
+### HDFE absorption
 - Regressors and instruments absorbed by the fixed effects are omitted: those whose (weighted) sum of squares after absorption is rounding noise, at most 1e-20 times their uncentered sum of squares before it. A regressor with little within variation is kept. An omitted column does not count in K or the degrees of freedom, but absorbed exogenous regressors still count among the instruments in the degrees of freedom of the Cragg-Donald and Kleibergen-Paap Wald F statistics, as in `ivreghdfe`. `ivreghdfe` may keep a column that its projection leaves with noise, giving different coefficients and degrees of freedom
 - `partial()` variables are partialled out of the demeaned data with the estimation weights; collinear or absorbed `partial()` variables are dropped with a note. `e(partial)` and `e(partial_ct)` record them; without `absorb()`, `predict` returns only residuals (the full model's), as `ivreg2`
 - Without `absorb()`, `predict, residuals` computes the residuals also outside `e(sample)`, as `ivreg2`'s `predict`; after `partial()` the partialling regression uses the estimation weights, where `ivreg2_p` ignores them
@@ -376,7 +397,11 @@ The J statistic, the `orthog()` C statistic, the `endogtest()` statistic and the
 ### Overidentification
 - Sargan or Hansen statistics of overidentified models are stored in `e(sargan)`, `e(sargan_df)`, and `e(sargan_p)`; see `help civreghdfe`.
 
-## See Also
+## Errors
+
+`maxiter()` and `tolerance()` must be positive. If the fixed-effect solver reaches its iteration limit without converging, `civreghdfe` exits with error 430.
+
+## See also
 
 - [ctools Overview](../../README.md)
 - [creghdfe](creghdfe.md) - OLS regression with HDFE
@@ -385,7 +410,3 @@ The J statistic, the `orthog()` C statistic, the `endogtest()` statistic and the
 - Conley, T. G. 1999. GMM estimation with cross sectional dependence. *Journal of Econometrics* 92: 1-45.
 - Hsiang, S. M. 2010. Temperatures and cyclones strongly associated with economic production in the Caribbean and Central America. *Proceedings of the National Academy of Sciences* 107: 15367-15372.
 - Colella, F., R. Lalive, S. O. Sakalli, and M. Thoenig. 2019. Inference with arbitrary clustering. IZA Discussion Paper 12584.
-
-## Errors
-
-`maxiter()` and `tolerance()` must be positive. If the fixed-effect solver reaches its iteration limit without converging, `civreghdfe` exits with error 430.

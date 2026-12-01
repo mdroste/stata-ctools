@@ -1,14 +1,13 @@
 # Writing .dta files from the plugin
 
-Status: the writer is implemented (`src/formats/ctools_dta.c`). The opt-in
-`tempdta` options of cimport (`cimport fulldta` for the whole dataset,
-`cimport strldta` for the strL columns) and of cmerge (merges with strL
-variables) use it. csort keeps native `sort` for strL data, which a temporary
-file cannot beat (see [Rollout](#rollout)). All measurements below come from StataNow 19.5 MP
-(4-core license) on a Ryzen 9 9950X (16 cores, 32 threads, 94 GB RAM) under
-Windows 11, with files in `%TEMP%` (the folder `tempfile` uses), on
-2026-11-08. Plugin timings use a zig-built test plugin without OpenMP.
-Linux and macOS have not been measured.
+`src/formats/ctools_dta.c` writes format 118 and 119 datasets, including
+binary strLs and metadata. Read the API and integration sections before
+using it. Keep SPI strL reads on the calling thread.
+
+The measurements and rollout notes below describe experiments on November 8,
+2026: StataNow 19.5 MP, a four-processor license, Windows 11, and a Ryzen 9
+9950X. They used a zig-built test plugin without OpenMP. They describe that
+build and machine; use the current source and tests for implementation status.
 
 ## Summary
 
@@ -45,94 +44,19 @@ The writer's design follows from three measured facts:
    (byte instead of double is 8 times fewer bytes) matter more than any
    kernel tuning.
 
-## Why: what the SPI cannot do today
+## SPI limits
 
 | Limitation | Current workaround |
 |---|---|
 | `SF_sstore` on a strL returns 0 and stores nothing | cimport writes strL columns through a blob file read in Mata (`_cimport_read_blobs`) or through a strL-only `.dta` (`cimport strldta`); cio stores strL values one column at a time with `st_sstore` |
-| No binary strings or values over 2,045 bytes | loaders refuse them (error 109); `_ctools_strlkey` substitutes numeric keys |
-| `csort` and `cmerge` cannot write strLs | both fall back to native `sort` and `merge` whenever a strL is present |
+| The ordinary string loader accepts text up to 2,045 bytes | `_ctools_strlkey` substitutes numeric grouping keys for longer or binary values; binary-capable file paths use separate readers |
+| The SPI cannot write strLs | `csort` uses native sorting; `cmerge` can use native merge or its temporary `.dta` path |
 | Every value is a double, and the plugin cannot create variables | the ado runs `set obs` and creates every output variable (`generate` or `st_addvar`) before the plugin fills them |
 | No value labels, characteristics or data label | separate plugin calls per label (`cio label`), a Mata-built empty 118 file for the data label (`_cio_label_stub`) |
 
 `cimport strldta` (`src/cimport/cimport_impl.c`, `cimport_strldta`) writes the
 strL columns as a `.dta` that the cimport ado loads with `use`. It was the first
 command to use this route and now runs on the writer (Rollout, step 2).
-
-## Measurements
-
-### Moving data into Stata (20M observations)
-
-| Operation | File size | Time | Per cell |
-|---|---:|---:|---:|
-| `use`, 10 doubles | 1.6 GB | 0.52 s | 2.6 ns |
-| `save`, 10 doubles | 1.6 GB | 0.74 s | |
-| SPI store, 10 doubles (`csort` store phase) | | 0.149 s | 0.75 ns |
-| SPI load, 10 doubles (`csort` load phase) | | 0.163 s | |
-| `generate double z = .`, 10 times | | 1.13 s | 5.7 ns |
-| `use`, 10 bytes | 200 MB | 0.27 s | 1.3 ns |
-| SPI store, 10 bytes | | 0.16 s | 0.8 ns |
-| `use`, 5 `str16` | 1.6 GB | 0.89 s | 8.9 ns |
-| SPI store, 5 `str16` | | 0.147 s | 1.5 ns |
-
-### strLs (2M observations of distinct 40-byte text)
-
-| Operation | File size | Time |
-|---|---:|---:|
-| `use`, empty memory beforehand | 138 MB | 0.29 s (145 ns per value) |
-| `use`, 2M strLs already in memory | 138 MB | 0.51 s |
-| `clear` of 2M strLs | | 0.22 s |
-| `use`, 1,000 distinct values shared by reference | 16 MB | 0.29 s |
-| Mata `st_sstore` into an existing strL | | 0.46 s |
-| `use`, the same values as `str40` | 80 MB | 0.025 s |
-
-Two conclusions follow. Sharing repeated strL values reduces file size and
-write time, but not load time. And the ado should `clear` before the plugin
-runs whenever the result replaces the data, so that freeing the old strLs
-does not add to the cost of `use`.
-
-### Writing 1.6 GB to the Windows file cache (Win32 calls via Python ctypes, 8 MB writes, best of 3)
-
-| Pattern | Throughput |
-|---|---:|
-| One thread, sequential append | 4.4 GB/s |
-| `SetEndOfFile` presize, then in-order positioned writes | 3.5 GB/s |
-| Presize, then writes in reverse order | 2.05 GB/s |
-| Presize, 4 threads, each writing a contiguous quarter | 2.3 GB/s |
-| Presize, 4 threads, interleaved chunks | 2.7 GB/s |
-| No presize, 4 threads, interleaved chunks | 2.9 GB/s |
-| Presize, 8 threads, interleaved chunks | 2.4 GB/s |
-| 4 threads, each writing its own file (not usable here) | 10.4 GB/s |
-
-Presizing itself is instant (about 1 ms). Writes that land beyond the current
-end of valid data are what cost time. Chunk size also matters: 1 MB and 8 MB
-writes ran at 3.6 to 3.9 GB/s, 32 MB writes at 1.9 GB/s.
-`FILE_ATTRIBUTE_TEMPORARY` did not change throughput; its benefit is keeping
-a short-lived file out of the lazy writer.
-
-### The writer itself (fresh files, best of 3)
-
-| Data | File | Writer | Of which in `WriteFile` | Stata's `save` |
-|---|---:|---:|---:|---:|
-| 20M × 10 doubles | 1.6 GB | 0.42 s | 0.41 s | 0.74 s |
-| 20M × 5 `str16` | 1.6 GB | 0.42 s | 0.41 s | 0.83 s |
-| 20M × 10 bytes | 200 MB | 0.077 s | 0.065 s | 0.27 s |
-| 2M distinct 40-byte strLs | 138 MB | 0.040 s | 0.035 s | 0.83 s |
-
-The writer is limited by the single appender's copy into the file cache. It
-reaches about 3.8 GB/s for large files, against 4.7 GB/s for a bare append
-from Python with nothing else running. With one thread and no overlap,
-1.6 GB of doubles took 0.54 to 0.70 s, and `str16` 1.6 s.
-
-### End to end: a new 20M × 10 dataset
-
-| Route | Steps | Time |
-|---|---|---:|
-| SPI (today) | 10 × `generate` + SPI store | about 1.28 s |
-| DTA, doubles | write 1.6 GB (0.42 s) + `use` (0.52 s) | about 0.94 s |
-| DTA, values that fit in a byte | write 200 MB (0.08 s) + `use` (0.27 s) | about 0.35 s |
-| In-place update of 10 existing doubles: SPI | store | 0.15 s |
-| In-place update of 10 existing doubles: DTA | write + `use` | about 0.94 s (do not use) |
 
 ## Format facts the writer relies on
 
@@ -458,12 +382,90 @@ capture erase `"`__ctools_out'"'
 | commands that expand or rebuild the dataset (`cbsample`, `crangejoin`) | per command | candidates; not on the writer yet |
 | in-place numeric or `str#` updates (`cwinsor`, `cinterpolate`, predictions) | SPI | keep the SPI: 3.5 to 6 times faster |
 
+## Measurements
+
+### Moving data into Stata (20M observations)
+
+| Operation | File size | Time | Per cell |
+|---|---:|---:|---:|
+| `use`, 10 doubles | 1.6 GB | 0.52 s | 2.6 ns |
+| `save`, 10 doubles | 1.6 GB | 0.74 s | |
+| SPI store, 10 doubles (`csort` store phase) | | 0.149 s | 0.75 ns |
+| SPI load, 10 doubles (`csort` load phase) | | 0.163 s | |
+| `generate double z = .`, 10 times | | 1.13 s | 5.7 ns |
+| `use`, 10 bytes | 200 MB | 0.27 s | 1.3 ns |
+| SPI store, 10 bytes | | 0.16 s | 0.8 ns |
+| `use`, 5 `str16` | 1.6 GB | 0.89 s | 8.9 ns |
+| SPI store, 5 `str16` | | 0.147 s | 1.5 ns |
+
+### strLs (2M observations of distinct 40-byte text)
+
+| Operation | File size | Time |
+|---|---:|---:|
+| `use`, empty memory beforehand | 138 MB | 0.29 s (145 ns per value) |
+| `use`, 2M strLs already in memory | 138 MB | 0.51 s |
+| `clear` of 2M strLs | | 0.22 s |
+| `use`, 1,000 distinct values shared by reference | 16 MB | 0.29 s |
+| Mata `st_sstore` into an existing strL | | 0.46 s |
+| `use`, the same values as `str40` | 80 MB | 0.025 s |
+
+Two conclusions follow. Sharing repeated strL values reduces file size and
+write time, but not load time. And the ado should `clear` before the plugin
+runs whenever the result replaces the data, so that freeing the old strLs
+does not add to the cost of `use`.
+
+### Writing 1.6 GB to the Windows file cache (Win32 calls via Python ctypes, 8 MB writes, best of 3)
+
+| Pattern | Throughput |
+|---|---:|
+| One thread, sequential append | 4.4 GB/s |
+| `SetEndOfFile` presize, then in-order positioned writes | 3.5 GB/s |
+| Presize, then writes in reverse order | 2.05 GB/s |
+| Presize, 4 threads, each writing a contiguous quarter | 2.3 GB/s |
+| Presize, 4 threads, interleaved chunks | 2.7 GB/s |
+| No presize, 4 threads, interleaved chunks | 2.9 GB/s |
+| Presize, 8 threads, interleaved chunks | 2.4 GB/s |
+| 4 threads, each writing its own file (not usable here) | 10.4 GB/s |
+
+Presizing itself is instant (about 1 ms). Writes that land beyond the current
+end of valid data are what cost time. Chunk size also matters: 1 MB and 8 MB
+writes ran at 3.6 to 3.9 GB/s, 32 MB writes at 1.9 GB/s.
+`FILE_ATTRIBUTE_TEMPORARY` did not change throughput; its benefit is keeping
+a short-lived file out of the lazy writer.
+
+### The writer itself (fresh files, best of 3)
+
+| Data | File | Writer | Of which in `WriteFile` | Stata's `save` |
+|---|---:|---:|---:|---:|
+| 20M × 10 doubles | 1.6 GB | 0.42 s | 0.41 s | 0.74 s |
+| 20M × 5 `str16` | 1.6 GB | 0.42 s | 0.41 s | 0.83 s |
+| 20M × 10 bytes | 200 MB | 0.077 s | 0.065 s | 0.27 s |
+| 2M distinct 40-byte strLs | 138 MB | 0.040 s | 0.035 s | 0.83 s |
+
+The writer is limited by the single appender's copy into the file cache. It
+reaches about 3.8 GB/s for large files, against 4.7 GB/s for a bare append
+from Python with nothing else running. With one thread and no overlap,
+1.6 GB of doubles took 0.54 to 0.70 s, and `str16` 1.6 s.
+
+### End to end: a new 20M × 10 dataset
+
+| Route | Steps | Time |
+|---|---|---:|
+| SPI (today) | 10 × `generate` + SPI store | about 1.28 s |
+| DTA, doubles | write 1.6 GB (0.42 s) + `use` (0.52 s) | about 0.94 s |
+| DTA, values that fit in a byte | write 200 MB (0.08 s) + `use` (0.27 s) | about 0.35 s |
+| In-place update of 10 existing doubles: SPI | store | 0.15 s |
+| In-place update of 10 existing doubles: DTA | write + `use` | about 0.94 s (do not use) |
+
 ## Rollout
 
-1. **Writer and tests.** Done: see [Testing](#testing). There are no C unit
-   tests with the SPI mocked yet. Sharing, `NARROWEST` and Unicode labels at
-   their byte limits are not covered, and the Python probe tools are not in
-   the repository.
+These notes record the original rollout. Some paths and test coverage have
+since changed; see the current callers and test suites before extending them.
+
+1. **Writer and tests.** See [Testing](#testing) and
+   `tests/c/formats/test_formats.py` for current coverage, including native
+   publication-failure and schema checks. The measurements below record the
+   original rollout; they do not enumerate the current tests.
 2. **Switch `cimport strldta` to the writer.** Done. On a 2M-row CSV with
    two strL columns (about 210 MB of strLs), the step takes 0.10 to 0.11 s,
    against 0.085 to 0.09 s for the old writer, which presized the file and
@@ -515,7 +517,7 @@ capture erase `"`__ctools_out'"'
      are read one at a time. Each value is read into a 256-byte slot first,
      and only longer values are measured and read again. That cut reading
      2M values from 1.57 s (three SPI calls each) to 0.42 s. The shared
-     loaders read strL variables in parallel only one variable per thread.
+     loaders now keep all strL reads on the calling thread.
 5. **`cio` import** with labels and metadata in the file.
 6. **Optional:** measure on Linux and macOS, `NARROWEST` typing for commands
    without a native type rule to match, content-based sharing, and a test of
@@ -543,17 +545,20 @@ file without observations takes the file's sort list and `set obs` keeps it,
 so a plugin that then writes the observations in that order has a sorted
 dataset without `sort`; and fixed-width fields are best copied byte for byte,
 since a display format such as `%tcHH:MM:SS.sss` is numeric but ends in `s`.
-See [the developer guide](README.md#reshaping).
+See [the developer guide](COMMANDS.md#reshaping).
 
 ## Open questions
+
+These questions came from the original investigation. Recheck them against
+the current implementation before planning work.
 
 - Does `use` validate variable names, formats or value label order? The
   writer validates them itself either way.
 - A cleaner way to leave `c(changed)` = 1 after `use` where native commands
   do (cimport adds and drops a variable).
-- Is reading different strL variables from different threads safe? The
-  shared loaders do it, but rows of one variable read concurrently corrupted
-  Stata's heap.
+- Keep SPI strL reads on the calling thread. Earlier experiments with
+  concurrent reads corrupted Stata's heap; the shared loaders no longer
+  distribute strL variables across workers.
 - Throughput of ordered append, and of Stata's `use`, on Linux (where
   `c(tmpdir)` may be tmpfs) and on macOS (APFS).
 - `use` of our files in Stata 14 to 18. Only Stata 19 was tested.

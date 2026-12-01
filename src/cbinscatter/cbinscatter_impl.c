@@ -74,6 +74,7 @@ static void cbinscatter_results_init(BinscatterResults *results) {
     results->total_obs = 0;
     results->obs_dropped = 0;
     results->rd_coefs = NULL;
+    results->rd_basis = NULL;
     results->rd_stats = NULL;
 }
 
@@ -90,6 +91,7 @@ static void cbinscatter_results_free(BinscatterResults *results) {
         free(results->groups);
     }
     free(results->rd_coefs);
+    free(results->rd_basis);
     free(results->rd_stats);
     cbinscatter_results_init(results);
 }
@@ -658,6 +660,12 @@ static ST_retcode store_results(
                 if (SF_is_missing(v)) continue;
                 { ST_retcode rc = (_stata_)->safematstore("__cbinscatter_coefs", r + 1, j + 1, v); if (rc) return rc; }
             }
+            for (ST_int j = 0; j < 6; j++) {
+                ST_double v = results->rd_basis[(size_t)r * 6 + j];
+                if (SF_is_missing(v)) continue;
+                ST_retcode rc = (_stata_)->safematstore("__cbinscatter_fit_basis", r + 1, j + 1, v);
+                if (rc) return rc;
+            }
             for (ST_int j = 0; j < 2; j++) {
                 ST_double v = results->rd_stats[(size_t)r * 2 + j];
                 if (SF_is_missing(v)) continue;
@@ -672,6 +680,10 @@ static ST_retcode store_results(
             if (group->fit_coefs && group->fit_order > 0) {
                 for (ST_int j = 0; j <= group->fit_order && j < 4; j++) {
                     { ST_retcode rc = (_stata_)->safematstore("__cbinscatter_coefs", g + 1, j + 1, group->fit_coefs[j]); if (rc) return rc; }
+                }
+                for (ST_int j = 0; j < 6; j++) {
+                    ST_retcode rc = (_stata_)->safematstore("__cbinscatter_fit_basis", g + 1, j + 1, group->fit_basis[j]);
+                    if (rc) return rc;
                 }
                 { ST_retcode rc = (_stata_)->safematstore("__cbinscatter_fit_stats", g + 1, 1, group->fit_r2); if (rc) return rc; }
                 { ST_retcode rc = (_stata_)->safematstore("__cbinscatter_fit_stats", g + 1, 2, (ST_double)group->fit_n); if (rc) return rc; }

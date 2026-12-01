@@ -44,7 +44,7 @@ ST_retcode fit_all_groups(
  * Fit one group's polynomial of order config->linetype, jointly with K
  * controls and G absorbed effects when given (method(binsreg), binsreg's
  * polyreg() convention: the line is evaluated at the controls' weighted
- * means). Sets group->fit_coefs (powers of x), fit_order, fit_r2, fit_n.
+ * means). Sets group->fit_coefs (powers of x), fit_order, fit_r2, fit_n, and fit_basis for stable curve evaluation.
  *
  * Parameters:
  *   controls    - control variables (column-major: K x N), NULL if K == 0

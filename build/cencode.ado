@@ -462,21 +462,45 @@ end
 program define _cencode_commit
     args varlist staged generate do_replace original_order
     nobreak {
+        local backups
+        local repeated : list dups varlist
+        if `do_replace' & "`repeated'" == "" {
+            foreach srcvar of local varlist {
+                tempvar backup
+                local backups `backups' `backup'
+                mata: st_varrename("`srcvar'", "`backup'")
+            }
+        }
         local i = 0
         foreach srcvar of local varlist {
             local ++i
             local destvar : word `i' of `staged'
             if `do_replace' {
                 * replace keeps the source's notes and characteristics
-                char rename `srcvar' `destvar'
-                drop `srcvar'
+                if "`repeated'" == "" {
+                    local backup : word `i' of `backups'
+                    char rename `backup' `destvar'
+                }
+                else {
+                    char rename `srcvar' `destvar'
+                    drop `srcvar'
+                }
                 mata: st_varrename("`destvar'", "`srcvar'")
             }
             else {
                 mata: st_varrename("`destvar'", "`: word `i' of `generate''")
             }
         }
-        if `do_replace' order `original_order'
+        if `do_replace' {
+            * Remove the originals together, then restore output order using
+            * the smaller dataset rather than moving the originals as well.
+            if "`backups'" != "" drop `backups'
+            unab current_order : _all
+            * Compare only the original dataset's columns, ignoring any
+            * temporary sample marker.
+            local after_drop : list current_order & original_order
+            if "`after_drop'" != "`original_order'" order `original_order'
+        }
     }
 end
 

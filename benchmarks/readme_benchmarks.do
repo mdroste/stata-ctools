@@ -52,14 +52,15 @@
 
 * Messages print with noisily; quietly blocks keep the code out of the output.
 quietly {
-    local allpairs "export export_excel export_spss export_sasxport8 export_dbase export_pq import import_excel import_spss import_sas import_sasxport8 import_dbase import_parquet import_pq sort sort_str hashsort merge merge_11 fmerge join joinby reshape_wide reshape_long greshape_wide greshape_long fastreshape_wide fastreshape_long collapse_mean collapse_stats collapse_str collapse_w gcollapse_mean gcollapse_stats gcollapse_str gcollapse_w fcollapse_mean fcollapse_stats fcollapse_str fcollapse_w egen_mean egen_tag egen_group egen_median gegen_mean gegen_tag gegen_group gegen_median fegen_group sample bsample encode decode destring replace replace_if replace_float replace_int replace_str distinct gdistinct ineqdeco ineqdec0 ipolate cipolate tsfill tsfill_full tsfill_ts split rangejoin rangejoin_wide geonear geodist winsor winsor2 rangestat rangestat_stats rangestat_x binscatter binscatter_controls binscatter2 binsreg binsreg_absorb binsreg_controls reghdfe reghdfe_1fe reghdfe_3fe reghdfe_cluster reghdfe_aw fereg gregress ivreghdfe ivreghdfe_3fe ivreghdfe_cluster givregress ppmlhdfe ppmlhdfe_1fe ppmlhdfe_3fe ppmlhdfe_cluster feppml gpoisson hdfe hdfe_1fe hdfe_3fe hdfe_many psmatch2 psmatch2_nn5 psmatch2_probit psmatch2_ate qreg"
+    local allpairs "export export_excel export_spss export_sasxport8 export_dbase export_pq import import_excel import_spss import_sas import_sasxport8 import_dbase import_parquet import_pq sort sort_str merge merge_11 join joinby reshape_wide reshape_long greshape_wide greshape_long fastreshape_wide fastreshape_long collapse_mean collapse_stats collapse_str collapse_w gcollapse_mean gcollapse_stats gcollapse_str gcollapse_w fcollapse_mean fcollapse_stats fcollapse_str fcollapse_w egen_mean egen_tag egen_group egen_median gegen_mean gegen_tag gegen_group gegen_median sample bsample encode decode destring replace replace_if replace_float replace_int replace_str distinct gdistinct ineqdeco ineqdec0 ipolate cipolate tsfill tsfill_full tsfill_ts split rangejoin rangejoin_wide geonear geodist winsor winsor2 rangestat rangestat_stats rangestat_x binscatter binscatter_controls binscatter2 binscatter2_controls binscatter2_absorb binscatter2_3fe binscatter2_4fe binscatter2_5fe binsreg binsreg_absorb binsreg_controls binsreg_3fe binsreg_4fe binsreg_5fe reghdfe reghdfe_1fe reghdfe_3fe reghdfe_4fe reghdfe_5fe reghdfe_cluster reghdfe_aw fereg fereg_1fe fereg_3fe fereg_4fe fereg_5fe fereg_cluster fereg_aw ivreghdfe ivreghdfe_3fe ivreghdfe_4fe ivreghdfe_5fe ivreghdfe_cluster ppmlhdfe ppmlhdfe_1fe ppmlhdfe_3fe ppmlhdfe_4fe ppmlhdfe_5fe ppmlhdfe_cluster feppml feppml_1fe feppml_3fe feppml_4fe feppml_5fe feppml_cluster hdfe hdfe_1fe hdfe_3fe hdfe_many psmatch2 psmatch2_nn5 psmatch2_probit psmatch2_ate qreg"
     * Largest size at which these comparisons run, as in profiles.do.
     local limit_qreg 10000000
     local limit_ppmlhdfe 10000000
     local limit_ppmlhdfe_1fe 10000000
     local limit_ppmlhdfe_3fe 10000000
+    local limit_ppmlhdfe_4fe 10000000
+    local limit_ppmlhdfe_5fe 10000000
     local limit_ppmlhdfe_cluster 10000000
-    local limit_gpoisson 10000000
     local limit_geonear 10000000
     local limit_export_excel 1000000
     local limit_import_excel 1000000
@@ -178,19 +179,13 @@ quietly {
     local need_ppmlhdfe    ppmlhdfe reghdfe ftools
     local need_feppml      feppml
     local need_hdfe        hdfe
-    local need_hashsort    hashsort
-    local need_fmerge      fmerge ftools
     local need_join        join ftools
     local need_greshape    greshape
     local need_fastreshape fastreshape
     local need_gcollapse   gcollapse
     local need_fcollapse   fcollapse ftools
     local need_gegen       gegen
-    local need_fegen       fegen ftools
     local need_gdistinct   gdistinct
-    local need_gregress    gregress
-    local need_givregress  givregress
-    local need_gpoisson    gpoisson
     local need_export      
     local need_pq          pq
     * Packages that are not on SSC.
@@ -239,9 +234,8 @@ quietly {
             noisily di as text "To include them, install the missing packages and rerun:"
             foreach ado of local missing {
                 local package "`ado'"
-                if inlist("`ado'", "gstats", "hashsort", "greshape", "gcollapse", "gegen") local package gtools
-                if inlist("`ado'", "gdistinct", "gregress", "givregress", "gpoisson") local package gtools
-                if inlist("`ado'", "fmerge", "join", "fcollapse", "fegen") local package ftools
+                if inlist("`ado'", "gstats", "greshape", "gcollapse", "gegen", "gdistinct") local package gtools
+                if inlist("`ado'", "join", "fcollapse") local package ftools
                 if `"`from_`ado''"' == "" noisily di as text "    ssc install `package'"
                 else noisily di as text `"    `ado': `from_`ado''"'
             }

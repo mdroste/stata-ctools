@@ -20,20 +20,22 @@ Without `indepvars` the constant-only model is fitted. Typed without a variable 
 
 ## Options
 
-### Model Options
+### Model options
+
 | Option | Description |
 |--------|-------------|
 | `quantile(#)` | Quantile to estimate (0-1, default: 0.5 for median) |
-| `absorb(varlist)` | Currently unsupported; use explicit indicators |
 
-### Variance/Standard Error Options
+### Variance and standard error options
+
 | Option | Description |
 |--------|-------------|
 | `vce([vcetype] [, vceopts])` | Variance estimation method: `iid` (default; `robust` with `pweight`s), `robust` (or `r`), or `cluster clustvar` (or `qreg`'s `excluster clustvar`). `vceopts` are `qreg`'s density and bandwidth suboptions, e.g. `vce(robust, kernel(gaussian) bofinger)`, `vce(iid, res)`, `vce(, residual)` |
 | `denmethod(method)` | Density estimation: `fitted` (default), `residual` or `residuals` (with `vce(iid)` only), or `kernel[(kernel)]`, with `qreg`'s abbreviations (`fit`, `res`, `ker()`); the same as the `vce()` suboptions, with which it must agree |
 | `bwmethod(method)` | Bandwidth selection: `hsheather` (default), `bofinger`, or `chamberlain`, or `qreg`'s `hs`, `bo`, `ch` |
 
-### Optimization Options
+### Optimization options
+
 | Option | Description |
 |--------|-------------|
 | `tolerance(#)` | Convergence tolerance (default: 1e-12) |
@@ -46,14 +48,15 @@ Under `version 12` or earlier, `qreg` reports its old standard errors; `cqreg` r
 
 If the solver reaches its iteration limit before converging, encounters a numerical failure, or produces nonfinite results, `cqreg` exits with error 430 and does not store new estimates.
 
-### Reporting Options
+### Reporting options
+
 | Option | Description |
 |--------|-------------|
 | `level(#)` | Confidence level (default 95); as in `qreg`, alpha = 1 - #/100 also enters the Hall-Sheather and Chamberlain bandwidths |
 | display options | `qreg`'s estimation display options, such as `cformat()` |
 | `nolog` | Hides the iteration log line, `Iteration N:  Sum of abs. weighted deviations = ...` (the interior-point iteration count and the minimized sum, as `qreg`'s last log line); `log` shows it, and `set iterlog off` hides it as in `qreg` |
 | `verbose` | Display a timing breakdown after the results |
-| `threads(#)` | Maximum threads; zero uses the ctools thread setting |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 
 ## Examples
 
@@ -101,7 +104,7 @@ where:
 
 In large samples, the problem is first solved on part of the data (Portnoy and Koenker 1997). From 400,000 observations, `cqreg` fits a subsample and then solves the problem on the observations near that fit; the result is accepted only if it solves the full problem, and otherwise the band is rebuilt or the full problem is solved. From 200,000 observations, the two auxiliary fits used for the fitted density are found the same way. `nopreprocess(1)` turns this off; both ways solve the same linear program.
 
-## Standard Errors
+## Standard errors
 
 ### IID (Default)
 Assumes independent and identically distributed errors:
@@ -114,7 +117,7 @@ Uses the Powell sandwich estimator for heteroskedasticity-robust inference. As i
 Hessian is inverted with `invsym()`, so directions without density (a level or the constant whose
 observations all have zero fitted density) get zero rows in `e(V)`, and `e(df_r)` is N - `e(rank)`.
 
-### Density Methods
+### Density methods
 The sparsity 1/f(0) (or, for robust standard errors, the per-observation densities) is estimated as in `qreg`:
 
 | Method | Description |
@@ -159,18 +162,20 @@ quantile-regression objective. If it finds such a change, it reports a nonunique
 solution and sets `e(nonunique)` to 1. The check does not detect every nonunique
 solution, so a value of 0 does not establish uniqueness.
 
-### Bandwidth Methods
+### Bandwidth methods
+
 | Method | Description |
 |--------|-------------|
 | `hsheather` | Hall–Sheather (1988); default |
 | `bofinger` | Bofinger (1975) |
 | `chamberlain` | Chamberlain (1994) |
 
-## Stored Results
+## Stored results
 
 `cqreg` stores the following in `e()`:
 
 ### Scalars
+
 | Result | Description |
 |--------|-------------|
 | `e(N)` | Number of observations |
@@ -187,6 +192,7 @@ solution, so a value of 0 does not establish uniqueness.
 | `e(N_clust)` | Number of clusters (if clustered) |
 
 ### Macros
+
 | Result | Description |
 |--------|-------------|
 | `e(cmd)` | `cqreg` |
@@ -206,14 +212,15 @@ solution, so a value of 0 does not establish uniqueness.
 the coefficients' names, where `qreg` uses `_rmcoll`'s compact form for factor variables.
 
 ### Matrices
+
 | Result | Description |
 |--------|-------------|
 | `e(b)` | Coefficient vector |
 | `e(V)` | Variance-covariance matrix |
 
-## Technical Notes
+## Technical notes
 
-### Fixed Effects
+### Fixed effects
 `absorb()` returns an error because least-squares partialling does not preserve
 quantile loss. Use explicit indicators when the number of groups permits it.
 
@@ -225,10 +232,11 @@ estimate again. With regressors on a very small scale, `qreg` can omit the regre
 error 2001; `cqreg` still gives the fit when its results can be represented.
 
 ### Multiple optima
-The quantile regression objective can have a set of minimizers, which is common with indicator
-regressors: when a group's size times q is an integer, the group's coefficient can move within an
-interval at the same objective. `qreg` and `cqreg` then can report different, equally optimal
-coefficients with the same `e(sum_adev)`.
+
+Different coefficient vectors can minimize the same quantile loss, especially
+with indicator regressors. In that case, compare `e(sum_adev)` as well as
+coefficients. `e(nonunique) = 1` flags an alternative optimum found by the
+solver; a value of 0 does not establish uniqueness.
 
 ### Solver
 `cqreg` uses the Frisch–Newton interior-point solver.
@@ -240,7 +248,7 @@ coefficients with the same `e(sum_adev)`.
 - Portnoy, S., and R. Koenker. 1997. The Gaussian hare and the Laplacian tortoise. *Statistical Science* 12: 279-300.
 - Hall, P., and S. J. Sheather. 1988. On the distribution of a studentized quantile. *JRSS-B* 50: 381-391.
 
-## See Also
+## See also
 
 - [ctools Overview](../../README.md)
 - [creghdfe](creghdfe.md) - Linear regression with HDFE

@@ -30,6 +30,44 @@ dash (`x1 - x3`). `excludeself` omits the current
 row from its window; `threads(#)` limits workers and `verbose` reports timings.
 `by()` variables may be strL, with text of any length and binary values.
 
+## Quick start
+
+```stata
+sysuse auto, clear
+crangestat (mean) nearby_price=price, interval(mpg -2 2) by(foreign)
+list mpg price nearby_price in 1/5
+```
+
+## Syntax
+
+```stata
+crangestat (stat) [newvar=]varname [...] [if] [in] [weight], interval(key low high) [options]
+```
+
+Repeat `(stat) varlist` to request more statistics. Omitting `(stat)` requests
+means. Bounds are inclusive: numbers are offsets from the key, variables
+contain absolute bounds, and `.` leaves an endpoint unbounded.
+
+## Options
+
+| Option | Purpose |
+| --- | --- |
+| `interval(key low high)` | Numeric key and lower/upper bounds; required |
+| `by(varlist)` | Restrict windows to each group |
+| `excludeself` | Exclude the current observation |
+| `excludeby(varlist)` | Exclude all observations sharing the current row's group |
+| `casewise` | Exclude rows missing any input to a statistic |
+| `describe`, `local(name)` | Describe outputs or store their names in a local macro |
+| `threads(#)`, `verbose` | Set the thread limit or display timings; `threads(0)` uses the ctools setting |
+| `snapshot`, `fast` | Use `preserve` for recovery or skip recovery; mutually exclusive |
+| `nocheck` | Compatibility option; has no effect |
+
+## Stored results
+
+`r(newvars)` lists the generated variables. `r(rangestat_version)` identifies
+the reference version. Run `help crangestat` for timing scalars and the full
+statistic list.
+
 ## Leave-group-out statistics and weights
 
 Two ctools additions:
@@ -59,6 +97,10 @@ left-out endpoint. With a unique variable the results are those of
 - `sum` is `sum(w*x)` (times `n/W` with aweights), and `mean` is `sum(w*x)/W`.
 - `variance` and `sd` use `W-1` (with aweights, `(n/W)` and `n-1`).
 - Percentiles, `median` and `iqr` use `_pctile`'s weighted definition.
+  Positive weights use its relative boundary tolerance, 1e-7 of the window's
+  total weight, on both sides of the crossing. If both sides are within
+  tolerance, the crossing value is selected unless the cumulative total
+  equals the target exactly. This differs from `collapse` near a boundary.
 - `skewness` and `kurtosis` use weighted moments, as `summarize, detail` does,
   and allow only aweights and fweights (error 135).
 - `min`, `max`, `first`, `last`, `firstnm`, `lastnm`, `obs` and `missing` do

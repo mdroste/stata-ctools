@@ -312,9 +312,19 @@ _cegen_xcmp : NEW = cut(kx), group(3) label
 
 * ---------------------------------------------------------------- extreme magnitudes
 foreach f in mean total sd min max median skew kurt mdev {
-    _cegen_xcmp tol(1e-12) : double NEW = `f'(big)
+    if "`f'" != "mdev" _cegen_xcmp tol(1e-12) : double NEW = `f'(big)
     _cegen_xcmp tol(1e-12) : double NEW = `f'(tiny)
 }
+* Native mdev(big) loses its overflowing sum of deviations. Compare the
+* repaired representable result with egen on a safely rescaled variable.
+tempvar small mdev_ref mdev_got
+generate double `small' = big/1e306
+egen double `mdev_ref' = mdev(`small')
+cegen double `mdev_got' = mdev(big)
+capture assert reldif(`mdev_got',`mdev_ref'*1e306) < 1e-12
+if !_rc test_pass "cegen mdev: finite result after overflowing deviations"
+else test_fail "cegen mdev: finite result after overflowing deviations" "scaled reference differs"
+drop `small' `mdev_ref' `mdev_got'
 _cegen_xcmp tol(1e-12) : double NEW = sd(shift)
 sort g id
 foreach f in mean total sd {

@@ -33,7 +33,7 @@ error 182, with `decode`'s messages.
 | `generate(newvarlist)` | New string variables, one distinct name per source variable |
 | `replace` | Replace each source variable with its decoded string; the variable keeps its name, notes and characteristics |
 | `maxlength(#)` | Truncate the strings to at most `#` characters, by `decode`'s rules; `#` is an integer from 1 to 32,000. By default the storage type is the one `decode` chooses, `strL` for long labels |
-| `threads(#)` | Maximum threads; zero uses the ctools thread setting. No effect on variables decoded by `decode` itself |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown |
 
 Exactly one of `generate()` and `replace` is required.

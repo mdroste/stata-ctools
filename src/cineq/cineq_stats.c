@@ -294,7 +294,7 @@ static void ci_pass2(const ci_plan *plan, const double *x, const double *w, size
     double S[CI_MAX_ALPHA];
     for (int k = 0; k < nalpha; k++)
         S[k] = 0.0;
-    const double C0 = b->C0, inv_m = 1.0 / m;
+    const double C0 = b->C0;
     double c = 0.0;
     for (size_t i = lo; i < hi; i++)
     {
@@ -319,10 +319,10 @@ static void ci_pass2(const ci_plan *plan, const double *x, const double *w, size
         }
         if (need_lr)
         {
-            const double d = dev * inv_m;
-            const double lr = log1p(d);
+            const double d = dev / m, r = x[i] / m;
+            const double lr = ci_log_ratio(x[i], m, d);
             for (int k = 0; k < nalpha; k++)
-                S[k] += wi * ci_ge_term(plan->alpha[k], d, lr);
+                S[k] += wi * ci_ge_term(plan->alpha[k], d, r, lr);
             if (plan->need_log)
             {
                 l1 += wi * lr;

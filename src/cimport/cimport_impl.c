@@ -1399,6 +1399,10 @@ static CImportContext *cimport_parse_csv(const char *filename, char delimiter, b
                                              source_encoding, &converted,
                                              &converted_size);
       if (rc) {
+        if (rc == CIMPORT_NATIVE_ENCODING) {
+          ST_retcode save_rc = SF_macro_save("___cimport_native_encoding", "1");
+          return cimport_fail(ctx, save_rc ? save_rc : 198);
+        }
         if (rc == 459) cimport_display_error("cimport: malformed UTF-16 text; incomplete or unpaired surrogate\n");
         return cimport_fail(ctx, rc);
       }

@@ -93,6 +93,9 @@ static int fit_case(int weighted,int order,int controls,int absorb,int many,int 
             double xx=j-1,got=0;for(int k=g.fit_order;k>=0;k--)got=got*xx+g.fit_coefs[k];
             double expected=3+2*xx+(order>1?.5*xx*xx:0)+(controls?4*cmean:0)+(absorb?5*fmean:0);
             assert(fabs(got-expected)<1e-8);
+            double z=(xx-g.fit_basis[4])/g.fit_basis[5], stable=0;
+            for(int k=g.fit_order;k>=0;k--)stable=stable*z+g.fit_basis[k];
+            assert(fabs(stable-expected)<1e-8);
         }
         assert(g.fit_n==n);
     }
@@ -109,15 +112,37 @@ static int few_case(int order,int weighted,int failure)
         for(int j=0;j<2;j++) { double xx=j+1,value=0;
             for(int k=order;k>=0;k--)value=value*xx+g.fit_coefs[k];
             assert(fabs(value-(j?12:3))<1e-12);
+            double z=(xx-g.fit_basis[4])/g.fit_basis[5], stable=0;
+            for(int k=order;k>=0;k--)stable=stable*z+g.fit_basis[k];
+            assert(fabs(stable-(j?12:3))<1e-12);
         }
         for(int k=1;k<order;k++)assert(g.fit_coefs[k]==0);
     }
     finish(&g);return rc;
 }
+static int translated_case(int failure)
+{
+    reset(failure);
+    double x[80], y[80];
+    for(int i=0;i<80;i++) {
+        double u=i%20;
+        x[i]=1e8+u; y[i]=1+2*u+3*u*u-.4*u*u*u;
+    }
+    BinscatterConfig config={.linetype=3}; ByGroupResult g={0};
+    int rc=fit_group_polynomial(y,x,NULL,80,NULL,0,NULL,0,&config,&g);
+    if(!rc)for(int i=0;i<80;i++) {
+        double z=(x[i]-g.fit_basis[4])/g.fit_basis[5], fitted=0;
+        for(int j=3;j>=0;j--)fitted=fitted*z+g.fit_basis[j];
+        assert(fabs(fitted-y[i])<1e-8);
+    }
+    finish(&g); return rc;
+}
 int main(void)
 {
     mock.missval=8.98846567431158e307;mock.ismissing=ismissing;mock.spouterr=mock.spoutsml=message;
     for(threads=1;threads<=4;threads*=4)for(int weighted=0;weighted<2;weighted++) {
+        assert(!translated_case(0)); int nf=last_count;
+        for(int f=1;f<=nf;f++)assert(translated_case(f)==920);
         for(int medians=0;medians<2;medians++) {
             assert(!keys_case(weighted,medians,0));int n=last_count;
             for(int f=1;f<=n;f++)assert(keys_case(weighted,medians,f)==920);

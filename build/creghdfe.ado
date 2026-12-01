@@ -6,6 +6,10 @@ program define creghdfe, eclass
     version 14.1
     * Replay never enters the estimation transaction or clears existing e().
     if replay() {
+        if "`e(ctools_cmd)'" == "creghdfe" & "`e(cmd)'" == "reghdfe" {
+            reghdfe `0'
+            exit
+        }
         if "`e(cmd)'" != "creghdfe" error 301
         _creghdfe_display `0'
         exit
@@ -167,9 +171,9 @@ program define _creghdfe_impl, eclass
     * Do not silently substitute MAP for the requested Krylov solver.
     * The individual-effects path implements LSMR; categorical effects do not.
     if "`__technique'" == "lsqr" | ("`__technique'" == "lsmr" & !`__indiv') {
-        di as error "creghdfe: technique(`__technique') is not implemented for this model; no estimates computed"
-        di as error "use technique(map), or reghdfe with the requested solver"
-        exit 198
+        _ctools_reference reghdfe `macval(__creghdfe_args)'
+        ereturn local ctools_cmd creghdfe
+        exit
     }
     if `__indiv' & "`technique'" != "" & "`__technique'" != "lsmr" {
         di as error "creghdfe: individual() supports technique(lsmr) only; no estimates computed"

@@ -195,6 +195,12 @@ program define cpsmatch, rclass sortpreserve
     tempvar order
     if `__mata' quietly gen long `order' = _n
 
+    * Roll back data, labels, and the incoming estimates on any later error
+    * or Break. The sample has already evaluated qualifiers using incoming r/e.
+    tempname previous_estimates
+    _estimates hold `previous_estimates', copy restore nullok
+    preserve
+
     * psmatch2's generated variables, dropped in one command: each drop of
     * a variable that is not the last one rewrites the dataset
     local __cand _treated _support _weight _pscore _id _nn _pdif
@@ -722,6 +728,9 @@ program define cpsmatch, rclass sortpreserve
         quietly _ctools_clock __ct_start94
     }
 
+    * Exercise rollback after the matching engine has populated its outputs.
+    if "$CTOOLS_cpsmatch_fault" == "publish" error 459
+
     * =========================================================================
     * TREATMENT EFFECTS AND TABLE
     * =========================================================================
@@ -1108,6 +1117,8 @@ program define cpsmatch, rclass sortpreserve
         return local depvar "`outcome'"
     }
     if "`treatvar'" != "" return local exog "`treatvar'"
+    _estimates unhold `previous_estimates', not
+    restore, not
 end
 
 

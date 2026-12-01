@@ -134,7 +134,9 @@ static int decode_case(int rows,int sparse,int filter,int af,int rf,int sf,int v
     const char *texts[]={"alpha","b","alpha","é","","","","","","",""};
     int count=0;
     for(int i=0;i<rows;i++) { numbers[0][i]=values[i%11];selected[i]=filter==3?0:!filter||i%3!=1;
-        numbers[2][i]=selected[i];text_cell(1,i,"");if(selected[i]&&*texts[i%11])count++; }
+        /* if marker includes every nonzero value, including missings. */
+        numbers[2][i]=selected[i]?(i%2?-7:mock.missval):0;
+        text_cell(1,i,"");if(selected[i]&&*texts[i%11])count++; }
     fail_alloc=af;fail_read=rf;fail_store=sf;fail_scalar=vf;
     char args[200];snprintf(args,sizeof(args),"v2 maplen=%zu width=5 %s",strlen(wire),
         filter==2?"ifcond touse":filter?"ifcond":"fillall");
@@ -155,7 +157,8 @@ static int encode_case(int rows,int stream,int existing,int filter,int af,int rf
     const char *text[]={"b","alpha","é","","zz"};
     const double fresh[]={2,1,4,0,3},mapped[]={1000,-7,9,0,1001};
     for(int i=0;i<rows;i++) { text_cell(0,i,text[i%5]);numbers[1][i]=mock.missval;
-        selected[i]=filter==3?0:!filter||i%3!=1;numbers[2][i]=selected[i]; }
+        selected[i]=filter==3?0:!filter||i%3!=1;
+        numbers[2][i]=selected[i]?(i%2?-7:mock.missval):0; }
     fail_alloc=af;fail_read=rf;fail_store=sf;fail_scalar=vf;fail_labels=lf;
     char args[256];snprintf(args,sizeof(args),"1 2 %s labelfile=6 labelmap=%zu %s",stream?"stream":"",
         existing?strlen(wire):0,filter==2?"ifcond touse":filter?"ifcond":"fillall");

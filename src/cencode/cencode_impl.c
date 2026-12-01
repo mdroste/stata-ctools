@@ -358,20 +358,12 @@ static ST_retcode cencode_stream(const cencode_options *o, double t_start)
     uint32_t *codes = nobs ? (uint32_t *)ctools_safe_malloc2(nobs, sizeof(uint32_t)) : NULL;
     cencode_chunk *chunks = (cencode_chunk *)calloc(nchunks, sizeof(cencode_chunk));
     if ((nobs && !codes) || !chunks) rc = 920;
-    if (!rc && has_if && nobs) {
+    const ST_int marker = has_if && touse ? SF_nvars() : 0;
+    if (marker && SF_var_is_string(marker)) rc = 198;
+    if (!rc && has_if && !touse && nobs) {
         selected = (uint8_t *)calloc(nobs, 1);
         if (!selected) rc = 920;
-        if (!rc && touse) {
-            /* A sample marker follows the other variables in place of the if
-             * condition; the shared loader reads it in parallel. */
-            ctools_filtered_data marked;
-            stata_retcode select_rc = ctools_data_select(&marked, 0, 0, CTOOLS_LOAD_MARKER);
-            if (select_rc != STATA_OK) rc = ctools_stata_rc(select_rc);
-            for (size_t k = 0; !rc && k < marked.data.nobs; k++)
-                selected[marked.obs_map[k] - (perm_idx_t)obs1] = 1;
-            ctools_filtered_data_free(&marked);
-        }
-        for (size_t i = 0; !rc && !touse && i < nobs; i++) selected[i] = SF_ifobs(obs1 + (ST_int)i) != 0;
+        for (size_t i = 0; !rc && i < nobs; i++) selected[i] = SF_ifobs(obs1 + (ST_int)i) != 0;
     }
     for (size_t c = 0; !rc && c < nchunks; c++) {
         size_t base = nobs / nchunks, extra = nobs % nchunks;
@@ -385,6 +377,7 @@ static ST_retcode cencode_stream(const cencode_options *o, double t_start)
      * the chunks one after another; the rest is the same. */
     if (!rc) {
         const ST_IIIS read_fn = (_stata_)->sdata;
+        const ST_IIIDp marker_fn = (_stata_)->vdata;
         #pragma omp parallel for schedule(dynamic, 1) if (nchunks > 1 && !strl)
         for (size_t c = 0; c < nchunks; c++) {
             cencode_chunk *chunk = &chunks[c];
@@ -397,6 +390,17 @@ static ST_retcode cencode_stream(const cencode_options *o, double t_start)
             for (size_t i = chunk->start; i < chunk->end; i++) {
                 codes[i] = 0;
                 if (selected && !selected[i]) continue;
+                /* Read the marker with the source, without building a row
+                 * map and then expanding it back into a selection bitmap. */
+                if (marker) {
+                    double include;
+                    int marker_rc = marker_fn(marker, obs1 + (ST_int)i, &include);
+                    if (marker_rc) {
+                        chunk->status = marker_rc == 1 ? 1 : 459;
+                        break;
+                    }
+                    if (include == 0) continue;
+                }
                 int io_rc = strl ? cencode_read_strl(var_idx, obs1 + (ST_int)i, value)
                                  : read_fn(var_idx, obs1 + (ST_int)i, value);
                 if (io_rc) {

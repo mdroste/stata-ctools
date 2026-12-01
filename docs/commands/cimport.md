@@ -5,7 +5,17 @@ SAS7BDAT and catalogs, SAS XPORT5/8, SPSS SAV/ZSAV, and ESRI shapefiles; FRED
 and Haver imports run Stata's own commands. See
 [import and export formats](../IO_PARITY.md) for what's supported and how it differs from `import`.
 
-## Other file formats
+## Data recovery
+
+Delimited, Excel, and Parquet imports restore the original
+data after an error or Break unless you specify `fast`. Recovery uses frames
+where available and `preserve` otherwise. SAS, SPSS, XPORT, dBase, and shapefile
+imports clear the data before reading; specify `snapshot` to protect the
+original dataset. `snapshot` uses `preserve` and cannot be combined with `fast`.
+
+## Format examples
+
+These templates use your own files and variables.
 
 ```stata
 cimport excel using "data.xls", firstrow clear
@@ -41,15 +51,22 @@ Snappy, Gzip, Brotli, Zstandard, LZ4 and LZ4_RAW compression; nested columns
 are skipped with a note, as in Stata. `favormemory` has no effect. Dictionary (categorical)
 columns written by pandas or pyarrow become labeled numeric variables, as in
 Stata. See [Parquet](../IO_PARITY.md#parquet) for the type mapping.
+Stata labels and formats stored by `cexport parquet` are ignored; use `csql`
+to restore those metadata. Extended missing codes return as ordinary missing.
 
 ## FRED and Haver
 
 `cimport fred`, `cimport haver` and `cimport haverdirect` run `import fred`,
 `import haver` and `import haverdirect`; `snapshot` and `fast` do not apply.
 
-## Excel and statistical formats
+## Excel
 
-**Excel.** `cimport excel` supports sheet names (`sheet("Sheet2")`; the first
+```stata
+cimport excel [columnlist] using filename [, sheet(name) cellrange(range) firstrow clear options]
+cimport excel using filename, describe
+```
+
+`cimport excel` supports sheet names (`sheet("Sheet2")`; the first
 worksheet by default), cell ranges (`cellrange(A1:F100)`), `firstrow`,
 `allstring` with an optional numeric format, column lists, and `describe`. As
 with `import excel`, `all` abbreviates `allstring` (only the full name takes a
@@ -57,8 +74,20 @@ format, `allstring(format)`), and the workbook type (.xlsx or binary .xls) is
 determined from the file's content, so files named `.xlsm`, `.xltx` or anything
 else can be read. `describe` cannot be combined with options that load data.
 
-**SAS and SPSS.** A varlist, `if` and `in` select variables and observations as
-in `import sas` and `import spss`. Names are exact and case-sensitive, a hyphen
+### Excel dates
+
+Excel import supports the 1900 and 1904 date systems. As in `import excel`,
+daily dates become Stata dates (after its rounding to milliseconds) and
+timestamps become Stata datetimes in milliseconds. Built-in Excel formats, and
+built-in and custom date and time formats, get the Stata display formats and
+`allstring` text that `import excel` gives them. As in `import excel`, serial
+60 in the 1900 system is read as 28 February 1900. Other Excel display formats
+are not all mapped to Stata formats.
+
+## Statistical formats and shapefiles
+
+For SAS and SPSS, a varlist, `if` and `in` select variables and observations
+as in `import sas` and `import spss`. Names are exact and case-sensitive, a hyphen
 separates names (`a-b` is `a` and `b`), and names not in the file are ignored;
 if no name matches, the command exits with error 111 ("no matching names found
 in data"). Variables and the `in` range are selected while the file is read, so
@@ -70,20 +99,11 @@ specified.
 Long text in delimited, Excel and statistical files, and SHP binary headers,
 are stored as strL.
 
-**Failures.** With `clear`, the statistical, dBase and SHP readers clear the
-data before reading the file, as Stata's own `import` commands do. Excel leaves
-the data unchanged when the file cannot be opened. After any other failure, or
-Break, the data are restored from a copy held in memory (a frame; Stata 16 or
-later), not from a snapshot on disk. `snapshot` uses `preserve` instead, and
-`fast` clears the data first and does not restore them.
-
 ## Delimited text
-
-## Overview
 
 `cimport delimited` reads delimited files in C using Stata's `import delimited` syntax.
 
-## Syntax
+### Syntax
 
 ```stata
 cimport delimited [using] filename [, options]
@@ -99,21 +119,24 @@ or containing only reserved words in the first row. Malformed UTF-16 surrogate
 sequences are rejected with r(459), before the data in memory change; native Stata
 may consume the following delimiter in those files.
 
-## Options
+### Options
 
-### Main Options
+#### Main options
+
 | Option | Description |
 |--------|-------------|
 | `clear` | Clear data in memory before loading |
 | `delimiters(chars)` | Delimiters; by default detected as `import delimited` detects them (the most frequent of tab, comma, semicolon, colon and pipe outside quotes in the first 50 nonempty lines, including the header). `asstring` treats the characters as one delimiter; `collapse` treats consecutive delimiters as one |
 
-### Variable Name Options
+#### Variable name options
+
 | Option | Description |
 |--------|-------------|
 | `varnames(rule)` | How to read variable names: automatic detection by default; `1` forces the first row, `nonames` disables headers |
 | `case(option)` | Variable name case: `lower` (default), `preserve`, or `upper` |
 
-### Parsing Options
+#### Parsing options
+
 | Option | Description |
 |--------|-------------|
 | `bindquotes(option)` | Quote handling: `loose` (default), `strict`, or `nobind` |
@@ -127,15 +150,16 @@ may consume the following delimiter in those files.
 | `numericcols(numlist \| _all)` | Force selected columns to numeric |
 | `asdouble`, `asfloat` | Select numeric storage precision |
 
-### Reporting Options
+#### Reporting options
+
 | Option | Description |
 |--------|-------------|
 | `verbose` | Display a timing breakdown after the import |
-| `threads(#)` | Maximum threads; zero uses the ctools thread setting |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `snapshot`, `fast` | Use a whole-dataset recovery snapshot, or skip recovery; mutually exclusive |
 | `tempdta` | Load strL-heavy data through a temporary `.dta` file (faster, but the file may be written to disk) |
 
-## Examples
+### Examples
 
 ```stata
 * Import a CSV file
@@ -160,7 +184,7 @@ cimport delimited using bigdata.csv, clear verbose
 cimport delimited using data.csv, clear varnames(nonames)
 ```
 
-## Performance
+### Performance
 
 For delimited files of 256 MiB or more, `cimport` caches the parsed columns in
 compact blocks, using at most a quarter of installed RAM (512 MiB if that
@@ -173,41 +197,43 @@ example), use a short-lived temporary file.
 `tempdta` loads strL-heavy data through a temporary `.dta` file about the size
 of the imported data, which is faster but may be written to disk.
 
-## Stored Results
+### Stored results
 
 `cimport delimited` stores the following in `r()`:
 
-### Scalars
+#### Scalars
+
 | Result | Description |
 |--------|-------------|
 | `r(N)` | Number of observations imported |
 | `r(k)` | Number of variables created |
 | `r(time)` | Elapsed time in seconds |
 
-### Macros
+#### Macros
+
 | Result | Description |
 |--------|-------------|
 | `r(filename)` | Name of the imported file |
 | `r(encoding)` | Source encoding selected or supplied |
 | `r(delimiters)` | Field delimiters used, with tabs reported as `\t` |
 
-## Supported Delimiters
+### Supported delimiters
 
 | Delimiter | Syntax |
 |-----------|--------|
 | Comma | `delimiters(",")` |
 | Tab | `delimiters(tab)` or `delimiters("\t")` |
 | Semicolon | `delimiters(";")` |
-| Pipe | `delimiters("|")` |
+| Pipe | `delimiters("\|")` |
 | Custom | `delimiters("X")` for any character X |
 
-## Variable Type Inference
+### Variable type inference
 
 `cimport` automatically determines variable types:
 - If all values are numeric, creates a numeric variable
 - If any value contains non-numeric characters, creates a string variable
 
-## Technical Notes
+### Technical notes
 
 - Automatic encoding detection uses a C adaptation of ICU 67.1's statistical recognizers and its 8,000-byte sample.
 - `encoding()` takes the names and aliases of the Java charsets that `import delimited` uses (StataNow 19's Java 21 runtime), in any case. The 104 single-byte charsets (ISO-8859-x, windows-125x, KOI8-R/U, the Mac and IBM PC code pages, EBCDIC pages, TIS-620...) decode as in `import delimited` on every platform; bytes the charset does not map are dropped. Multi-byte charsets (Shift_JIS, windows-31j, GBK, GB18030, Big5, EUC-JP/KR, x-windows-949, the UTF encodings...) are decoded by the system converter (iconv, or Windows code pages on Windows). On Windows, `Big5-HKSCS` and its variants, `x-EUC-TW`, `x-ISCII91`, `ISO-2022-JP-2` and the IBM EBCDIC CJK pages are not available (error 198), and invalid multi-byte sequences become replacement characters (`import delimited` drops them).
@@ -216,17 +242,7 @@ of the imported data, which is faster but may be written to disk.
 - Quoted fields may contain delimiters, and with `bindquotes(strict)`, line breaks
 - Variable names are sanitized to be valid Stata names
 
-## See Also
+## See also
 
 - [ctools Overview](../../README.md)
 - [cexport](cexport.md) - Fast CSV export
-
-## Excel dates
-
-Excel import supports the 1900 and 1904 date systems. As in `import excel`,
-daily dates become Stata dates (after its rounding to milliseconds) and
-timestamps become Stata datetimes in milliseconds. Built-in Excel formats, and
-built-in and custom date and time formats, get the Stata display formats and
-`allstring` text that `import excel` gives them. As in `import excel`, serial
-60 in the 1900 system is read as 28 February 1900. Other Excel display formats
-are not all mapped to Stata formats.

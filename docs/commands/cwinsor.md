@@ -48,7 +48,7 @@ cwinsor varlist [if] [in] [weight] [, cuts(# #) p(#) q(#) trim by(varlist) nomis
 | `label` | Append the cuts to the target's variable label, as `winsor2` writes them, such as `-Winsor(p1,p99)` or `-Trim(...)` |
 | `snapshot` | Restore the data after a failure from a `preserve` snapshot (written to disk above `c(max_preservemem)`) |
 | `fast` | Keep no copy for recovery; a failure or Break can leave changed values or partly filled new variables. Cannot be combined with `snapshot` |
-| `threads(#)` | Maximum threads; zero uses the ctools thread setting |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown after the message |
 
 `gstats winsor`'s gtools options are accepted so that its scripts run
@@ -75,15 +75,16 @@ but not with `if`, `in` or weights.
 sysuse auto, clear
 cwinsor price
 
-* At the 5th and 95th percentiles, two ways
-cwinsor price mpg, cuts(5 95)
-cwinsor price mpg, p(5) q(95)
+* At the 5th and 95th percentiles, two equivalent forms
+sysuse auto, clear
+cwinsor price mpg, cuts(5 95) suffix(_cut)
+cwinsor price mpg, p(5) q(95) suffix(_pq)
 
-* Trim instead of winsorize
-cwinsor price, trim
+* Trim into a new variable
+cwinsor price, trim generate(price_trim)
 
-* Within groups
-cwinsor price, by(foreign)
+* Winsorize within groups
+cwinsor price, by(foreign) generate(price_group)
 
 * New variables
 sysuse auto, clear
@@ -112,23 +113,35 @@ macros, which can round them. With `by()`, each group's cutoffs are first
 stored in the source's type, as `winsor2` stores them: truncated for `byte`,
 `int` and `long`, rounded for `float`.
 
-**With weights**, the cutoffs are weighted percentiles, as `gstats winsor`
-(and `_pctile` with weights) computes them: with W[i] the cumulative weight of
-the sorted values and P = W[N]·p/100, the cutoff is the first x[i] whose W[i]
-reaches P, or (x[i] + x[i+1])/2 when W[i] equals P; the endpoints are the
-minimum and maximum. Weighted cutoffs are used as computed. Observations with
+**With weights**, the cutoffs follow `gstats winsor`: weights are normalized
+to sum to the number n of nonmissing values. Find the first cumulative total
+that exceeds n·p/100 by at least 1e-6 (or the last value). If the preceding
+total is within 1e-6 of the target, average the two adjacent values; otherwise
+use the crossing value. This boundary tolerance differs from `_pctile`'s.
+The endpoints are the minimum and maximum. Weighted cutoffs are used as computed. Observations with
 missing or zero weights are treated like observations outside `if` and `in`.
 Negative weights exit with error 402, also `iweight`s; noninteger `fweight`s
 exit with error 401.
 
 ## What the result looks like
 
-| Output | Storage type and format |
-|--------|-------------------------|
-| New variables with `by()` | Stata's default numeric type |
-| Other outputs | The source's type, except that a fractional cutoff in an integer variable promotes `byte` and `int` to `float` and `long` to `double`, as Stata's `replace` does |
-| New variables with `prefix()`, `generate()` or weights | The source's display format, as in `gstats winsor` |
-| Other new variables | The default format of the storage type, as in `winsor2` |
+New outputs use these storage types:
+
+| Operation | Storage type |
+| --- | --- |
+| Without `by()` | Source type |
+| Grouped winsorization with unweighted `suffix()` alone | Stata's default numeric type |
+| Grouped winsorization with `generate()`, `prefix()`, or weights | Double and long sources use double; other sources use Stata's default numeric type |
+| Trimming with `by()` | Source type, except long sources use double with `generate()`, `prefix()`, or weights |
+
+In-place trimming retains the source type. In-place winsorization without
+`by()` promotes byte/int to float and long to double when cutoffs are
+fractional. With weights and `by()`, in-place integer variables become double.
+Ungrouped new integer outputs retain their integer type; recast the source to
+double first if you need to retain fractional cutoffs.
+
+New variables keep the source display format with `prefix()`, `generate()`,
+or weights. Other new variables use the storage type's default format.
 
 New variables are system missing (`.`) where the source value is missing.
 

@@ -541,7 +541,7 @@ static uint64_t cdestring_total(const int *counts, int nvars)
 typedef struct {
     int active;
     double *block;           /* nvars columns of nobs converted values */
-    perm_idx_t *obs_map;     /* Stata observation of each loaded row (a copy) */
+    perm_idx_t *obs_map;     /* Stata observation of each loaded row (owned) */
     unsigned char *publish;  /* 1: the ado creates a destination, store fills it */
     size_t nobs;
     int nvars;
@@ -555,7 +555,7 @@ static cdestring_stage g_stage;
 void cdestring_cleanup_state(void)
 {
     free(g_stage.block);
-    free(g_stage.obs_map);
+    ctools_aligned_free(g_stage.obs_map);
     free(g_stage.publish);
     memset(&g_stage, 0, sizeof(g_stage));
 }
@@ -769,11 +769,11 @@ static ST_retcode cdestring_store_staged(void)
 /*
  * Finish "parse": describe the converted values, report them to the ado and
  * keep them for "store". block passes to the stage, which also frees it when
- * anything here fails; the observation map is copied, so the caller still
- * frees loaded.
+ * anything here fails; the stage also takes ownership of the observation map.
+ * The caller still frees the loaded strings.
  */
 static ST_retcode cdestring_stage_finish(double *block, double **results,
-                                         const ctools_filtered_data *loaded, size_t nobs,
+                                         ctools_filtered_data *loaded, size_t nobs,
                                          const cdestring_options *opts, const int *var_failed,
                                          const unsigned char *seen, size_t seen_width,
                                          double missval, uint64_t total_converted,
@@ -783,10 +783,8 @@ static ST_retcode cdestring_stage_finish(double *block, double **results,
     int nvars = opts->nvars;
     cdestring_cleanup_state();
     g_stage.block = block;
-    if (nobs) {
-        g_stage.obs_map = (perm_idx_t *)malloc(nobs * sizeof(perm_idx_t));
-        if (g_stage.obs_map) memcpy(g_stage.obs_map, loaded->obs_map, nobs * sizeof(perm_idx_t));
-    }
+    g_stage.obs_map = loaded->obs_map;
+    loaded->obs_map = NULL;
     g_stage.publish = (unsigned char *)malloc((size_t)nvars);
     cdestring_stat *stats = (cdestring_stat *)malloc((size_t)nvars * sizeof(cdestring_stat));
     ST_retcode rc = 920;

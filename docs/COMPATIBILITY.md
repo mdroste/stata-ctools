@@ -1,100 +1,116 @@
 # Compatibility
 
-Each ctools command aims to work like the command it replaces, and for everyday use the syntax is the same. Not every option is implemented, some commands add options of their own, and the estimators can differ from the originals in solver details. For full syntax, see `help <command>` in Stata.
+Most commands use the syntax of the command they replace. Each follows a
+specific reference version, listed in [Attribution](ATTRIBUTION.md).
+Use `help command` for the complete syntax and restrictions.
 
-Each ctools command is pinned to one version of the command it replaces, and the differences below are relative to that version. [Attribution](ATTRIBUTION.md) lists the pinned versions.
+## Before switching
 
-In the Weights column, `aw`, `fw`, `pw`, and `iw` are Stata weight types. A dash means the command doesn't accept weights.
+- `cwinsor` replaces source values unless you request new variables.
+- Sampling commands can draw different samples from the same seed.
+- String limits, recovery after errors, and numerical differences vary by command.
+- Some compatibility options are accepted but have no effect.
+- `cbinscatter, method(binsreg)` implements fixed-bin means; it does not provide
+  the full `binsreg` interface.
 
-| Command | Replaces | Weights | Notes |
-|---|---|---|---|
-| `cimport` | `import` | — | Parquet is read natively; FRED and Haver run Stata's own `import fred` and `import haver`. See [format-specific differences](IO_PARITY.md). |
-| `cexport` | `export` | — | See [format-specific differences](IO_PARITY.md). |
-| `cdistinct` | `distinct` | — | Follows `distinct` 1.4.3 from the *Stata Journal*; SSC distributes 1.2.1. With `in`, every variable is counted over the same observations; `distinct` can count later variables over other observations because it sorts the data. Variables that tie under `sort()` are listed in varlist order. An empty dataset returns zeros, where `distinct` stops with r(111). `distinctgen` is not reimplemented. |
-| `cegen` | `egen` | — | Supports every `egen` function that ships with Stata. On data sorted by `by()`, results equal `egen`'s. On other data, `egen` sums each group in the order its sort leaves it, which varies between runs, and `cegen` sums in observation order. Without `by()`, sums agree with `summarize` up to rounding error. `rank(), unique` breaks ties, and `seq()` with `by()` and `if` numbers observations, in observation order; `egen` follows the order its sort leaves them. `xtile()` follows `egenmore`'s `xtile()` (`_gxtile.ado` 2.1) and adds expressions, `cutpoints()` as Stata's `xtile` takes it, and `nquantiles()` above 1,601; `pctile()` adds `_pctile`'s `altdef` and analytic `weights()`. `mtr()`, other functions from other packages, `rowfirst()` and `rowlast()` of strings, and strL values longer than 2,045 bytes are passed to `egen`. `concat()` uses Stata's formatting for numbers other than integers of up to seven digits. `rank()`'s undocumented `suffix()` option is not supported. |
-| `creplace` | `replace` | — | Exploratory. Takes `replace`'s syntax and gives its values, storage types, messages and return codes. Common numeric and fixed-string statements on large unsorted data run in C; everything else, including small data, runs `replace` itself. See the [guide](commands/creplace.md). |
-| `chdfe` | `hdfe` | aw/fw/pw | Supports categorical interactions and heterogeneous slopes. By default, categorical effects are solved with a different method from `hdfe`'s, so iteration counts differ; `transform()`, `acceleration()`, or `maxiterations()` below 1,000 selects `hdfe`'s iterative method. `transform()` and `acceleration()` accept all of `hdfe`'s values, including the experimental `random_kaczmarz` and `hybrid`; `kaczmarz` with conjugate gradient gives `hdfe`'s warning. As in `hdfe`, slopes cannot have time-series operators, and `clear` keeps neither absorbed nor cluster variables. See [details](commands/chdfe.md). |
-| `csort` | `sort` | — | Stable by default (`stable` is accepted). `in` ranges and data with strL variables are sorted by `sort, stable` itself. Adds `stream(#)` and `nosortedby` options. Replaces the caller's `r()` with its own results, where `sort` leaves `r()` alone. |
-| `cmerge` | `merge` | — | Key variables must be the same type (string or numeric) in both datasets, even with `force`. The pre-Stata 11 syntax without a match type runs Stata's `merge`. |
-| `cjoinby` | `joinby` | — | Rows come out in a fixed order: each master observation with its pairings in the using file's order, then the using-only observations by key; a sorted master stays sorted, as after `joinby`. `joinby` leaves ties in an order that depends on `set sortseed`. Without a varlist, the common variables are matched by exact name. A using file without observations joins without matches, where `joinby` stops with r(111). If a master key is a frame alias variable, `cjoinby` exits with error 106. Stores `r(N)`, `r(N_1)`, `r(N_2)`, `r(N_3)`. |
-| `cfuzzyjoin` | `reclink`, `matchit`, `strgroup` | — | `link`, `match` and `group` follow `reclink` 1.7, `matchit` 1.5.2 and `strgroup` 1.0.4; without `weights()`, scores are identical. `link` pairs a duplicated using record with every master record it matches; `reclink`'s many-to-many merge pairs them off. `match` lists pairs in master order, then using order, and supports only the built-in similarity functions. `group` trims blanks unless `noclean` is specified, as `strgroup`'s help file says (`strgroup` 1.0.4 itself never trims), and has no limit on the number of observations. See the [guide](commands/cfuzzyjoin.md#differences-from-the-original-commands). |
-| `creshape` | `reshape` | — | Gives the same result, messages and return codes as `reshape` (with StataNow's default `favor(speed)`), and the two can be used on the same dataset. `favor()` is accepted and recorded but has no effect. Other differences: `atwl()` is also allowed in the basic syntax; a new `j` too large for a `long` is stored as a `double` (`reshape` stores missing); with values listed in `j()`, only values without observations are left out (`reshape wide` also leaves out every listed value after one without observations); a request that fails its checks leaves the sort order unchanged; unattached value labels are kept; and data without observations are reshaped (`reshape` stops with a Mata error). The settings subcommands, `creshape error`, and the pre-Stata 11 syntax run `reshape` itself. See the [guide](commands/creshape.md#differences-from-reshape). |
-| `csql` | — (new command) | — | Runs DuckDB SQL; not a replacement. Numeric missing values (`.` and `.a`–`.z`) read as `NULL` and come back as `.`; strings are never `NULL`. SQL names ignore case, so a variable named like an earlier one but for case reads as `name_2`. Results take the narrowest storage type. See the [guide](commands/csql.md). |
-| `cineq` | `ineqdeco`, `ineqdec0` | aw, fw, pw, iw | Without options the same tables' statistics and every `r()` result of `ineqdeco`; with `bygroup()` the subgroup and decomposition results under `ineqdeco`'s names, and with `nonpositive` `ineqdec0`'s results. Percentiles are identical (`summarize`'s weighted rule, its tolerance included). `ineqdeco` copies weights into a float variable, and makes A_k(1) and (in `ineqdec0`) subgroup weight sums as floats: with weights that a float does not hold exactly its results differ from `cineq`'s, which keep doubles, after about the seventh digit; otherwise results agree to about 15 digits. As in `ineqdeco`, `N`, `sd` and `var` treat every weight type as aweights. `bygroup()` also accepts strings and values that are not nonnegative integers (subgroup results are then numbered). The tables are laid out differently. |
-| `ccollapse` | `collapse` | aw, fw, pw, iw | Gives the same dataset, messages and return codes as `collapse`. On data not sorted by `by()`, sums and means can differ by rounding: `collapse` sums each group in an order that changes from run to run, `ccollapse` in observation order. `sd` and `semean` can differ in the last digit under Stata/MP (not with `set processors 1`, except with aweights). `fast` is accepted and has no effect, because the data are not changed until all statistics are computed. A `by()` variable may also be a source variable. `sepoisson` is computed where a group total reaches 2^31. With a strL `by()` or source variable, or under version 4 or earlier, `ccollapse` runs `collapse`. `graphbar()` is not available. |
-| `csample` | `sample` | — | Accepts sample's `#, count` (and `count(#)`), `pduplicates()` (no effect) and the `by:` prefix; data are left sorted by `by()`. Samples need not match `sample` with the same seed, except under `version 6`, where `sample` itself draws. Without `by()`, kept observations stay in their original order (`sample` randomizes it). |
-| `cbsample` | `bsample` | — | Samples need not match `bsample` with the same seed, except under `version 7` or earlier, where `bsample_7` itself draws. |
-| `cencode` | `encode` | — | Accepts several variables at once and adds `replace`. Keeps the caller's `r()` as `encode` does, adding `r(N_unique)` and `r(N_vars)`. |
-| `cdecode` | `decode` | — | Accepts several variables at once and adds `replace`. Keeps the caller's `r()` as `decode` does, adding `r(N_vars)` and `r(N_plugin)`. |
-| `cdestring` | `destring` | — | — |
-| `cinterpolate` | `ipolate`, `cipolate` | — | Linear by default; `cubic` selects local four-point cubic interpolation without extrapolation. Adds `by()` and keeps row order. With `cubic`, y values at repeated x values are averaged before the four points are chosen, and extended missing values are treated as missing. See [usage](USAGE.md#interpolation-cinterpolate) for migration from the former ctools name. |
-| `ctsfill` | `tsfill` | — | The same observations, sort order, `tsset` settings and errors. Adds `generate()` and `r(N_added)`. Observations with the same missing time value in a panel keep their order, where `tsfill` leaves them in sort-seed order. Times off the delta grid are handed to `tsfill` itself. |
-| `csplit` | `split` | — | — |
-| `crangejoin` | `rangejoin` 1.1.3 | — | Supports numeric, str# and strL variables, but `by()` variables cannot be strL, as in `rangejoin`. Output is limited to 2,147,483,647 observations. |
-| `cgeonear` | `geonear` 2.0.3, `geodist` 1.1.0 | — | With a using file, works as `geonear`, except as follows. In wide form, `cgeonear` exits with error 110 if a result variable already exists (`geonear` keeps its values and adds the other variables). In wide form, observations with the same `baseid` keep their order; data already in `baseid` order are not reordered, and other data are reordered and marked as sorted by `baseid` (`geonear` does not mark them as sorted). Ties are always ranked by `nborid`. Wide-form ellipsoid distances can differ from `geonear`'s by about 2e-13 relative, because `geonear` measures some pairs from the neighbor. `strL` identifiers are not allowed, `f()` must exceed 1, and `ops()`, `report()` and `maxbases()` have no effect. With four coordinates, works as `geodist`, except that a few distances in 10,000 differ by one or two units in the last digit (because of Stata's `atan2()`). See the [guide](commands/cgeonear.md#differences-from-geonear-and-geodist). |
-| `cwinsor` | `winsor2`, `gstats winsor` | aw/fw/iw/pw | Without `suffix()`, `prefix()` or `generate()`, replaces the variables in place; `winsor2` creates `x_w`. Weighted cutoffs follow `gstats winsor`; negative iweights exit with error 402, and weighted `cuts(0 100)` leaves the values unchanged where `gstats winsor` sets them to 0. `label` writes every variable's note the way `winsor2` writes the first variable's. `p(#)` with a number sets the lower percentile; otherwise it abbreviates `gstats winsor`'s `prefix()`. `gstats winsor`'s gtools options (`compress`, `forcestrl`, `hashmethod()`, `oncollision()`) are accepted and have no effect; `benchmark` shows the `verbose` timing. Reversed `cuts()` exit with error 198, as in `gstats winsor` (`winsor2` fails with error 111). New variables keep the source variable's format with `prefix()`, `generate()` or weights; otherwise they get the default format, as in `winsor2`. |
-| `cbinscatter` | `binscatter`, `binsreg` | aw/fw/pw/iw | `method(binsreg)` keeps singleton fixed-effect groups; to match `binsreg`, use the same bins and specify `reghdfeopt(keepsingletons)` in `binsreg`. `binscatter`'s `medians`, `noaddmean`, `rd()`, `xq()`, `randvar()`, `randcut()` and `randn()` are not allowed with `method(binsreg)`. Where `binscatter` stops with r(0) after an error message, `cbinscatter` exits with error 198; `genxq()`'s label names the x variable rather than `binscatter`'s temporary residual. `savedata(name)` without an extension writes `binscatter`'s `name.csv` and `name.do` and also `name.dta`; with an extension, or with `method(binsreg)`, only the `.dta`. `binscatter` stops with r(198) above 100 quantile bins; `cbinscatter` forms them, up to `c(max_matdim)` rows over all groups. `binsreg` features beyond fixed-bin means (IMSE bins, CI/CB/tests, `polyreg()` above 3, `samebinsby`, `masspoints()`, positional controls, `binsreg`'s `e()`) are not provided. |
-| `crangestat` | `rangestat` | aw/fw/iw/pw | Adds percentiles (`p1` to `p99`, `iqr`), computed with Stata's `_pctile` definition; `excludeby(varlist)`, which leaves out every row with the current row's values (a whole firm or household); and `aweight`s, `fweight`s, `iweight`s and `pweight`s with `collapse`'s formulas. `cov`, `corr`, `reg` and user-written Mata functions run in Mata. |
-| `creghdfe` | `reghdfe` | aw/fw/pw | Multi-way `vce(cluster a b …)` (up to 10 variables), `vce(dkraay [#])`, `vce(conley #, ...)` (a ctools addition: Conley spatial HAC standard errors with `ols_spatial_HAC`'s or `acreg`'s conventions), heterogeneous slopes in `absorb()` (`id#c.x`, `id##c.x`, `id##c.(x z)`, `id##(c.x c.z)`, also without an intercept) and `newvar=` targets work as in `reghdfe`, with its degrees-of-freedom rules. Without weights, `group()`, `individual()` and `aggregation()` give `reghdfe`'s results; with aweights or pweights, `creghdfe` computes the weighted least-squares fit, so results differ from `reghdfe` 6.13.1. With `individual()`, fweights, slopes, saved fixed effects and the bootstraps are not allowed. `reghdfe`'s solver and memory options are accepted, with its abbreviations and error messages. With two to eight categorical effects and no slopes or `individual()`, `creghdfe` solves for the fixed-effect coefficients directly, so `e(ic)` differs from `reghdfe`'s; `technique(map)`, `transform()`, `acceleration()` or `preconditioner()` runs `reghdfe`'s MAP iteration instead, and `transform()` and `acceleration()` choose its variant. With `individual()`, `technique(lsmr)` is the default and the only technique allowed. `technique(lsmr)` without `individual()`, and `technique(lsqr)`, exit with error 198. The value of `preconditioner()` has no effect, and neither do `prune`, `poolsize()`, `compact`, `parallel()` and `fastregress`. With `abort(0)`, reaching the iteration limit is not an error, but numerical breakdown still exits with error 498. `version(3)` and `version(5)` exit with error 198. The programming options `nopartialout`, `noregress`, `keepmata` and `varlist_is_touse` also exit with error 198, because `creghdfe` creates no Mata object. As in `reghdfe`, `vce()` types are case-sensitive. With multi-way clustering, when `reghdfe`'s correction leaves e(V) indefinite, `ereturn post` can set it to zero (in `reghdfe`, depending on the cluster order); `creghdfe` then posts a positive semidefinite e(V), changing only the constant's row and column. |
-| `civreghdfe` | `ivreghdfe` | aw/fw/pw; iw without `absorb()` | Heterogeneous slopes in `absorb()` (`id#c.x`, `id##c.x`, `id##c.(x z)`, also without an intercept) work as in `ivreghdfe`, including saved slopes, but are not allowed with `vce(bootstrap)`, `fevce()` or `wildbootstrap()`. A regressor or instrument absorbed by the fixed effects is marked omitted (`o.`); `ivreghdfe` leaves it unmarked, with zero coefficient and variance. Because of rounding after the fixed effects are removed, `ivreghdfe` can keep a column that `civreghdfe` treats as absorbed, which changes the reported coefficients and degrees of freedom. These combinations exit with an error: `fuller()` or `kclass()` with `cue`, `fuller()` with `kclass()` (`ivreg2` runs CUE after the k-class fit, or fails with error 3200), and `b0()` with `fuller()`. `bw(auto)` is not allowed with LIML, k-class or `b0()` (`ivreg2` runs them with an unset bandwidth). The stored `sfirst` system omits base-level columns. Adds `vce(bootstrap)` and `fevce(bootstrap)` (`ivreghdfe` has neither and cannot run under the `bootstrap` prefix); they are not allowed with `b0()`, `smatrix()` or `wmatrix()`, and `vce(bootstrap)` is not allowed with kernel VCEs. Adds `wildbootstrap()`, the WRE bootstrap for 2SLS, LIML, Fuller and k-class; its p-values are those of `boottest` after `ivreg2` with the fixed effects as dummy variables (`boottest` after `ivreghdfe` with `absorb()` gives a different statistic). Some estimator and VCE combinations are not available; see the help file. iweights are allowed where `ivreg2` allows them: without `absorb()`, with a homoskedastic VCE, and not negative. When iweights do not sum to an integer, `ivreg2` truncates N in its identification statistics; `civreghdfe` does not. `sw` (Stock-Watson) is not supported, and `psd0`, `psda` and `bvclean` are not allowed with the bootstraps. `reghdfe`'s solver options are checked as in `reghdfe`; any of `technique()`, `transform()`, `acceleration()` or `preconditioner()` selects `reghdfe`'s iteration, whatever its value, and `prune` and `poolsize()` have no effect. `e(vcetype)` is `Cluster` or `Two-way Cluster` where `ivreg2` posts `Robust`. After `partial()`, `predict, residuals` uses the estimation weights (`ivreg2_p` ignores them), and `margins` is allowed as in `ivreghdfe`. |
-| `cqreg` | `qreg` | fw/iw/pw | Adds clustered standard errors. Different solver and density estimator can produce slightly different coefficients and standard errors. When the optimum is not unique, which is common with indicator regressors (a group whose size times q is an integer), `cqreg` and `qreg` can report different, equally optimal coefficients: `e(sum_adev)` agrees but `e(b)` can differ in the leading digit. If another coefficient vector attains the same minimum, `cqreg` reports that the solution is not unique and sets `e(nonunique)` to 1. `cqreg` exits with an error if the solver does not converge. `cqreg` centers the response before estimation to reduce rounding error. When response values are around 1e9, its clustered covariance estimates can differ substantially from `qreg, vce(excluster)`. Fits regressors on scales below about 1e-10, which `qreg` omits or rejects. Accepts `fweight`s, `iweight`s and `pweight`s as `qreg` does (pweights imply `vce(robust)`), except negative `iweight`s, which `cqreg` rejects with error 402 (the weighted loss is then not convex and `qreg` reports an arbitrary vertex). Accepts `qreg`'s `vce(type, density bandwidth)` syntax and abbreviations, and `wlsiter()`, `iterate()` and `trace`, with `qreg`'s checks; `wlsiter()` and `iterate()` have no effect, because the interior-point solver uses no starting values and is limited by `maxiter()`. Under `version 12` or earlier it reports the version-13 standard errors, with a note. Posts hidden `e(basis)` and `e(tolerance)` (cqreg's `tolerance()`) and the `$S_E_*` globals; `e(cmd)` is `cqreg`. For bootstrap standard errors use the `bootstrap` prefix (qreg itself has no `vce(bootstrap)`). |
-| `cpsmatch` | `psmatch2` 4.1.0 | — | Follows `psmatch2` 4.1.0, which changed the standard errors and the `ai()` options of 4.0.12 (see below). As in `psmatch2`, `spline` requires the user-written `spline` package. `radius` without `caliper()` matches every control, with `psmatch2`'s weights. Variable labels begin with `cpsmatch:` instead of `psmatch2:`. Observations with negative treatment values are not used in matching. `altvariance` works with several outcomes, where `psmatch2` fails. With `odds`, observations without log odds are excluded from the sample. Radius and kernel matching on the score also create `_nn`. |
-| `cppmlhdfe` | `ppmlhdfe` | aw/fw/pw | Accepts `ppmlhdfe`'s `id##(c.x c.z)` slope syntax, its replay options (`eform`, `noheader`, `notable`), `, version`, the reghdfe options it passes on (`maxiterations()` and `verbose()` in `absorb()`, `prune`, `condition`, `rre()`, `algorithm()`, `slopemethod()`), its GLM properties by name (also inside `absorb()`), and `r2` with `tagsep()` (verified with `creghdfe`). `, reload` prints how to reinstall ctools. `prune` posts no `e(pruned)`; `groupvar()` is not supported. Invalid partialling values give r(198) where `ppmlhdfe` gives Mata's r(3498)/r(3598). Intermediate estimates and iteration counts may differ, even when the final estimates agree. See [cppmlhdfe details](commands/cppmlhdfe.md). |
+## Command overview
+
+`aw`, `fw`, `pw`, and `iw` denote Stata weight types. A dash means weights are
+not accepted. Follow a command link for its detailed differences.
+
+| Command | Replaces | Weights | Main differences |
+| --- | --- | --- | --- |
+| [cimport](commands/cimport.md) | import | — | Parquet support; FRED and Haver use Stata. See [file-format compatibility](IO_PARITY.md). |
+| [cexport](commands/cexport.md) | export | — | Parquet support; see [file-format compatibility](IO_PARITY.md) for conversions and metadata. |
+| [cdistinct](commands/cdistinct.md) | distinct | — | Follows version 1.4.3; SSC distributes 1.2.1. With `in`, every variable uses the same observations. |
+| [cegen](commands/cegen.md) | egen | — | Grouped sums and ties use observation order. Unsupported functions and long strings fall back to `egen`; see the guide for numerical limits. |
+| [creplace](commands/creplace.md) | replace | — | Exploratory. Accelerates supported expressions on large datasets; other cases run `replace`. |
+| [chdfe](commands/chdfe.md) | hdfe | aw/fw/pw | Supports categorical effects and slopes. Solver iteration counts can differ. |
+| [csort](commands/csort.md) | sort | — | Stable by default. `in` ranges and datasets containing `strL` use `sort, stable`. Replaces the caller's `r()`. |
+| [cmerge](commands/cmerge.md) | merge | — | Keys must have matching string/numeric types, even with `force`. Failed `assert()` leaves the merged data in memory. |
+| [cjoinby](commands/cjoinby.md) | joinby | — | Pairs follow master order, then using order. Keys cannot be `strL`. |
+| [cfuzzyjoin](commands/cfuzzyjoin.md) | reclink / matchit / strgroup | — | Matching strings are limited to 2,045 bytes. Duplicate pairing, ties, and blank trimming have documented differences. |
+| [creshape](commands/creshape.md) | reshape | — | Can be mixed with `reshape`. `favor()` has no effect; see the guide for empty data, labels, and large `j` values. |
+| [csql](commands/csql.md) | New command | — | SQL numeric missing values become `NULL` and return as `.`. SQL names ignore case; check integer and metadata limits. |
+| [cineq](commands/cineq.md) | ineqdeco / ineqdec0 | aw/fw/pw/iw | Retains double precision for weights and intermediates. Adds measures and bootstrap inference. |
+| [ccollapse](commands/ccollapse.md) | collapse | aw/fw/pw/iw | Summation and weighted-percentile boundaries can differ through rounding. `strL` sources or groups use `collapse`. |
+| [csample](commands/csample.md) | sample | — | The same seed can produce different draws. Without `by()`, retained rows keep their order. |
+| [cbsample](commands/cbsample.md) | bsample | — | The same seed can produce different draws. |
+| [cencode](commands/cencode.md) | encode | — | Accepts multiple variables and `replace`; adds `r(N_unique)` and `r(N_vars)`. |
+| [cdecode](commands/cdecode.md) | decode | — | Accepts multiple variables and `replace`; adds `r(N_vars)` and `r(N_plugin)`. |
+| [cdestring](commands/cdestring.md) | destring | — | Uses `destring` syntax and storage rules. |
+| [cinterpolate](commands/cinterpolate.md) | ipolate / cipolate | — | Linear by default; `cubic` uses local four-point interpolation. Keeps row order. See [upgrading](UPGRADING.md). |
+| [ctsfill](commands/ctsfill.md) | tsfill | — | Adds `generate()` and `r(N_added)`. Off-grid times and datasets above the plugin limit use `tsfill`. |
+| [csplit](commands/csplit.md) | split | — | Uses `split` syntax; unsupported string cases use `split`. |
+| [crangejoin](commands/crangejoin.md) | rangejoin | — | `by()` keys cannot be `strL`. Output is limited to 2,147,483,647 observations. |
+| [cgeonear](commands/cgeonear.md) | geonear / geodist | — | Ties use neighbor identifiers. Existing wide-output names cause an error; `strL` identifiers are unsupported. |
+| [cwinsor](commands/cwinsor.md) | winsor2 / gstats winsor | aw/fw/iw/pw | Modifies source variables by default. Weights follow `gstats winsor`; output types depend on grouping and output options. |
+| [cbinscatter](commands/cbinscatter.md) | binscatter / binsreg | aw/fw/pw/iw | `method(binsreg)` covers fixed-bin means, not the full `binsreg` interface. It retains singleton groups. |
+| [crangestat](commands/crangestat.md) | rangestat | aw/fw/iw/pw | Adds weights, percentiles, and `excludeby()`. Weighted percentiles follow `_pctile`; summation and variance rounding can differ. |
+| [creghdfe](commands/creghdfe.md) | reghdfe | aw/fw/pw | Solver choices and some covariance corrections differ. Weighted `individual()` models use weighted least squares; see the guide for restrictions. |
+| [civreghdfe](commands/civreghdfe.md) | ivreghdfe | aw/fw/pw; iw without absorb() | Adds bootstrap inference. Absorbed regressors, some estimator/VCE combinations, and weighted prediction differ. |
+| [cppmlhdfe](commands/cppmlhdfe.md) | ppmlhdfe | aw/fw/pw | Adds bootstrap and spatial HAC inference. Extreme offsets and exposures can produce rounding differences. |
+| [cqreg](commands/cqreg.md) | qreg | fw/iw/pw | Different solvers can select different coefficients at a nonunique optimum. Rejects negative iweights; `absorb()` is unavailable. |
+| [cpsmatch](commands/cpsmatch.md) | psmatch2 | — | Follows version 4.1.0. Tied-neighbor matching and some error cases differ; see below. |
 
 ## cpsmatch matching
 
-With `ties` and k > 1 neighbors, matching with replacement, `cpsmatch` matches every donor that is at most as far away as the k-th nearest one, each once. `psmatch2` matches the donors tied with the nearest one and then the k − 1 next positions around the nearest. A donor tied with the nearest is therefore matched twice and weighs twice, and donors tied at the k-th distance are left out. `cpsmatch` corrects both, so with tied scores its `_weight`, `_nn`, matched outcomes, effects and standard errors differ from `psmatch2`'s. The first k entries of a row's matches (`_n1` to `_nk`) are the ones `psmatch2` lists without `ties`.
-
-The rule covers `neighbor(k)` and the same-arm matches of `ai(k)` (`_self_<outcome>`, and through them the `ai()` standard errors). With one neighbor (`neighbor(1)`, `ai(1)`) or a score without ties, both commands match the same donors. Without replacement `cpsmatch` follows `psmatch2`, including for `ai()`: a row's first same-arm match is taken without replacement and its other `ai()` matches are the rows around that one, used or not.
-
-With `ai()`, an arm with a single observation on support has no same-arm match. Matching on the score, `psmatch2` then takes the observation that follows it in its sort order as the match, if that one has a score within the caliper: the first observation of the other arm, one with another treatment code, one off support, or one outside the sample. `cpsmatch` does the same, so the two agree. When no observation follows (a single treated observation that is last in that order), and with `mahalanobis()` and `w()`, `psmatch2` stops with a Mata error, r(3301); `cpsmatch` exits with error 2001 and a message.
-
-In Mahalanobis matching, adding a constant to a covariate does not lose precision, as it can in `psmatch2`. If an input variable has the name of a generated variable (including `_n#` and the names derived from the outcomes), `cpsmatch` exits with an error before anything is replaced.
+With `ties` and more than one neighbor, `cpsmatch` includes each donor at or
+within the k-th distance once. `psmatch2` can reuse a donor or omit donors tied
+at that distance. See [matching details](commands/cpsmatch.md#matching-details).
 
 ## cpsmatch standard errors
 
-`cpsmatch` reports the same ATT standard error as `psmatch2` does by default:
-
-```
-SE = sqrt(s1²/n1 + s0² · Σ w0² / n1²)
-```
-
-Here `n1` is the number of matched treated observations, `s1²` and `s0²` are the unweighted outcome variances among the matched treated observations and among the controls on support, and `w0` are the controls' matching weights. Squaring the weights accounts for controls used more than once and for fractional matches. Like `psmatch2`'s default, this ignores the uncertainty from estimating the propensity score. With `ate`, the ATU and ATE have standard errors of the same kind (the formulas are in `help cpsmatch`).
-
-The Unmatched row also follows `psmatch2`: its standard error comes from an OLS regression of the outcome on treatment.
-
-With `ai(#)`, `cpsmatch` reports the Abadie–Imbens (2006) standard errors of the population effects, and the `samplevar` and `altvariance` (Abadie et al. 2004) variants, as `psmatch2` does. When `cpsmatch` estimates the score itself, they are also corrected for that estimation (Abadie and Imbens 2016) under the conditions `psmatch2` applies, and `debug` returns the parts of the correction.
-
-These standard errors are the ones of `psmatch2` 4.1.0, which differ from 4.0.12 and from ctools 1.3.0 and earlier:
-
-- Without `ai()`, `s0²` covers every control on support. Before, it covered only the controls used as a match, so the ATT standard error changes whenever a control goes unused. ATU and ATE standard errors used to be missing.
-- `ai()` reports the population variance by default and `samplevar` requests the sample variance. Before, the sample variance was the default and `population` requested the other; `population` is no longer an option. `ai(#)` now equals the old `ai(#) population`, plus the correction where it applies, and `ai(#) samplevar` equals the old `ai(#)`.
-- New stored results: `r(ai)`, `r(ai_vartype)`, `r(ai_pscorr)`, `r(ai_pscorr_method)` and the matrix `r(table)`.
-
-Matches, weights, generated variables and point estimates are the same in both versions, except that an ATT-only call with the correction leaves `_nn` missing and `_pdif` filled for the controls.
+`cpsmatch` follows `psmatch2` 4.1.0. Its default and `ai()` standard errors
+differ from ctools 1.3.0 and earlier. See [Upgrading](UPGRADING.md) and the
+[standard-error definitions](commands/cpsmatch.md#standard-errors).
 
 ## String variables
 
-Most commands accept numeric variables and fixed-length strings up to `str2045`. Support for `strL` varies: `cencode`, `cdecode`, `csplit`, `cmerge`, `creshape` and `csort` call Stata commands when needed; the other commands read strL values of any length, including binary values, except that `crangejoin` `by()` variables and `cjoinby` keys cannot be strL, as in `rangejoin` and `joinby`. For import and export limits, see the help for each file format.
+String support depends on the command and the variable's role. Fixed-length
+strings can contain up to 2,045 bytes. A `strL` variable can hold longer text
+or binary data, but some commands reject those values or use Stata to process them.
+
+| Command or role | `strL` behavior |
+| --- | --- |
+| `cencode`, `cdecode`, `csplit`, `cmerge`, `creshape`, `csort` | Use Stata commands where the plugin cannot process the strings. See the command guide for restrictions. |
+| `cegen` | Passes unsupported string operations and values longer than 2,045 bytes to `egen`. |
+| `ccollapse` | Calls `collapse` for `strL` source or grouping variables. |
+| `cfuzzyjoin` matching variables | Text must fit within 2,045 bytes; longer or binary values cause an error. |
+| `chdfe` grouping keys | Text must fit within 2,045 bytes. |
+| `cgeonear` identifiers | Cannot be `strL`. |
+| `cjoinby` keys and `crangejoin` `by()` variables | Cannot be `strL`; other variables may be `strL`. |
+
+For other commands, check the command reference before using long or binary
+strings. Import and export support also depends on the file format; see
+[file-format compatibility](IO_PARITY.md).
 
 ## When a command fails
 
-`cmerge`, `cjoinby`, `crangejoin`, `cwinsor`, `crangestat`, `creghdfe`, and `cimport` undo their changes if they fail or you press Break, without writing a copy of the dataset to disk. Two options change this:
+Recovery depends on the command and options:
 
-- `snapshot` runs `preserve` on the whole dataset first. It's slower on large data, since Stata writes the snapshot to disk once it exceeds `c(max_preservemem)`.
-- `fast` keeps no copy at all. It saves time and memory, but a failure or Break can leave the data partly changed.
+| Command | Default recovery |
+| --- | --- |
+| `cmerge`, `cjoinby`, `crangejoin`, `cwinsor`, `crangestat` | Restore changes after an error or Break. A failed `cmerge, assert()` leaves the merged data in memory, as `merge` does. |
+| `creghdfe` | Removes new output variables and clears estimates after an error or Break. Existing `__hdfe*` variables are dropped at the start of a run. |
+| `cimport delimited`, `cimport excel`, `cimport parquet` | Restore the original data after an error or Break. |
+| `cimport sas`, `spss`, `sasxport5`, `sasxport8`, `dbase`, `shp` | Clear the data before reading. Use `snapshot` to protect the original dataset. |
+| `creshape` | Restores the original data if reshaping fails. Break takes effect after the command finishes. |
+| `csort`, `cbsample` | Keep no recovery copy. Break waits until the command finishes. `csort` restores row order if a sorted value cannot be written; a failed sample expansion can leave `cbsample` partly complete. |
 
-On Stata 14 and 15, which don't have frames, `cimport`, `cjoinby`, `crangejoin`, and some `cmerge` merges use `preserve` instead.
+Where supported, `snapshot` uses `preserve` to protect the whole dataset.
+Stata may write that copy to disk. `fast` skips recovery and can leave the
+data partly changed after a failure. The two options cannot be combined.
+`creshape`, `csort`, and `cbsample` have neither option.
 
-`creshape` checks a request before it changes anything. If the reshape then fails, the original data are restored without a copy on disk. Break takes effect only when the command finishes. It has no `snapshot` or `fast` option.
+Recovery can use frames, saved columns, or `preserve`, depending on the command
+and Stata version. Stata 14 and 15 use `preserve` for operations that use frames
+in later releases. Run `preserve` yourself when you need protection beyond a
+command's default recovery.
 
-`csort` and `cbsample` keep no copy of the dataset, like `sort` and `bsample`. Break waits until they finish. `csort` puts the original rows back if a sorted value cannot be written, also in streaming mode. An error while `cbsample` expands the sample leaves it partly drawn. Run `preserve` first if you can't reload the data.
-
-Like Stata's own commands, `cimport` clears the data before reading SAS, SPSS, XPORT, dBase, and shapefiles, so a failed import of those formats leaves an empty dataset unless you specify `snapshot`.
-
-If any command says the data in memory may be incomplete or partly modified, reload your data before you continue.
-
-New variables created by `creghdfe` (residuals, group IDs, saved fixed effects), `crangestat`, and `cencode` must have names that aren't already in use. As in `reghdfe`, every `creghdfe` run drops `__hdfe*`, `residuals` without a name replaces `_reghdfe_resid`, and `absorb(..., replace)` replaces `newvar=` targets.
+If a command reports incomplete or partly modified data, reload the data
+before continuing. See each command's reference for output-name restrictions
+and options that overwrite existing variables.
 
 ## Estimation errors
 

@@ -4,10 +4,15 @@
 {viewerjumpto "Description" "csql##description"}{...}
 {viewerjumpto "Options" "csql##options"}{...}
 {viewerjumpto "Remarks" "csql##remarks"}{...}
+{viewerjumpto "The data in memory and Stata datasets" "csql##tables"}{...}
 {viewerjumpto "The session" "csql##session"}{...}
 {viewerjumpto "Storing rows in the data" "csql##store"}{...}
 {viewerjumpto "Frames" "csql##frames"}{...}
+{viewerjumpto "Types" "csql##types"}{...}
+{viewerjumpto "Labels and formats" "csql##labels"}{...}
+{viewerjumpto "Data larger than memory" "csql##large"}{...}
 {viewerjumpto "Stata functions in SQL" "csql##functions"}{...}
+{viewerjumpto "Writing SQL in Stata" "csql##sql"}{...}
 {viewerjumpto "Installing DuckDB" "csql##install"}{...}
 {viewerjumpto "Examples" "csql##examples"}{...}
 {viewerjumpto "Stored results" "csql##results"}{...}

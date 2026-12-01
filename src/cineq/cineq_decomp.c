@@ -46,7 +46,7 @@ double ci_ge_between(double alpha, const double *v, const double *r, size_t K)
         if (v[k] <= 0.0)
             continue;
         const double d = r[k] - 1.0;
-        ci_sum_add(&s, v[k] * ci_ge_term(alpha, d, log(r[k])));
+        ci_sum_add(&s, v[k] * ci_ge_term(alpha, d, r[k], log(r[k])));
     }
     return ci_sum_value(&s) * ci_ge_scale(alpha);
 }
@@ -78,7 +78,7 @@ void ci_decomp_compute(const ci_plan *plan, const ci_decomp_input *in, double *o
         for (size_t k = 0; k < K; k++)
         {
             v[k] = in->mom[k].W / W;
-            r[k] = in->mom[k].T / in->mom[k].W / m;
+            r[k] = in->mom[k].W > 0.0 ? in->mom[k].T / in->mom[k].W / m : 1.0;
         }
     }
     size_t at = 0;
@@ -91,13 +91,15 @@ void ci_decomp_compute(const ci_plan *plan, const ci_decomp_input *in, double *o
         double within = mv, between = mv, overlap = mv;
         int complete = ok && in->whole[j] < mv;
         for (size_t k = 0; k < K && complete; k++)
-            complete = in->sub[k * nstats + j] < mv && r[k] > 0.0;
+            if (v[k] > 0.0)
+                complete = in->sub[k * nstats + j] < mv && r[k] > 0.0;
         if (complete && s->kind == CI_GE)
         {
             const double a = s->a;
             ci_sum acc = {0, 0};
             for (size_t k = 0; k < K; k++)
-                ci_sum_add(&acc, v[k] * pow(r[k], a) * in->sub[k * nstats + j]);
+                if (v[k] > 0.0)
+                    ci_sum_add(&acc, v[k] * pow(r[k], a) * in->sub[k * nstats + j]);
             within = ci_sum_value(&acc);
             between = ci_ge_between(a, v, r, K);
         }
@@ -107,6 +109,8 @@ void ci_decomp_compute(const ci_plan *plan, const ci_decomp_input *in, double *o
             ci_sum acc = {0, 0}, ede = {0, 0};
             for (size_t k = 0; k < K; k++)
             {
+                if (v[k] <= 0.0)
+                    continue;
                 const double Ak = in->sub[k * nstats + j];
                 ci_sum_add(&acc, v[k] * r[k] * Ak);
                 ci_sum_add(&ede, v[k] * m * r[k] * (1.0 - Ak));
@@ -120,7 +124,8 @@ void ci_decomp_compute(const ci_plan *plan, const ci_decomp_input *in, double *o
         {
             ci_sum acc = {0, 0};
             for (size_t k = 0; k < K; k++)
-                ci_sum_add(&acc, v[k] * v[k] * r[k] * in->sub[k * nstats + j]);
+                if (v[k] > 0.0)
+                    ci_sum_add(&acc, v[k] * v[k] * r[k] * in->sub[k * nstats + j]);
             within = ci_sum_value(&acc);
             /* the Gini of the subgroup means, by ineqdeco's formula: the
              * subgroups in ascending order of their means, each a tie */

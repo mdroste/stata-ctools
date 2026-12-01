@@ -84,7 +84,7 @@ matching.
 
 | Option | Description |
 |--------|-------------|
-| `threads(#)` | Maximum threads; zero uses the ctools thread setting |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display progress and elapsed times |
 
 `help cpsmatch` describes each option in full, including how `llr`, `ai()`,
@@ -125,7 +125,7 @@ cpsmatch mbsmoke mage medu, noreplacement outcome(bweight) verbose
 **Sample.** The matching sample excludes observations with missing
 treatment, covariates, scores, Mahalanobis variables and, when given,
 outcomes. An estimated score also restricts matching to the score model's
-estimation sample. Observation order is preserved.
+estimation sample. Observation order is preserved. Failed matching calls restore the previous dataset, including existing matching outputs and their labels, and the incoming estimation results.
 
 **Variables.** Each run replaces these variables. Their labels are those of
 `psmatch2`, beginning with `cpsmatch:`.
@@ -157,16 +157,25 @@ and sort the data randomly before matching.
 
 ## Standard errors
 
-Without `ai()`, the ATT standard error is `psmatch2`'s default,
-`sqrt(s1²/n1 + s0² · Σ w0² / n1²)`, which treats the score as fixed; with
-`ate`, the ATU and ATE have standard errors of the same kind. The Unmatched
-row uses the standard error of an OLS regression of the outcome on treatment.
-With `ai(#)`, `cpsmatch` reports the Abadie–Imbens standard errors and, when
-it estimates the score itself, corrects them for that estimation (Abadie and
-Imbens 2016) under the conditions `psmatch2` applies. See
-[cpsmatch standard errors](../COMPATIBILITY.md#cpsmatch-standard-errors) for
-the formula's terms and the changes from `psmatch2` 4.0.12, and
-`help cpsmatch` for the ATU and ATE formulas.
+`cpsmatch` reports the same ATT standard error as `psmatch2` does by default:
+
+```
+SE = sqrt(s1²/n1 + s0² · Σ w0² / n1²)
+```
+
+Here `n1` is the number of matched treated observations, `s1²` and `s0²` are the unweighted outcome variances among the matched treated observations and among the controls on support, and `w0` are the controls' matching weights. Squaring the weights accounts for controls used more than once and for fractional matches. Like `psmatch2`'s default, this ignores the uncertainty from estimating the propensity score. With `ate`, the ATU and ATE have standard errors of the same kind (the formulas are in `help cpsmatch`).
+
+The Unmatched row also follows `psmatch2`: its standard error comes from an OLS regression of the outcome on treatment.
+
+With `ai(#)`, `cpsmatch` reports the Abadie–Imbens (2006) standard errors of the population effects, and the `samplevar` and `altvariance` (Abadie et al. 2004) variants, as `psmatch2` does. When `cpsmatch` estimates the score itself, they are also corrected for that estimation (Abadie and Imbens 2016) under the conditions `psmatch2` applies, and `debug` returns the parts of the correction.
+
+These standard errors are the ones of `psmatch2` 4.1.0, which differ from 4.0.12 and from ctools 1.3.0 and earlier:
+
+- Without `ai()`, `s0²` covers every control on support. Before, it covered only the controls used as a match, so the ATT standard error changes whenever a control goes unused. ATU and ATE standard errors used to be missing.
+- `ai()` reports the population variance by default and `samplevar` requests the sample variance. Before, the sample variance was the default and `population` requested the other; `population` is no longer an option. `ai(#)` now equals the old `ai(#) population`, plus the correction where it applies, and `ai(#) samplevar` equals the old `ai(#)`.
+- New stored results: `r(ai)`, `r(ai_vartype)`, `r(ai_pscorr)`, `r(ai_pscorr_method)` and the matrix `r(table)`.
+
+Matches, weights, generated variables and point estimates are the same in both versions, except that an ATT-only call with the correction leaves `_nn` missing and `_pdif` filled for the controls.
 
 ## Stored results
 
@@ -203,7 +212,7 @@ With `debug`, the parts of the correction are also returned; see
   one, each once; `psmatch2` can match a donor twice and leave out donors tied
   at the *k*-th distance. With tied scores, weights, effects and standard
   errors then differ. See
-  [cpsmatch matching](../COMPATIBILITY.md#cpsmatch-matching).
+  [matching details](#matching-details).
 - Observations with negative treatment values are not used in matching;
   `psmatch2` matches them as treated or controls.
 - With `odds`, observations without log odds are excluded from the sample.
@@ -216,6 +225,16 @@ With `debug`, the parts of the correction are also returned; see
   precision.
 - Variable labels begin with `cpsmatch:` instead of `psmatch2:`.
 - `threads()` and `verbose` are additions.
+
+## Matching details
+
+With `ties` and k > 1 neighbors, matching with replacement, `cpsmatch` matches every donor that is at most as far away as the k-th nearest one, each once. `psmatch2` matches the donors tied with the nearest one and then the k − 1 next positions around the nearest. A donor tied with the nearest is therefore matched twice and weighs twice, and donors tied at the k-th distance are left out. `cpsmatch` corrects both, so with tied scores its `_weight`, `_nn`, matched outcomes, effects and standard errors differ from `psmatch2`'s. The first k entries of a row's matches (`_n1` to `_nk`) are the ones `psmatch2` lists without `ties`.
+
+The rule covers `neighbor(k)` and the same-arm matches of `ai(k)` (`_self_<outcome>`, and through them the `ai()` standard errors). With one neighbor (`neighbor(1)`, `ai(1)`) or a score without ties, both commands match the same donors. Without replacement `cpsmatch` follows `psmatch2`, including for `ai()`: a row's first same-arm match is taken without replacement and its other `ai()` matches are the rows around that one, used or not.
+
+With `ai()`, an arm with a single observation on support has no same-arm match. Matching on the score, `psmatch2` then takes the observation that follows it in its sort order as the match, if that one has a score within the caliper: the first observation of the other arm, one with another treatment code, one off support, or one outside the sample. `cpsmatch` does the same, so the two agree. When no observation follows (a single treated observation that is last in that order), and with `mahalanobis()` and `w()`, `psmatch2` stops with a Mata error, r(3301); `cpsmatch` exits with error 2001 and a message.
+
+In Mahalanobis matching, adding a constant to a covariate does not lose precision, as it can in `psmatch2`. If an input variable has the name of a generated variable (including `_n#` and the names derived from the outcomes), `cpsmatch` exits with an error before anything is replaced.
 
 ## Performance
 

@@ -5,8 +5,20 @@
 *! original: see help cinterpolate for details
 program define cinterpolate, byable(onecall)
     version 14.1
+    local cvers = _caller()
     syntax varlist(numeric min=2 max=2) [if] [in], Generate(name) ///
-        [BY(varlist) Epolate CUBic Verbose THReads(integer 0)]
+        [BY(varlist) Epolate CUBic Verbose THReads(integer 0) COMPAT(string)]
+    if "`compat'" != "" {
+        if "`compat'" != "cipolate" | "`cubic'" == "" | "`epolate'" != "" | `threads' < 0 error 198
+        if _by() {
+            if "`by'" != "" error 190
+            local by "`_byvars'"
+        }
+        local pre
+        if "`by'" != "" local pre "bysort `by':"
+        version `cvers': `pre' cipolate `varlist' `if' `in', generate(`generate')
+        exit
+    }
     * verbose: the timing breakdown (_cinterpolate_timing)
     local __timing = "`verbose'" != ""
     if `__timing' quietly _ctools_clock __ct_start

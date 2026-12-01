@@ -1,4 +1,4 @@
-# Import and export formats
+# File-format compatibility
 
 `cimport` and `cexport` read and write files entirely in C, and they don't need Java. The one exception is the online sources FRED and Haver, which `cimport` hands to Stata's own `import` commands. Option abbreviations work as in Stata's commands, for example `sh()`, `all`, `date()` and `miss()` for Excel, `decimals()`, `groups()`, `q` and `novar` for delimited text, and `val()` for XPORT v5.
 
@@ -32,7 +32,8 @@ On import, text longer than 2,045 bytes and shapefile binary headers are stored 
 - automatic encoding detection, using the same ICU detectors as Stata
 - `parselocale()` with 1,016 locale names and their conventions for digits, decimal and grouping separators, and signs
 
-`cimport delimited` reads files as `import delimited` does, except in one case:
+The main differences from `import delimited` concern numeric storage and
+platform-specific encoding support:
 
 - **Forced numeric text.** With `numericcols()`, text that is not a number becomes missing as in Stata. A column with only text gets the type Stata gives it, based on its string width. When a column mixes text and numbers, `import delimited` can choose a different storage type on different runs; `cimport` always uses the type the numbers need.
 

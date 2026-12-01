@@ -2,6 +2,19 @@
 
 Merge Stata datasets.
 
+## Quick start
+
+```stata
+sysuse auto, clear
+keep make price
+tempfile prices
+save `prices'
+sysuse auto, clear
+drop price
+cmerge 1:1 make using `prices'
+tabulate _merge
+```
+
 ## Overview
 
 `cmerge` joins datasets by matching key variables. It uses C code for data loading, sorting, and matching, and calls Stata's `merge` for datasets containing `strL` variables.
@@ -51,7 +64,7 @@ existing order.
 | `update` | Fill missing master values from same-named using variables |
 | `replace` | Replace conflicting nonmissing values; requires `update` |
 | `preserve_order(#)` | Preserve master observation order when set to 1 |
-| `threads(#)` | Maximum threads; zero uses the ctools thread setting |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `debug` | Show the command that performs the merge (`merge`'s undocumented option) |
 | `snapshot` | Restore the master after a failure from a `preserve` snapshot (written to disk above `c(max_preservemem)`) |
 | `fast` | Keep no copy of the master; a failure or Break can leave the data partly merged |
@@ -79,7 +92,7 @@ cmerge 1:1 id using data2.dta, assert(match)
 cmerge m:1 code using lookup.dta, force
 ```
 
-## Merge Indicator Values
+## Merge indicator values
 
 The `_merge` variable (or variable specified by `generate()`) indicates:
 
@@ -91,11 +104,12 @@ The `_merge` variable (or variable specified by `generate()`) indicates:
 | 4 | match update | Missing master values updated, without a conflict |
 | 5 | match conflict | Conflicting nonmissing values found |
 
-## Stored Results
+## Stored results
 
 `cmerge` stores the following in `r()`:
 
 ### Scalars
+
 | Result | Description |
 |--------|-------------|
 | `r(N)` | Number of observations after merge |
@@ -107,22 +121,18 @@ The `_merge` variable (or variable specified by `generate()`) indicates:
 | `r(time)` | With `verbose`, elapsed time in seconds (the breakdown's wall clock total); missing otherwise, and when `merge` is used |
 
 ### Macros
+
 | Result | Description |
 |--------|-------------|
 | `r(using)` | Name of using file |
 | `r(keyvars)` | Key variable names |
 
-## Technical Notes
+## Technical notes
 
 - Key variables must both be numeric or both be string, even with `force`
 - The using file must be a Stata `.dta` file (extension can be omitted)
 - Variable name conflicts: master values are kept by default
 - Missing values in key variables are treated as valid match keys
-
-## See Also
-
-- [ctools Overview](../../README.md)
-- [csort](csort.md) - High-performance sorting
 
 ## Storage types and strL variables
 
@@ -152,3 +162,8 @@ Two options change this:
 
 - `snapshot` preserves the whole dataset for every merge (written to disk above `c(max_preservemem)`).
 - `fast` keeps no copy at all, like `collapse, fast`. A failure or Break after the merge has started changing the data is reported, but the data are left partly merged. Key errors are still found before any change. It saves memory, and time only where a copy would otherwise be taken (`keep()` or `update` on data already in key order, strL variables, empty data).
+
+## See also
+
+- [ctools Overview](../../README.md)
+- [csort](csort.md) - High-performance sorting

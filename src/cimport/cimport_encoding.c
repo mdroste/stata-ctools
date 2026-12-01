@@ -747,7 +747,8 @@ int cimport_convert_named_to_utf8(const char *data, size_t size, const char *nam
     if (!strcmp(canonical,"latin2")) strcpy(canonical,"ISO-8859-2");
     if (!strcmp(canonical,"latin9")) strcpy(canonical,"ISO-8859-15");
     iconv_t converter=iconv_open("UTF-8",canonical);
-    if (converter==(iconv_t)-1) return errno==ENOMEM ? 920 : 198;
+    if (converter==(iconv_t)-1)
+        return errno==ENOMEM ? 920 : (java >= 0 ? CIMPORT_NATIVE_ENCODING : 198);
     if (size>(SIZE_MAX-32)/4) { iconv_close(converter);return 920; }
     size_t capacity=size*4+32,remaining=size,space=capacity-1;
     char *out=malloc(capacity),*input=(char*)data,*cursor=out;

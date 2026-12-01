@@ -273,13 +273,21 @@ int ci_sources_check(const double *x, const double *const *src, size_t nsrc, siz
     #pragma omp parallel for schedule(static) reduction(&& : ok) if (n >= 200000)
     for (size_t i = 0; i < n; i++)
     {
-        double s = 0.0, scale = fabs(x[i]);
+        /* Normalize before summing: the tolerance must not depend on income
+           units, and large, offsetting sources must not overflow the check. */
+        double unit = fabs(x[i]);
+        for (size_t k = 0; k < nsrc; k++)
+            if (fabs(src[k][i]) > unit) unit = fabs(src[k][i]);
+        if (unit == 0.0) continue;
+        ci_sum sum = {0, 0};
+        double scale = fabs(x[i]) / unit;
         for (size_t k = 0; k < nsrc; k++)
         {
-            s += src[k][i];
-            scale += fabs(src[k][i]);
+            const double value = src[k][i] / unit;
+            ci_sum_add(&sum, value);
+            scale += fabs(value);
         }
-        if (fabs(s - x[i]) > 1e-6 * (scale > 1.0 ? scale : 1.0))
+        if (fabs(ci_sum_value(&sum) - x[i] / unit) > 1e-6 * scale)
         {
             ok = 0;
             #pragma omp critical(ci_sources_check)

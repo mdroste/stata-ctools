@@ -60,16 +60,24 @@ static void apply_permutation(double *data, const perm_idx_t *perm, size_t n, do
  *   g == 0, j > 0  → (sorted[j-1] + sorted[j]) / 2
  *   g == 0, j == 0 → sorted[0]
  */
-static double percentile_position(size_t n, double pctl)
+static double percentile_position(size_t n, double pctl, int by_formula)
 {
+    if (by_formula) {
+        /* winsor2's by() path uses egen pctile(), including its expression
+         * order and exact equality test. A half-index encodes selection
+         * (not averaging) even when n*(p/100) happens to be integral. */
+        const double h = (double)n * (pctl / 100.0);
+        const double k = floor(h + 0.5);
+        return 100.0 * k == (double)n * pctl ? k : floor(h) + 0.5;
+    }
     const double np = (double)n * pctl;
     const double h = np / 100.0, nearest = floor(h + 0.5);
     return nearest >= 1.0 && fabs(np - 100.0 * nearest) < 1e-15 * np ? nearest : h;
 }
 
-static double compute_percentile(double *work, size_t n, double pctl)
+static double compute_percentile(double *work, size_t n, double pctl, int by_formula)
 {
-    double h = percentile_position(n, pctl);
+    double h = percentile_position(n, pctl, by_formula);
     size_t j = (size_t)floor(h);
     double g = h - (double)j;
 
@@ -97,7 +105,7 @@ static double compute_percentile(double *work, size_t n, double pctl)
  * around position k_lo, so hi only searches work[split..n-1]. */
 static void compute_two_percentiles(double *work, size_t n,
                                     double pctl_lo, double pctl_hi,
-                                    double *result_lo, double *result_hi)
+                                    double *result_lo, double *result_hi, int by_formula)
 {
     if (n == 0) {
         *result_lo = SV_missval;
@@ -111,20 +119,20 @@ static void compute_two_percentiles(double *work, size_t n,
     }
 
     /* Compute lo — partially sorts array around position k_lo */
-    *result_lo = compute_percentile(work, n, pctl_lo);
+    *result_lo = compute_percentile(work, n, pctl_lo, by_formula);
 
     /* Determine the partition point from the lo computation.
      * After quickselect at position p: work[0..p] <= work[p+1..n-1].
      * For g>0 or j==0: quickselect at j, partition at j.
      * For g==0 && j>0: quickselect at j-1, partition at j-1. */
-    double h_lo = percentile_position(n, pctl_lo);
+    double h_lo = percentile_position(n, pctl_lo, by_formula);
     size_t k_lo = (size_t)floor(h_lo);
     if (k_lo >= n) k_lo = n - 1;
     double g_lo = h_lo - (double)k_lo;
     size_t split = (g_lo == 0.0 && k_lo > 0) ? k_lo : (k_lo + 1 < n ? k_lo + 1 : n);
 
     /* Compute hi percentile position */
-    double h_hi = percentile_position(n, pctl_hi);
+    double h_hi = percentile_position(n, pctl_hi, by_formula);
     size_t j_hi = (size_t)floor(h_hi);
     double g_hi = h_hi - (double)j_hi;
 
@@ -162,7 +170,7 @@ static void compute_two_percentiles(double *work, size_t n,
         }
     } else {
         /* Rare: hi position within partition, use full computation */
-        *result_hi = compute_percentile(work, n, pctl_hi);
+        *result_hi = compute_percentile(work, n, pctl_hi, by_formula);
     }
 }
 
@@ -180,27 +188,27 @@ static int cwinsor_pair_cmp(const void *a, const void *b)
     return (va > vb) - (va < vb);
 }
 
-/* Weighted percentile pctl of the n pairs sorted by value, as gstats winsor
- * and _pctile take it: with cumulative weights W_i and P = W pctl / 100, the
- * first value whose W_i reaches P, averaged with the next value when W_i
- * equals P. A W_i within rounding error of P (aweights such as 0.1 sum
- * inexactly) counts as equal, as it does there. pctl 0 and 100 give the
- * extremes. */
+/* gstats winsor normalizes positive weights to sum to n, then crosses
+ * n*pctl/100 by at least 1e-6. If the PREVIOUS cumulative total is within
+ * 1e-6 of the target, average that value and the crossing value. This differs
+ * from _pctile's W-relative tolerance and collapse's unscaled one. */
 static double weighted_percentile(const cwinsor_pair *s, size_t n, double total, double pctl)
 {
     if (n == 0) return SV_missval;
     if (pctl <= 0.0) return s[0].v;
     if (pctl >= 100.0) return s[n - 1].v;
-    const double target = total * (pctl / 100.0);
-    const double tol = 1e-12 * fabs(total);
-    double cum = 0.0, c = 0.0;
+    const double norm = (double)n / total;
+    const double target = n % 100 ? (pctl * (double)n) / 100.0
+                                  : pctl * (double)(n / 100);
+    double cum = 0.0;
     for (size_t i = 0; i < n; i++) {
-        /* Kahan summation keeps the cumulative weights accurate */
-        double y = s[i].w - c, t = cum + y;
-        c = (t - cum) - y;
-        cum = t;
-        if (fabs(cum - target) <= tol) return (i + 1 < n) ? (s[i].v + s[i + 1].v) / 2.0 : s[i].v;
-        if (cum > target) return s[i].v;
+        const double term = s[i].w * norm;
+        cum += term;
+        if (cum - target >= 1e-6 || i + 1 == n) {
+            const double previous = cum - term;
+            return i && target - previous <= 1e-6
+                       ? (s[i - 1].v + s[i].v) / 2.0 : s[i].v;
+        }
     }
     return s[n - 1].v;
 }
@@ -857,7 +865,7 @@ ST_retcode cwinsor_main(const char *args)
                 size_t n = extract_nonmissing(data, count, work);
                 if (n < MIN_OBS_WINSOR) continue;
                 compute_two_percentiles(work, n, config.lower_pctl, config.upper_pctl,
-                                        &lower, &upper);
+                                        &lower, &upper, nby > 0);
             }
 
             if (lower > upper) {
@@ -910,7 +918,7 @@ ST_retcode cwinsor_main(const char *args)
                 size_t n = extract_nonmissing(&data[start], count, work);
                 if (n < MIN_OBS_WINSOR) continue;
                 compute_two_percentiles(work, n, config.lower_pctl, config.upper_pctl,
-                                        &lower, &upper);
+                                        &lower, &upper, nby > 0);
             }
 
             if (lower > upper) {

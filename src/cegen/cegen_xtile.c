@@ -626,6 +626,25 @@ static int select_parallel(const double *a, size_t n, const size_t *ranks, size_
     return ok;
 }
 
+/* Shared by xtile's unweighted percentiles and cut's own quantile formula.
+ * Only the requested entries are promised: parallel selection copies values
+ * back to their ranks without partitioning the other entries of work. */
+void cegen_select_ranks(double *work, size_t n, const size_t *ranks, size_t nr, int threads)
+{
+    if (!nr || !n)
+        return;
+    double *sel = threads > 1 && n >= SELECT_PAR_MIN
+                      ? (double *)ctools_safe_malloc2(nr, sizeof(double)) : NULL;
+    if (sel && select_parallel(work, n, ranks, nr, sel, threads))
+    {
+        for (size_t q = 0; q < nr; q++)
+            work[ranks[q]] = sel[q];
+    }
+    else
+        multiselect(work, 0, n, ranks, nr);
+    free(sel);
+}
+
 /* The K unweighted cut points of the n values in work (reordered) */
 static void cuts_unweighted(const cegen_job *job, double *work, size_t n, size_t K,
                             xt_scratch *s, int threads)
@@ -641,17 +660,7 @@ static void cuts_unweighted(const cegen_job *job, double *work, size_t n, size_t
         if (b != a && s->ranks[nr - 1] < b)
             s->ranks[nr++] = b;
     }
-    /* one large group: select in parallel, the order statistics written at
-     * their ranks so the picks read them as from multiselect */
-    double *sel = threads > 1 && n >= SELECT_PAR_MIN ? (double *)malloc(nr * sizeof(double)) : NULL;
-    if (sel && select_parallel(work, n, s->ranks, nr, sel, threads))
-    {
-        for (size_t q = 0; q < nr; q++)
-            work[s->ranks[q]] = sel[q];
-    }
-    else
-        multiselect(work, 0, n, s->ranks, nr);
-    free(sel);
+    cegen_select_ranks(work, n, s->ranks, nr, threads);
     for (size_t k = 0; k < K; k++)
         s->cuts[k] = pick_value(&s->picks[k], work);
 }

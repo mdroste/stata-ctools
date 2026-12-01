@@ -15,7 +15,10 @@
 
 ## Overview
 
-**ctools** provides really fast drop-in replacements for a couple dozen commonly-used Stata programs. The syntax of ctools is largely unchanged from the commands they replace, sometimes with additional functionality; see the [compatibility table](docs/COMPATIBILITY.md).
+**ctools** speeds up common Stata commands. Most use the original syntax,
+with additional options where useful. See [Compatibility](docs/COMPATIBILITY.md)
+for changed defaults and unsupported options, or browse the
+[command guides](docs/README.md).
 
 
 ## Installation
@@ -23,12 +26,12 @@
 ctools requires Stata 14.1+, macOS 11 or later (Apple Silicon or Intel), Windows 10 or
 later (x86-64), or x86-64 Linux with glibc 2.17 or later. See [PLATFORMS.md](docs/development/PLATFORMS.md).
 
-You can install the latest version of ctools from GitHub within Stata:
+Install the current development build from GitHub:
 ```stata
 net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace
 ```
 
-Alternatively, you can install a recent stable version from SSC within Stata:
+Or install the version published on SSC:
 ```stata
 ssc install ctools, replace
 ```
@@ -36,10 +39,14 @@ ssc install ctools, replace
 You can also manually install ctools by downloading the latest ZIP from [Releases](https://github.com/mdroste/stata-ctools/releases)
 and copying its contents to a directory on your Stata [ADOPATH](https://www.stata.com/support/faqs/programming/search-path-for-ado-files/).
 
-Once ctools is installed, you can update to the latest version by either reinstalling from GitHub or running the following command within Stata:
+To update an existing installation to the latest tagged GitHub release:
 ```stata
 ctools, update
 ```
+
+Restart Stata after replacing a loaded plugin. See
+[installation and upgrades](docs/INSTALLATION.md) for release channels,
+manual installation, and migration notes.
 
 
 ## Commands
@@ -50,21 +57,21 @@ Each ctools command reimplements the commands next to it, except where marked �
 | :--- | :--- | :--- |
 | [`cimport`](docs/commands/cimport.md) | `import`<br>[`pq`](https://github.com/jrothbaum/stata_parquet_io)† | Import text, Excel, Parquet, dBase, SAS, SPSS and shapefiles |
 | [`cexport`](docs/commands/cexport.md) | `export`<br>[`pq`](https://github.com/jrothbaum/stata_parquet_io)† | Export text, Excel, Parquet, dBase, SAS, SPSS and shapefiles |
-| [`csort`](docs/commands/csort.md) | `sort`<br>[`hashsort`](https://github.com/mcaceresb/gtools)†<br>[`fsort`](https://github.com/sergiocorreia/ftools)† | Sort the dataset |
-| [`cmerge`](docs/commands/cmerge.md) | `merge`<br>[`fmerge`](https://github.com/sergiocorreia/ftools)†<br>[`join`](https://github.com/sergiocorreia/ftools)† | Merge (join) datasets |
+| [`csort`](docs/commands/csort.md) | `sort` | Sort the dataset |
+| [`cmerge`](docs/commands/cmerge.md) | `merge`<br>[`join`](https://github.com/sergiocorreia/ftools)† | Merge (join) datasets |
 | [`cjoinby`](docs/commands/cjoinby.md) | `joinby` | All pairwise combinations within groups |
 | [`crangejoin`](docs/commands/crangejoin.md) | [`rangejoin`](https://ideas.repec.org/c/boc/bocode/s458162.html) | Join observations within inclusive intervals |
 | [`creshape`](docs/commands/creshape.md) | `reshape`<br>[`greshape`](https://github.com/mcaceresb/gtools)† | Wide to long and back |
 | [`ccollapse`](docs/commands/ccollapse.md) | `collapse`<br>[`gcollapse`](https://github.com/mcaceresb/gtools)† | Dataset of summary statistics |
-| [`cegen`](docs/commands/cegen.md) | `egen`<br>[`gegen`](https://github.com/mcaceresb/gtools)†<br>[`fegen`](https://github.com/sergiocorreia/ftools)† | Extensions to `generate` |
+| [`cegen`](docs/commands/cegen.md) | `egen`<br>[`gegen`](https://github.com/mcaceresb/gtools)† | Extensions to `generate` |
 | [`creplace`](docs/commands/creplace.md) | `replace` | Replace values of a variable |
-| [`crangestat`](docs/commands/crangestat.md) | [`rangestat`](https://ideas.repec.org/c/boc/bocode/s458161.html)<br>[`asrol`](https://ideas.repec.org/c/boc/bocode/s458075.html)† | Statistics over ranges of observations |
+| [`crangestat`](docs/commands/crangestat.md) | [`rangestat`](https://ideas.repec.org/c/boc/bocode/s458161.html) | Statistics over ranges of observations |
 | [`cdistinct`](docs/commands/cdistinct.md) | [`distinct`](https://doi.org/10.1177/1536867X231212454)<br>[`gdistinct`](https://github.com/mcaceresb/gtools)† | Report distinct values |
 | [`cencode`](docs/commands/cencode.md) | `encode` | String to labeled numeric |
 | [`cdecode`](docs/commands/cdecode.md) | `decode` | Labeled numeric to string |
 | [`cdestring`](docs/commands/cdestring.md) | `destring` | String to numeric |
 | [`csplit`](docs/commands/csplit.md) | `split` | Split strings into fields |
-| [`cinterpolate`](docs/commands/cinterpolate.md) | `ipolate`<br>[`cipolate`](https://ideas.repec.org/c/boc/bocode/s426202.html)<br>[`mipolate`](https://ideas.repec.org/c/boc/bocode/s458070.html)† | Linear and local cubic interpolation |
+| [`cinterpolate`](docs/commands/cinterpolate.md) | `ipolate`<br>[`cipolate`](https://ideas.repec.org/c/boc/bocode/s426202.html) | Linear and local cubic interpolation |
 | [`ctsfill`](docs/commands/ctsfill.md) | `tsfill` | Fill in gaps in time-series and panel data |
 | [`cwinsor`](docs/commands/cwinsor.md) | [`winsor2`](https://ideas.repec.org/c/boc/bocode/s457765.html)<br>[`gstats winsor`](https://github.com/mcaceresb/gtools) | Winsorize variables |
 | [`csample`](docs/commands/csample.md) | `sample` | Sample without replacement |
@@ -72,11 +79,11 @@ Each ctools command reimplements the commands next to it, except where marked �
 | [`cineq`](docs/commands/cineq.md) | [`ineqdeco`](https://ideas.repec.org/c/boc/bocode/s366002.html)<br>[`ineqdec0`](https://ideas.repec.org/c/boc/bocode/s366007.html) | Inequality measures, shares, Lorenz ordinates, decompositions |
 | [`cbinscatter`](docs/commands/cbinscatter.md) | [`binscatter`](https://github.com/michaelstepner/binscatter)<br>`binscatter2`†<br>[`binsreg`](https://github.com/nppackages/binsreg) | Binned scatter plots |
 | [`cqreg`](docs/commands/cqreg.md) | `qreg` | Quantile regression |
-| [`creghdfe`](docs/commands/creghdfe.md) | [`reghdfe`](https://github.com/sergiocorreia/reghdfe)<br>`fereg`†<br>[`reghdfejl`](https://github.com/droodman/reghdfejl)† | OLS with multi-way fixed effects |
+| [`creghdfe`](docs/commands/creghdfe.md) | [`reghdfe`](https://github.com/sergiocorreia/reghdfe)<br>`fereg`† | OLS with multi-way fixed effects |
 | [`civreghdfe`](docs/commands/civreghdfe.md) | [`ivreghdfe`](https://github.com/sergiocorreia/ivreghdfe) | 2SLS/GMM with multi-way fixed effects |
 | [`cppmlhdfe`](docs/commands/cppmlhdfe.md) | [`ppmlhdfe`](https://github.com/sergiocorreia/ppmlhdfe)<br>`feppml`† | PPML with multi-way fixed effects |
 | [`chdfe`](docs/commands/chdfe.md) | [`hdfe`](https://ideas.repec.org/c/boc/bocode/s457985.html) | Partial fixed effects out of variables |
-| [`cpsmatch`](docs/commands/cpsmatch.md) | [`psmatch2`](https://ideas.repec.org/c/boc/bocode/s432001.html)<br>[`kmatch`](https://github.com/benjann/kmatch)† | Propensity score matching |
+| [`cpsmatch`](docs/commands/cpsmatch.md) | [`psmatch2`](https://ideas.repec.org/c/boc/bocode/s432001.html) | Propensity score matching |
 | [`cgeonear`](docs/commands/cgeonear.md) | [`geonear`](https://ideas.repec.org/c/boc/bocode/s457146.html)<br>[`geodist`](https://ideas.repec.org/c/boc/bocode/s457147.html) | Nearest neighbors and geodetic distances |
 | [`cfuzzyjoin`](docs/commands/cfuzzyjoin.md) | [`reclink`](https://ideas.repec.org/c/boc/bocode/s456876.html)<br>[`matchit`](https://ideas.repec.org/c/boc/bocode/s457992.html)<br>[`strgroup`](https://ideas.repec.org/c/boc/bocode/s457151.html) | Fuzzy record linkage, similarity joins, groups of similar strings |
 | [`csql`](docs/commands/csql.md) | [`parqit`](https://github.com/reisportela/parqit)† | SQL through [DuckDB](https://duckdb.org) on data in memory, frames, and Parquet, CSV, JSON and `.dta` files |
@@ -88,7 +95,7 @@ Each ctools command reimplements the commands next to it, except where marked �
 
 <p align="center"><img src="docs/benchmarks/readme_profile/speedups.svg" alt="Speedup of each ctools command over the commands it replaces" width="760"></p>
 
-<sub>Your mileage may vary. See [benchmark details and results](docs/performance/README.md).</sub>
+<sub>Speedups depend on the data, options, and hardware. See [benchmark details and results](docs/performance/README.md).</sub>
 
 
 ## Documentation

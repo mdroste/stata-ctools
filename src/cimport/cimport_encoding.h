@@ -18,6 +18,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* Internal status: Java recognizes the charset but this platform has no
+ * converter. The ado may delegate the import before changing the data. */
+#define CIMPORT_NATIVE_ENCODING (-2)
+
 /* Supported encodings */
 typedef enum {
     CIMPORT_ENC_UNKNOWN = 0,

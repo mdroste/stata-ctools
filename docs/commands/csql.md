@@ -5,6 +5,17 @@ through [DuckDB](https://duckdb.org), without Python, R or a database server.
 
 `csql` is a new ctools command, not a replacement for a Stata command.
 
+## Quick start
+
+Install DuckDB once with `csql, install` before running this example.
+
+```stata
+sysuse auto, clear
+rename foreign origin
+csql, query("SELECT origin, AVG(price) AS mean_price FROM stata GROUP BY origin") clear
+list
+```
+
 ## Overview
 
 ```
@@ -255,7 +266,7 @@ statement are measured once (integer ranges, string lengths) and written by
 ctools' parallel `.dta` writer, which Stata then loads with `use`; Parquet,
 CSV and JSON results are written by DuckDB's `COPY` as they are produced.
 Break interrupts a running query. See the [developer
-guide](../development/README.md#sql-through-duckdb-csql).
+guide](../development/COMMANDS.md#sql-through-duckdb-csql).
 
 ## Installing DuckDB
 
@@ -273,18 +284,11 @@ DuckDB's Linux library needs glibc 2.25 and GCC 6's C++ runtime or newer (RHEL
 ## Related commands
 
 [parqit](https://github.com/reisportela/parqit), by Miguel Portela, Rute
-Costa, Paulo Guimarães, and Marta Silva, also runs DuckDB inside Stata and
-does much of what `csql` does. It builds queries from Stata-style commands
-(`keep`, `gen`, `collapse`, `merge`, `reshape`) over lazy views of Parquet and
-other files, keeps Stata labels and formats in the Parquet files it writes,
-and reads SPSS and R files. If you would rather not write SQL, try it. `csql`
-takes SQL instead: several statements per call, a session that keeps tables
-between calls, the data in memory, other frames and `.dta` files read in
-place, rows stored back into the data by observation, and results saved as
-`.dta`, Parquet, CSV or JSON. Both keep Stata's labels in Parquet files in the
-same metadata keys, so files written by one keep their labels in the other.
-`csql` is not a reimplementation of `parqit`; its reading of those keys is
-tested on files made in parqit's format, not on files parqit wrote.
+Costa, Paulo Guimarães, and Marta Silva, provides a Stata-style interface to
+DuckDB. `csql` accepts SQL directly. Both use the same Parquet metadata keys
+for Stata labels and formats. The `csql` metadata reader has been tested with
+fixtures using parqit's layout; direct interoperability with files produced
+by parqit has not been tested.
 
 ## Citation
 

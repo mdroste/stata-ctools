@@ -51,6 +51,13 @@ program define civreghdfe_p, rclass
         exit 198
     }
 
+    if "`d'`xbd'`dresiduals'" != "" | ("`residuals'" != "" & "`fixed_effects'" == "") {
+        local base = regexr("`depvar'", "^.*[.]", "")
+        confirm numeric variable `base', exact
+        quietly tsrevar `depvar'
+        local depvar `r(varlist)'
+    }
+
     if "`xb'" != "" {
         * xb: linear prediction X*beta (structural equation)
         PredictXB `varlist' `if' `in', xb

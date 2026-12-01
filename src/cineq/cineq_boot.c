@@ -82,7 +82,6 @@ typedef struct
     size_t g, n, lo;
     const double *x, *w;   /* sorted, n values */
     double m0;
-    int has_zero, has_negative;
     /* precomputed: lr = log(x/m0) when any log is needed, pw[k] = (x/m0)^alpha_k
      * for the parameters other than 0, 1, 2, -1, 0.5 */
     double *lr;
@@ -109,6 +108,7 @@ typedef struct
 typedef struct
 {
     double W, T, nb, L1, L2, M2, R1, gini;
+    int has_zero, has_negative;
     double P[CI_MAX_ALPHA];
     double SG[CI_MAX_ALPHA]; /* S-Gini: sum d (x - m) */
     double C0, Y0; /* running totals before the block */
@@ -163,6 +163,7 @@ static void ci_bpass_a(const ci_brep *rep, size_t lo, size_t hi, ci_bsums *s, do
     const ci_plan *plan = rep->plan;
     const int nalpha = plan->nalpha;
     double W = 0, T = 0, cn = 0, L1 = 0, L2 = 0, M2 = 0;
+    int has_zero = 0, has_negative = 0;
     double P[CI_MAX_ALPHA];
     for (int k = 0; k < nalpha; k++)
         P[k] = 0;
@@ -172,6 +173,8 @@ static void ci_bpass_a(const ci_brep *rep, size_t lo, size_t hi, ci_bsums *s, do
         if (wb == 0.0)
             continue;
         const double xi = grp->x[i];
+        has_zero |= xi == 0.0;
+        has_negative |= xi < 0.0;
         W += wb;
         T += wb * xi;
         cn += ci_bcount(rep, i);
@@ -193,10 +196,15 @@ static void ci_bpass_a(const ci_brep *rep, size_t lo, size_t hi, ci_bsums *s, do
             double *ss = subsums + (size_t)grp->sub[i] * subcols;
             ss[0] += wb;
             ss[1] += wb * xi;
+            /* Domain flags belong to the drawn subgroup, not the original sample. */
+            ss[2 + nalpha] += xi == 0.0;
+            ss[3 + nalpha] += xi < 0.0;
             for (int k = 0; k < nalpha; k++)
                 ss[2 + k] += wb * ci_bpow(grp, plan, k, i);
         }
     }
+    s->has_zero = has_zero;
+    s->has_negative = has_negative;
     s->W = W;
     s->T = T;
     s->nb = cn;
@@ -576,8 +584,11 @@ static void ci_brep_values(const ci_plan *plan, size_t ndecomp, const ci_bgroup 
     ci_sum sP[CI_MAX_ALPHA];
     memset(sP, 0, sizeof(sP));
     double C0 = 0.0, Y0 = 0.0;
+    int has_zero = 0, has_negative = 0;
     for (size_t b = 0; b < nb; b++)
     {
+        has_zero |= blocks[b].has_zero;
+        has_negative |= blocks[b].has_negative;
         blocks[b].C0 = C0;
         blocks[b].Y0 = Y0;
         C0 += blocks[b].W;
@@ -646,7 +657,7 @@ static void ci_brep_values(const ci_plan *plan, size_t ndecomp, const ci_bgroup 
         }
         ge[k] = e;
         sv[k] = s;
-        if (!relative || (grp->has_negative && a != 2.0) || (grp->has_zero && a <= 0.0))
+        if (!relative || (has_negative && a != 2.0) || (has_zero && a <= 0.0))
             ge[k] = sv[k] = mv;
     }
 
@@ -789,9 +800,9 @@ static void ci_brep_values(const ci_plan *plan, size_t ndecomp, const ci_bgroup 
         {
             const double a = plan->alpha[s->ia];
             const double x = sv[s->ia];
-            if (!relative || grp->has_negative)
+            if (!relative || has_negative)
                 break;
-            if (grp->has_zero && a <= 0.0)
+            if (has_zero && a <= 0.0)
             {
                 if (s->kind == CI_ATK)
                     v = 1.0;
@@ -811,7 +822,7 @@ static void ci_brep_values(const ci_plan *plan, size_t ndecomp, const ci_bgroup 
         }
         case CI_VLOG:
         case CI_SDLOG:
-            if (relative && !grp->has_zero && !grp->has_negative)
+            if (relative && !has_zero && !has_negative)
             {
                 double e1 = ci_sum_value(&sL1) / W, e2 = ci_sum_value(&sL2) / W;
                 v = e2 - e1 * e1;
@@ -904,7 +915,10 @@ static void ci_brep_values(const ci_plan *plan, size_t ndecomp, const ci_bgroup 
     for (size_t k = 0; k < K; k++)
     {
         const double *ss = subsums + k * subcols;
-        const double Wk = ss[0], Tk = ss[1], mk = Tk / Wk, rk = grp->m0 / mk;
+        const double Wk = ss[0], Tk = ss[1], mk = Wk > 0.0 ? Tk / Wk : 0.0;
+        const double rk = mk > 0.0 ? grp->m0 / mk : 0.0;
+        const int has_zero = ss[2 + plan->nalpha] > 0.0;
+        const int has_negative = ss[3 + plan->nalpha] > 0.0;
         const int rel_k = Wk > 0.0 && mk > 0.0 && mk < mv;
         mom[k].W = Wk;
         mom[k].T = Tk;
@@ -923,14 +937,14 @@ static void ci_brep_values(const ci_plan *plan, size_t ndecomp, const ci_bgroup 
                     x = rk * P + log(rk);
                 else
                     x = pow(rk, a) * P - 1.0;
-                if (!(grp->has_negative && a != 2.0) && !(grp->has_zero && a <= 0.0))
+                if (!(has_negative && a != 2.0) && !(has_zero && a <= 0.0))
                 {
                     if (s->kind == CI_GE)
                         v = a == 0.0 || a == 1.0 ? x : x * ci_ge_scale(a);
                     else
                         v = a == 0.0 ? -expm1(-x) : -expm1(log1p(x) / a);
                 }
-                else if (s->kind == CI_ATK && grp->has_zero && !grp->has_negative && a <= 0.0)
+                else if (s->kind == CI_ATK && has_zero && !has_negative && a <= 0.0)
                     v = 1.0;
             }
             else if (rel_k && s->kind == CI_GINI)
@@ -987,8 +1001,6 @@ static stata_retcode ci_boot_group(const ci_boot_job *job, size_t g, int team)
     grp.x = job->x + lo;
     grp.w = job->w ? job->w + lo : NULL;
     grp.m0 = job->mean0[g];
-    grp.has_zero = plan->nonpositive && grp.x[0] <= 0.0;
-    grp.has_negative = plan->nonpositive && grp.x[0] < 0.0;
     grp.fweights = job->fweights;
     grp.cluster = job->cluster ? job->cluster + lo : NULL;
     grp.nunits = job->cluster ? job->nclusters[g] : n;
@@ -1000,7 +1012,7 @@ static stata_retcode ci_boot_group(const ci_boot_job *job, size_t g, int team)
     int64_t *kb = NULL;
     size_t *fstart = NULL;
     ci_bsums *blocks = NULL;
-    size_t subcols = 2 + (size_t)plan->nalpha;
+    size_t subcols = 4 + (size_t)plan->nalpha;
 
     for (int k = 0; k < plan->nalpha; k++)
     {

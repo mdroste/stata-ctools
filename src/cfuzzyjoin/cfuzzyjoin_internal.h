@@ -167,6 +167,7 @@ ST_retcode cfj_group(const char *args);
 /* Load plugin variables first .. first + count - 1 (1-based) of every
  * observation in range, or of those the marker selects (CTOOLS_LOAD_MARKER:
  * the last plugin variable). */
+#define CFJ_LOAD_LONG (1 << 30)
 stata_retcode cfj_load(ctools_filtered_data *fd, int first, int count, int flags);
 /* One display line (SF_display must not see a newline before the end) */
 void cfj_say(const char *fmt, ...);

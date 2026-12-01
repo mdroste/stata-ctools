@@ -2,6 +2,14 @@
 
 Linear regression with high-dimensional fixed effects.
 
+## Quick start
+
+```stata
+sysuse auto, clear
+creghdfe price weight mpg, absorb(foreign) residuals(price_resid)
+predict double fitted if e(sample), xbd
+```
+
 ## Overview
 
 `creghdfe` estimates linear regressions with multiple high-dimensional fixed effects, with the syntax of `reghdfe`. See [Compatibility](../COMPATIBILITY.md) for differences from `reghdfe`.
@@ -14,7 +22,8 @@ creghdfe depvar indepvars [if] [in] [weight] [, absorb(varlist) options]
 
 ## Options
 
-### Model Options
+### Model options
+
 | Option | Description |
 |--------|-------------|
 | `absorb(absvars)` | Categorical fixed effects; without `absorb()`, the model has a constant and no absorbed effects |
@@ -30,17 +39,18 @@ creghdfe depvar indepvars [if] [in] [weight] [, absorb(varlist) options]
 | `individual(indvar)`, `aggregation(mean\|sum)` | With `group()`: individual (inventor) fixed effects, `indvar` in `absorb()`, entering each group as the mean (default) or sum of its individuals' effects, as in reghdfe |
 | `dofadjustments(string)` | Absorbed degrees-of-freedom adjustments; default `all` |
 | `tolerance(#)` | Projection tolerance; default `1e-8` |
-| `iterate(#)` | Maximum solver iterations; default 16,000. A limit below 1,000 selects reghdfe's iteration (MAP) and limits it |
-| `transform(str)`, `acceleration(str)` | reghdfe's MAP variants, with its names and abbreviations: `symmetric_kaczmarz` (default), `kaczmarz`, `cimmino`; `cg` (default), `sd`, `aitken`, `none`. Either option selects MAP, even when it names the default. As in reghdfe, `kaczmarz` with `cg` displays a warning, and `rand_kaczmarz` exits with error 3498 |
-| `technique(map\|lsmr\|lsqr)`, `preconditioner()` | `technique(map)`, or any `preconditioner()`, selects MAP (reghdfe's default iteration) instead of the direct solve, with the same tolerance. With `individual()`, LSMR is the default and the only technique allowed. `technique(lsmr)` without `individual()` and `technique(lsqr)` exit with error 198; `technique(cg)` exits with error 3498 |
+| `iterate(#)` | Maximum solver iterations; default 16,000. Without `individual()`, a limit below 1,000 selects MAP |
+| `transform(str)`, `acceleration(str)` | reghdfe's MAP variants, with its names and abbreviations: `symmetric_kaczmarz` (default), `kaczmarz`, `cimmino`; `cg` (default), `sd`, `aitken`, `none`. Without `individual()`, either option selects MAP, even when it names the default. As in reghdfe, `kaczmarz` with `cg` displays a warning, and `rand_kaczmarz` exits with error 3498 |
+| `technique(map\|lsmr\|lsqr)`, `preconditioner()` | Without `individual()`, `technique(map)` or any `preconditioner()` selects MAP, with the same tolerance. With `individual()`, LSMR is the default and the only technique allowed. `technique(lsmr)` without `individual()` and `technique(lsqr)` exit with error 198; `technique(cg)` exits with error 3498 |
 | `prune`, `poolsize(#)`, `compact`, `fastregress`, `parallel(#)` | Accepted for compatibility with reghdfe; no effect |
 | `abort(0)` | reghdfe's undocumented solver property: keep the projection after `iterate()` iterations without convergence, `e(converged)` = 0. `miniter()`, `min_ok()`, `accel_start()`, `accel_freq()` are accepted with no effect; other `key(value)` options exit with error 198 |
 | `version(#)` | Not supported: `version(3)` and `version(5)` (historical reghdfe) exit with error 198, other numbers with error 9, as in reghdfe |
 | `nopartialout`, `noregress`, `keepmata`, `varlist_is_touse` | Not allowed (error 198): they hand reghdfe's Mata `HDFE` object to other commands, and creghdfe has none |
-| `threads(#)` | Maximum threads; zero uses the ctools thread setting |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `snapshot`, `fast` | Use a recovery snapshot, or skip recovery; mutually exclusive |
 
-### Variance/Standard Error Options
+### Variance and standard error options
+
 | Option | Description |
 |--------|-------------|
 | `vce(vcetype)` | Variance-covariance estimator |
@@ -85,7 +95,8 @@ replicates and the final RNG state match those of the `bootstrap` prefix.
 Heterogeneous slopes are
 re-estimated in each replicate, as the fit estimates them.
 
-### Fixed-Effect Standard Errors
+### Fixed-effect standard errors
+
 | Option | Description |
 |--------|-------------|
 | `fevce(bootstrap [, feopts])` | Bootstrap standard errors of the `savefe` fixed effects |
@@ -122,7 +133,8 @@ errors depend on it. `creghdfe` displays a warning (also on replay) and sets
 `e(fe_norm_warning)` to 1. The summed effect d is identified: `dse()` gives
 standard errors that do not depend on the normalization.
 
-### Wild Bootstrap
+### Wild bootstrap
+
 | Option | Description |
 |--------|-------------|
 | `wildbootstrap[(wildopts)]` | Wild (cluster) bootstrap p-values and confidence intervals of the coefficients |
@@ -148,7 +160,8 @@ same `seed()` the weights and the p-values are boottest's. Options:
 - Not with `vce(bootstrap)`; with `vce(robust)` and fweights it needs
   `bootcluster()`.
 
-### Reporting Options
+### Reporting options
+
 | Option | Description |
 |--------|-------------|
 | `verbose` | Display progress information and timing |
@@ -185,8 +198,7 @@ sqrt((111 dlat)^2 + (111 cos(lat1) dlon)^2); pairs of one unit in different peri
 observation; pairs of different units within the cutoff and at most `lagdistcutoff()` periods apart get weight 1
 (times 1 - |d/`#`| with `bartlett`, times 1 - |dt|/(lagdist + 1) with `hac`); pairs of one unit up to `lagcutoff()`
 periods apart get 1 (Bartlett in time with `hac`), or with `lagcutoff(0)` only those of the same period; V takes the
-lower triangle of acreg's product. On test data the slope covariances matched `ols_spatial_HAC` on two-way
-demeaned data within 2e-13 and `acreg` with `pfe1()`/`pfe2()` within 1e-12 (relative). The pairs are found
+lower triangle of acreg's product. See [inference validation](../development/INFERENCE_VALIDATION.md) for comparisons with the reference implementations. The pairs are found
 with a latitude-band grid, so the cost grows with the number of pairs within the cutoff, not with N squared.
 With fweights the copies of an observation share its location and are correlated with each other (as in `acreg`).
 Observations with missing coordinates, time or panel are left out; `wildbootstrap()` is not available with `vce(conley)`.
@@ -203,6 +215,7 @@ those of reghdfe, in the same order. As in reghdfe, a dependent variable that na
 indicator (`creghdfe 1.foreign x, absorb(id)`) is allowed; `i.foreign` exits with error 9.
 
 ### Weights
+
 | Weight Type | Description |
 |-------------|-------------|
 | `aweight` | Analytic weights |
@@ -262,13 +275,26 @@ creghdfe y x1 x2, absorb(firm year industry)
 
 ## Performance
 
-With two to eight absorbed categorical effects and no slopes or `individual()`, `creghdfe` solves for the fixed-effect coefficients directly instead of using reghdfe's iteration; the residuals are those of the same projection, to the same `tolerance()`. Models with heterogeneous slopes, `individual()` or more than eight effects, and runs with `technique()`, `transform()`, `acceleration()`, `preconditioner()` or `iterate()` below 1,000, use reghdfe's method of alternating projections (MAP).
+With two to eight absorbed categorical effects and no slopes or `individual()`, `creghdfe` solves for the fixed-effect coefficients directly instead of using reghdfe's iteration; the residuals are those of the same projection, to the same `tolerance()`. Models with `individual()` use LSMR. Without `individual()`, heterogeneous slopes, more than eight effects, or explicit solver options select the method of alternating projections (MAP); `iterate()` below 1,000 also selects MAP.
 
-## Stored Results
+## Prediction
+
+Save residuals during estimation to predict fitted values including the
+absorbed effects. `predict, xb` contains only the covariates' contribution.
+
+```stata
+sysuse auto, clear
+creghdfe price weight mpg, absorb(foreign) residuals(price_resid)
+predict double fitted if e(sample), xbd
+predict double residual if e(sample), residuals
+```
+
+## Stored results
 
 `creghdfe` stores results in `e()` similar to `reghdfe`:
 
 ### Scalars
+
 | Result | Description |
 |--------|-------------|
 | `e(N)` | Number of observations |
@@ -294,6 +320,7 @@ With two to eight absorbed categorical effects and no slopes or `individual()`, 
 | `e(wb_reps)`, `e(wb_misreps)`, `e(wb_enumerated)`, `e(wb_N_clust)`, `e(wb_level)` | Wild bootstrap replications, infeasible ones, enumeration, clusters, level |
 
 ### Macros
+
 | Result | Description |
 |--------|-------------|
 | `e(cmd)` | `creghdfe` |
@@ -313,6 +340,7 @@ With two to eight absorbed categorical effects and no slopes or `individual()`, 
 | `e(wb_method)`, `e(wb_weighttype)`, `e(wb_ptype)`, `e(wb_coefs)`, `e(wb_bootclust)`, `e(wb_fe_path)`, `e(wb_rngstate)` | Wild bootstrap settings |
 
 ### Matrices
+
 | Result | Description |
 |--------|-------------|
 | `e(b)` | Coefficient vector |
@@ -321,13 +349,13 @@ With two to eight absorbed categorical effects and no slopes or `individual()`, 
 | `e(wb_t)`, `e(wb_p)`, `e(wb_ci)`, `e(wb_cistatus)` | Analytic t, wild bootstrap p-values, intervals and their status (open lower, open upper, disjoint, empty, failed) |
 | `e(fe_bs_table)` | Per effect: levels, never/always estimable, min and median replicate counts (if `fevce(bootstrap)`) |
 
-## Technical Notes
+## Technical notes
 
 - Singleton groups (groups with only one observation) are dropped, repeatedly, until none remain; with frequency weights a group is a singleton only when its total weight is 1, as in reghdfe. Factor variables are expanded on the sample after singleton removal, as in reghdfe, so levels and base levels follow the estimation sample
 - The absorbed degrees of freedom account for redundant fixed-effect coefficients according to `dofadjustments()`
 - The constant term is absorbed with the fixed effects
 
-## Degrees of Freedom
+## Degrees of freedom
 
 The residual degrees of freedom is computed as:
 ```
@@ -343,14 +371,14 @@ Slopes work with `vce(bootstrap)`, `fevce()` and `wildbootstrap()`.
 
 `group()`, `individual()` and `aggregation()` follow reghdfe: one row per group, one coefficient per individual with none counted as redundant, and groups with an individual found in no other group dropped as singletons. The model is solved with LSMR (reghdfe's `technique(lsmr)`) to a tolerance 100 times tighter than `tolerance()`. With `individual()`, fweights, slopes, saved effects, `vce(bootstrap)`, `fevce()`, `wildbootstrap()` and `groupvar()` are not allowed. With aweights or pweights, the estimates are the weighted least-squares fit, equal to the regression on explicit individual-share variables, which reghdfe 6.13.1 does not produce. `creghdfe` exits with error 459 when the group and individual variables do not identify the observations (reghdfe intends this check, but it never runs).
 
-## See Also
+## Errors
+
+The names in `residuals()` and `groupvar()` and the names of saved fixed effects must be new, distinct variable names, with reghdfe's exceptions: each run drops `__hdfe*` variables, `residuals` without a name replaces `_reghdfe_resid`, and `absorb(..., replace)` replaces existing `newvar=` targets. If `creghdfe` fails or you press Break, the variables it added are dropped; `snapshot` uses `preserve` instead, and `fast` does not restore anything. `iterate()` and `tolerance()` must be positive. Unless you specify `abort(0)`, reaching the iteration limit without convergence returns error 430 and stores no estimates. If the solver breaks down numerically (for example, with extreme weights), `creghdfe` exits with error 498 and stores no estimates, even with `abort(0)`; check fixed-effect connectivity and scaling.
+
+## See also
 
 - [ctools Overview](../../README.md)
 - [reghdfe](http://scorreia.com/software/reghdfe/) - Original Stata implementation
 - [cqreg](cqreg.md) - Quantile regression
 - [civreghdfe](civreghdfe.md) - IV regression with HDFE
 - [HDFE benchmark datasets](../performance/HDFE_DATASETS.md) - `creghdfe` compared with `reghdfe` on 15 benchmark graphs
-
-## Errors
-
-The names in `residuals()` and `groupvar()` and the names of saved fixed effects must be new, distinct variable names, with reghdfe's exceptions: each run drops `__hdfe*` variables, `residuals` without a name replaces `_reghdfe_resid`, and `absorb(..., replace)` replaces existing `newvar=` targets. If `creghdfe` fails or you press Break, the variables it added are dropped; `snapshot` uses `preserve` instead, and `fast` does not restore anything. `iterate()` and `tolerance()` must be positive. If the solver reaches its iteration limit without converging, `creghdfe` exits with error 430 and stores no estimates. If the solver breaks down numerically (for example, with extreme weights), `creghdfe` exits with error 498 and stores no estimates, even with `abort(0)`; check fixed-effect connectivity and scaling.

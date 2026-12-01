@@ -45,7 +45,7 @@ cdestring [varlist] [if] [in], {generate(newvarlist) | replace} ///
 | `float` | Parse as `float` instead of `double` before compression |
 | `percent` | Remove `%` signs; if any value of a variable contains `%`, divide all its values by 100. Implies `ignore("%")` |
 | `dpcomma` | The first comma is the decimal point; a value containing a period is nonnumeric |
-| `threads(#)` | Maximum threads, from 0 to 256; zero uses the ctools thread setting |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown |
 
 Exactly one of `generate()` and `replace` is required. The `ignore()` string
@@ -127,11 +127,6 @@ With `verbose` it also stores:
 | `_cdestring_time_total` | Seconds in the C plugin |
 | `_cdestring_openmp_enabled` | 1 if OpenMP is enabled, 0 otherwise |
 | `_cdestring_threads_max` | Maximum number of threads available |
-
-## Differences from destring
-
-None are documented. `cdestring` displays `destring`'s messages and return
-codes, and checks its options in `destring`'s order.
 
 ## Performance
 

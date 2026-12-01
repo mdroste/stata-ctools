@@ -351,7 +351,7 @@ program define _cgeonear_impl
     local baselon `3'
     if "`: type `baseid''" == "strL" {
         dis as err "cgeonear: strL identifiers are not supported; recast `baseid' to str#"
-        exit 109
+        exit 106
     }
 
     _ctools_load
@@ -417,6 +417,8 @@ program define _cgeonear_impl
         * observation of the master data, which is then ordered by baseid
         local newvars
         local newtypes
+        local ignored
+        local outputnames
         forvalues i = 1/`nearcount' {
             local j
             if `nearcount' > 1 local j `i'
@@ -426,12 +428,21 @@ program define _cgeonear_impl
                     dis as err "`v' invalid name"
                     exit 198
                 }
-                confirm new variable `v'
-                if `: list v in newvars' {
+                if `: list v in outputnames' {
                     dis as err "variable `v' already defined"
                     exit 110
                 }
-                local newvars `newvars' `v'
+                local outputnames `outputnames' `v'
+                * geonear's merge keeps an existing master variable. The
+                * plugin still needs its output slot, so use a temporary
+                * column only for that slot, without touching the original.
+                capture confirm new variable `v'
+                if _rc {
+                    tempvar discard
+                    local newvars `newvars' `discard'
+                    local ignored `ignored' `discard'
+                }
+                else local newvars `newvars' `v'
             }
             local newtypes `newtypes' `nbortype' double
         }
@@ -446,6 +457,7 @@ program define _cgeonear_impl
         * observations are not in that order already
         if !scalar(__cgeonear_inorder) quietly csort `baseid'
         mata: _cgeonear_merge_dta()
+        if "`ignored'" != "" drop `ignored'
         c_local cgeonear_newvars
         quietly _ctools_lap __time_store __ct_lap `__ct_lap'
     }

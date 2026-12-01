@@ -34,7 +34,7 @@ by varlist: csample # [if] [in] [, count ...]
 | `count(#)` | Draw up to `#` observations; the same as `#, count`. Cannot be combined with a `#` before the comma. `count(0)` drops every observation in the sample |
 | `by(varlist)` | Sample separately within each group of `varlist`; the `by varlist:` prefix does the same |
 | `pduplicates(#)` | Accepted for `sample` compatibility (an undocumented `sample` option); no effect |
-| `threads(#)` | Maximum threads, from 0 to 256; zero uses the ctools thread setting |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown after the message |
 
 Group variables may be numeric, string or `strL` (including binary values);

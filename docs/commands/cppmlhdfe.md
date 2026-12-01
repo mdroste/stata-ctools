@@ -4,19 +4,50 @@
 require `ppmlhdfe` or `reghdfe`.
 Models can include regressors, only fixed effects, or no absorbed effects.
 
+## Quick start
+
 ```stata
-cppmlhdfe y x1 x2, absorb(firm year) vce(cluster firm year) d(fe_sum)
-predict double fitted, mu
-cppmlhdfe y x, absorb(firm##c.trend region#year) exposure(population)
-cppmlhdfe y x, vce(robust)
-cppmlhdfe y x1 x2, absorb(county year) vce(conley 500, latitude(lat) longitude(lon) lagcutoff(2))
+sysuse auto, clear
+cppmlhdfe price weight mpg, absorb(foreign) d(fe_sum)
+predict double fitted if e(sample), mu
 ```
+
+## Syntax
+
+```stata
+cppmlhdfe depvar [indepvars] [if] [in] [weight] [, absorb(absvars) options]
+```
+
+The outcome must be nonnegative. Analytic, frequency, and probability weights
+are supported. Run `help cppmlhdfe` for the complete option reference.
 
 Numeric and string fixed effects and clusters, categorical interactions,
 heterogeneous slopes (`g#c.z`, `g##c.z`, `g##c.(z t)`, and `g##(c.z c.t)` as in ppmlhdfe), factor regressors,
 frequency/probability/analytic weights, and offset/exposure are supported.
 At most ten absorbed terms (after expansion) and ten cluster variables are
 allowed; each cluster variable must have at least two clusters in the sample.
+
+## Common options
+
+| Option | Purpose |
+| --- | --- |
+| `absorb(absvars)` | Absorb categorical effects or group-specific slopes |
+| `vce(robust)`, `vce(cluster varlist)` | Robust or clustered covariance |
+| `exposure(varname)`, `offset(varname)` | Add log exposure or an offset to the linear predictor |
+| `d(newvar)` | Save the sum of fixed effects for prediction |
+| `keepsingletons` | Retain singleton groups |
+| `separation(methods)` | Separation checks; default `fe simplex relu` |
+| `tolerance(#)` | Deviance convergence tolerance; default 1e-8 |
+| `irlsmaxiter(#)` | Maximum IRLS iterations; default 10,000 |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
+| `eform`, `irr` | Display exponentiated coefficients |
+
+## Stored results
+
+`e(b)` and `e(V)` contain coefficients and their covariance. `e(sample)` marks
+retained observations. `e(N)`, `e(num_singletons)`, and `e(num_separated)`
+record the sample and dropped observations; `e(converged)` and `e(ic)` report
+convergence and IRLS iterations. See `help cppmlhdfe` for all results.
 
 ## Separation and estimation
 
@@ -160,17 +191,9 @@ With the `tsset`/`xtset` time variable (no `time()`) the time values are divided
 in both references. Longitudes are not wrapped at +/-180: two points on either side of the date line are as
 far apart as their longitudes say (as in both references).
 
-Both references are linear estimators; for PPML this is their natural
-extension, and there is no published implementation to compare it with. It is
-validated by identities and an independent computation: with a cutoff below
-every distance (`notime nopanel`) it equals `vce(robust)` without its N/(N-1);
-with each cluster's observations at one point, farther apart than the cutoff,
-it equals one-way `vce(cluster)` without its G/(G-1) (both conventions, with
-and without weights; within 4e-15 relative); and a sandwich computed directly
-in Mata from the fit's means agreed within 2e-14 for both conventions, both
-kernels, serial lags and aweights, pweights and fweights. The pairs are found
-with a latitude-band grid, so the cost grows with the number of pairs within
-the cutoff, not with N squared.
+The PPML covariance uses the fitted model's scores with the spatial and
+temporal weights defined above. It applies no small-sample correction.
+See [inference validation](../development/INFERENCE_VALIDATION.md) for tests.
 
 With fweights the copies of an observation share its location and are
 correlated with each other, as on the expanded data (so a tiny cutoff gives

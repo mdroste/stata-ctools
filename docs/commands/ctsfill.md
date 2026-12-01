@@ -32,7 +32,7 @@ there is no varlist, `if` or `in`.
 |--------|-------------|
 | `full` | Fill every panel from the earliest to the latest time in the data |
 | `generate(newvar)` | Create the `byte` variable *newvar*: 1 for added observations, 0 for the others (a ctools extension) |
-| `threads(#)` | Maximum threads; zero uses the ctools thread setting |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown after the results |
 | `restore` | Put back data `ctsfill` still holds after a failed write (see below) |
 

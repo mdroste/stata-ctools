@@ -60,7 +60,7 @@ form: `inc@r` stands for `inc80r`, `inc81r`, … and for `incr` in long form.
 | `atwl(chars)` | Text that replaces `@` in the names of the long form. `reshape` takes it only in `reshape xij`; `creshape` also takes it in the basic syntax |
 | `favor(speed\|memory)` | Accepted so that `reshape` commands run unchanged. It is recorded in `_dta[ReS_favor]` for a later `reshape`; `creshape` has one method |
 | `verbose` | Display a timing breakdown after the reshape table |
-| `threads(#)` | Maximum threads; zero uses the ctools thread setting |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 
 ## Examples
 
@@ -205,9 +205,7 @@ jobs were running; `creshape` is the best of three runs, `reshape` one run.
 `favor(speed)` is `reshape`'s default in StataNow 19.5. With `threads(1)` the
 10M cases took 0.80 and 0.92 seconds, with `threads(4)` 0.26 and 0.29.
 
-To build the result, Stata saves the dataset without its observations to a
-temporary file. `creshape` does nothing in Stata one variable at a time, so a
-result with thousands of variables costs no more than one with ten.
+`creshape` builds the output without a separate Stata call for each variable.
 
 **Memory.** While it runs, `creshape` holds the original data in the plugin
 (8 bytes per numeric value, the declared width plus one per string) next to

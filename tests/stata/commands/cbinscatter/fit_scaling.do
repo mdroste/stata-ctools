@@ -1,0 +1,61 @@
+do tests/stata/lib/validate_setup.do
+set seed 71201
+capture program drop _cbs_curve_check
+program define _cbs_curve_check
+    args command xvar yvar ny
+    local count=0
+    while regexm(`"`command'"', "\(function ([^,]+), range") {
+        local matched=regexs(0)
+        local expression=regexs(1)
+        local command=subinstr(`"`command'"',`"`matched'"',"",1)
+        local expression=subinstr(`"`expression'"',"x","`xvar'",.)
+        local ++count
+        local multiple=cond(`ny'==2 & mod(`count',2)==0,2,1)
+        tempvar fitted
+        quietly gen double `fitted'=`expression'
+        assert abs(`fitted'-`multiple'*`yvar')<1e-7*max(1,abs(`multiple'*`yvar'))
+        drop `fitted'
+    }
+    assert `count'>0
+end
+clear
+set obs 120
+gen double x=mod(_n-1,20)
+gen double xx=x+1e8
+gen byte group=ceil(_n/60)
+gen double control=rnormal()
+foreach degree in 1 2 3 {
+    gen double y=1+2*x
+    if `degree'>=2 replace y=y+3*x^2
+    if `degree'==3 replace y=y-.4*x^3
+    gen double y2=2*y
+    local line=cond(`degree'==1,"lfit",cond(`degree'==2,"qfit","cubic"))
+    foreach opts in "" "by(group)" "rd(100000009.5)" "by(group) rd(100000009.5)" "method(binsreg) controls(control)" "method(binsreg) absorb(group)" {
+        di "FIT_CASE degree=`degree' options=`opts'"
+        quietly cbinscatter y xx, linetype(`line') `opts' name(fit_scale, replace)
+        _cbs_curve_check `"`e(graphcmd)'"' xx y 1
+    }
+    quietly cbinscatter y y2 xx, linetype(`line') by(group) name(fit_scale, replace)
+    _cbs_curve_check `"`e(graphcmd)'"' xx y 2
+    drop y y2
+}
+* The saved .do must use the same stable evaluation, including multiple y's.
+gen double y=1+2*x+3*x*x-.4*x*x*x
+gen double y2=2*y
+tempfile anchor
+local path=substr(`"`anchor'"',1,strlen(`"`anchor'"')-4)+"_fit"
+quietly cbinscatter y y2 xx, linetype(cubic) method(classic) by(group) savedata(`"`path'"') nograph
+file open input using `"`path'.do"', read text
+file read input line
+local script
+while r(eof)==0 {
+    local script `"`script' `line'"'
+    file read input line
+}
+file close input
+_cbs_curve_check `"`script'"' xx y 2
+foreach extension in do csv dta {
+    erase `"`path'.`extension'"'
+}
+graph drop fit_scale
+global CTOOLS_TEST_COMPLETE "asserts"

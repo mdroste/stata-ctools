@@ -14,6 +14,8 @@ if "`__workload'" == "profile_readme" {
 * pair for each (cbinscatter: binscatter, binscatter2, binsreg; creghdfe:
 * reghdfe, fereg; cppmlhdfe: ppmlhdfe, feppml; cwinsor: winsor, winsor2;
 * cineq: ineqdeco, ineqdec0), and each pair times the ctools command again.
+* fereg and feppml run every case reghdfe and ppmlhdfe run, and binscatter2
+* and binsreg every absorbed case (binscatter absorbs one variable only).
 * A pair named <command>_<case> is another workload for the same two commands
 * (other options, formats or data shapes); it is listed under <command>.
 * Every pair's Stata and ctools names go to pairs.csv in the output folder.
@@ -25,7 +27,7 @@ set graphics off
 if `"`outdir'"' == "" local outdir "docs/benchmarks/readme_profile"
 if `"`sizes'"' == "" local sizes "1000000 10000000 25000000"
 if "`threads'" == "" local threads = c(processors)
-local allpairs "export export_excel export_spss export_sasxport8 export_dbase export_pq import import_excel import_spss import_sas import_sasxport8 import_dbase import_parquet import_pq sort sort_str hashsort merge merge_11 fmerge join joinby reshape_wide reshape_long greshape_wide greshape_long fastreshape_wide fastreshape_long collapse_mean collapse_stats collapse_str collapse_w gcollapse_mean gcollapse_stats gcollapse_str gcollapse_w fcollapse_mean fcollapse_stats fcollapse_str fcollapse_w egen_mean egen_tag egen_group egen_median gegen_mean gegen_tag gegen_group gegen_median fegen_group sample bsample encode decode destring replace replace_if replace_float replace_int replace_str distinct gdistinct ineqdeco ineqdec0 ipolate cipolate tsfill tsfill_full tsfill_ts split rangejoin rangejoin_wide geonear geodist winsor winsor2 rangestat rangestat_stats rangestat_x binscatter binscatter_controls binscatter2 binsreg binsreg_absorb binsreg_controls reghdfe reghdfe_1fe reghdfe_3fe reghdfe_cluster reghdfe_aw fereg gregress ivreghdfe ivreghdfe_3fe ivreghdfe_cluster givregress ppmlhdfe ppmlhdfe_1fe ppmlhdfe_3fe ppmlhdfe_cluster feppml gpoisson hdfe hdfe_1fe hdfe_3fe hdfe_many psmatch2 psmatch2_nn5 psmatch2_probit psmatch2_ate qreg"
+local allpairs "export export_excel export_spss export_sasxport8 export_dbase export_pq import import_excel import_spss import_sas import_sasxport8 import_dbase import_parquet import_pq sort sort_str merge merge_11 join joinby reshape_wide reshape_long greshape_wide greshape_long fastreshape_wide fastreshape_long collapse_mean collapse_stats collapse_str collapse_w gcollapse_mean gcollapse_stats gcollapse_str gcollapse_w fcollapse_mean fcollapse_stats fcollapse_str fcollapse_w egen_mean egen_tag egen_group egen_median gegen_mean gegen_tag gegen_group gegen_median sample bsample encode decode destring replace replace_if replace_float replace_int replace_str distinct gdistinct ineqdeco ineqdec0 ipolate cipolate tsfill tsfill_full tsfill_ts split rangejoin rangejoin_wide geonear geodist winsor winsor2 rangestat rangestat_stats rangestat_x binscatter binscatter_controls binscatter2 binscatter2_controls binscatter2_absorb binscatter2_3fe binscatter2_4fe binscatter2_5fe binsreg binsreg_absorb binsreg_controls binsreg_3fe binsreg_4fe binsreg_5fe reghdfe reghdfe_1fe reghdfe_3fe reghdfe_4fe reghdfe_5fe reghdfe_cluster reghdfe_aw fereg fereg_1fe fereg_3fe fereg_4fe fereg_5fe fereg_cluster fereg_aw ivreghdfe ivreghdfe_3fe ivreghdfe_4fe ivreghdfe_5fe ivreghdfe_cluster ppmlhdfe ppmlhdfe_1fe ppmlhdfe_3fe ppmlhdfe_4fe ppmlhdfe_5fe ppmlhdfe_cluster feppml feppml_1fe feppml_3fe feppml_4fe feppml_5fe feppml_cluster hdfe hdfe_1fe hdfe_3fe hdfe_many psmatch2 psmatch2_nn5 psmatch2_probit psmatch2_ate qreg"
 if `"`pairs'"' == "" local pairs "`allpairs'"
 capture mkdir "`outdir'"
 log using "`outdir'/profile.log", text replace name(profile)
@@ -54,16 +56,14 @@ program define profile_readme
         cbinscatter creghdfe civreghdfe cppmlhdfe chdfe rangejoin rangestat gstats winsor2 ///
         psmatch2 binscatter binscatter2 binsreg reghdfe fereg ivreghdfe ppmlhdfe feppml hdfe ///
         cipolate ftools ivreg2 cgeonear geonear geodist cineq ineqdeco ineqdec0 ///
-        ccollapse cegen creshape hashsort fmerge join fcollapse fegen gcollapse gegen greshape ///
-        fastreshape gdistinct gregress givregress gpoisson pq {
+        ccollapse cegen creshape join fcollapse gcollapse gegen greshape ///
+        fastreshape gdistinct pq {
         capture noisily which `cmd'
     }
     * Keep every program loaded for the whole run. Past adosize, Stata drops
     * the least recently used ado programs; dropping pq unloads its plugin
     * while its threads still run, and Stata then crashes.
     set adosize 10000
-    * gtools' regression commands are in beta and refuse to run without this.
-    global GTOOLS_BETA = "I KNOW WHAT I AM DOING"
     * qreg, ppmlhdfe and geonear take minutes per run at 25M observations, so
     * their pairs are not run above this size. benchmarks/bench_profiles.py (profile_LIMITS)
     * and readme_benchmarks.do repeat these limits.
@@ -71,8 +71,9 @@ program define profile_readme
     local limit_ppmlhdfe 10000000
     local limit_ppmlhdfe_1fe 10000000
     local limit_ppmlhdfe_3fe 10000000
+    local limit_ppmlhdfe_4fe 10000000
+    local limit_ppmlhdfe_5fe 10000000
     local limit_ppmlhdfe_cluster 10000000
-    local limit_gpoisson 10000000
     * geonear takes over ten minutes per run at 25M observations.
     local limit_geonear 10000000
     * An Excel worksheet holds at most 1,048,576 rows.
@@ -111,10 +112,10 @@ program define profile_readme
     local ctools_export_pq "cexport"
     local stata_import_pq "pq use"
     local ctools_import_pq "cimport"
-    foreach p in sort sort_str hashsort {
+    foreach p in sort sort_str {
         local ctools_`p' "csort"
     }
-    foreach p in merge merge_11 fmerge join {
+    foreach p in merge merge_11 join {
         local ctools_`p' "cmerge"
     }
     foreach p in reshape greshape fastreshape {
@@ -126,7 +127,7 @@ program define profile_readme
             local ctools_`p'_`case' "ccollapse"
         }
     }
-    foreach p in egen gegen fegen {
+    foreach p in egen gegen {
         foreach case in mean tag group median {
             local ctools_`p'_`case' "cegen"
         }
@@ -139,14 +140,15 @@ program define profile_readme
     local ctools_ineqdeco "cineq"
     local ctools_ineqdec0 "cineq, nonpositive"
     local ctools_geodist "cgeonear"
-    foreach p in binscatter2 binsreg binsreg_absorb binsreg_controls {
+    foreach p in binscatter2 binscatter2_controls binscatter2_absorb binscatter2_3fe ///
+        binscatter2_4fe binscatter2_5fe binsreg binsreg_absorb binsreg_controls binsreg_3fe ///
+        binsreg_4fe binsreg_5fe {
         local ctools_`p' "cbinscatter"
     }
-    foreach p in fereg gregress {
+    foreach p in fereg fereg_1fe fereg_3fe fereg_4fe fereg_5fe fereg_cluster fereg_aw {
         local ctools_`p' "creghdfe"
     }
-    local ctools_givregress "civreghdfe"
-    foreach p in feppml gpoisson {
+    foreach p in feppml feppml_1fe feppml_3fe feppml_4fe feppml_5fe feppml_cluster {
         local ctools_`p' "cppmlhdfe"
     }
     foreach p in psmatch2 psmatch2_nn5 psmatch2_probit psmatch2_ate {
@@ -396,12 +398,8 @@ program define profile_readme
         * Sorting and merging.
         local ref_sort_str "sort code id, stable"
         local c_sort_str "csort code id"
-        local ref_hashsort "hashsort x1 id"
-        local c_hashsort "csort x1 id"
         local ref_merge_11 `"merge 1:1 id using "`idfile'", nogen"'
         local c_merge_11 `"cmerge 1:1 id using "`idfile'", nogen"'
-        local ref_fmerge `"fmerge m:1 firm using "`lookup'", nogen"'
-        local c_fmerge `"cmerge m:1 firm using "`lookup'", nogen"'
         local ref_join `"join lookup_value lookup_region, from("`lookup'") by(firm) nogen"'
         local c_join `"cmerge m:1 firm using "`lookup'", nogen"'
         * Reshape: firm by 200 months of two variables. The long pairs start
@@ -462,8 +460,6 @@ program define profile_readme
         local c_gegen_group "cegen result = group(region sector)"
         local ref_gegen_median "gegen result = median(y), by(group)"
         local c_gegen_median "cegen result = median(y), by(group)"
-        local ref_fegen_group "fegen result = group(region sector)"
-        local c_fegen_group "cegen result = group(region sector)"
         local ref_gdistinct "gdistinct firm group region sector"
         local c_gdistinct "cdistinct firm group region sector"
         * Wider windows and other keys.
@@ -473,45 +469,92 @@ program define profile_readme
         local c_rangestat_stats "crangestat (mean) y (sd) x1 (count) yi, interval(month -12 0) by(firm)"
         local ref_rangestat_x "rangestat (mean) y, interval(x1 -.001 .001) by(group)"
         local c_rangestat_x "crangestat (mean) y, interval(x1 -.001 .001) by(group)"
-        * Binned scatter plots with controls and with two absorbed effects.
+        * Binned scatter plots with controls and with two to five absorbed
+        * effects (binscatter absorbs one variable only). industry and state,
+        * the fourth and fifth effects, are made when the data are loaded for
+        * the 4fe and 5fe pairs (below).
         local ref_binscatter_controls "binscatter y x1, controls(x2 x3) nquantiles(20)"
         local c_binscatter_controls "cbinscatter y x1, controls(x2 x3) nquantiles(20)"
         local ref_binsreg_controls "binsreg y x1 x2 x3, nbins(20)"
         local c_binsreg_controls "cbinscatter y x1, controls(x2 x3) nquantiles(20)"
+        local ref_binscatter2_controls "binscatter2 y x1, controls(x2 x3) nquantiles(20)"
+        local c_binscatter2_controls "cbinscatter y x1, controls(x2 x3) nquantiles(20)"
         local ref_binsreg_absorb "binsreg y x1, absorb(firm group) nbins(20)"
         local c_binsreg_absorb "cbinscatter y x1, absorb(firm group) nquantiles(20)"
-        * Fixed-effect models: one and three effects, clustered errors, weights.
+        local ref_binscatter2_absorb "binscatter2 y x1, absorb(firm group) nquantiles(20)"
+        local c_binscatter2_absorb "cbinscatter y x1, absorb(firm group) nquantiles(20)"
+        local ref_binsreg_3fe "binsreg y x1, absorb(firm group year) nbins(20)"
+        local c_binsreg_3fe "cbinscatter y x1, absorb(firm group year) nquantiles(20)"
+        local ref_binscatter2_3fe "binscatter2 y x1, absorb(firm group year) nquantiles(20)"
+        local c_binscatter2_3fe "cbinscatter y x1, absorb(firm group year) nquantiles(20)"
+        local ref_binsreg_4fe "binsreg y x1, absorb(firm group year industry) nbins(20)"
+        local c_binsreg_4fe "cbinscatter y x1, absorb(firm group year industry) nquantiles(20)"
+        local ref_binscatter2_4fe "binscatter2 y x1, absorb(firm group year industry) nquantiles(20)"
+        local c_binscatter2_4fe "cbinscatter y x1, absorb(firm group year industry) nquantiles(20)"
+        local ref_binsreg_5fe "binsreg y x1, absorb(firm group year industry state) nbins(20)"
+        local c_binsreg_5fe "cbinscatter y x1, absorb(firm group year industry state) nquantiles(20)"
+        local ref_binscatter2_5fe "binscatter2 y x1, absorb(firm group year industry state) nquantiles(20)"
+        local c_binscatter2_5fe "cbinscatter y x1, absorb(firm group year industry state) nquantiles(20)"
+        * Fixed-effect models: one, three, four and five effects, clustered
+        * errors, weights. fereg and feppml run every case.
         local ref_reghdfe_1fe "reghdfe y x1 x2, absorb(firm) tolerance(1e-8)"
         local c_reghdfe_1fe "creghdfe y x1 x2, absorb(firm) tolerance(1e-8)"
-        local ref_reghdfe_3fe "reghdfe y x1 x2, absorb(firm group year) tolerance(1e-8)"
-        local c_reghdfe_3fe "creghdfe y x1 x2, absorb(firm group year) tolerance(1e-8)"
+        local ref_fereg_1fe "fereg y x1 x2, absorb(firm) tolerance(1e-8)"
+        local c_fereg_1fe "creghdfe y x1 x2, absorb(firm) tolerance(1e-8)"
         local ref_ppmlhdfe_1fe "ppmlhdfe count x1 x2, absorb(firm) tolerance(1e-8)"
         local c_ppmlhdfe_1fe "cppmlhdfe count x1 x2, absorb(firm) tolerance(1e-8)"
+        local ref_feppml_1fe "feppml count x1 x2, absorb(firm) tolerance(1e-8)"
+        local c_feppml_1fe "cppmlhdfe count x1 x2, absorb(firm) tolerance(1e-8)"
+        local ref_reghdfe_3fe "reghdfe y x1 x2, absorb(firm group year) tolerance(1e-8)"
+        local c_reghdfe_3fe "creghdfe y x1 x2, absorb(firm group year) tolerance(1e-8)"
+        local ref_fereg_3fe "fereg y x1 x2, absorb(firm group year) tolerance(1e-8)"
+        local c_fereg_3fe "creghdfe y x1 x2, absorb(firm group year) tolerance(1e-8)"
         local ref_ppmlhdfe_3fe "ppmlhdfe count x1 x2, absorb(firm group year) tolerance(1e-8)"
         local c_ppmlhdfe_3fe "cppmlhdfe count x1 x2, absorb(firm group year) tolerance(1e-8)"
+        local ref_feppml_3fe "feppml count x1 x2, absorb(firm group year) tolerance(1e-8)"
+        local c_feppml_3fe "cppmlhdfe count x1 x2, absorb(firm group year) tolerance(1e-8)"
+        local ref_reghdfe_4fe "reghdfe y x1 x2, absorb(firm group year industry) tolerance(1e-8)"
+        local c_reghdfe_4fe "creghdfe y x1 x2, absorb(firm group year industry) tolerance(1e-8)"
+        local ref_fereg_4fe "fereg y x1 x2, absorb(firm group year industry) tolerance(1e-8)"
+        local c_fereg_4fe "creghdfe y x1 x2, absorb(firm group year industry) tolerance(1e-8)"
+        local ref_ppmlhdfe_4fe "ppmlhdfe count x1 x2, absorb(firm group year industry) tolerance(1e-8)"
+        local c_ppmlhdfe_4fe "cppmlhdfe count x1 x2, absorb(firm group year industry) tolerance(1e-8)"
+        local ref_feppml_4fe "feppml count x1 x2, absorb(firm group year industry) tolerance(1e-8)"
+        local c_feppml_4fe "cppmlhdfe count x1 x2, absorb(firm group year industry) tolerance(1e-8)"
+        local ref_reghdfe_5fe "reghdfe y x1 x2, absorb(firm group year industry state) tolerance(1e-8)"
+        local c_reghdfe_5fe "creghdfe y x1 x2, absorb(firm group year industry state) tolerance(1e-8)"
+        local ref_fereg_5fe "fereg y x1 x2, absorb(firm group year industry state) tolerance(1e-8)"
+        local c_fereg_5fe "creghdfe y x1 x2, absorb(firm group year industry state) tolerance(1e-8)"
+        local ref_ppmlhdfe_5fe "ppmlhdfe count x1 x2, absorb(firm group year industry state) tolerance(1e-8)"
+        local c_ppmlhdfe_5fe "cppmlhdfe count x1 x2, absorb(firm group year industry state) tolerance(1e-8)"
+        local ref_feppml_5fe "feppml count x1 x2, absorb(firm group year industry state) tolerance(1e-8)"
+        local c_feppml_5fe "cppmlhdfe count x1 x2, absorb(firm group year industry state) tolerance(1e-8)"
+        local ref_ivreghdfe_4fe "ivreghdfe y x2 (x1=z), absorb(firm group year industry) tolerance(1e-8)"
+        local c_ivreghdfe_4fe "civreghdfe y x2 (x1=z), absorb(firm group year industry) tolerance(1e-8)"
+        local ref_ivreghdfe_5fe "ivreghdfe y x2 (x1=z), absorb(firm group year industry state) tolerance(1e-8)"
+        local c_ivreghdfe_5fe "civreghdfe y x2 (x1=z), absorb(firm group year industry state) tolerance(1e-8)"
         local ref_hdfe_1fe "hdfe y x1 x2, absorb(firm) gen(res_) tol(1e-8)"
         local c_hdfe_1fe "chdfe y x1 x2, absorb(firm) gen(res_) tol(1e-8)"
         local ref_hdfe_3fe "hdfe y x1 x2, absorb(firm group year) gen(res_) tol(1e-8)"
         local c_hdfe_3fe "chdfe y x1 x2, absorb(firm group year) gen(res_) tol(1e-8)"
         local ref_reghdfe_cluster "reghdfe y x1 x2, absorb(firm group) vce(cluster firm) tolerance(1e-8)"
         local c_reghdfe_cluster "creghdfe y x1 x2, absorb(firm group) vce(cluster firm) tolerance(1e-8)"
+        local ref_fereg_cluster "fereg y x1 x2, absorb(firm group) vce(cluster firm) tolerance(1e-8)"
+        local c_fereg_cluster "creghdfe y x1 x2, absorb(firm group) vce(cluster firm) tolerance(1e-8)"
         local ref_ppmlhdfe_cluster "ppmlhdfe count x1 x2, absorb(firm group) vce(cluster firm) tolerance(1e-8)"
         local c_ppmlhdfe_cluster "cppmlhdfe count x1 x2, absorb(firm group) vce(cluster firm) tolerance(1e-8)"
+        local ref_feppml_cluster "feppml count x1 x2, absorb(firm group) vce(cluster firm) tolerance(1e-8)"
+        local c_feppml_cluster "cppmlhdfe count x1 x2, absorb(firm group) vce(cluster firm) tolerance(1e-8)"
         local ref_reghdfe_aw "reghdfe y x1 x2 [aw=category], absorb(firm group) tolerance(1e-8)"
         local c_reghdfe_aw "creghdfe y x1 x2 [aw=category], absorb(firm group) tolerance(1e-8)"
+        local ref_fereg_aw "fereg y x1 x2 [aw=category], absorb(firm group) tolerance(1e-8)"
+        local c_fereg_aw "creghdfe y x1 x2 [aw=category], absorb(firm group) tolerance(1e-8)"
         local ref_hdfe_many "hdfe y x1 x2 x3 z noise, absorb(firm group) gen(res_) tol(1e-8)"
         local c_hdfe_many "chdfe y x1 x2 x3 z noise, absorb(firm group) gen(res_) tol(1e-8)"
         local ref_ivreghdfe_3fe "ivreghdfe y x2 (x1=z), absorb(firm group year) tolerance(1e-8)"
         local c_ivreghdfe_3fe "civreghdfe y x2 (x1=z), absorb(firm group year) tolerance(1e-8)"
         local ref_ivreghdfe_cluster "ivreghdfe y x2 (x1=z), absorb(firm group) cluster(firm) tolerance(1e-8)"
         local c_ivreghdfe_cluster "civreghdfe y x2 (x1=z), absorb(firm group) cluster(firm) tolerance(1e-8)"
-        * gtools' estimators use their own default tolerances.
-        local ref_gregress "gregress y x1 x2, absorb(firm group)"
-        local c_gregress "creghdfe y x1 x2, absorb(firm group) tolerance(1e-8)"
-        local ref_givregress "givregress y (x1 = z) x2, absorb(firm group)"
-        local c_givregress "civreghdfe y x2 (x1=z), absorb(firm group) tolerance(1e-8)"
-        local ref_gpoisson "gpoisson count x1 x2, absorb(firm group)"
-        local c_gpoisson "cppmlhdfe count x1 x2, absorb(firm group) tolerance(1e-8)"
         * Matching: five neighbors, a probit score, and the ATE.
         local ref_psmatch2_nn5 "psmatch2 treat x1 x2, outcome(y) logit neighbor(5)"
         local c_psmatch2_nn5 "cpsmatch treat x1 x2, outcome(y) logit neighbor(5)"
@@ -568,6 +611,12 @@ program define profile_readme
                     keep firm month y x1
                     if "`variant'"=="long" quietly creshape wide y x1, i(firm) j(month)
                 }
+                * The fourth and fifth fixed effects, crossed with the others:
+                * 500 industries and 50 states drawn at random. Not timed.
+                if inlist("`variant'","4fe","5fe") {
+                    quietly gen int industry = floor(runiform()*500)+1
+                    quietly gen byte state = floor(runiform()*50)+1
+                }
                 timer off 98
                 quietly timer list 98
                 local load = r(t98)
@@ -615,7 +664,7 @@ program define profile_readme
                         capture assert c(k)==20
                         if _rc local checkrc = _rc
                     }
-                    if inlist("`stem'","egen","gegen","fegen") {
+                    if inlist("`stem'","egen","gegen") {
                         capture assert !missing(result)
                         if _rc local checkrc = _rc
                     }

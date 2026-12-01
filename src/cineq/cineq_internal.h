@@ -230,23 +230,33 @@ static inline double ci_sum_value(const ci_sum *acc)
     terms of one sign, so the sum has no cancellation. r = 0 (x = 0) is
     allowed for a > 0.
 */
-static inline double ci_ge_term(double alpha, double d, double lr)
+/* Keep log1p's accuracy near equality without rounding a small positive x/m
+   to zero by reconstructing it as 1 + (x-m)/m. */
+static inline double ci_log_ratio(double x, double m, double d)
+{
+    if (fabs(d) < 0.5)
+        return log1p(d);
+    const double r = x / m;
+    return r > 0.0 && isfinite(r) ? log(r) : log(x) - log(m);
+}
+
+static inline double ci_ge_term(double alpha, double d, double r, double lr)
 {
     if (alpha == 2.0)
         return d * d;
     if (alpha == 1.0)
-        return d == -1.0 ? 1.0 : (1.0 + d) * lr - d;
+        return r == 0.0 ? 1.0 : r * lr - d;
     if (alpha == 0.0)
         return d - lr;
     if (alpha == -1.0)
-        return d * d / (1.0 + d);
+        return r > 0.0 ? d * d / r : d * d * exp(-lr);
     if (alpha == 0.5)
     {
         /* sqrt(r) - 1 - (r - 1)/2 = -d^2 / (2 (1 + sqrt(r))^2), exactly */
-        double s = 1.0 + sqrt(1.0 + d);
+        double s = 1.0 + sqrt(r);
         return -(d * d) / (2.0 * s * s);
     }
-    if (d == -1.0)
+    if (r == 0.0 && lr == -INFINITY)
         return alpha - 1.0;
     return expm1(alpha * lr) - alpha * d;
 }

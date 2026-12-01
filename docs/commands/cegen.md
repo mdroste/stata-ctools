@@ -8,6 +8,14 @@ and its `xtile()` to `egenmore`'s (`_gxtile.ado` 2.1, January 14, 2019, by Ulric
 Kohler and Nicholas J. Cox).
 See [Attribution](../ATTRIBUTION.md#cegen) for the authors of the functions.
 
+## Quick start
+
+```stata
+sysuse auto, clear
+cegen double mean_price = mean(price), by(foreign)
+list foreign price mean_price in 1/5
+```
+
 ## Syntax
 
 ```stata
@@ -21,7 +29,7 @@ requires data sorted by `varlist`.
 | Option | Meaning |
 |---|---|
 | `by(varlist)` | Compute the function within groups. Missing values of the by-variables form groups; each missing code (`.`, `.a`, ...) is a separate group. |
-| `threads(#)` | Thread limit (ctools addition). Results do not depend on it. |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown (ctools addition). |
 
 ## Functions
@@ -114,6 +122,20 @@ those options within each group; without them it is `egen`'s `pctile()`.
   1e154 in absolute value): `egen`'s running `sum()` skips the overflowed
   squares as missing values and reports a wrong standard deviation (0 for
   values near 1e306). `cegen` gives missing.
+- `mdev()` retries an overflowing sum or deviation calculation with scaled
+  values, so a representable result survives (four values equal to `8e307`
+  have deviation 0). Native `egen` can instead skip missing intermediate
+  values and report 0 for a nonconstant group. Ordinary inputs retain the
+  usual accumulation order.
+- Grouped `median()`, `pctile()`, `mad()` and `iqr()` retain a finite result
+  when C can represent an intermediate sum that Stata treats as missing.
+  For four double values equal to `8e307`, `cegen` gives median `8e307` and
+  MAD/IQR 0; native `egen` gives missing.
+- Accelerated functions materialize the `if` sample before computing the
+  result. A qualifier using `r()`, such as `x < r(mean)`, can differ from
+  `egen` functions that evaluate it again after changing returned results.
+  Save the cutoff into a local first when both commands must use the same
+  fixed sample: `local cutoff = r(mean)`, then ``if x < `cutoff'``.
 - These calls are passed to `egen`, with the same arguments: `mtr()`;
   functions from other packages (such as the other functions of `egenmore`); `rowfirst()` and
   `rowlast()` of string variables; results or keys that need a `strL` longer

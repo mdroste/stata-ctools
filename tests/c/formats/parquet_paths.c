@@ -8,21 +8,26 @@
 #include PARQUET_CASES
 static unsigned read_u32(FILE *f)
 { unsigned char b[4];assert(fread(b,1,4,f)==4);return b[0]|(unsigned)b[1]<<8|(unsigned)b[2]<<16|(unsigned)b[3]<<24; }
+/* A null text value is empty, as Stata stores it; a null number is missing */
 static void expected(FILE *f,const pq_values *v,int64_t first,int64_t last,int rows)
 {
     int kind=fgetc(f);assert(kind>=0&&kind<=2);
     for(int i=0;i<rows;i++) {
         int valid=fgetc(f);assert(valid==0||valid==1);int selected=i>=first&&i<=last;
-        size_t k=(size_t)(i-first);
-        if(selected)assert(v->valid[k]==valid);
-        if(!valid)continue;
+        size_t k=(size_t)(i-first);double y;
+        if(!valid) {
+            if(selected)assert(kind==2?v->off&&v->off[k+1]==v->off[k]:!pq_number_at(v,k,&y));
+            continue;
+        }
         if(kind==2) {
             unsigned n=read_u32(f);unsigned char s[4096];assert(n<=sizeof(s)&&fread(s,1,n,f)==n);
             if(selected)assert(v->off&&v->off[k+1]-v->off[k]==n&&(!n||!memcmp(v->bytes+v->off[k],s,n)));
         } else if(kind==1) {
-            int64_t x;assert(fread(&x,8,1,f)==1);if(selected)assert(v->i64&&v->i64[k]==x);
+            int64_t x;assert(fread(&x,8,1,f)==1);
+            if(selected)assert(v->hold==PQ_HOLD_I64&&pq_number_at(v,k,&y)&&v->i64[k]==x);
         } else {
-            double x;assert(fread(&x,8,1,f)==1);if(selected)assert(v->num&&v->num[k]==x);
+            double x;assert(fread(&x,8,1,f)==1);
+            if(selected)assert(pq_number_at(v,k,&y)&&y==x);
         }
     }
 }

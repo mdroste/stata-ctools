@@ -34,7 +34,7 @@ cinterpolate yvar xvar [if] [in], generate(newvar) ///
 | `by(varlist)` | Interpolate separately within groups. Group variables may be numeric, string or `strL` (including long and binary values); missing values form groups of their own, with `.`, `.a`, `.b`, … each a separate group |
 | `epolate` | Also extrapolate at both ends, along the line through the nearest two distinct known x values |
 | `cubic` | Local cubic interpolation through the two nearest distinct known x values on each side of a gap. Not allowed with `epolate` |
-| `threads(#)` | Maximum threads; zero uses the ctools thread setting |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown after the results |
 
 ## What the result looks like

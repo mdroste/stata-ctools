@@ -349,19 +349,16 @@ static void verify(const char *path, const dataset *d, size_t group)
             {
                 const char *s = d->str[j][i];
                 size_t l = strlen(s);
-                assert(v.valid[i]);
                 /* a column of empty strings has no bytes buffer at all */
                 assert(v.off[i + 1] - v.off[i] == l && (!l || !memcmp(v.bytes + v.off[i], s, l)));
                 continue;
             }
-            double x = d->num[j][i];
+            double x = d->num[j][i], y;
             int ok = x < 8.98846567431158e307;
-            assert(v.valid[i] == ok);
+            assert(pq_number_at(&v, i, &y) == ok);
             if (!ok)
                 continue;
-            /* the reader gives timestamps as Stata milliseconds in num */
-            assert(v.num);
-            double y = v.num[i];
+            /* the reader gives timestamps as Stata milliseconds */
             if (y != x)
                 fprintf(stderr, "%s row %zu: wrote %.17g read %.17g\n", names[j], i, x, y);
             assert(y == x);

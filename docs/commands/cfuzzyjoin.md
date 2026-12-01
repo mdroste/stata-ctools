@@ -12,6 +12,19 @@ three community commands, with their syntax and results:
 `cfuzzyjoin` is pinned to `reclink` 1.7, `matchit` 1.5.2 and `strgroup`
 1.0.4, all from SSC. See [Attribution](../ATTRIBUTION.md#cfuzzyjoin).
 
+## Quick start
+
+```stata
+clear
+input str20 company
+"Acme"
+"Acme Inc"
+"Beta"
+end
+cfuzzyjoin group company, generate(company_group) threshold(0.4)
+list
+```
+
 ## Syntax
 
 ```stata
@@ -184,7 +197,9 @@ Results do not depend on the number of threads.
   `cfuzzyjoin group` compares whole strings, so strings longer than that can
   be grouped differently.
 
-`strL` values longer than 2,045 bytes are compared on their first 2,045 bytes.
+Matching strings may contain at most 2,045 bytes. Longer `strL` values cause
+an error. Shorten the matching variables explicitly to compare prefixes.
+Binary strings are not supported.
 
 ## Performance
 

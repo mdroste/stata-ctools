@@ -473,7 +473,7 @@ ST_retcode cfj_match_master(const char *args)
     start_fresh();
     if (SF_nvars() != 2)
         return fail(198);
-    stata_retcode rc = cfj_load(&mt.mfd, 1, 2, CTOOLS_LOAD_SKIP_IF);
+    stata_retcode rc = cfj_load(&mt.mfd, 1, 2, CTOOLS_LOAD_SKIP_IF | CFJ_LOAD_LONG);
     if (rc)
         return fail(ctools_stata_rc(rc));
     if (mt.mfd.data.vars[0].type == STATA_TYPE_STRING || mt.mfd.data.vars[1].type != STATA_TYPE_STRING)
@@ -502,7 +502,7 @@ ST_retcode cfj_match_weights(const char *args, int after_master)
         cfj_match_cleanup();
     if (SF_nvars() != 2)
         return fail(198);
-    stata_retcode rc = cfj_load(&mt.wfd, 1, 2, CTOOLS_LOAD_SKIP_IF);
+    stata_retcode rc = cfj_load(&mt.wfd, 1, 2, CTOOLS_LOAD_SKIP_IF | CFJ_LOAD_LONG);
     if (rc)
         return fail(ctools_stata_rc(rc));
     if (mt.wfd.data.vars[0].type != STATA_TYPE_STRING || mt.wfd.data.vars[1].type == STATA_TYPE_STRING)
@@ -587,7 +587,7 @@ ST_retcode cfj_match_using(const char *args)
     if (o.wfile && !mt.have_wfile)
         return fail(198);
     const double t0 = ctools_timer_seconds();
-    stata_retcode rc = cfj_load(&mt.ufd, 1, 2, CTOOLS_LOAD_SKIP_IF);
+    stata_retcode rc = cfj_load(&mt.ufd, 1, 2, CTOOLS_LOAD_SKIP_IF | CFJ_LOAD_LONG);
     if (rc)
         return fail(ctools_stata_rc(rc));
     if (mt.ufd.data.vars[0].type == STATA_TYPE_STRING || mt.ufd.data.vars[1].type != STATA_TYPE_STRING)
@@ -958,7 +958,7 @@ ST_retcode cfj_match_columns(const char *args)
     const double t0 = ctools_timer_seconds();
     ctools_filtered_data fd;
     ctools_filtered_data_init(&fd);
-    stata_retcode rc = cfj_load(&fd, 1, 2, CTOOLS_LOAD_SKIP_IF);
+    stata_retcode rc = cfj_load(&fd, 1, 2, CTOOLS_LOAD_SKIP_IF | CFJ_LOAD_LONG);
     if (rc)
     {
         ctools_filtered_data_free(&fd);

@@ -3,11 +3,12 @@
  *
  * Percentiles (p1 ... p99, median) and the interquartile range.
  *
- * The definition is collapse's, which is that of summarize, detail and
- * _pctile: with the nonmissing values in ascending order, W their total
+ * The unweighted definition agrees with summarize, detail and _pctile.
+ * With the nonmissing values in ascending order, W their total
  * weight (their number when unweighted) and P = W p / 100, percentile p is
  * the first value whose cumulative weight exceeds P, or the mean of that
- * value and the next one when a cumulative weight equals P. iqr is p75 - p25.
+ * value and the next one when a cumulative weight equals P. Weighted
+ * near-boundary rules follow collapse (see below). iqr is p75 - p25.
  *
  * Groups are independent: threads take groups, gather a group's nonmissing
  * values into a buffer of their own and select from it. Unweighted values
@@ -285,16 +286,31 @@ static void cc_weighted_percentiles_sorted(cc_pair *a, size_t n, cc_quantile_sou
         return;
     }
     size_t i = 0;
-    double cumulative = a[0].w;
+    double cumulative = a[0].w, previous = 0.0;
     for (int k = 0; k < qs->npct; k++)
     {
         double P = W * (double)qs->pct[k] / 100.0;
         while (i + 1 < n && cumulative < P)
+        {
+            previous = cumulative;
             cumulative += a[++i].w;
+        }
         if (cumulative == P && !negative)
             while (i + 1 < n && cumulative + a[i + 1].w == P)
+            {
+                previous = cumulative;
                 cumulative += a[++i].w;
-        qs->value[k] = cumulative == P && i + 1 < n ? (a[i].x + a[i + 1].x) / 2.0 : a[i].x;
+            }
+        if (cumulative == P && i + 1 < n)
+            qs->value[k] = (a[i].x + a[i + 1].x) / 2.0;
+        else if (!negative && i && P > previous && P - previous <= 1e-6)
+            /* collapse's positive-weight rule is asymmetric: only a target
+             * just ABOVE a cumulative total uses the preceding pair. The
+             * tolerance is absolute in the original weights, not W-relative
+             * (_pctile) or normalized to the group size (gstats winsor). */
+            qs->value[k] = (a[i - 1].x + a[i].x) / 2.0;
+        else
+            qs->value[k] = a[i].x;
     }
 }
 

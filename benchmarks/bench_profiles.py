@@ -212,20 +212,24 @@ def readme_summary_main(argv=None):
 profile_PAIRS = (
     "export", "export_excel", "export_spss", "export_sasxport8", "export_dbase", "export_pq",
     "import", "import_excel", "import_spss", "import_sas", "import_sasxport8", "import_dbase",
-    "import_parquet", "import_pq", "sort", "sort_str", "hashsort", "merge",
-    "merge_11", "fmerge", "join", "joinby", "reshape_wide", "reshape_long",
+    "import_parquet", "import_pq", "sort", "sort_str", "merge",
+    "merge_11", "join", "joinby", "reshape_wide", "reshape_long",
     "greshape_wide", "greshape_long", "fastreshape_wide", "fastreshape_long", "collapse_mean", "collapse_stats",
     "collapse_str", "collapse_w", "gcollapse_mean", "gcollapse_stats", "gcollapse_str", "gcollapse_w",
     "fcollapse_mean", "fcollapse_stats", "fcollapse_str", "fcollapse_w", "egen_mean", "egen_tag",
     "egen_group", "egen_median", "gegen_mean", "gegen_tag", "gegen_group", "gegen_median",
-    "fegen_group", "sample", "bsample", "encode", "decode", "destring", "replace", "replace_if", "replace_float", "replace_int", "replace_str",
+    "sample", "bsample", "encode", "decode", "destring", "replace", "replace_if", "replace_float", "replace_int", "replace_str",
     "distinct", "gdistinct", "ineqdeco", "ineqdec0", "ipolate", "cipolate",
     "tsfill", "tsfill_full", "tsfill_ts", "split", "rangejoin", "rangejoin_wide", "geonear", "geodist", "winsor",
     "winsor2", "rangestat", "rangestat_stats", "rangestat_x", "binscatter", "binscatter_controls",
-    "binscatter2", "binsreg", "binsreg_absorb", "binsreg_controls", "reghdfe", "reghdfe_1fe",
-    "reghdfe_3fe", "reghdfe_cluster", "reghdfe_aw", "fereg", "gregress", "ivreghdfe",
-    "ivreghdfe_3fe", "ivreghdfe_cluster", "givregress", "ppmlhdfe", "ppmlhdfe_1fe", "ppmlhdfe_3fe",
-    "ppmlhdfe_cluster", "feppml", "gpoisson", "hdfe", "hdfe_1fe", "hdfe_3fe",
+    "binscatter2", "binscatter2_controls", "binscatter2_absorb", "binscatter2_3fe", "binscatter2_4fe",
+    "binscatter2_5fe", "binsreg", "binsreg_absorb", "binsreg_controls", "binsreg_3fe", "binsreg_4fe",
+    "binsreg_5fe", "reghdfe", "reghdfe_1fe", "reghdfe_3fe", "reghdfe_4fe", "reghdfe_5fe",
+    "reghdfe_cluster", "reghdfe_aw", "fereg", "fereg_1fe", "fereg_3fe", "fereg_4fe", "fereg_5fe",
+    "fereg_cluster", "fereg_aw", "ivreghdfe", "ivreghdfe_3fe", "ivreghdfe_4fe", "ivreghdfe_5fe",
+    "ivreghdfe_cluster", "ppmlhdfe", "ppmlhdfe_1fe", "ppmlhdfe_3fe", "ppmlhdfe_4fe", "ppmlhdfe_5fe",
+    "ppmlhdfe_cluster", "feppml", "feppml_1fe", "feppml_3fe", "feppml_4fe", "feppml_5fe",
+    "feppml_cluster", "hdfe", "hdfe_1fe", "hdfe_3fe",
     "hdfe_many", "psmatch2", "psmatch2_nn5", "psmatch2_probit", "psmatch2_ate", "qreg",
 )
 
@@ -241,16 +245,15 @@ def profile_ctools_name(pair):
     base = pair.split("_")[0]
     special = {
         "export": "cexport", "import": "cimport", "pq": "cimport",
-        "sort": "csort", "hashsort": "csort",
-        "merge": "cmerge", "fmerge": "cmerge", "join": "cmerge",
+        "sort": "csort",
+        "merge": "cmerge", "join": "cmerge",
         "reshape": "creshape", "greshape": "creshape", "fastreshape": "creshape",
         "collapse": "ccollapse", "gcollapse": "ccollapse", "fcollapse": "ccollapse",
-        "egen": "cegen", "gegen": "cegen", "fegen": "cegen",
+        "egen": "cegen", "gegen": "cegen",
         "gdistinct": "cdistinct", "winsor2": "cwinsor", "ipolate": "cinterpolate",
         "cipolate": "cinterpolate, cubic", "ineqdeco": "cineq", "ineqdec0": "cineq, nonpositive",
         "geodist": "cgeonear", "binscatter2": "cbinscatter", "binsreg": "cbinscatter",
-        "fereg": "creghdfe", "gregress": "creghdfe", "givregress": "civreghdfe",
-        "feppml": "cppmlhdfe", "gpoisson": "cppmlhdfe", "psmatch2": "cpsmatch",
+        "fereg": "creghdfe", "feppml": "cppmlhdfe", "psmatch2": "cpsmatch",
     }
     if pair == "export_pq":
         return "cexport"
@@ -270,8 +273,9 @@ profile_LIMITS = {
     "ppmlhdfe": 10_000_000,
     "ppmlhdfe_1fe": 10_000_000,
     "ppmlhdfe_3fe": 10_000_000,
+    "ppmlhdfe_4fe": 10_000_000,
+    "ppmlhdfe_5fe": 10_000_000,
     "ppmlhdfe_cluster": 10_000_000,
-    "gpoisson": 10_000_000,
     "geonear": 10_000_000,
     "export_excel": 1_000_000,
     "import_excel": 1_000_000,
@@ -373,7 +377,7 @@ profile_CHART = [
         "Data management",
         [
             ("csort", ["sort"]),
-            ("cmerge", ["merge", "fmerge"]),
+            ("cmerge", ["merge"]),
             ("cjoinby", ["joinby"]),
             ("crangejoin", ["rangejoin"]),
             ("creshape", ["reshape", "greshape"]),
@@ -399,9 +403,9 @@ profile_CHART = [
             ("cineq", ["ineqdeco", "ineqdec0"]),
             ("cbinscatter", ["binscatter", "binscatter2", "binsreg"]),
             ("cqreg", ["qreg"]),
-            ("creghdfe", ["reghdfe", "fereg", "gregress"]),
-            ("civreghdfe", ["ivreghdfe", "givregress"]),
-            ("cppmlhdfe", ["ppmlhdfe", "feppml", "gpoisson"]),
+            ("creghdfe", ["reghdfe", "fereg"]),
+            ("civreghdfe", ["ivreghdfe"]),
+            ("cppmlhdfe", ["ppmlhdfe", "feppml"]),
             ("chdfe", ["hdfe"]),
             ("cpsmatch", ["psmatch2"]),
         ],
@@ -416,7 +420,7 @@ profile_CHART = [
 ]
 
 # Comparisons still timed and published but not drawn in the chart.
-profile_CHART_HIDDEN = {"join", "hashsort", "fcollapse", "fegen", "fastreshape"}
+profile_CHART_HIDDEN = {"join", "fcollapse", "fastreshape"}
 
 
 def profile_speedups(path, sizes=profile_SIZES):
@@ -571,11 +575,15 @@ def profile_publish(directory, pairs):
     keep = []
     if published.exists():
         with published.open(newline="") as source:
-            keep = [line for line in source.read().splitlines()[1:] if line.split(",")[0] not in pairs]
+            # Rows of pairs no longer in the profile are dropped with the others replaced.
+            keep = [
+                line for line in source.read().splitlines()[1:]
+                if line.split(",")[0] not in pairs and line.split(",")[0] in profile_COMMANDS
+            ]
     with (directory / "timings.csv").open(newline="") as source:
         new = [line for line in source.read().splitlines()[1:] if line.split(",")[0] in pairs]
     order = list(profile_COMMANDS)
-    lines = sorted(keep + new, key=lambda line: order.index(line.split(",")[0]) if line.split(",")[0] in order else len(order))
+    lines = sorted(keep + new, key=lambda line: order.index(line.split(",")[0]))
     published.write_text(header + "\n".join(lines) + "\n", newline="\n")
     present = [pair for pair in profile_COMMANDS if any(line.split(",")[0] == pair for line in lines)]
     details, _ = profile_summarize(published, profile_SIZES, present)
@@ -658,8 +666,13 @@ def profile_record(pairs, passes, plugin):
         "plugin": {"name": plugin.name, "sha256": hashlib.sha256(plugin.read_bytes()).hexdigest()},
         "platform": platform.platform(),
     }
+    runs = manifest.setdefault("command_runs", {})
+    # Comparisons no longer in the profile have no published rows left.
+    for pair in [pair for pair in runs if pair not in profile_COMMANDS]:
+        del runs[pair]
+    manifest["observation_limits"] = dict(profile_LIMITS)
     for pair in pairs:
-        manifest.setdefault("command_runs", {})[pair] = {
+        runs[pair] = {
             **entry,
             "observations": profile_sizes(pair, profile_SIZES),
         }

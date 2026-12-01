@@ -6,6 +6,7 @@
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
 
 typedef struct
 {
@@ -635,6 +636,158 @@ static int whole_column(pq_arrow a)
     return is_text(a) || a == PA_DICT;
 }
 
+/* How a column of type a holds its rows (see pq_hold) */
+static pq_hold hold_of(pq_arrow a)
+{
+    switch (a)
+    {
+    case PA_BOOL:
+    case PA_UINT8:
+        return PQ_HOLD_U8;
+    case PA_INT8:
+        return PQ_HOLD_I8;
+    case PA_INT16:
+        return PQ_HOLD_I16;
+    case PA_UINT16:
+        return PQ_HOLD_U16;
+    case PA_INT32:
+    case PA_TIME32:
+    case PA_DATE32:
+        return PQ_HOLD_I32;
+    case PA_UINT32:
+        return PQ_HOLD_U32;
+    case PA_INT64:
+    case PA_UINT64:
+        return PQ_HOLD_I64;
+    case PA_FLOAT:
+        return PQ_HOLD_F32;
+    default:
+        return is_text(a) ? PQ_HOLD_TEXT : PQ_HOLD_F64;
+    }
+}
+
+size_t pq_hold_width(pq_hold h)
+{
+    switch (h)
+    {
+    case PQ_HOLD_I8:
+    case PQ_HOLD_U8:
+        return 1;
+    case PQ_HOLD_I16:
+    case PQ_HOLD_U16:
+        return 2;
+    case PQ_HOLD_F32:
+    case PQ_HOLD_I32:
+    case PQ_HOLD_U32:
+        return 4;
+    case PQ_HOLD_F64:
+    case PQ_HOLD_I64:
+        return 8;
+    default:
+        return 0;
+    }
+}
+
+/* Row idx of a numeric column (not int64), from its value as a double: the
+ * integer holds take back the integer x was made from exactly */
+static inline void put_number(pq_values *out, size_t idx, double x)
+{
+    switch (out->hold)
+    {
+    case PQ_HOLD_F64:
+        out->num[idx] = x;
+        break;
+    case PQ_HOLD_F32:
+        ((float *)out->raw)[idx] = (float)x;
+        break;
+    case PQ_HOLD_I8:
+        ((int8_t *)out->raw)[idx] = (int8_t)x;
+        break;
+    case PQ_HOLD_U8:
+        ((uint8_t *)out->raw)[idx] = (uint8_t)x;
+        break;
+    case PQ_HOLD_I16:
+        ((int16_t *)out->raw)[idx] = (int16_t)x;
+        break;
+    case PQ_HOLD_U16:
+        ((uint16_t *)out->raw)[idx] = (uint16_t)x;
+        break;
+    case PQ_HOLD_I32:
+        ((int32_t *)out->raw)[idx] = (int32_t)x;
+        break;
+    case PQ_HOLD_U32:
+        ((uint32_t *)out->raw)[idx] = (uint32_t)x;
+        break;
+    default:
+        break;
+    }
+}
+
+int pq_number_at(const pq_values *v, size_t i, double *x)
+{
+    *x = 0;
+    if (v->hold == PQ_HOLD_TEXT || i >= v->n)
+        return 0;
+    if (v->hold != PQ_HOLD_F64 && v->hold != PQ_HOLD_F32 && v->any_null && v->nulls[i])
+        return 0;
+    switch (v->hold)
+    {
+    case PQ_HOLD_F64:
+        *x = v->num[i];
+        break;
+    case PQ_HOLD_F32:
+        *x = ((const float *)v->raw)[i];
+        break;
+    case PQ_HOLD_I8:
+        *x = ((const int8_t *)v->raw)[i];
+        break;
+    case PQ_HOLD_U8:
+        *x = ((const uint8_t *)v->raw)[i];
+        break;
+    case PQ_HOLD_I16:
+        *x = ((const int16_t *)v->raw)[i];
+        break;
+    case PQ_HOLD_U16:
+        *x = ((const uint16_t *)v->raw)[i];
+        break;
+    case PQ_HOLD_I32:
+        *x = (double)((const int32_t *)v->raw)[i] + (v->field->arrow == PA_DATE32 ? 3653.0 : 0.0);
+        break;
+    case PQ_HOLD_U32:
+        *x = ((const uint32_t *)v->raw)[i];
+        break;
+    case PQ_HOLD_I64:
+        *x = (double)v->i64[i];
+        break;
+    default:
+        return 0;
+    }
+    return !isnan(*x);
+}
+
+/* Row idx is missing */
+static inline void put_missing(pq_values *out, size_t idx)
+{
+    switch (out->hold)
+    {
+    case PQ_HOLD_F64:
+        out->num[idx] = NAN;
+        break;
+    case PQ_HOLD_F32:
+        ((float *)out->raw)[idx] = NAN;
+        break;
+    case PQ_HOLD_TEXT:
+        break;
+    default:
+        if (out->nulls)
+        {
+            out->nulls[idx] = 1;
+            out->any_null = 1;
+        }
+        break;
+    }
+}
+
 static uint64_t hash_bytes(const uint8_t *p, size_t n)
 {
     uint64_t h = 1469598103934665603ull;
@@ -710,23 +863,40 @@ static int dict_code(pq_values *v, const uint8_t *p, size_t n, uint32_t *code)
     return 0;
 }
 
+/* Room for need more bytes after the used ones, rows [0, done) of out
+ * being stored. Those rows predict the bytes of all out->n, so the bytes
+ * move (a copy into fresh pages) a few times, not once per doubling. */
+static int text_room(pq_values *out, size_t used, size_t need, size_t done)
+{
+    if (out->capbytes - used >= need)
+        return 0;
+    size_t cap = out->capbytes ? out->capbytes : 4096;
+    if (used > SIZE_MAX / 4 || need > SIZE_MAX / 4 || cap > SIZE_MAX / 4)
+        return 909;
+    size_t want = used + need;
+    if (done && done < out->n)
+    {
+        double est = (double)want / (double)done * (double)out->n * 1.0625;
+        if (est < (double)(SIZE_MAX / 4) && (size_t)est > want)
+            want = (size_t)est;
+    }
+    else if (want < 2 * cap)
+        want = 2 * cap;
+    /* at least half as much again, however low the estimate */
+    if (want < cap + cap / 2)
+        want = cap + cap / 2;
+    uint8_t *b = realloc(out->bytes, want);
+    if (!b)
+        return 909;
+    out->bytes = b;
+    out->capbytes = want;
+    return 0;
+}
+
 static int put_bytes(pq_values *out, size_t row, const uint8_t *p, size_t n)
 {
-    if (out->capbytes - out->nbytes < n)
-    {
-        size_t cap = out->capbytes ? out->capbytes : 4096;
-        while (cap - out->nbytes < n)
-        {
-            if (cap > SIZE_MAX / 2)
-                return 909;
-            cap *= 2;
-        }
-        uint8_t *b = realloc(out->bytes, cap);
-        if (!b)
-            return 909;
-        out->bytes = b;
-        out->capbytes = cap;
-    }
+    if (text_room(out, out->nbytes, n, row + 1))
+        return 909;
     if (n)
         memcpy(out->bytes + out->nbytes, p, n);
     out->nbytes += n;
@@ -756,7 +926,6 @@ static int emit(pq_values *out, const pq_field *fd, size_t idx, const pq_vals *v
         if (rc || idx == SIZE_MAX)
             return rc;
         out->num[idx] = code;
-        out->valid[idx] = 1;
         return 0;
     }
     if (is_text(a))
@@ -807,7 +976,6 @@ static int emit(pq_values *out, const pq_field *fd, size_t idx, const pq_vals *v
             out->max_len = n;
         if (idx == SIZE_MAX)
             return 0;
-        out->valid[idx] = 1;
         return put_bytes(out, idx, p, n);
     }
     if (idx == SIZE_MAX)
@@ -846,7 +1014,6 @@ static int emit(pq_values *out, const pq_field *fd, size_t idx, const pq_vals *v
     case PA_INT64:
     case PA_UINT64:
         out->i64[idx] = i64;
-        out->valid[idx] = 1;
         if (a == PA_INT64 ? (i64 < -2147483647LL || i64 > 2147483620LL)
                           : (uint64_t)i64 > 2147483620ULL)
             out->wide = 1;
@@ -899,8 +1066,10 @@ static int emit(pq_values *out, const pq_field *fd, size_t idx, const pq_vals *v
     default:
         return 1;
     }
-    out->num[idx] = x;
-    out->valid[idx] = 1;
+    if (a == PA_DATE32)
+        ((int32_t *)out->raw)[idx] = i32;
+    else
+        put_number(out, idx, x);
     if (!isnan(x) && (!out->any || x > out->maxv))
         out->maxv = x;
     if (!isnan(x))
@@ -980,7 +1149,8 @@ static void page_numbers(pq_values *out, const pq_field *fd, const pq_vals *v,
         k = lo;
     const size_t base = (size_t)(p0 - first); /* idx = base + i */
     const uint8_t *src = v->fixed;
-    uint8_t *valid = out->valid;
+    uint8_t *nulls = out->nulls;
+    int any_null = out->any_null;
     pq_arrow a = fd->arrow;
     if (a == PA_INT64 || a == PA_UINT64)
     {
@@ -989,11 +1159,17 @@ static void page_numbers(pq_values *out, const pq_field *fd, const pq_vals *v,
         for (size_t i = lo; i < hi; i++)
         {
             if (defs && !defs[i])
+            {
+                if (nulls)
+                {
+                    nulls[base + i] = 1;
+                    any_null = 1;
+                }
                 continue;
+            }
             int64_t x;
             memcpy(&x, src + 8 * k++, 8);
             dst[base + i] = x;
-            valid[base + i] = 1;
             if (a == PA_INT64 ? (x < -2147483647LL || x > 2147483620LL)
                               : (uint64_t)x > 2147483620ULL)
                 wide = 1;
@@ -1001,74 +1177,93 @@ static void page_numbers(pq_values *out, const pq_field *fd, const pq_vals *v,
         }
         out->wide = wide;
         out->any = any;
+        out->any_null = any_null;
         return;
     }
-    double *dst = out->num, maxv = out->maxv;
+    double maxv = out->maxv;
     int any = out->any;
     const int unit = fd->unit;
-#define PQ_PAGE_LOOP(W, CONVERT)                                                                   \
-    for (size_t i = lo; i < hi; i++)                                                               \
+    /* T: the column's hold (hold_of); MISSING: what a missing row leaves;
+       CONVERT sets the held value and x, the value as a double */
+#define PQ_PAGE_LOOP(T, MISSING, W, CONVERT)                                                       \
     {                                                                                              \
-        if (defs && !defs[i])                                                                      \
-            continue;                                                                              \
-        const uint8_t *f = src + (size_t)(W) * k++;                                                \
-        double x;                                                                                  \
-        CONVERT;                                                                                   \
-        dst[base + i] = x;                                                                         \
-        valid[base + i] = 1;                                                                       \
-        if (!isnan(x) && (!any || x > maxv))                                                       \
-            maxv = x;                                                                              \
-        if (!isnan(x))                                                                             \
-            any = 1;                                                                               \
+        T *dst = (T *)out->raw;                                                                    \
+        for (size_t i = lo; i < hi; i++)                                                           \
+        {                                                                                          \
+            if (defs && !defs[i])                                                                  \
+            {                                                                                      \
+                MISSING;                                                                           \
+                continue;                                                                          \
+            }                                                                                      \
+            const uint8_t *f = src + (size_t)(W) * k++;                                            \
+            double x;                                                                              \
+            T held;                                                                                \
+            CONVERT;                                                                               \
+            dst[base + i] = held;                                                                  \
+            if (!isnan(x) && (!any || x > maxv))                                                   \
+                maxv = x;                                                                          \
+            if (!isnan(x))                                                                         \
+                any = 1;                                                                           \
+        }                                                                                          \
     }
+#define PQ_NULL                                                                                    \
+    if (nulls)                                                                                     \
+    {                                                                                              \
+        nulls[base + i] = 1;                                                                       \
+        any_null = 1;                                                                              \
+    }
+#define PQ_NAN dst[base + i] = NAN
 #define PQ_I32 int32_t i32; memcpy(&i32, f, 4)
 #define PQ_I64 int64_t i64; memcpy(&i64, f, 8)
     switch (a)
     {
     case PA_INT8:
-        PQ_PAGE_LOOP(4, PQ_I32; x = (int8_t)i32)
+        PQ_PAGE_LOOP(int8_t, PQ_NULL, 4, PQ_I32; held = (int8_t)i32; x = held)
         break;
     case PA_INT16:
-        PQ_PAGE_LOOP(4, PQ_I32; x = (int16_t)i32)
+        PQ_PAGE_LOOP(int16_t, PQ_NULL, 4, PQ_I32; held = (int16_t)i32; x = held)
         break;
     case PA_INT32:
     case PA_TIME32:
-        PQ_PAGE_LOOP(4, PQ_I32; x = i32)
+        PQ_PAGE_LOOP(int32_t, PQ_NULL, 4, PQ_I32; held = i32; x = i32)
         break;
     case PA_UINT8:
-        PQ_PAGE_LOOP(4, PQ_I32; x = (uint8_t)i32)
+        PQ_PAGE_LOOP(uint8_t, PQ_NULL, 4, PQ_I32; held = (uint8_t)i32; x = held)
         break;
     case PA_UINT16:
-        PQ_PAGE_LOOP(4, PQ_I32; x = (uint16_t)i32)
+        PQ_PAGE_LOOP(uint16_t, PQ_NULL, 4, PQ_I32; held = (uint16_t)i32; x = held)
         break;
     case PA_UINT32:
-        PQ_PAGE_LOOP(4, PQ_I32; x = (uint32_t)i32)
+        PQ_PAGE_LOOP(uint32_t, PQ_NULL, 4, PQ_I32; held = (uint32_t)i32; x = held)
         break;
     case PA_DATE32:
-        PQ_PAGE_LOOP(4, PQ_I32; x = (double)i32 + 3653.0)
+        PQ_PAGE_LOOP(int32_t, PQ_NULL, 4, PQ_I32; held = i32; x = (double)i32 + 3653.0)
         break;
     case PA_FLOAT:
-        PQ_PAGE_LOOP(4, float fl; memcpy(&fl, f, 4); x = fl)
+        PQ_PAGE_LOOP(float, PQ_NAN, 4, memcpy(&held, f, 4); x = held)
         break;
     case PA_DOUBLE:
-        PQ_PAGE_LOOP(8, memcpy(&x, f, 8))
+        PQ_PAGE_LOOP(double, PQ_NAN, 8, memcpy(&x, f, 8); held = x)
         break;
     case PA_TIME64:
-        PQ_PAGE_LOOP(8, PQ_I64; x = (double)(i64 / (unit == 2 ? 1000 : 1000000)))
+        PQ_PAGE_LOOP(double, PQ_NAN, 8, PQ_I64; x = (double)(i64 / (unit == 2 ? 1000 : 1000000)); held = x)
         break;
     case PA_TIMESTAMP:
-        PQ_PAGE_LOOP(8, PQ_I64;
+        PQ_PAGE_LOOP(double, PQ_NAN, 8, PQ_I64;
                      int64_t ms = unit == 1 ? i64 : unit == 2 ? i64 / 1000 : i64 / 1000000;
-                     x = (double)ms + 315619200000.0)
+                     x = (double)ms + 315619200000.0; held = x)
         break;
     default:
         break;
     }
 #undef PQ_PAGE_LOOP
+#undef PQ_NULL
+#undef PQ_NAN
 #undef PQ_I32
 #undef PQ_I64
     out->maxv = maxv;
     out->any = any;
+    out->any_null = any_null;
 }
 
 /* n bytes from src to dst, reading and writing only those bytes: short
@@ -1128,25 +1323,12 @@ static int page_texts(pq_values *out, const pq_vals *v, const uint32_t *defs, si
     for (size_t i = lo; i < hi; i++)
         if (!defs || defs[i])
             need += s[k1++].n;
-    if (out->capbytes - out->nbytes < need)
-    {
-        size_t cap = out->capbytes ? out->capbytes : 4096;
-        while (cap - out->nbytes < need)
-        {
-            if (cap > SIZE_MAX / 2)
-                return 909;
-            cap *= 2;
-        }
-        uint8_t *b = realloc(out->bytes, cap);
-        if (!b)
-            return 909;
-        out->bytes = b;
-        out->capbytes = cap;
-    }
     const size_t base = (size_t)(p0 - first), start = out->nbytes;
+    if (text_room(out, out->nbytes, need, base + hi))
+        return 909;
     size_t at = start;
     uint64_t *off = out->off;
-    uint8_t *bytes = out->bytes, *valid = out->valid;
+    uint8_t *bytes = out->bytes;
     for (size_t i = lo; i < hi; i++)
     {
         if (defs && !defs[i])
@@ -1159,29 +1341,10 @@ static int page_texts(pq_values *out, const pq_vals *v, const uint32_t *defs, si
         k++;
         at += n;
         off[base + i + 1] = at;
-        valid[base + i] = 1;
     }
     out->nbytes = at;
     if (at > start && memchr(bytes + start, 0, at - start))
         out->has_nul = 1;
-    return 0;
-}
-
-/* Room for n more bytes after the at used */
-static int text_room(pq_values *out, size_t at, size_t n)
-{
-    size_t cap = out->capbytes ? out->capbytes : 4096;
-    while (cap - at < n)
-    {
-        if (cap > SIZE_MAX / 2)
-            return 909;
-        cap *= 2;
-    }
-    uint8_t *b = realloc(out->bytes, cap);
-    if (!b)
-        return 909;
-    out->bytes = b;
-    out->capbytes = cap;
     return 0;
 }
 
@@ -1197,7 +1360,7 @@ static int page_texts_direct(pq_values *out, const uint8_t *p, const uint8_t *en
     const size_t base = (size_t)(p0 - first), start = out->nbytes;
     size_t at = start, longest = out->max_len, k = 0;
     uint64_t *off = out->off;
-    uint8_t *bytes = out->bytes, *valid = out->valid;
+    uint8_t *bytes = out->bytes;
     size_t cap = out->capbytes;
     for (size_t i = 0; i < nv; i++)
     {
@@ -1232,7 +1395,7 @@ static int page_texts_direct(pq_values *out, const uint8_t *p, const uint8_t *en
             continue;
         if (cap - at < n)
         {
-            if (text_room(out, at, n))
+            if (text_room(out, at, n, base + i + 1))
                 return 909;
             bytes = out->bytes;
             cap = out->capbytes;
@@ -1240,7 +1403,6 @@ static int page_texts_direct(pq_values *out, const uint8_t *p, const uint8_t *en
         copy_value(bytes + at, v, n);
         at += n;
         off[base + i + 1] = at;
-        valid[base + i] = 1;
     }
     out->max_len = longest;
     out->nbytes = at;
@@ -1270,6 +1432,61 @@ static void buffers_free(pq_buffers *b)
     free(b->zstd);
     vals_free(&b->vals);
     vals_free(&b->dict);
+}
+
+/* Readers' buffers kept between the tasks of a decode, from pq_buffers_keep()
+ * to pq_buffers_release(): a task takes a set that an earlier one grew,
+ * whose pages are already in memory, rather than faulting in fresh ones
+ * (megabytes a task). Outside that, a reader frees its buffers when done. */
+#define PQ_BUFFER_SETS 256
+static pthread_mutex_t kept_lock = PTHREAD_MUTEX_INITIALIZER;
+static pq_buffers *kept[PQ_BUFFER_SETS];
+static int nkept, keeping;
+
+static pq_buffers *buffers_take(void)
+{
+    pq_buffers *b = NULL;
+    pthread_mutex_lock(&kept_lock);
+    if (nkept)
+        b = kept[--nkept];
+    pthread_mutex_unlock(&kept_lock);
+    return b ? b : calloc(1, sizeof(pq_buffers));
+}
+
+static void buffers_give(pq_buffers *b)
+{
+    pthread_mutex_lock(&kept_lock);
+    if (keeping && nkept < PQ_BUFFER_SETS)
+    {
+        kept[nkept++] = b;
+        b = NULL;
+    }
+    pthread_mutex_unlock(&kept_lock);
+    if (b)
+    {
+        buffers_free(b);
+        free(b);
+    }
+}
+
+void pq_buffers_keep(void)
+{
+    pthread_mutex_lock(&kept_lock);
+    keeping = 1;
+    pthread_mutex_unlock(&kept_lock);
+}
+
+void pq_buffers_release(void)
+{
+    pthread_mutex_lock(&kept_lock);
+    keeping = 0;
+    while (nkept)
+    {
+        pq_buffers *b = kept[--nkept];
+        buffers_free(b);
+        free(b);
+    }
+    pthread_mutex_unlock(&kept_lock);
 }
 
 typedef struct
@@ -1547,6 +1764,8 @@ static int read_group(pq_ctx *c, const pq_chunk *ch, int64_t nrows, int leaf_onl
             {
                 if (idx != SIZE_MAX && c->out->off)
                     c->out->off[idx + 1] = c->out->nbytes;
+                else if (idx != SIZE_MAX)
+                    put_missing(c->out, idx);
                 continue;
             }
             int e = emit(c->out, fd, idx, &b->vals, k++);
@@ -1567,9 +1786,8 @@ static int read_group(pq_ctx *c, const pq_chunk *ch, int64_t nrows, int leaf_onl
 
 void pq_values_free(pq_values *v)
 {
-    free(v->valid);
-    free(v->num);
-    free(v->i64);
+    free(v->raw);
+    free(v->nulls);
     free(v->off);
     free(v->bytes);
     free(v->doff);
@@ -1584,25 +1802,24 @@ int pq_alloc_column(const pq_field *field, int64_t first, int64_t last, pq_value
     out->field = field;
     size_t n = last >= first ? (size_t)(last - first + 1) : 0;
     out->n = n;
-    out->valid = calloc(n ? n : 1, 1);
-    if (!out->valid)
-        return 909;
-    if (is_text(field->arrow))
+    out->hold = hold_of(field->arrow);
+    if (out->hold == PQ_HOLD_TEXT)
     {
         out->off = calloc(n + 1, sizeof(uint64_t));
-        if (!out->off)
-            return 909;
+        return out->off ? 0 : 909;
     }
-    else if (field->arrow == PA_INT64 || field->arrow == PA_UINT64)
+    /* Every kept row is written, as a value or as missing */
+    out->raw = malloc((n ? n : 1) * pq_hold_width(out->hold));
+    if (!out->raw)
+        return 909;
+    if (out->hold == PQ_HOLD_F64)
+        out->num = out->raw;
+    else if (out->hold == PQ_HOLD_I64)
+        out->i64 = out->raw;
+    if (out->hold != PQ_HOLD_F64 && out->hold != PQ_HOLD_F32 && field->max_def)
     {
-        out->i64 = calloc(n ? n : 1, sizeof(int64_t));
-        if (!out->i64)
-            return 909;
-    }
-    else
-    {
-        out->num = malloc((n ? n : 1) * sizeof(double));
-        if (!out->num)
+        out->nulls = calloc(n ? n : 1, 1);
+        if (!out->nulls)
             return 909;
     }
     return 0;
@@ -1611,11 +1828,14 @@ int pq_alloc_column(const pq_field *field, int64_t first, int64_t last, pq_value
 int pq_read_groups(pq_file *f, const pq_field *field, int g0, int g1, int64_t first, int64_t last,
                    int measure_all, pq_values *out, char *err, size_t errcap)
 {
-    pq_buffers buffers = {0};
-    pq_ctx c = {f, field, out, 0, first, last, measure_all, err, errcap, NULL, &buffers};
+    pq_buffers *buffers = buffers_take();
+    if (!buffers)
+        return 909;
+    pq_ctx c = {f, field, out, 0, first, last, measure_all, err, errcap, NULL, buffers};
     c.fp = ctools_fopen(f->path, "rb");
     if (!c.fp)
     {
+        buffers_give(buffers);
         snprintf(err, errcap, "the file could not be read");
         return 691;
     }
@@ -1633,14 +1853,14 @@ int pq_read_groups(pq_file *f, const pq_field *field, int g0, int g1, int64_t fi
             if (rc)
             {
                 fclose(c.fp);
-                buffers_free(&buffers);
+                buffers_give(buffers);
                 return rc;
             }
         }
         row += nr;
     }
     fclose(c.fp);
-    buffers_free(&buffers);
+    buffers_give(buffers);
     /* Rows never reached keep their offsets continuous */
     if (out->off)
         for (size_t i = 0; i < out->n; i++)
@@ -1662,9 +1882,11 @@ int pq_part_view(pq_values *column, size_t base, size_t n, pq_values *part)
     memset(part, 0, sizeof(*part));
     part->field = column->field;
     part->n = n;
-    part->valid = column->valid + base;
+    part->hold = column->hold;
+    part->raw = column->raw ? (uint8_t *)column->raw + base * pq_hold_width(column->hold) : NULL;
     part->num = column->num ? column->num + base : NULL;
     part->i64 = column->i64 ? column->i64 + base : NULL;
+    part->nulls = column->nulls ? column->nulls + base : NULL;
     if (column->off)
     {
         part->off = calloc(n + 1, sizeof(uint64_t));
@@ -1686,6 +1908,8 @@ void pq_part_merge(pq_values *column, const pq_values *part)
         column->any = 1;
     if (part->wide)
         column->wide = 1;
+    if (part->any_null)
+        column->any_null = 1;
 }
 
 /* Decompresses every page of every leaf under a (nested) field */

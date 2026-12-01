@@ -31,21 +31,21 @@ speedup over all its cases and sizes.
 |---|---|
 | `cimport` | `import` (delimited), `import_excel`, `import_spss`, `import_sas`, `import_sasxport8`, `import_dbase`, `import_parquet` (Stata 19's `import parquet`), `import_pq` (`pq use`) |
 | `cexport` | `export` (delimited), `export_excel`, `export_spss`, `export_sasxport8`, `export_dbase`, `export_pq` (`pq save`) |
-| `csort` | `sort`, `sort_str`, `hashsort` |
-| `cmerge` | `merge` (m:1), `merge_11`, `fmerge`, `join` (ftools) |
+| `csort` | `sort`, `sort_str` |
+| `cmerge` | `merge` (m:1), `merge_11`, `join` (ftools) |
 | `creshape` | `reshape_wide`, `reshape_long`, and the same for `greshape` and `fastreshape` |
 | `ccollapse` | `collapse_mean`, `collapse_stats`, `collapse_str`, `collapse_w`, and the same for `gcollapse` and `fcollapse` |
-| `cegen` | `egen_mean`, `egen_tag`, `egen_group`, `egen_median`, the same for `gegen`, and `fegen_group` |
+| `cegen` | `egen_mean`, `egen_tag`, `egen_group`, `egen_median`, and the same for `gegen` |
 | `cdistinct` | `distinct`, `gdistinct` |
 | `creplace` | `replace`, `replace_if`, `replace_float`, `replace_int`, `replace_str` (ten identical statements each) |
 | `ctsfill` | `tsfill`, `tsfill_full`, `tsfill_ts` (one time series) |
 | `crangejoin` | `rangejoin`, `rangejoin_wide` (about five matches per row) |
 | `crangestat` | `rangestat`, `rangestat_stats`, `rangestat_x` (window on a continuous key) |
 | `cwinsor` | `winsor` (`gstats winsor`), `winsor2` |
-| `cbinscatter` | `binscatter`, `binscatter_controls`, `binscatter2`, `binsreg`, `binsreg_controls`, `binsreg_absorb` (two absorbed effects) |
-| `creghdfe` | `reghdfe`, `reghdfe_1fe`, `reghdfe_3fe`, `reghdfe_cluster`, `reghdfe_aw`, `fereg`, `gregress` |
-| `civreghdfe` | `ivreghdfe`, `ivreghdfe_3fe`, `ivreghdfe_cluster`, `givregress` |
-| `cppmlhdfe` | `ppmlhdfe`, `ppmlhdfe_1fe`, `ppmlhdfe_3fe`, `ppmlhdfe_cluster`, `feppml`, `gpoisson` |
+| `cbinscatter` | `binscatter`, `binscatter_controls`, and for `binscatter2` and `binsreg` also `_absorb` (two absorbed effects), `_3fe`, `_4fe` and `_5fe` |
+| `creghdfe` | `reghdfe`, `reghdfe_1fe`, `reghdfe_3fe`, `reghdfe_4fe`, `reghdfe_5fe`, `reghdfe_cluster`, `reghdfe_aw`, and the same for `fereg` |
+| `civreghdfe` | `ivreghdfe`, `ivreghdfe_3fe`, `ivreghdfe_4fe`, `ivreghdfe_5fe`, `ivreghdfe_cluster` |
+| `cppmlhdfe` | `ppmlhdfe`, `ppmlhdfe_1fe`, `ppmlhdfe_3fe`, `ppmlhdfe_4fe`, `ppmlhdfe_5fe`, `ppmlhdfe_cluster`, and the same for `feppml` |
 | `chdfe` | `hdfe`, `hdfe_1fe`, `hdfe_3fe`, `hdfe_many` (six variables) |
 | `cpsmatch` | `psmatch2`, `psmatch2_nn5`, `psmatch2_probit`, `psmatch2_ate` |
 | `cineq` | `ineqdeco`, `ineqdec0` (`cineq, nonpositive`) |
@@ -55,10 +55,14 @@ The commands of every comparison are in the `profile_readme` block of
 comparison's Stata and ctools command) to the output folder. Stata has no
 Parquet writer and only ctools writes SAS7BDAT, so the input files of the
 import comparisons are written by ctools (Parquet by `pq` when it is
-installed) before timing. `gtools`' `gregress`, `givregress` and `gpoisson`
-are in beta; the profiler sets `GTOOLS_BETA` so they run, and they use their
-own default tolerances. `fsort` (ftools) is not compared: it does not load
-with current ftools.
+installed) before timing.
+
+The fixed-effect comparisons absorb `firm` (one effect), `firm group` (the
+base case, `_cluster`, `_aw` and `_absorb`), `firm group year` (`_3fe`), and
+add `industry` (`_4fe`) and `state` (`_5fe`): 500 and 50 levels drawn at
+random, added when the data are loaded for those comparisons, outside the
+timed region, so the other comparisons keep the 20 variables. `binscatter`
+absorbs one variable only, so it has no absorbed cases.
 
 `binsreg` chooses its number of bins from the data unless told, so its
 comparisons ask for the 20 quantile bins the others use (`nbins(20)`).
@@ -67,7 +71,7 @@ comparisons ask for the 20 quantile bins the others use (`nbins(20)`).
 `feppml`) are not on SSC. `binscatter2` needs `gtools`.
 
 Some comparisons are not run above a size, because they take many minutes per
-run at 25M observations (`qreg`, the `ppmlhdfe` cases, `gpoisson`,
+run at 25M observations (`qreg`, the `ppmlhdfe` cases,
 `geonear`, the extra file formats, `rangejoin_wide`, `rangestat_x` and the
 extra `psmatch2` cases: 10M), or because an Excel sheet holds at most
 1,048,576 rows (`export_excel`, `import_excel`: 1M). The limits are in
@@ -159,7 +163,7 @@ The chart also shows the comparisons timed on their own workloads (`reclink`,
 when a command page's performance table changes. The layout of the chart, the
 groups and the order of the commands, is `profile_CHART` in
 `benchmarks/bench_profiles.py`; comparisons in `profile_CHART_HIDDEN` there
-(`join`, `hashsort`, `fcollapse`, `fegen`, `fastreshape`) are timed and
+(`join`, `fcollapse`, `fastreshape`) are timed and
 published but not drawn. To redraw the chart alone:
 
 ```sh
@@ -259,6 +263,27 @@ python3 benchmarks/bench.py hdfe
 
 Check `temp/hdfe_datasets/validation.log` for failures.
 
+## Compare string conversion overhead
+
+Freeze the baseline and candidate ado files and plugins in separate directories.
+Run each in a fresh Stata process, alternating their order between cases:
+
+```stata
+do benchmarks/string_conversion_overhead.do "path/to/baseline" baseline 25000000 3
+do benchmarks/string_conversion_overhead.do "path/to/candidate" candidate 25000000 3
+```
+
+The workload times `cdestring`, `cencode` and `cdecode`, with both `generate()`
+and `replace`, on all rows and on every other row. The data hold one converted
+column and an observation identifier. Each case warms the command once, then
+prints three `CONVERSION` records and verbose breakdowns. Data are reloaded
+before timing; `preserve` is avoided because it can defer copying into the
+timed command. Values, excluded rows and observation order are checked outside
+timing. Optional final arguments select commands, modes and samples, for example
+`"cdecode" "replace" "half"`; one more argument selects how many identical
+source columns to convert (default one). Keep the logs under `temp/`; this comparison does
+not update the published README timings.
+
 ## Compare HDFE ado overhead
 
 Freeze the baseline and candidate ado files in separate directories, with an
@@ -306,7 +331,7 @@ next ctools command waits for it before it starts. Use a separate Stata process 
 plugin and program state cannot carry over from the other build.
 
 Rebuild the plugin and restart Stata before comparing builds. The developer
-guide describes [how the estimators screen missing values](../development/README.md#hdfe-estimation-sample-hdfehdfe_sampleh).
+guide describes [how the estimators screen missing values](../development/REGRESSION.md#hdfe-estimation-sample-hdfehdfe_sampleh).
 
 For setup profiling, separate sample marking from option parsing. `profiler
 on`/`off` and `profiler report` identify ado helper costs; temporary
@@ -332,17 +357,26 @@ variables grows.
 - [Computer and software details](../benchmarks/readme_profile/manifest.json)
 - [Fixed-effects regression comparisons](HDFE_DATASETS.md)
 
-To refresh the published timing results, collect and summarize a complete run
-under `temp/`, then copy only `timings.csv` and `results.md` into
-`docs/benchmarks/readme_profile/`. Update `manifest.json` from the actual run's
-machine, Stata and reference-package versions, thread settings, build versions,
-and source revisions. The profiler writes the CSV and the summarizer writes the
-table; neither creates that
-run-information file. Keep logs, driver do-files, generated data, and exploratory
-results under `reports/performance/` or `temp/`.
+To refresh selected comparisons, use `refresh-profile` as described above.
+It updates the selected timings, results table, manifest, and chart together
+and preserves comparisons that were not rerun. Use `--dry-run` to check the
+selection, and `--build` to point at a frozen build when other work may change
+`build/`. Do not splice rows into published files or edit generated results.
 
-For a single-command refresh, replace that command's rows in the published
-CSV and regenerate the combined table. Record its machine, settings, checks,
-and build/reference hashes in the manifest's `command_runs` entry; those values
-override the shared manifest fields for that command. Preserve the measured
-rows and run information for commands that were not rerun.
+On Windows, build from PowerShell so the plugin includes OpenMP:
+
+```powershell
+$env:MSYSTEM='MINGW64'
+& C:\msys64\usr\bin\bash.exe -lc "cd /g/GitHub/stata-ctools && make windows"
+```
+
+After a refresh, run the documentation and performance checks:
+
+```sh
+python -m tests.repo.checks docs
+python -c "from tests.repo.check_runner import test_performance; test_performance()"
+```
+
+Keep logs, driver do-files, generated data, and exploratory results under
+`reports/performance/` or `temp/`. Published measurements remain in
+`docs/benchmarks/` and must be reproducible through the benchmark tools.

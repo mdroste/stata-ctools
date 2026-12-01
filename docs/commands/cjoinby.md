@@ -6,6 +6,27 @@ results of Stata's `joinby`.
 `cjoinby` is pinned to `joinby.ado` 2.1.0 (December 22, 2022). See
 [Attribution](../ATTRIBUTION.md#cjoinby).
 
+## Quick start
+
+```stata
+clear
+input family parent
+1 11
+1 12
+2 21
+end
+tempfile parents
+save `parents'
+clear
+input family child
+1 101
+1 102
+2 201
+end
+cjoinby family using `parents'
+list
+```
+
 ## Overview
 
 `cjoinby` joins each observation of the dataset in memory (the master data)
@@ -38,7 +59,7 @@ be `strL`.
 | `replace` | With `update`: a nonmissing using value also replaces a nonmissing master value |
 | `_merge(varname)` | Name of the variable marking each observation's source (default `_merge`) |
 | `nolabel` | Do not copy value-label definitions from the using file |
-| `threads(#)` | Maximum threads; zero uses the ctools thread setting |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown after the join; also sets `r(time)` |
 | `snapshot` | Restore the master after a failure from a `preserve` snapshot (written to disk above `c(max_preservemem)`) |
 | `fast` | Keep no copy of the master; a failure or Break can leave the data partly joined |

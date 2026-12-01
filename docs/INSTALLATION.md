@@ -4,12 +4,26 @@
 
 ctools requires Stata 14.1 or later (plugin interface 3.0) on macOS 11 or later (Apple Silicon or Intel), Windows 10 or later (x86-64), or x86-64 Linux with glibc 2.17 or later (RHEL/CentOS 7 and newer). The OpenMP runtime is built into the plugin. See the [platform requirements](development/PLATFORMS.md) for details.
 
-ctools does not support datasets with more than 2,147,483,647 (2^31−1) observations, a [limit of Stata's plugin interface](https://github.com/mcaceresb/stata-gtools/issues/43). On larger datasets, ctools commands exit with an error.
+The plugin supports at most 2,147,483,647 (2^31−1) observations. Some commands,
+including `ctsfill`, fall back to Stata on larger datasets; see each command's
+limits.
+
+`csql` also requires a DuckDB shared library; `csql, install` downloads it.
+Its Linux requirements are higher than the plugin's baseline. See
+[DuckDB requirements](development/PLATFORMS.md#duckdb-for-csql).
 
 
 ## Installation
 
-### From GitHub (recommended)
+Choose an installation source:
+
+| Source | Contents | How to install |
+| --- | --- | --- |
+| GitHub release | A tagged release | Download its ZIP from [Releases](https://github.com/mdroste/stata-ctools/releases); see manual installation below. |
+| GitHub `main` | The current development build | Run the `net install` command below. |
+| SSC | The version published on SSC | Run `ssc install ctools, replace`. |
+
+### From GitHub main
 
 ```stata
 net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace
@@ -25,7 +39,7 @@ files that the new release also contains are kept.
 
 Restart Stata after replacing a loaded plugin. Earlier ctools releases installed
 their own `cipolate.ado` and `cipolate.sthlp`; the command is now `cinterpolate`.
-To remove the old files, see the [migration instructions](USAGE.md#interpolation-cinterpolate).
+See [Upgrading](UPGRADING.md) for file cleanup and changes that affect existing do-files.
 
 ### Manual Installation
 
@@ -104,7 +118,8 @@ Stata's plugin loader; the command exits with the loader's return code.
 `ctools, version` reports version information for the installed ado files and plugin.
 
 
-You probably do not need to compile the ctools plugin yourself; GitHub automatically builds plugins for Windows, Mac, and Linux. If you want or need to build plugins from source, follow the [platform build instructions](development/PLATFORMS.md), including the deployment-compatible macOS OpenMP runtime.
+Release packages include compiled plugins. To build from source, follow
+the [platform instructions](development/PLATFORMS.md).
 
 ```bash
 make              # Build for current platform
@@ -113,7 +128,5 @@ make package      # Build and stage an installable host-platform package
 make check        # Check build dependencies
 make clean        # Remove compiled files
 ```
-
-If you have a workstation/server CPU with lots of cache, you might want to try playing around with the settings in [src/ctools_config.h](../src/ctools_config.h).
 
 See [docs/development/README.md](development/README.md) for additional information on ctools' architecture and core logic.

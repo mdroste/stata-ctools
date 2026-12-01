@@ -31,7 +31,8 @@
             median, p1-p99, iqr
                         the first value whose cumulative weight exceeds
                         W p / 100, or the mean of it and the next value when
-                        a cumulative weight equals W p / 100 (_pctile)
+                        a cumulative weight equals W p / 100, including
+                        _pctile's relative near-boundary rule
         A row whose weight is missing or zero joins no window: its values
         count as missing for every statistic (the caller masks them). It
         still gets results of its own.
@@ -831,15 +832,33 @@ static double crs_weighted_percentile(const crs_pair *a, size_t n, double W, int
         return fabs(cumulative - G) <= 1e-6 && i + 1 < n ? (a[i].x + a[i + 1].x) / 2.0 : a[i].x;
     }
     double P = W * (double)pct / 100.0;
-    const double tolerance = 1e-12 * fabs(W);
     size_t i = 0;
-    double cumulative = a[0].w;
-    while (i + 1 < n && cumulative < P - tolerance)
-        cumulative += a[++i].w;
-    if (fabs(cumulative - P) <= tolerance && !negative)
-        while (i + 1 < n && cumulative + a[i + 1].w == P)
+    double cumulative = a[0].w, previous = 0.0;
+    if (negative)
+    {
+        /* Retain the signed-weight extension; _pctile accepts only positive
+         * weights, so its near-boundary rule does not define this case. */
+        const double tolerance = 1e-12 * fabs(W);
+        while (i + 1 < n && cumulative < P - tolerance)
             cumulative += a[++i].w;
-    return fabs(cumulative - P) <= tolerance && i + 1 < n ? (a[i].x + a[i + 1].x) / 2.0 : a[i].x;
+        return fabs(cumulative - P) <= tolerance && i + 1 < n
+                   ? (a[i].x + a[i + 1].x) / 2.0 : a[i].x;
+    }
+    /* _pctile compares both sides of the crossing with 1e-7 of the total.
+     * If tiny weights put BOTH sides within tolerance, select the crossing
+     * value; do not arbitrarily average one of the adjacent pairs. */
+    while (i + 1 < n && cumulative < P)
+    {
+        previous = cumulative;
+        cumulative += a[++i].w;
+    }
+    const double tolerance = 1e-7 * W;
+    const int near = cumulative - P < tolerance, near_previous = P - previous < tolerance;
+    if (i + 1 < n && (cumulative == P || (near && !near_previous)))
+        return (a[i].x + a[i + 1].x) / 2.0;
+    if (i && near_previous && !near)
+        return (a[i - 1].x + a[i].x) / 2.0;
+    return a[i].x;
 }
 
 /* Gather the kept values of source v (with their weights) into the scratch

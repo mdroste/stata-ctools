@@ -9,6 +9,14 @@ Longton and Nicholas J. Cox.
 (March 1, 2012), whose table and defaults are different. See
 [Attribution](../ATTRIBUTION.md#cdistinct) for details and references.
 
+## Quick start
+
+```stata
+sysuse auto, clear
+cdistinct rep78 foreign
+cdistinct rep78 foreign, joint
+```
+
 ## Syntax
 
 ```stata
@@ -29,7 +37,7 @@ the row. Numeric and string keys can be combined. `by:` is supported.
 | `minimum(#)`, `maximum(#)` | Show only rows whose distinct count is at least, or at most, `#`. The defaults are 1 and no upper bound, so a variable with no nonmissing values is hidden unless `minimum(0)` is given. Reversed limits are exchanged, with a message. If no row is left, a note replaces the table. |
 | `sort(specification)` | Sort the rows by `alpha` (name as displayed; A before Z before _ before a before z), `distinct` (distinct count), or `total` (observations counted); add `descending` to reverse. Words may be abbreviated, except that `d` alone is refused as ambiguous. `sort` alone means `sort(distinct)`. No effect with `joint`. |
 | `width(#)` | Width of each count column. The minimum and default is 11; above ten million observations the default grows with the number of observations. |
-| `threads(#)` | Thread limit (ctools addition). |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown after the table (ctools addition). |
 
 `width()` and `sort` without an argument are accepted by `distinct` 1.4.3 but

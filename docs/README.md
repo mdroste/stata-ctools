@@ -1,48 +1,43 @@
 # Documentation
 
-## Install and use ctools
+Start with [Installation](INSTALLATION.md), then try the [examples](USAGE.md).
+When replacing an existing command, check [Compatibility](COMPATIBILITY.md).
+[Upgrading](UPGRADING.md) lists changes that affect older do-files.
+In Stata, run `help command` for the complete reference.
 
-- [Installation](INSTALLATION.md): install ctools or build it from source.
-- [Usage](USAGE.md): command examples.
-- [Interpolation](USAGE.md#interpolation-cinterpolate), [string splitting](USAGE.md#string-fields-csplit), [interval joins](USAGE.md#interval-joins-crangejoin), [nearest neighbors and geodetic distances](USAGE.md#nearest-neighbors-and-distances-cgeonear), [pairwise joins](USAGE.md#pairwise-joins-cjoinby), [fuzzy joins](USAGE.md#fuzzy-joins-cfuzzyjoin), and [reshaping](USAGE.md#reshaping-creshape).
-- [SQL queries](USAGE.md#sql-queries-csql) on data and on Parquet, CSV, JSON and .dta files, through DuckDB.
-- [Features](FEATURES.md): additional features provided by ctools.
-- [Compatibility](COMPATIBILITY.md): supported syntax and differences from the commands ctools replaces.
-- [Attribution](ATTRIBUTION.md): the original command behind each ctools command, its authors, and the pinned version.
-- [Import and export](IO_PARITY.md): supported file formats and Excel workbook behavior.
-- [Check command options](OPTION_COVERAGE.md).
+## Command guides
 
-In Stata, run `help <command>` for syntax and options. These guides give more
-detail about individual commands:
-
-| Data and file operations | Estimation and statistics |
+| Task | Commands |
 | --- | --- |
-| [csort](commands/csort.md) | [creghdfe](commands/creghdfe.md) |
-| [cmerge](commands/cmerge.md) | [civreghdfe](commands/civreghdfe.md) |
-| [cjoinby](commands/cjoinby.md) | [cppmlhdfe](commands/cppmlhdfe.md) |
-| [creshape](commands/creshape.md) | [chdfe](commands/chdfe.md) |
-| [ccollapse](commands/ccollapse.md) | [cqreg](commands/cqreg.md) |
-| [cegen](commands/cegen.md) | [cbinscatter](commands/cbinscatter.md) |
-| [cencode](commands/cencode.md) | [crangestat](commands/crangestat.md) |
-| [cdistinct](commands/cdistinct.md) | [cineq](commands/cineq.md) |
-| [cimport](commands/cimport.md) |  |
-| [cexport](commands/cexport.md) |  |
-| [csql](commands/csql.md) |  |
-| [cfuzzyjoin](commands/cfuzzyjoin.md) |  |
-| [cgeonear](commands/cgeonear.md) |  |
-| [ctsfill](commands/ctsfill.md) |  |
-| [creplace](commands/creplace.md) |  |
+| Sort and reshape | [csort](commands/csort.md), [creshape](commands/creshape.md) |
+| Geographic distances | [cgeonear](commands/cgeonear.md) |
+| Join datasets | [cmerge](commands/cmerge.md), [cjoinby](commands/cjoinby.md), [crangejoin](commands/crangejoin.md), [cfuzzyjoin](commands/cfuzzyjoin.md) |
+| Read, write, and query files | [cimport](commands/cimport.md), [cexport](commands/cexport.md), [csql](commands/csql.md) |
+| Convert and split strings | [cencode](commands/cencode.md), [cdecode](commands/cdecode.md), [cdestring](commands/cdestring.md), [csplit](commands/csplit.md) |
+| Transform data | [cegen](commands/cegen.md), [creplace](commands/creplace.md), [cinterpolate](commands/cinterpolate.md), [ctsfill](commands/ctsfill.md), [cwinsor](commands/cwinsor.md) |
+| Sample observations | [csample](commands/csample.md), [cbsample](commands/cbsample.md) |
+| Summarize data | [ccollapse](commands/ccollapse.md), [crangestat](commands/crangestat.md), [cdistinct](commands/cdistinct.md), [cineq](commands/cineq.md), [cbinscatter](commands/cbinscatter.md) |
+| Estimate models | [creghdfe](commands/creghdfe.md), [civreghdfe](commands/civreghdfe.md), [cppmlhdfe](commands/cppmlhdfe.md), [cqreg](commands/cqreg.md), [cpsmatch](commands/cpsmatch.md) |
+| Remove fixed effects | [chdfe](commands/chdfe.md) |
 
-## Build, test and contribute
+## Reference
 
-- [Developer guide](development/README.md): how the code works and how to add commands.
-- [Build requirements](development/PLATFORMS.md): compilers, OpenMP and required libraries for each platform.
-- [Code style](development/STYLE.md): formatting conventions.
-- [Command implementations](development/COMMAND_INVENTORY.md): generated list of commands, C functions and cleanup functions.
-- [Run the tests](../tests/README.md).
-- [Generated import tables](../tools/generation/README.md): check or regenerate character encoding and locale tables.
+- [Additional features](FEATURES.md)
+- [Compatibility with the original commands](COMPATIBILITY.md)
+- [File-format compatibility](IO_PARITY.md)
+- [Attribution and pinned reference versions](ATTRIBUTION.md)
+
+## Build, test, and contribute
+
+- [Developer guide](development/README.md)
+- [Platform and build requirements](development/PLATFORMS.md)
+- [Code and documentation style](development/STYLE.md)
+- [Command implementations](development/COMMAND_INVENTORY.md)
+- [Tests](../tests/README.md) and [option coverage](OPTION_COVERAGE.md)
+- [Generated import tables](../tools/generation/README.md)
 
 ## Benchmarks
 
-- [Run timing comparisons](performance/README.md).
-- [HDFE comparisons](performance/HDFE_DATASETS.md): compare fixed-effects regression on example datasets.
+- [Run timing comparisons](performance/README.md)
+- [Published results](benchmarks/readme_profile/results.md)
+- [HDFE comparisons](performance/HDFE_DATASETS.md)

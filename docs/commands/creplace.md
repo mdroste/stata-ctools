@@ -6,6 +6,13 @@ datasets run in C, and everything else runs `replace` itself.
 
 See [Attribution](../ATTRIBUTION.md#creplace).
 
+## Quick start
+
+```stata
+sysuse auto, clear
+creplace price = price * 1.05 if foreign == 1
+```
+
 ## Syntax
 
 ```stata

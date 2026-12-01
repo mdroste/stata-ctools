@@ -18,6 +18,7 @@
 #include "stplugin.h"
 #include "cfuzzyjoin/cfuzzyjoin_internal.h"
 #include "cfuzzyjoin/cfuzzyjoin_lev.h"
+#include "cfuzzyjoin/cfuzzyjoin_link_index.h"
 
 #include "cfuzzyjoin/cfuzzyjoin_lev.c"
 #include "cfuzzyjoin/cfuzzyjoin_grams.c"
@@ -294,8 +295,34 @@ static void test_profiles(void)
     printf("profiles ok\n");
 }
 
+/* Exercise the production offset representation without an 8-GiB buffer. */
+static void test_link_offsets(void)
+{
+    size_t total = 0;
+    assert(cfj_bigram_add(&total, 5) && total == 5);
+#if SIZE_MAX > UINT32_MAX
+    total = (size_t)UINT32_MAX - 1;
+    size_t offsets[3] = {total, 0, 0};
+    assert(cfj_bigram_add(&total, 4));
+    offsets[1] = total;
+    assert(total == (size_t)UINT32_MAX + 3);
+    assert(cfj_bigram_add(&total, 7));
+    offsets[2] = total;
+    ubigrams index = {offsets, NULL};
+    assert(index.start[1] == (size_t)UINT32_MAX + 3);
+    assert(cfj_bigram_count(&index, 0) == 4);
+    assert(cfj_bigram_count(&index, 1) == 7);
+#endif
+    total = SIZE_MAX / sizeof(uint16_t) - 1;
+    assert(cfj_bigram_add(&total, 1));
+    size_t before = total;
+    assert(!cfj_bigram_add(&total, 1) && total == before);
+    assert(!cfj_bigram_add(&total, SIZE_MAX) && total == before);
+}
+
 int main(void)
 {
+    test_link_offsets();
     test_levenshtein();
     test_soundex();
     test_grams();

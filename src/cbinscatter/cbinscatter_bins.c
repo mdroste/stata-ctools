@@ -847,10 +847,10 @@ ST_retcode compute_bins_discrete(
  * _pctile's percentile p = num/den of the n sorted values vs (weights ws,
  * NULL for one each). Unweighted, with i = floor(n p): the average of the
  * i-th and next values when n p is an integer i, otherwise value i + 1.
- * Weighted, with cumulative weights W_i and P = W p: the first value whose
- * W_i reaches P, averaged with the next when W_i equals P. Stata finds that
- * tie also for aweights such as 0.1, whose sums carry rounding error, so W_i
- * within a few ulps of P counts as equal.
+ * Weighted, let j be the first cumulative weight reaching P = W p. An exact
+ * boundary is averaged with the next value. Otherwise Stata averages across
+ * a boundary within 1e-7 W of P only if the other adjacent boundary is not
+ * also that close. This differs from simply taking the first near boundary.
  */
 static ST_double pctile_sorted(const ST_double *vs, const ST_double *ws, ST_int n,
                                int64_t num, int64_t den)
@@ -874,15 +874,21 @@ static ST_double pctile_sorted(const ST_double *vs, const ST_double *ws, ST_int 
         total = t;
     }
     const ST_double target = total * (ST_double)num / (ST_double)den;
-    const ST_double tol = 1e-12 * fabs(total);
+    const ST_double tol = 1e-7 * total;
     ST_double cum = 0.0;
     c = 0.0;
     for (ST_int i = 0; i < n; i++) {
+        const ST_double prev = cum;
         ST_double yv = ws[i] - c, t = cum + yv;
         c = (t - cum) - yv;
         cum = t;
-        if (fabs(cum - target) <= tol) return (i < n - 1) ? (vs[i] + vs[i + 1]) / 2 : vs[i];
-        if (cum > target) return vs[i];
+        if (cum >= target) {
+            if (cum == target && i < n - 1) return (vs[i] + vs[i + 1]) / 2;
+            const int near = cum - target < tol, near_prev = target - prev < tol;
+            if (near && !near_prev && i < n - 1) return (vs[i] + vs[i + 1]) / 2;
+            if (near_prev && !near && i > 0) return (vs[i - 1] + vs[i]) / 2;
+            return vs[i];
+        }
     }
     return vs[n - 1];
 }

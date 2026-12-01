@@ -43,7 +43,7 @@ date. `if` and `in` are not allowed; drop unwanted master observations first.
 | `prefix(string)` | Prefix for using variables whose names the master already has |
 | `suffix(string)` | Suffix for those variables; `suffix(_U)` is the default when neither `prefix()` nor `suffix()` is given |
 | `all` | Rename every using variable except the `by()` variables |
-| `threads(#)` | Maximum threads; zero uses the ctools thread setting |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown after the join |
 | `snapshot` | Restore the master after a failure from a `preserve` snapshot (written to disk above `c(max_preservemem)`) |
 | `fast` | Keep no copy of the master; a failure or Break can leave the data partly joined. Not allowed with `snapshot` |

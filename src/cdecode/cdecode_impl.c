@@ -329,10 +329,10 @@ ST_retcode cdecode_main(const char *args)
     ST_int obs1 = SF_in1(), obs2 = SF_in2();
     size_t nobs = obs2 >= obs1 ? (size_t)(obs2 - obs1) + 1 : 0;
 
-    /* The if condition is evaluated on the calling thread, once per
-     * observation; the shared loader reads a sample marker in parallel. */
+    /* Evaluate general if expressions on the calling thread. A numeric
+     * marker is read alongside its source in the decode loop instead. */
     uint8_t *selected = NULL;
-    if (has_if && nobs > 0)
+    if (has_if && !touse && nobs > 0)
     {
         selected = (uint8_t *)calloc(nobs, 1);
         if (!selected)
@@ -340,25 +340,8 @@ ST_retcode cdecode_main(const char *args)
             cdecode_map_free(&map);
             return 920;
         }
-        if (touse)
-        {
-            ctools_filtered_data marked;
-            stata_retcode select_rc = ctools_data_select(&marked, 0, 0, CTOOLS_LOAD_MARKER);
-            for (size_t k = 0; select_rc == STATA_OK && k < marked.data.nobs; k++)
-                selected[marked.obs_map[k] - (perm_idx_t)obs1] = 1;
-            ctools_filtered_data_free(&marked);
-            if (select_rc != STATA_OK)
-            {
-                free(selected);
-                cdecode_map_free(&map);
-                return ctools_stata_rc(select_rc);
-            }
-        }
-        else
-        {
-            for (size_t i = 0; i < nobs; i++)
-                selected[i] = SF_ifobs(obs1 + (ST_int)i) != 0;
-        }
+        for (size_t i = 0; i < nobs; i++)
+            selected[i] = SF_ifobs(obs1 + (ST_int)i) != 0;
     }
     if (verbose)
         t_sample = ctools_timer_seconds();
@@ -376,7 +359,16 @@ ST_retcode cdecode_main(const char *args)
         failed = error;
         if (failed)
             continue;
-        if (selected && !selected[i])
+        double include = 1;
+        if (touse) {
+            int marker_rc = read_fn(3, obs1 + (ST_int)i, &include);
+            if (marker_rc) {
+#pragma omp atomic write
+                error = marker_rc;
+                continue;
+            }
+        }
+        if ((selected && !selected[i]) || include == 0)
         {
             int skip_rc = fill_rows ? store_fn(2, obs1 + (ST_int)i, (char *)"") : 0;
             if (skip_rc)

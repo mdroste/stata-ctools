@@ -7,6 +7,18 @@ results.
 `cgeonear` is pinned to `geonear` 2.0.3 (September 4, 2019) and `geodist`
 1.1.0 (June 18, 2019). See [Attribution](../ATTRIBUTION.md#cgeonear).
 
+## Quick start
+
+```stata
+clear
+input double(lat1 lon1 lat2 lon2)
+42.36 -71.06 40.71 -74.01
+34.05 -118.24 37.77 -122.42
+end
+cgeonear lat1 lon1 lat2 lon2, generate(km)
+list
+```
+
 ## Overview
 
 `cgeonear` has two forms. With a using file (or `neighbors()`), it works as
@@ -58,7 +70,7 @@ number; with no variable, `cgeonear` displays the distance and returns
 | `ellipsoid` | WGS 1984 ellipsoid |
 | `a(#) f(#)` | Another ellipsoid: semi-major axis (m), reciprocal of the flattening |
 | `ops(#)`, `report(#)`, `maxbases()` | `geonear`'s region size and progress reports; accepted, no effect |
-| `threads(#)` | Maximum threads; zero uses the ctools thread setting |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown after the summary |
 
 ## Distance options

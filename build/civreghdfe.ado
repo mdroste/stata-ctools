@@ -13,6 +13,10 @@ program define civreghdfe, eclass byable(recall)
             di as error "invalid syntax - cannot use by with replay"
             exit 601
         }
+        if "`e(ctools_cmd)'" == "civreghdfe" & "`e(cmd)'" == "ivreghdfe" {
+            ivreghdfe `0'
+            exit
+        }
         if `"`e(cmd)'"' != "civreghdfe" error 301
         syntax [, FIRST FFIRst RF SFIRST dropfirst droprf dropsfirst Level(cilevel) ///
             noHEader noFOoter EForm(string) PLUS NOOMITted vsquish NOEMPtycells ///
@@ -71,6 +75,7 @@ program define civreghdfe, eclass byable(recall)
     * e(cmdline) is the command as typed: syntax below reuses `0' for the
     * variable specification alone
     local cmdline `"civreghdfe `0'"'
+    local reference_args `"`0'"'
     * The options as typed, for the second pass after ivreg2's collinearity
     * rules (below)
     _parse comma __civ_lhs __civ_opts : 0
@@ -201,10 +206,12 @@ program define civreghdfe, eclass byable(recall)
         exit 198
     }
     local psd_code = cond("`psd0'" != "", 1, cond("`psda'" != "", 2, 0))
-    * sw: ivreg2's Stock-Watson (2008) standard errors, not implemented
+    * Stock-Watson changes the moment covariance used throughout IV
+    * diagnostics. Let ivreghdfe compute the complete reference contract.
     if "`sw'" != "" {
-        di as error "civreghdfe: sw (Stock-Watson heteroskedasticity-robust standard errors) is not supported"
-        exit 198
+        _ctools_reference ivreghdfe `macval(reference_args)'
+        ereturn local ctools_cmd civreghdfe
+        exit
     }
     * tvar() and ivar() must name the tsset time and panel variables, which
     * is all ivreg2 accepts

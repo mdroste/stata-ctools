@@ -12,7 +12,22 @@
 * otherwise; subnull writes a NUL byte as \0 instead of ending the text there.
 capture mata: mata drop _cegen_group_label()
 capture mata: mata drop _cegen_label_cut()
+capture mata: mata drop _cegen_rank_label()
 mata:
+void _cegen_rank_label(string scalar var, string scalar suffix, string scalar lname)
+{
+    real colvector x, tied
+    real matrix panels
+    x = sort(st_data(., var), 1)
+    x = select(x, (x :>= 1) :& (x :<= st_nobs()) :& (x :== trunc(x)))
+    if (!rows(x)) return
+    panels = panelsetup(x, 1)
+    tied = select(x[panels[,1]], panels[,2] :- panels[,1] :> 0)
+    if (!rows(tied)) return
+    st_vlmodify(lname, tied, strofreal(tied, "%18.0g") :+ suffix)
+    st_varvaluelabel(var, lname)
+}
+
 string colvector _cegen_label_cut(string colvector x, real scalar truncate, real scalar unicode)
 {
     if (truncate >= .) return(x)
@@ -190,6 +205,16 @@ program define _cegen_impl
     local ifword ""
     if `"`ifexp'"' != "" local ifword `"if `ifexp'"'
 
+    * egen's helpers may replace r() before evaluating the qualifier. Let
+    * egen determine that sequencing when the expression depends on r().
+    * All setup above preserves incoming returns; no data pass is added to
+    * the ordinary path. The regexp also accepts spaces before the opening (.
+    if regexm(`"`args' `ifexp'"', "(^|[^A-Za-z0-9_])r[ ]*[(]") {
+        _cegen_egen `cvers' "`byprefix'" `typeword' `name' = `fcn0'(`args') `ifword' `inrange', ///
+            `=cond("`byprefix'" == "" & "`byvars'" != "", "by(`byvars')", "")' `fopts'
+        exit
+    }
+
     * A function cegen does not compute goes to egen itself: mtr(), whose tax
     * tables ctools does not copy, and community-contributed functions
     if !`: list fcn in f_all' {
@@ -257,7 +282,7 @@ program define _cegen_impl
             syntax [, PROP]
         }
         else if "`fcn'" == "rank" {
-            syntax [, Field Track Unique]
+            syntax [, Field Track Unique Suffix(string)]
         }
         else _cegen_nooptions `fopts'
 
@@ -366,6 +391,16 @@ program define _cegen_impl
                 exit 198
             }
             local fnopts "`field' `track' `unique'"
+            if `"`suffix'"' != "" {
+                if "`byvars'" != "" {
+                    di as error "{bf:suffix()} may not be combined with {bf:by}"
+                    exit 190
+                }
+                if "`field'`track'`unique'" == "" {
+                    di as error "{bf:suffix()} requires field, track, or unique"
+                    exit 198
+                }
+            }
         }
         if "`missing'" != "" local fnopts "`fnopts' missing"
         if "`prop'" != "" local fnopts "`fnopts' prop"
@@ -1138,6 +1173,10 @@ program define _cegen_impl
         label values `dummy' `vlbl'
     }
 
+    if "`fcn'" == "rank" & `"`suffix'"' != "" {
+        _getnewlabelname vlbl
+        mata: _cegen_rank_label(st_local("dummy"), st_local("suffix"), st_local("vlbl"))
+    }
     rename `dummy' `name'
     * Plugin stores do not mark the data changed; generate does
     mata: st_updata(1)

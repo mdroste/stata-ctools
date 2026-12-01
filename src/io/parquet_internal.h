@@ -159,15 +159,39 @@ typedef struct
     int nfields;
 } pq_file;
 
+/* How a column's rows are held: numbers in their own width (fewer bytes to
+ * write, and to fault in, than a double and a flag per row). A missing
+ * float or double is NaN, which is missing in Stata as it is; a missing
+ * integer is a 1 in nulls. Text keeps lengths and bytes only: a missing
+ * value is empty, which is what Stata stores for it. */
+typedef enum
+{
+    PQ_HOLD_F64, /* double: also dates, times, timestamps, dictionary codes */
+    PQ_HOLD_F32,
+    PQ_HOLD_I8,
+    PQ_HOLD_U8,
+    PQ_HOLD_I16,
+    PQ_HOLD_U16,
+    PQ_HOLD_I32,
+    PQ_HOLD_U32,
+    PQ_HOLD_I64,
+    PQ_HOLD_TEXT
+} pq_hold;
+
 /* One output column's decoded rows (only rows in the requested range are
  * kept, but strings are measured over every row, as Stata measures them). */
 typedef struct
 {
     const pq_field *field;
     size_t n;
-    uint8_t *valid;
-    double *num;
-    int64_t *i64;
+    pq_hold hold;
+    void *raw;      /* the rows, as hold says */
+    double *num;    /* raw, when hold is PQ_HOLD_F64 */
+    int64_t *i64;   /* raw, when hold is PQ_HOLD_I64 */
+    uint8_t *nulls; /* integer holds of an optional field: 1 for a missing row.
+                       Zeroed lazily (calloc), so pages without one are never
+                       touched; read it only when any_null is set */
+    int any_null;
     uint64_t *off; /* n+1 offsets into bytes */
     uint8_t *bytes;
     size_t nbytes, capbytes;
@@ -221,6 +245,17 @@ int pq_read_groups(pq_file *f, const pq_field *field, int g0, int g1, int64_t fi
 int pq_part_view(pq_values *column, size_t base, size_t n, pq_values *part);
 void pq_part_merge(pq_values *column, const pq_values *part);
 void pq_values_free(pq_values *v);
+/* From pq_buffers_keep() until pq_buffers_release(), pq_read_groups keeps
+ * its buffers for the next reader to grow from rather than freeing them:
+ * around the tasks of one decode */
+void pq_buffers_keep(void);
+void pq_buffers_release(void);
+/* Bytes per row of a numeric hold (0 for text) */
+size_t pq_hold_width(pq_hold h);
+/* Row i of a numeric column: 0 when it is missing (a null, or NaN), else 1
+ * with its value in *x, as the store converts it (dates count days from
+ * 1960; an int64 as the nearest double). Text columns return 0. */
+int pq_number_at(const pq_values *v, size_t i, double *x);
 int pq_check_field(pq_file *f, const pq_field *field, char *err, size_t errcap);
 void pq_decimal_text(const uint8_t *be, size_t n, int scale, char *out, size_t cap);
 

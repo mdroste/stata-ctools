@@ -2,7 +2,26 @@
 *! original: Stata's sort (built in)
 *! original: see help csort for details
 
-program define csort, rclass
+program define csort
+    version 14.1
+    * Only the explicit native-contract mode needs a return-results save.
+    * The worker retains csort's diagnostic r() results by default.
+    if strpos(`"`0'"', "compat") {
+        syntax varlist [in], [COMPAT(string) *]
+        if "`compat'" != "" & "`compat'" != "sort" error 198
+        if "`compat'" == "sort" {
+            tempname held
+            _return hold `held'
+            capture noisily _csort_impl `varlist' `in', `options'
+            local rc = _rc
+            _return restore `held'
+            exit `rc'
+        }
+    }
+    _csort_impl `0'
+end
+
+program define _csort_impl, rclass
     version 14.1
 
     * Check observation limit (Stata plugin API limitation)

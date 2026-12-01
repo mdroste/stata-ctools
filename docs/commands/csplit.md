@@ -37,7 +37,7 @@ Observations outside `if`/`in` get empty strings (missing values after
 | `float` | With `destring`: store as `float` |
 | `ignore(strings)` | With `destring`: remove these characters before converting |
 | `percent` | With `destring`: convert percentages |
-| `threads(#)` | Maximum threads; zero uses the ctools thread setting |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown after the results |
 
 `force`, `float`, `ignore()` and `percent` are passed to `destring` and are

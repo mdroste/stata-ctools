@@ -21,7 +21,7 @@ cencode varlist [if] [in], {generate(newvarlist) | replace} [options]
 | `label(name)` | Name for the value label (default: same as newvar) |
 | `noextend` | Do not extend existing value label |
 | `verbose` | Display a timing breakdown |
-| `threads(#)` | Maximum number of threads, from 1 to 256; zero uses the ctools thread setting (by default the number of usable CPUs, at most 16) |
+| `threads(#)` | Maximum threads; `0` uses the ctools setting |
 
 ## Examples
 
@@ -59,7 +59,7 @@ The C implementation keeps a four-byte code per observation and storage for the
 unique strings, so memory use depends on both the number of rows and the number
 and length of distinct values.
 
-## Stored Results
+## Stored results
 
 `cencode` stores the following in `r()`. As with `encode`, other results already in `r()` are kept, even if the command fails.
 
@@ -73,7 +73,7 @@ and length of distinct values.
 - Maximum of 65,536 unique values (Stata value label limit)
 - Empty strings and observations excluded by `if`/`in` become numeric missing values, including with `replace`
 
-## Comparison with Native `encode`
+## Comparison with native `encode`
 
 | Feature | Stata `encode` | `cencode` |
 |---------|----------------|-----------|
@@ -84,7 +84,7 @@ and length of distinct values.
 
 New variable names must be distinct and must not already exist. If `cencode` fails, the variables and value labels are left as they were.
 
-## See Also
+## See also
 
 - [ctools Overview](../../README.md)
 - Stata's `encode` command: `help encode`
