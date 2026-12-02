@@ -1,4 +1,4 @@
-*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
+*! version 1.5.1 20261201 github.com/mdroste/stata-ctools
 *! Private monotonic timestamp in seconds; no public Stata timer IDs.
 program define _ctools_clock
     version 14.1

@@ -1,4 +1,4 @@
-*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
+*! version 1.5.1 20261201 github.com/mdroste/stata-ctools
 *! ctools: classify a vce() specification
 * _ctools_vce <kind> <rest> : <specification> sets two locals of the caller:
 * <kind> is cluster (any word starting with cl), robust (robust, r),

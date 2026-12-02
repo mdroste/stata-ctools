@@ -1,4 +1,4 @@
-*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
+*! version 1.5.1 20261201 github.com/mdroste/stata-ctools
 *! original: reghdfe 6.13.1 (January 10, 2026) by Sergio Correia and Noah Constantine
 *! original: see help creghdfe for details
 

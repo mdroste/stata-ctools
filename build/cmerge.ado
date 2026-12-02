@@ -1,4 +1,4 @@
-*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
+*! version 1.5.1 20261201 github.com/mdroste/stata-ctools
 *! original: Stata's merge (merge.ado 3.2.13, September 12, 2023)
 *! original: see help cmerge for details
 

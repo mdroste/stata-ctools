@@ -753,12 +753,32 @@ int cimport_convert_named_to_utf8(const char *data, size_t size, const char *nam
     char *out=malloc(capacity),*input=(char*)data,*cursor=out;
     if (!out) { iconv_close(converter);return 920; }
     while (remaining) {
-        if (iconv(converter,&input,&remaining,&cursor,&space)!=(size_t)-1) break;
-        if (errno!=EILSEQ && errno!=EINVAL) {
-            free(out);iconv_close(converter);return 198;
+        size_t chunk = remaining;
+#ifdef __APPLE__
+        /* Apple's EUC-KR converter also accepts some ASCII bytes as the
+         * second byte of a Korean character. Java preserves that ASCII
+         * byte (including CSV quotes and delimiters) and drops the lead. */
+        if (!strcmp(canonical, "euc-kr")) {
+            const unsigned char *p = (const unsigned char *)input;
+            chunk = 0;
+            while (chunk < remaining) {
+                if (p[chunk] < 0x80) { chunk++; continue; }
+                if (p[chunk] < 0xa1 || p[chunk] > 0xfe || chunk + 1 == remaining ||
+                    p[chunk + 1] < 0xa1 || p[chunk + 1] > 0xfe) break;
+                chunk += 2;
+            }
         }
-        /* Native delimited import discards invalid input sequences. */
-        input++;remaining--;
+#endif
+        remaining -= chunk;
+        while (chunk) {
+            if (iconv(converter, &input, &chunk, &cursor, &space) != (size_t)-1) break;
+            if (errno != EILSEQ && errno != EINVAL) {
+                free(out); iconv_close(converter); return 198;
+            }
+            input++;
+            chunk--;
+        }
+        if (remaining) { input++; remaining--; }
     }
     iconv_close(converter);
     size_t used=(size_t)(cursor-out);

@@ -1,4 +1,4 @@
-*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
+*! version 1.5.1 20261201 github.com/mdroste/stata-ctools
 *! original: binscatter 7.02 (November 24, 2013) by Michael Stepner
 *! original: binsreg 2.2 (August 20, 2026) by Matias D. Cattaneo, Richard K. Crump, Max H. Farrell, and Yingjie Feng
 *! original: see help cbinscatter for details
@@ -838,9 +838,9 @@ program define _cbinscatter_impl, eclass
         * savegraph(): graph save for .gph (or no extension), else export
         if `"`savegraph'"' != "" {
             local graphextension
-            if regexm(`"`savegraph'"', "\.[a-zA-Z0-9]+$") local graphextension = regexs(0)
-            if inlist(`"`graphextension'"', ".gph", "") graph save `"`savegraph'"', `savereplace'
-            else graph export `"`savegraph'"', `savereplace'
+            if regexm(`"`savegraph'"', "\.([a-zA-Z0-9]+)$") local graphextension = lower(regexs(1))
+            if inlist(`"`graphextension'"', "gph", "") graph save `"`savegraph'"', `savereplace'
+            else graph export `"`savegraph'"', as(`graphextension') `savereplace'
         }
     }
 
@@ -1793,9 +1793,9 @@ program define _cbinscatter_multi, eclass
         }
         if `"`savegraph'"' != "" {
             local graphextension
-            if regexm(`"`savegraph'"', "\.[a-zA-Z0-9]+$") local graphextension = regexs(0)
-            if inlist(`"`graphextension'"', ".gph", "") graph save `"`savegraph'"', `replace'
-            else graph export `"`savegraph'"', `replace'
+            if regexm(`"`savegraph'"', "\.([a-zA-Z0-9]+)$") local graphextension = lower(regexs(1))
+            if inlist(`"`graphextension'"', "gph", "") graph save `"`savegraph'"', `replace'
+            else graph export `"`savegraph'"', as(`graphextension') `replace'
         }
     }
 

@@ -1,4 +1,4 @@
-*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
+*! version 1.5.1 20261201 github.com/mdroste/stata-ctools
 *! C-accelerated interval joins (ctools)
 *! original: rangejoin 1.1.3 (April 13, 2021) by Robert Picard
 *! original: see help crangejoin for details

@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.0 20261129}{...}
+{* *! version 1.5.1 20261201}{...}
 {viewerjumpto "Syntax" "ccollapse##syntax"}{...}
 {viewerjumpto "Description" "ccollapse##description"}{...}
 {viewerjumpto "Options" "ccollapse##options"}{...}

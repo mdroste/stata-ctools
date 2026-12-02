@@ -1,4 +1,4 @@
-*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
+*! version 1.5.1 20261201 github.com/mdroste/stata-ctools
 *! Exploratory accelerator; unrecognized expressions run native replace.
 *! original: Stata's replace (built in)
 *! original: see help creplace for details

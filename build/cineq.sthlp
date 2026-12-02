@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.0 20261129}{...}
+{* *! version 1.5.1 20261201}{...}
 {viewerjumpto "Syntax" "cineq##syntax"}{...}
 {viewerjumpto "Description" "cineq##description"}{...}
 {viewerjumpto "Options" "cineq##options"}{...}

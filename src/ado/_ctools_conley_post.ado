@@ -1,4 +1,4 @@
-*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
+*! version 1.5.1 20261201 github.com/mdroste/stata-ctools
 *! e() of vce(conley) for the HDFE estimators.
 * _ctools_conley_post, prefix(name) lat() lon() [time() panel()] kernel()
 *     method() cutoff(#) lag(#) lagdist(#) hac(#)

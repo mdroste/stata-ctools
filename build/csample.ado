@@ -1,4 +1,4 @@
-*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
+*! version 1.5.1 20261201 github.com/mdroste/stata-ctools
 *! original: Stata's sample (sample.ado 2.4.0, January 20, 2021)
 *! original: see help csample for details
 

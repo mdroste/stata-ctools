@@ -1,4 +1,4 @@
-*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
+*! version 1.5.1 20261201 github.com/mdroste/stata-ctools
 *! C-accelerated linear and cubic interpolation (ctools)
 *! original: Stata's ipolate (ipolate.ado 1.3.5, April 23, 2020)
 *! original: cipolate 1.0.0 (July 4, 2002) by Nicholas J. Cox

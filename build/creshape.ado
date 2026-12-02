@@ -1,4 +1,4 @@
-*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
+*! version 1.5.1 20261201 github.com/mdroste/stata-ctools
 *! C-accelerated reshape between wide and long form (ctools)
 *! original: Stata's reshape (reshape.ado 4.7.1, October 4, 2023)
 *! original: see help creshape for details

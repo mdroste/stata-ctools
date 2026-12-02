@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.0 20261129}{...}
+{* *! version 1.5.1 20261201}{...}
 {title:creplace — Exploratory acceleration of replace}
 
 {p 4 4 2}
