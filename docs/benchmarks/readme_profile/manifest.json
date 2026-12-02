@@ -1,14 +1,14 @@
 {
-  "date": "2026-11-28",
+  "date": "2026-12-01",
   "timezone": "America/Los_Angeles",
-  "cpu": "AMD Ryzen 9 9950X 16-Core Processor",
-  "logical_processors": 32,
-  "physical_processors": 16,
-  "memory_bytes": 100453961728,
-  "os": "Windows 11 Pro 10.0.26200",
-  "stata": "StataNow/MP 19.5 for Windows (64-bit x86-64), revision 14 Oct 2026",
+  "cpu": "Apple M4 Pro",
+  "logical_processors": 12,
+  "physical_processors": 12,
+  "memory_bytes": 51539607552,
+  "os": "macOS 26.7.1",
+  "stata": "StataNow/MP 19.5 for Unix (Apple Silicon), revision 04 Nov 2026",
   "stata_processors": 4,
-  "ctools_threads": 16,
+  "ctools_threads": 12,
   "seed": 95183,
   "sortseed": 95183,
   "observations": [
@@ -41,475 +41,227 @@
   },
   "variables": 20,
   "warmups": 0,
-  "repetitions": 2,
-  "repetition_note": "2 passes over the sizes, each a separate set of sessions; a published time is the smallest of the passes that timed that command at that size",
+  "repetitions": 1,
   "order": [
     "reference",
     "ctools"
   ],
-  "timer": "Stata timer around complete command; preparation/reloads/checks excluded",
-  "git_head_context": "d5ef37bf2dbb3126d16bf99ecd2e01165e12d019",
-  "source_identity": "Copy of the dev working tree on top of d5ef37bf2dbb3126d16bf99ecd2e01165e12d019 (ctools 1.4.0), tracked and untracked files alike, taken at 2026-11-28T02:01:22-08:00; it includes the uncommitted work of 2026-11-26/27 (new commands, speedups, vce(conley) and others). It is not on any branch; git stash create object d9cc62c6d96c7c658910687faf6ccddadd0ae847 holds its tracked files. The plugin was built in place in the dev checkout from that tree immediately before the copy. The measured plugin and wrappers are identified by the hashes below.",
-  "build_note": "Windows x86-64 OpenMP plugin built locally from that export with MSYS2 MINGW64 gcc 16.2 using the `make windows` flags; Stata loaded the export's build/ directory through CTOOLS_TEST_PLUGIN_DIR, ahead of the repository's build/.",
-  "execution_note": "Each size ran in one batch Stata session: the test data was made once, then every comparison ran in turn, the Stata command first and the ctools command second, each on a fresh copy of the data. A ctools command with several Stata counterparts was timed again in each of its comparisons. The run did not wait for an idle machine. The machine was a desktop in use, with other Stata sessions and compilations running: other processes used 179% of one logical processor on average (per session below, sampled every 5 s; percentages are of one logical processor).",
-  "sessions": {
-    "r1128A_1000000": {
-      "wall": 511.8,
-      "samples": 102,
-      "max_other_cpu_percent": 353,
-      "mean_other_cpu_percent": 179
-    },
-    "r1128A_10000000": {
-      "wall": 3221.8,
-      "samples": 643,
-      "max_other_cpu_percent": 404,
-      "mean_other_cpu_percent": 187
-    },
-    "r1128A_25000000": {
-      "wall": 3761.0,
-      "samples": 750,
-      "max_other_cpu_percent": 465,
-      "mean_other_cpu_percent": 173
-    },
-    "r1128B_1000000": {
-      "wall": 515.0,
-      "samples": 102,
-      "max_other_cpu_percent": 348,
-      "mean_other_cpu_percent": 179
-    },
-    "r1128B_10000000": {
-      "wall": 3189.2,
-      "samples": 636,
-      "max_other_cpu_percent": 421,
-      "mean_other_cpu_percent": 186
-    },
-    "r1128B_25000000": {
-      "wall": 3772.1,
-      "samples": 753,
-      "max_other_cpu_percent": 408,
-      "mean_other_cpu_percent": 174
-    }
-  },
-  "comparisons_not_measured": {},
+  "timer": "Stata timer around the command, excluding data generation, loading and checks.",
+  "release": "1.5.1",
+  "plugin_protocol": 5,
+  "git_head_context": "c6a923b7c0bdb11130261e0abf9c0ffaf02d6af5",
+  "source_identity": "Local Apple Silicon release build; the source digest covers the relative paths and SHA-256 hashes of the C/C++ source, headers and include files under src/.",
+  "source_tree_sha256": "51b47587b646b59eb8908a03a1d23074cdbcfc3383ba32257aabdfb59352b64c",
   "files": {
-    "measured-build/_cppmlhdfe_estat.ado": {
-      "sha256": "d5a523f326ab48c384db3fb053c38a4a8087857562dc0dc8c29a335697e5e541",
+    "build/_cppmlhdfe_estat.ado": {
+      "sha256": "4c9accb304a74616eb25813f7e9dfeb6fd7a47088e9453982091e8f86f6d2c31"
+    },
+    "build/_cppmlhdfe_footnote.ado": {
+      "sha256": "bf341c0956d347f76db53ab4ac01efc32594697b844b9fa4184a17d848b49290"
+    },
+    "build/_creghdfe_estat.ado": {
+      "sha256": "6c03ec56709cdda36eeca921a9fc1d2fd958c8737e60eb187c22dc9202b1c437"
+    },
+    "build/_creghdfe_footnote.ado": {
+      "sha256": "d0ce78ffadddea03a2c8b571a3e2346bed7b5ad857cac342a231414b7c5b6b25"
+    },
+    "build/_ctools_hdfe_boot.ado": {
+      "sha256": "4b5d9b73e64f93eacbb678dd38c34f311fd6cc42bba2f5aaa711717691a04e62"
+    },
+    "build/cbinscatter.ado": {
+      "sha256": "56993181b009112e2a516848d5025ef7c2656edbddf440ab0b30f21c654870f7"
+    },
+    "build/cbsample.ado": {
+      "sha256": "3b3369c9568b89d82b5e90bc5d16b7fd11c58621d48b3609f5c29c97574edb59"
+    },
+    "build/ccollapse.ado": {
+      "sha256": "4a780174ea00de55a1965627965b0c55ef95f5d4eaa187c9a60a5b4425c85c9b"
+    },
+    "build/cdecode.ado": {
+      "sha256": "69e6e90dfdbf45818b8e1959ef56b078f07124b7c4a9537cd31ca625898c3eba"
+    },
+    "build/cdestring.ado": {
+      "sha256": "fa8f018ff90f9c7c4c2dbf6542bfc3ef3656dc662f9a20fb2935e56c460fbdea"
+    },
+    "build/cdistinct.ado": {
+      "sha256": "aa2715d97b5233f929301924f647cbfb7069bc9e5a2af12fd56d4a210bdededa"
+    },
+    "build/cegen.ado": {
+      "sha256": "66809107d482bec3df0dc304d22508ede82d97d9804a73f034ff30a65bc88fac"
+    },
+    "build/cencode.ado": {
+      "sha256": "ed765912885a4a5b74b4fffb604d9d385cf26880036ebc533142af6f59e21b6d"
+    },
+    "build/cexport.ado": {
+      "sha256": "b1455aef76617b3442e0db53e94c99d5bca720b58ffb82ea571302964fd7ebef"
+    },
+    "build/cfuzzyjoin.ado": {
+      "sha256": "df7166b3d37d87ec9d5e1ad39eb794f90b16d84b4cbed7981b4f0479750df21f"
+    },
+    "build/cgeonear.ado": {
+      "sha256": "4a977fc4687ce890549e86c19c5a42ac9858af850db0e3b2716b815428303b30"
+    },
+    "build/chdfe.ado": {
+      "sha256": "01f3160cfd9ef2f14d49ce65e84382f7cddbfc4b36c9d4066914441abe7a696a"
+    },
+    "build/cimport.ado": {
+      "sha256": "06b5f1788d89bbfe31c8b0280af2cdf477a180d41ad3a64f91012b5f5803d561"
+    },
+    "build/cineq.ado": {
+      "sha256": "8802b5cf85fb3d8cbf50db82d10e08182cf2d0f73930cb3cff8fd3589e0ffc7e"
+    },
+    "build/cinterpolate.ado": {
+      "sha256": "9e8f07184090e68d36f15fe989f178ce0962f5f28b67e24e20fa28bbb8fcdb36"
+    },
+    "build/civreghdfe.ado": {
+      "sha256": "a4a32908649a17e8f25b3d7a7994cbc76f95b35d8c9bf99e217db7f3e36d3d11"
+    },
+    "build/civreghdfe_p.ado": {
+      "sha256": "8d50a41b65fb934a5f81649714117ac35ffb93bf01d34fc817d57cdd50aaeb57"
+    },
+    "build/cjoinby.ado": {
+      "sha256": "bd5e8332c4a0303f799809fe852d91bfc395336ee1c7bb4be1c248c2974bf6c9"
+    },
+    "build/cmerge.ado": {
+      "sha256": "7f6702f1270805a3c6443bdf76f3c74f7cb03c8433c4d395cd58395ae729c4b7"
+    },
+    "build/cppmlhdfe.ado": {
+      "sha256": "2d111e027c123f199774681317713f44bcd027b1ec745df772fb44b579402905"
+    },
+    "build/cppmlhdfe_p.ado": {
+      "sha256": "60c8a655f40a13edbb0d63848f5c5b9d4d5a670306ffbfd2f8f89d179d7e238b"
+    },
+    "build/cpsmatch.ado": {
+      "sha256": "fa5d315cb2de681e1be1101ff7cdcda364ef2035985e77c2d6fa792649f40111"
+    },
+    "build/cqreg.ado": {
+      "sha256": "1e33d338c1d4d2b7083b43f4add7f34065372c934cdfc095f3e82ebdca0c8553"
+    },
+    "build/crangejoin.ado": {
+      "sha256": "959d71bfecb71cf94b5c95b52949da2f0e6ae833facf372b7c68bea8673390cf"
+    },
+    "build/crangestat.ado": {
+      "sha256": "4bea14ab60c83c34f3dfd8b6e8fcef8bce0ca4677784c6d193d70c6072a4d6a7"
+    },
+    "build/creghdfe.ado": {
+      "sha256": "fe2bddce04d98a5b64efb88f12be584454e101dab80a718478c949e9c86c947b"
+    },
+    "build/creghdfe_p.ado": {
+      "sha256": "63db6d509386611710606014bf77a21f5ba9494773b4db55e2ab4b39b472f008"
+    },
+    "build/creplace.ado": {
+      "sha256": "492918ccb59d18251f75c0995f81f7c9a94a85f43b2c65cb9ff3e6e1d61ece81"
+    },
+    "build/creshape.ado": {
+      "sha256": "8b53863f860d7e078972854c9ca8d5924aa69a12eb401a200c4908559a6e69dd"
+    },
+    "build/csample.ado": {
+      "sha256": "a25448a55b53401686092cdc5e45a123dc1ec9ff7ec5f0fc7c838bcf8f0700c3"
+    },
+    "build/csort.ado": {
+      "sha256": "82ada627105f066ad106a3db0fac64f31075bcc38aa77f129c83a1554b5ae82b"
+    },
+    "build/csplit.ado": {
+      "sha256": "8dd90d0f27ecd28822805a1a7da7fcf2972abc023137ecce8a17d19ab35ae84b"
+    },
+    "build/csql.ado": {
+      "sha256": "9c70ccc4b2aa70c506a743c1faec68332915ba10a3e687398955cc92560722eb"
+    },
+    "build/ctools.ado": {
+      "sha256": "0684ead2b87c5e5ef2b7511ed1ba875538b4af2ef94780dc1be797080d5140b8"
+    },
+    "build/ctsfill.ado": {
+      "sha256": "30373ca8e8ad5811ef89bc1026efc6d9b590a1da8cb8c0ffe9b0af50225af5ae"
+    },
+    "build/cwinsor.ado": {
+      "sha256": "8b8171c273bc0c0659bbc44a672745031d99452842d737eff12d27278f23491f"
+    },
+    "build/ctools_mac_arm.plugin": {
+      "sha256": "4d0a1192afdfedf24caeef486a1ee9d0ee5b24bab5677917f223fc86361a82a7"
+    },
+    "benchmarks/profiles.do": {
+      "sha256": "f928bfe429d8e2c96caa9695367da961fd68d24e0ff480381edba52196e34227"
+    },
+    "benchmarks/cfuzzyjoin.do": {
+      "sha256": "3bc9d5c3af220a9e17e28707aa8ac6df9a77b5f1401c01d514287aa4318c39b6"
+    },
+    "reference/distinct.ado": {
+      "sha256": "122a7b202a662e25e1a47f8b2bc0742b8c4c16bdaa1bb6c9a4e52c039bf22256",
       "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools"
+        "*! 1.4.3 NJC 3 September 2023        "
       ]
     },
-    "measured-build/_cppmlhdfe_footnote.ado": {
-      "sha256": "52b3964e1daa07d053d2f84ea28d876cc8716d4c9b797dd42c5f482c52b392bc",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools"
-      ]
-    },
-    "measured-build/_creghdfe_estat.ado": {
-      "sha256": "45a1fcbf610086aba0d43ea3bf1926c791606bb680c5a7376d8c726df52fb7aa",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools"
-      ]
-    },
-    "measured-build/_creghdfe_footnote.ado": {
-      "sha256": "c2222f84d1e9e54347eb769362b7ee615dc55dadfa0e8c758d0a803faf9b5c81",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools"
-      ]
-    },
-    "measured-build/_ctools_hdfe_boot.ado": {
-      "sha256": "018fbad32c383fdd99534a94cf808f98e07afa909d3a87f0751982e08604000a",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! Bootstrap options and Stata-RNG draws of the HDFE estimators."
-      ]
-    },
-    "measured-build/cbinscatter.ado": {
-      "sha256": "4a3378183f4bfcf45541c03fe8c8f2dea33230bfae8d85e24612c5297ad66bcd",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! original: binscatter 7.02 (November 24, 2013) by Michael Stepner",
-        "*! original: binsreg 2.2 (August 20, 2026) by Matias D. Cattaneo, Richard K. Crump, Max H. Farrell, and Yingjie Feng",
-        "*! original: see help cbinscatter for details"
-      ]
-    },
-    "measured-build/cbsample.ado": {
-      "sha256": "4a7997dff398459fcb0569448a157d5f099370af7df8a6cd124cb58dd26508a5",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! original: Stata's bsample (bsample.ado 2.0.8, January 17, 2025)",
-        "*! original: see help cbsample for details"
-      ]
-    },
-    "measured-build/ccollapse.ado": {
-      "sha256": "cbd34965a9da654d188b6c55f66d3cd6caa02dbda6a652933a563a56ae804585",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! C-accelerated collapse: make a dataset of summary statistics",
-        "*! original: Stata's collapse (collapse.ado 6.2.2, June 28, 2020)",
-        "*! original: see help ccollapse for details"
-      ]
-    },
-    "measured-build/cdecode.ado": {
-      "sha256": "55f3f7e849a30bd04a470eb904c79c7e942ca9d468dfbe143439144dffd742de",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! original: Stata's decode (built in)",
-        "*! original: see help cdecode for details"
-      ]
-    },
-    "measured-build/cdestring.ado": {
-      "sha256": "bdd0abc80d0a7a1fe88ef2f96e63102d73145ee5270ae5c7824e652cac9113d3",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! original: Stata's destring (destring.ado 2.4.4, September 15, 2016), originally written by Nicholas J. Cox",
-        "*! original: see help cdestring for details"
-      ]
-    },
-    "measured-build/cdistinct.ado": {
-      "sha256": "bd692955b9a07fc909adb40190f90dc5040463a0a445f10b29f6669b00238a2e",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! C-accelerated distinct value counts",
-        "*! original: distinct 1.4.3 (September 3, 2023) by Gary Longton and Nicholas J. Cox",
-        "*! original: see help cdistinct for details"
-      ]
-    },
-    "measured-build/cegen.ado": {
-      "sha256": "7c533547701743e4b6903c765b4d04407a29121c10d4e4706d3691bebca207b3",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! original: Stata's egen (egen.ado 3.4.2, April 13, 2020)",
-        "*! original: egen xtile() 2.1 (January 14, 2019) from egenmore by Ulrich Kohler and Nicholas J. Cox",
-        "*! original: see help cegen for details"
-      ]
-    },
-    "measured-build/cencode.ado": {
-      "sha256": "fc00d89ca7e6bbcf3597270b5f925413f683603756ed4f9a44218ea49c4a376b",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! original: Stata's encode (built in)",
-        "*! original: see help cencode for details"
-      ]
-    },
-    "measured-build/cexport.ado": {
-      "sha256": "37a7fc0d35b1f0d6972e772e8f6679af2c28ba9bc9fa1a155b7b297aeb287b02",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! original: Stata's export delimited (export_delimited.ado 1.0.9, June 13, 2020)",
-        "*! original: Stata's export excel (export_excel.ado 1.1.1, July 30, 2018)",
-        "*! original: see help cexport for details"
-      ]
-    },
-    "measured-build/cfuzzyjoin.ado": {
-      "sha256": "34faed2b651d0a55c5bda2eb41f479991542b70ada23be5facdec02d24e5fe4a",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! C-accelerated fuzzy joins: record linkage, similarity joins and grouping of similar strings (ctools)",
-        "*! original: reclink 1.7 (January 14, 2010) by Michael Blasnik",
-        "*! original: matchit 1.5.2 (May 2020) by Julio D. Raffo",
-        "*! original: strgroup 1.0.4 (December 17, 2021) by Julian Reif",
-        "*! original: see help cfuzzyjoin for details"
-      ]
-    },
-    "measured-build/cgeonear.ado": {
-      "sha256": "792360a1acebacc96c2cbffa3b58460980dc4c5415f618a1ebc99b09763dd565",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! C-accelerated nearest neighbors and geodetic distances (ctools)",
-        "*! original: geonear 2.0.3 (September 4, 2019) by Robert Picard",
-        "*! original: geodist 1.1.0 (June 18, 2019) by Robert Picard",
-        "*! original: see help cgeonear for details"
-      ]
-    },
-    "measured-build/chdfe.ado": {
-      "sha256": "d27e68ba15acee0f6e248829315d5ec80afb7fdea6f79e441540e8f9323f6a43",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! Remove absorbed fixed effects from a list of variables",
-        "*! original: hdfe 3.2.9 (February 21, 2016; SSC distribution of August 6, 2016) by Sergio Correia",
-        "*! original: see help chdfe for details"
-      ]
-    },
-    "measured-build/cimport.ado": {
-      "sha256": "7c861956830894770f210feae7b9e674e2c5993bfb69b7874c409dd888a860dc",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! original: Stata's import delimited (import_delimited.ado 1.3.5, April 18, 2022)",
-        "*! original: Stata's import excel (import_excel.ado 1.0.15, September 20, 2019)",
-        "*! original: see help cimport for details"
-      ]
-    },
-    "measured-build/cineq.ado": {
-      "sha256": "101f522c899e01967b34881f7a7b5895a20797262806beac75d7b9f5df25615c",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! C-accelerated inequality measures and distributional statistics",
-        "*! original: ineqdeco 2.2.0 (March 2024) by Stephen P. Jenkins",
-        "*! original: ineqdec0 2.2.0 (March 2024) by Stephen P. Jenkins",
-        "*! original: see help cineq for details"
-      ]
-    },
-    "measured-build/cinterpolate.ado": {
-      "sha256": "8cfda2a0347b4fa0c926312b7345785ded99d8b78ac31d66c2f790737c8b18c2",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! C-accelerated linear and cubic interpolation (ctools)",
-        "*! original: Stata's ipolate (ipolate.ado 1.3.5, April 23, 2020)",
-        "*! original: cipolate 1.0.0 (July 4, 2002) by Nicholas J. Cox",
-        "*! original: see help cinterpolate for details"
-      ]
-    },
-    "measured-build/civreghdfe.ado": {
-      "sha256": "492a2dcb3ededfb85da9141dad35929ea3a3809924fe8e3190bff5b83808f7f0",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! original: ivreghdfe 1.1.4 (November 29, 2025) by Sergio Correia",
-        "*! original: ivreg2 4.1.12 (August 14, 2024) by Christopher F Baum, Mark E Schaffer, and Steven Stillman",
-        "*! original: see help civreghdfe for details"
-      ]
-    },
-    "measured-build/civreghdfe_p.ado": {
-      "sha256": "744d32a77a80ecd58e51e09d6bb57276f6fd6302b2510f9503f9c3c08e5aeed2",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools"
-      ]
-    },
-    "measured-build/cjoinby.ado": {
-      "sha256": "09545c83d98e1a50e562add9aa48f2c03a5b7d84e277c14adc28430bf65cceb8",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! C-accelerated joinby: all pairwise combinations within groups (ctools)",
-        "*! original: Stata's joinby (joinby.ado 2.1.0, December 22, 2022)",
-        "*! original: see help cjoinby for details"
-      ]
-    },
-    "measured-build/cmerge.ado": {
-      "sha256": "ff8d802d34af8291c1afc065c02f4e2c50544074aaf45bce8f988055090e9767",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! original: Stata's merge (merge.ado 3.2.13, September 12, 2023)",
-        "*! original: see help cmerge for details"
-      ]
-    },
-    "measured-build/cppmlhdfe.ado": {
-      "sha256": "015247945e9e54e740841055668c13cadb1d13387f70eca82fdcc41e5b2d6425",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! original: ppmlhdfe 2.3.3 (November 2, 2025) by Sergio Correia, Paulo Guimar\u00e3es, and Thomas Zylkin",
-        "*! original: see help cppmlhdfe for details"
-      ]
-    },
-    "measured-build/cppmlhdfe_p.ado": {
-      "sha256": "432073af0705784bb958a4dde478b98dcee3fac99ccbdcfc4185869975c216c4",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools"
-      ]
-    },
-    "measured-build/cpsmatch.ado": {
-      "sha256": "0c7f298405862673f606397084fed5d1a77b80992e7b9e76690304f1d2efcce5",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! original: psmatch2 4.1.0 (June 11, 2026) by Edwin Leuven and Barbara Sianesi",
-        "*! original: see help cpsmatch for details"
-      ]
-    },
-    "measured-build/cqreg.ado": {
-      "sha256": "f26b71856e1b8df063ab06e09a1fc9c10a6945fc4388ba4a55834a320e40589f",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! original: Stata's qreg (qreg.ado 4.4.2, May 8, 2020)",
-        "*! original: see help cqreg for details"
-      ]
-    },
-    "measured-build/crangejoin.ado": {
-      "sha256": "9fc0224a0b38d4f9acbc7b7cc53b7b75aa362a9bf3290ec563728076cf3bb443",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! C-accelerated interval joins (ctools)",
-        "*! original: rangejoin 1.1.3 (April 13, 2021) by Robert Picard",
-        "*! original: see help crangejoin for details"
-      ]
-    },
-    "measured-build/crangestat.ado": {
-      "sha256": "1b27c7d34146ea9ed1fc0bfec0bf2ce2e188ef4d90bfc618e2dcfa0097f89e9f",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! original: rangestat 1.1.1 (May 9, 2017) by Robert Picard, Nicholas J. Cox, and Roberto Ferrer",
-        "*! original: see help crangestat for details"
-      ]
-    },
-    "measured-build/creghdfe.ado": {
-      "sha256": "8b50987dd806b82f0f4086361947b63c2124424e839f43ba4e4d3a542be8a429",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! original: reghdfe 6.13.1 (January 10, 2026) by Sergio Correia and Noah Constantine",
-        "*! original: see help creghdfe for details"
-      ]
-    },
-    "measured-build/creghdfe_p.ado": {
-      "sha256": "357ee23998d51ce6323fa3be1adde3b25884d392acfd1572c715c231468bb8bb",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools"
-      ]
-    },
-    "measured-build/creshape.ado": {
-      "sha256": "e3c8b6a9b8fd7ffc20a49af2ac6bcdc6cd923879369cc2fd8523816431c711b4",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! C-accelerated reshape between wide and long form (ctools)",
-        "*! original: Stata's reshape (reshape.ado 4.7.1, October 4, 2023)",
-        "*! original: see help creshape for details"
-      ]
-    },
-    "measured-build/csample.ado": {
-      "sha256": "5214157b01f289c74ba7018b7d8f785732ee2d89ec3d54f3ca579096c85f6b3f",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! original: Stata's sample (sample.ado 2.4.0, January 20, 2021)",
-        "*! original: see help csample for details"
-      ]
-    },
-    "measured-build/csort.ado": {
-      "sha256": "ad20717bbedaaae574b36334e19816ecae7acb894717b8bca15521824eb20b4b",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! original: Stata's sort (built in)",
-        "*! original: see help csort for details"
-      ]
-    },
-    "measured-build/csplit.ado": {
-      "sha256": "54ae91a765c68d4227e4ddad53744535fa74b75ac12ed1627e430858dba9bf7d",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! C-accelerated string splitting (ctools)",
-        "*! original: Stata's split (split.ado 2.1.0, November 2, 2021), written by Nicholas J. Cox",
-        "*! original: see help csplit for details"
-      ]
-    },
-    "measured-build/csql.ado": {
-      "sha256": "7472a02c9b28bea2a269bc693199c6c96eda822a828d91f1d8bcbd9f9b6e3338",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! SQL queries on Stata data and on Parquet, CSV, JSON and .dta files, through DuckDB (ctools)"
-      ]
-    },
-    "measured-build/ctools.ado": {
-      "sha256": "2ac49acd6fd688bbaed0f8c789184f01b93c92aba1dd3553cd1371e5f1855dd3",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools"
-      ]
-    },
-    "measured-build/ctools_windows.plugin": {
-      "sha256": "8f7a8dc9a73a334e6f4102a5c314f236e048e1a7c9bcba372b009cbf99de69f4"
-    },
-    "measured-build/ctsfill.ado": {
-      "sha256": "862b44ea9c5da3aad952614a6c79a4e2b2223112f9e2f811a843a7cd4aded277",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! C-accelerated filling of gaps in time-series and panel data (ctools)",
-        "*! original: Stata's tsfill (tsfill.ado 6.2.1, May 2, 2007)",
-        "*! original: see help ctsfill for details"
-      ]
-    },
-    "measured-build/cwinsor.ado": {
-      "sha256": "3315b2a9fd8897a366dcc1adc9b13ecab918513afe4b3381e597e1bf6e45f9a2",
-      "version_comments": [
-        "*! version 1.4.0 20261127 github.com/mdroste/stata-ctools",
-        "*! original: winsor2 1.1 (December 16, 2014) by Yujun Lian",
-        "*! original: gstats winsor from gtools 1.10.1 (December 5, 2022) by Mauricio Caceres Bravo",
-        "*! original: see help cwinsor for details"
-      ]
-    },
-    "validation/performance/profiles.do": {
-      "sha256": "671ecbac16cf2bb17d9a1e04091a78c97f3adca0a8427d2936782e345092491e"
-    },
-    "generated-workload": {
-      "sha256": "f1ca80e8d1982b459547cdf37584a8416a80839a14dba674088a51ba1992b264"
-    }
-  },
-  "reference_files": {
-    "~/ado/plus/d/distinct.ado": {
-      "sha256": "a3533d8951b745b34b7389049177157767e93a863c795682d9574f422a991dbe",
-      "version_comments": [
-        "*! 1.2.1 NJC 1 March 2012",
-        "*! 1.2.0 NJC 15 September 2008"
-      ]
-    },
-    "~/ado/plus/c/cipolate.ado": {
-      "sha256": "f51f4d34aaf81962998dd30d80bea48d086ad758b8beab5a8542168aa6805909",
-      "version_comments": [
-        "*! NJC 1.0.0 4 July 2002"
-      ]
-    },
-    "~/ado/plus/r/rangejoin.ado": {
-      "sha256": "4ad1654fee1677eeba5b6ff7f96b035969e83f39a6626af37a58923117d1710a",
+    "reference/rangejoin.ado": {
+      "sha256": "7b646bb7f9f3c93a13806666f6637f830c1706a67eb247aa2d7de86dac626111",
       "version_comments": [
         "*! version 1.1.3, 13apr2021, Robert Picard, robertpicard@gmail.com",
         "*! requires -rangestat- version 1.1.0, available from SSC"
       ]
     },
-    "~/ado/plus/r/rangestat.ado": {
-      "sha256": "44d62a97d889195e2228cba6b83c2e64fbb072792c7d27b817f141ee6ffa8ff0",
+    "reference/rangestat.ado": {
+      "sha256": "7bde60817b53fd3897ac2c626b82086b98de7ba45e54a895b8619346c778d552",
       "version_comments": [
         "*! 1.1.1\t\t\t09may2017",
         "*! 1.1.0\t\t\t16apr2017",
-        "*! 1.0.0            29mar2016",
+        "*! 1.0.0            29mar2016 ",
         "*! Robert Picard    picard@netbox.com",
-        "*! Nicholas J. Cox  n.j.cox@durham.ac.uk",
+        "*! Nicholas J. Cox  n.j.cox@durham.ac.uk ",
         "*! Roberto Ferrer   refp16@gmail.com"
       ]
     },
-    "~/ado/plus/g/gstats.ado": {
-      "sha256": "8b7eac7beba592e411d32e59c26334b12baa14b6c214feba603d480340ca8fbd",
+    "reference/gstats.ado": {
+      "sha256": "2bff86fa8036d0fdb282c0ba1437076dc2338d648cc153d384b00ee6205e7611",
       "version_comments": [
         "*! version 0.5.0 11Jun2019 Mauricio Caceres Bravo, mauricio.caceres.bravo@gmail.com",
         "*! Implementation of several statistical functions and transformations"
       ]
     },
-    "~/ado/plus/w/winsor2.ado": {
-      "sha256": "1b3cdaa8fc752a845863c5a27e22107fa9273cc4d861dd31f59e652728770f82"
+    "reference/winsor2.ado": {
+      "sha256": "91bb976b40aa6769215e8a5ff66dde65d9bb8a32e4f4f380af3419f9bb855c97",
+      "version_comments": [
+        "*! Inspirit of -winsor-(NJ Cox) and -winsorizeJ-(J Caskey)",
+        "*! Lian Yujun, arlionn@163.com, 2013-12-25",
+        "*! 1.1 2014.12.16"
+      ]
     },
-    "~/ado/plus/p/psmatch2.ado": {
-      "sha256": "e197609ab82234e3da7fd828d44184ae8e72550f77947741699dd182c8d84685",
+    "reference/psmatch2.ado": {
+      "sha256": "fef29e43dcb8007471a24bb3eeb43ca56bfa2d1fe8e47060275d80128f5f7de3",
       "version_comments": [
         "*! version 4.1.0 11jun2026 E. Leuven, B. Sianesi"
       ]
     },
-    "~/ado/plus/b/binscatter.ado": {
-      "sha256": "bbe1cb71673a4d39c2f177e3560a4ab6d7d6761b682e6b24d470272a42db7631",
+    "reference/binscatter.ado": {
+      "sha256": "22fdea36d927459d3b0a470a088479986040ed31c63fb1b7813f9227582d0496",
       "version_comments": [
         "*! version 7.02  24nov2013  Michael Stepner, stepner@mit.edu"
       ]
     },
-    "~/ado/plus/b/binscatter2.ado": {
-      "sha256": "c377c682dbeee38dc4b2cad5064543b7a82004b6dfa5b0f7964baa66e280e746",
+    "reference/binscatter2.ado": {
+      "sha256": "28bb98e20b745857b54f0c7632ed87c72689ee558f56a9c1ef95e46b8760447a",
       "version_comments": [
         "*! binscatter2, v0.91 (19jan2023), Michael Droste, mdroste@fas.harvard.edu"
       ]
     },
-    "~/ado/plus/b/binsreg.ado": {
-      "sha256": "801c2349c157ed8509336998ad77f71cf2c8b1bb0dce3739f5bcafe128049960",
+    "reference/binsreg.ado": {
+      "sha256": "4d098c8e481ca8ca1589fcb286438ab38f733eb7d948c0bc26982d3fa4722bb7",
       "version_comments": [
-        "*! version 2.2 20-AUG-2026"
+        "*! version 1.5 19-OCT-2024 "
       ]
     },
-    "~/ado/plus/r/reghdfe.ado": {
-      "sha256": "f9462bb7364055b138b223a495d4b0fd4b3c5e3bedc1fc886b75bf1546f9d66a",
+    "reference/reghdfe.ado": {
+      "sha256": "0c700ea38de4ed110d0cbb57acd3e24351a5ab68b61dd84fcb0e5bc8f02d941a",
       "version_comments": [
         "*! version 6.13.1 10Jan2026"
       ]
     },
-    "~/ado/plus/f/fereg.ado": {
-      "sha256": "c86d8625737761b3030d9f73f8fcb57dd06b57b7ff7264babe6a0c6ca6a80cf7",
+    "reference/fereg.ado": {
+      "sha256": "e1784549ddb8442373ec64c878f5fd439a613e87970448034c44c56741d6712e",
       "version_comments": [
         "*! fereg 0.6.8 OLS 22nov2026"
       ]
     },
-    "~/ado/plus/f/fereg_windows.plugin": {
-      "sha256": "7ab69e08483878c10ea90da839b475e678f36397c85ff7b94829216a4ed47a21"
-    },
-    "~/ado/plus/i/ivreghdfe.ado": {
-      "sha256": "b52ead3626c5aab41a6d6c58f928bdfca0aa91537ff762149ef3d8b700ee04ea",
+    "reference/ivreghdfe.ado": {
+      "sha256": "d1605318c15d3b7975b28a365e2176cd885fbf6b9378a60feaf97458c32d966e",
       "version_comments": [
         "*! ivreghdfe 1.1.4  29nov2025 (bugfix for github issue #61)",
         "*! ivreghdfe 1.1.3  04Jan2023 (bugfix for github issue #48)",
@@ -521,828 +273,397 @@
         "*! see end of file for version comments"
       ]
     },
-    "~/ado/plus/p/ppmlhdfe.ado": {
-      "sha256": "634177e7002345eb6b17f2e42a1f4c1685ea59e3f9839dbb316452876cab8b5c",
+    "reference/ppmlhdfe.ado": {
+      "sha256": "92888a6e4e67213c71e09a50f9ec043c0320828105b553757d6cee01ca5a0b82",
       "version_comments": [
         "*! version 2.3.3 02nov2025",
         "*! Authors: Sergio Correia, Paulo Guimar\u00e3es, Thomas Zylkin",
         "*! URL: https://github.com/sergiocorreia/ppmlhdfe"
       ]
     },
-    "~/ado/plus/f/feppml.ado": {
-      "sha256": "88b81443c4d56aafaccbec756403c4c7456e65726e05027be833c7ee0ea340a6",
+    "reference/feppml.ado": {
+      "sha256": "51ae09c71cfe4781447536aab9b12eed9f010f2d5ef187469b2687c6936da739",
       "version_comments": [
         "*! version 0.6.8 22nov2026"
       ]
     },
-    "~/ado/plus/h/hdfe.ado": {
-      "sha256": "3eb14309652a9be9186105ecc97a32f1c1437f3e9eb3bcee8736b7e4d4b73bec",
+    "reference/hdfe.ado": {
+      "sha256": "de5350d61c39032cd1378b0642699ccfce80f64876b6deff6f875bd2cc31e5a6",
       "version_comments": [
         "*! reghdfe 3.2.9 21feb2016",
         "*! Sergio Correia (sergio.correia@duke.edu)"
       ]
     },
-    "~/ado/plus/f/ftools.ado": {
-      "sha256": "459666a26fdcc67b798b0a38eab3dcefa6714c4e679745f99eca945f41b3cd88",
+    "reference/cipolate.ado": {
+      "sha256": "0dcc847e88bd0b9a6c7ea1739fb371ca2de6a0c5898dba887364e10bebaeac86",
+      "version_comments": [
+        "*! NJC 1.0.0 4 July 2002 "
+      ]
+    },
+    "reference/ftools.ado": {
+      "sha256": "c7eba3272b5fcd1dfa157e65c37840a051c6e2bf327d5ee31d42df65cf330b00",
       "version_comments": [
         "*! version 2.50.0 09jan2026"
       ]
     },
-    "~/ado/plus/i/ivreg2.ado": {
-      "sha256": "218a4066a075f4a33d2b476c96dad87b554d9b02319181b0f8f3faf1ca6629df",
+    "reference/ivreg2.ado": {
+      "sha256": "0e93b020dcd4d9b2806db9e4bb432fa0381756ec2c64dc50275957ad58ef3fb4",
       "version_comments": [
         "*! ivreg2 4.1.12  14aug2024",
         "*! authors cfb & mes",
         "*! see end of file for version comments"
       ]
     },
-    "~/ado/plus/r/ranktest.ado": {
-      "sha256": "197ad146f8937e562c2e04b55a2f78d43f293ea90c5886a6d08069c8c77e6657",
+    "reference/geonear.ado": {
+      "sha256": "70aa47f8d5ba1833a6920a07a257242d0acfb720a213cd92f0a27a19dce53990",
       "version_comments": [
-        "*! ranktest 2.0.04  21sept2020",
-        "*! authors mes & fw; KP stat based on code by fk",
-        "*! see end of file for version comments"
+        "*! version 2.0.3  04sep2019 Robert Picard, robertpicard@gmail.com"
       ]
+    },
+    "reference/geodist.ado": {
+      "sha256": "8e7fb2c90692c3b49ee21489331853cd631537e64019f1d5ef92957cdb03c402",
+      "version_comments": [
+        "*! version 1.1.0  18jun2019 Robert Picard, picard@netbox.com"
+      ]
+    },
+    "reference/ineqdeco.ado": {
+      "sha256": "2ae1b0533f4420f436c8b5d98db09a0f90452ec1ecf590b241b0bff06aa5e755",
+      "version_comments": [
+        "*! 2.2.0 SPJ March 2024. Change from using -gsort- (speedup suggested Caspar Kaiser)",
+        "*! 2.1.0 SPJ Feb 2021 Add pweight so that use PVK's -rhsbsample- & svy bootstrap ",
+        "*! 2.0.2 SPJ May 2008 (fix bug arising if bygroup() and `touse' lead to no obs in a group)",
+        "*!   bug fix method provided by Austin Nichols (many thanks!)",
+        "*! 2.0.1 SPJ August 2006 (new vbles created as doubles)",
+        "*! 2.0.0 SPJ August 2006 (port to Stata 8.2; additional saved results), ",
+        "*!   with initial code rewriting contribution from Nick Cox (many thanks!)",
+        "*! version 1.6 April 2001 (made compatible with Stata 7; SSC)",
+        "*! version 1.0.1 Stephen P. Jenkins, April 1998   STB-48 sg104",
+        "*! Inequality indices, with optional decomposition by population subgroups"
+      ]
+    },
+    "reference/ineqdec0.ado": {
+      "sha256": "50e5941b3ceed329ac818de03297a5792f6b3e725423db928951c320008461f7",
+      "version_comments": [
+        "*! 2.2.0 SPJ March 2024. Change from using -gsort- (speedup suggested Caspar Kaiser)",
+        "*! 2.1.0 SPJ Feb 2021 Add pweight so that use PVK's -rhsbsample- & svy bootstrap ",
+        "*! 2.0.2 SPJ May 2008 (fix bug arising if bygroup() and `touse' lead to no obs in a group)",
+        "*!   bug fix method provided by Austin Nichols (many thanks!)",
+        "*! 2.0.1 SPJ August 2006 (new vbles created as doubles)",
+        "*! 2.0.0 SPJ August 2006 (port to Stata 8.2; additional saved results), ",
+        "*!   with initial code rewriting contribution from Nick Cox (many thanks!)",
+        "*! version 1.6 April 2001 (made compatible with Stata 7; SSC)",
+        "*! version 1.0.1 Stephen P. Jenkins, April 1998   STB-48 sg104",
+        "*! Inequality indices, with optional decomposition by population subgroups"
+      ]
+    },
+    "reference/hashsort.ado": {
+      "sha256": "fd0560f278e88f09d8a22ca60b292646b5d0c8bb6cddce12568da4bbd5a21ec8",
+      "version_comments": [
+        "*! version 1.0.1 23Jan2019 Mauricio Caceres Bravo, mauricio.caceres.bravo@gmail.com",
+        "*! Hash-based implementation of -sort- and -gsort- using C-plugins"
+      ]
+    },
+    "reference/fmerge.ado": {
+      "sha256": "1c2d18a8d72a12f68a7f743fb14c7a8186ece35ae05b0f75093ebc0133bcd697",
+      "version_comments": [
+        "*! version 2.10.0 3apr2017"
+      ]
+    },
+    "reference/join.ado": {
+      "sha256": "34a6141b43e66a25982f9514bdb8721a167091508a525114449db1648da3b18a",
+      "version_comments": [
+        "*! version 2.48.0 29mar2021"
+      ]
+    },
+    "reference/fcollapse.ado": {
+      "sha256": "bec0014c804a413e40451d1a83e5faee7766dd442d812fe9549b2f8f878a2004",
+      "version_comments": [
+        "*! version 2.49.0 06may2022"
+      ]
+    },
+    "reference/fegen.ado": {
+      "sha256": "c5d1638f193b142e9c7529b3f36fcf53486d68689b320d21ff7e8cdd93c50e25",
+      "version_comments": [
+        "*! version 2.9.0 28mar2017"
+      ]
+    },
+    "reference/gcollapse.ado": {
+      "sha256": "a9b9c3f4a93a9394d7977be7a95cab21d3bcf22a3d83c1d5050a1bcce3abb8b7",
+      "version_comments": [
+        "*! version 1.3.1 03Nov2021 Mauricio Caceres Bravo, mauricio.caceres.bravo@gmail.com",
+        "*! -collapse- implementation using C for faster processing"
+      ]
+    },
+    "reference/gegen.ado": {
+      "sha256": "890f27222b837552480a799a6c7d6e89d6172ae33a0a0293e9987d0215c8b644",
+      "version_comments": [
+        "*! implementation -egen- using C for faster processing"
+      ]
+    },
+    "reference/greshape.ado": {
+      "sha256": "8480237715a6b6433b983acaacffe873b9cf39c5059ca3029df7511d57ce9702",
+      "version_comments": [
+        "*! version 0.5.0 26Jan2020 Mauricio Caceres Bravo, mauricio.caceres.bravo@gmail.com",
+        "*! Fast implementation of reshape using C plugins"
+      ]
+    },
+    "reference/fastreshape.ado": {
+      "sha256": "e4cb9a4d9a5a9cecfc8fa177072eb79a52cb027f8d01135e80ea70ee12f73277",
+      "version_comments": []
+    },
+    "reference/gdistinct.ado": {
+      "sha256": "c79d77b4dfaab72da80cb354ecfc69959ac7dca871c72f5086e980f494904113",
+      "version_comments": [
+        "*! version 1.0.1 23Jan2019 Mauricio Caceres Bravo, mauricio.caceres.bravo@gmail.com",
+        "*! -distinct- implementation using C for faster processing"
+      ]
+    },
+    "reference/gregress.ado": {
+      "sha256": "fc4ecbd5bfb703616c8e579827f113c60c13ddbfeff67f4bbd4c71a10776711a",
+      "version_comments": [
+        "*! version 0.2.1 14Apr2020 Mauricio Caceres Bravo, mauricio.caceres.bravo@gmail.com",
+        "*! Estimate linear regression via OLS by group and with HDFE"
+      ]
+    },
+    "reference/givregress.ado": {
+      "sha256": "46ac72ad1d2d4be5c8962421429d149a75e9459dde47eacb6cdc105781d1c1ef",
+      "version_comments": [
+        "*! version 0.1.1 14Apr2020 Mauricio Caceres Bravo, mauricio.caceres.bravo@gmail.com",
+        "*! Estimate IV regression via 2SLS by group and with HDFE"
+      ]
+    },
+    "reference/gpoisson.ado": {
+      "sha256": "29e4bf63ee9e37958afa3e1e3b5f5abc5f7eb7a92733df7289cfc505e7e58b7f",
+      "version_comments": [
+        "*! version 0.2.1 14Apr2020 Mauricio Caceres Bravo, mauricio.caceres.bravo@gmail.com",
+        "*! Estimate poisson regression via IRLS by group and with HDFE"
+      ]
+    },
+    "reference/pq.ado": {
+      "sha256": "cef740d1a1a1a740d5b2ccdd95885499921045f84aedbf73041bf328af2607fa",
+      "version_comments": [
+        "*! pq - read/write parquet files with stata",
+        "*! Version 4.0.5 - Fix note text round-trip: no stray quotes in notes restored by `pq use`",
+        "*!         4.0.4 - Write strings as large_string (not string_view) for R arrow compatibility",
+        "*!         4.0.3 - Fix memory spike issues on hive partitions and subset loads",
+        "*! \t\t   4.0.2 - Allow limit core usage with pq set_threads",
+        "*!         4.0.1 - Add Stata metadata round-tripping (variable/value labels, notes, formats,",
+        "*!                 characteristics) through `pq save`/`pq use`. Faster `pq use`: batched variable",
+        "*!                 allocation cuts load time up to ~4x on large files and ~7x on wide files",
+        "*!                 (see benchmarks.md).  Add metadata roundtrip of stata types.",
+        "*!         3.0.9 - Add safe_int64 option: error (naming columns) when Int64/UInt64 values exceed"
+      ]
+    },
+    "reference/reclink.ado": {
+      "sha256": "15056a5b2b3d7ea3264509b35e78c61d3591adbb5e7a0ac199c783ce12a4009f",
+      "version_comments": [
+        "*! v 1.7 14-Jan-2010 M. Blasnik:  Record Linkage",
+        "*! 1.7 fixes typo in winkler adjustment to bigram calculation that prevented the adjustment",
+        "*! 1.6 fixes file paths with spaces -- encloses all file references in double quotes",
+        "*! 1.5 fixes bug introduced in second release and orblock none bug"
+      ]
+    },
+    "reference/matchit.ado": {
+      "sha256": "b3cd7ad3bb549d86e459fd11e5ba7e527ad60b416e641cd48d9eb4cc3374c79c",
+      "version_comments": [
+        "*! 1.5.2 J.D. Raffo May 2020"
+      ]
+    },
+    "reference/freqindex.ado": {
+      "sha256": "f805a0a06c34bea2209f8bbb8adbfc2e6a685b9fff48e3406030ed25e82d5427",
+      "version_comments": [
+        "*! 1.3.1 J.D. Raffo April 2019"
+      ]
+    },
+    "reference/strgroup.ado": {
+      "sha256": "3e9aebdd93a8d7c81e6493c9b0f8a8fe3339e3dc5841ef43c5b20080ed3101ea",
+      "version_comments": [
+        "*! strgroup 1.0.4 17dec2021 by Julian Reif"
+      ]
+    },
+    "reference/pq.plugin": {
+      "sha256": "577a7fcca145296acc431c8b46f52cfcfdf05918f9cf5a485e643cb3a5865464"
+    },
+    "reference/strgroup.unix.plugin": {
+      "sha256": "5211cb99e23c11a58a0397fda6fef79e509da08fd76373d4c436205c749d9bb0"
+    },
+    "reference/gtools_macosx_v3.plugin": {
+      "sha256": "45f4d5599c0f85158da5b263f92e4c1328b95979e4ecd00ef161d0d5e8e3d5c1"
+    },
+    "build-dependency/libomp.a": {
+      "sha256": "08f274d839cf5d91f7406bbfc9a3c250c59377039952d86798ff30e93731821b"
+    },
+    "Makefile": {
+      "sha256": "15421f6947a45a279b40fa0419e988c9a00640cc414b7ad049ebaed95d7b897f"
+    },
+    "scripts/build.mk": {
+      "sha256": "698509d8331da9094fe529e67b1df44ad277fcc54543d59c4068575d63814fb4"
     }
   },
-  "completed_calls": 1132,
-  "command_failures": 0,
-  "basic_check_failures": 0,
+  "sessions": {
+    "1000000": {
+      "wall_seconds": 267.0
+    },
+    "10000000": {
+      "wall_seconds": 1827.0
+    },
+    "25000000": {
+      "wall_seconds": 2436.0
+    }
+  },
+  "comparisons_not_measured": {},
+  "command_runs": {},
+  "fuzzy_join": {
+    "observations": [
+      1000,
+      2000,
+      5000
+    ],
+    "ctools_only_observations": [
+      50000
+    ],
+    "repetitions": 1,
+    "seconds": [
+      {
+        "task": "group",
+        "observations": 1000,
+        "method": "ref",
+        "seconds": 0.068
+      },
+      {
+        "task": "group",
+        "observations": 1000,
+        "method": "c",
+        "seconds": 0.003
+      },
+      {
+        "task": "match",
+        "observations": 1000,
+        "method": "ref",
+        "seconds": 9.656
+      },
+      {
+        "task": "match",
+        "observations": 1000,
+        "method": "c",
+        "seconds": 0.003
+      },
+      {
+        "task": "link",
+        "observations": 1000,
+        "method": "ref",
+        "seconds": 3.042
+      },
+      {
+        "task": "link",
+        "observations": 1000,
+        "method": "c",
+        "seconds": 0.009
+      },
+      {
+        "task": "group",
+        "observations": 2000,
+        "method": "ref",
+        "seconds": 0.259
+      },
+      {
+        "task": "group",
+        "observations": 2000,
+        "method": "c",
+        "seconds": 0.001
+      },
+      {
+        "task": "match",
+        "observations": 2000,
+        "method": "ref",
+        "seconds": 36.699
+      },
+      {
+        "task": "match",
+        "observations": 2000,
+        "method": "c",
+        "seconds": 0.005
+      },
+      {
+        "task": "link",
+        "observations": 2000,
+        "method": "ref",
+        "seconds": 11.762
+      },
+      {
+        "task": "link",
+        "observations": 2000,
+        "method": "c",
+        "seconds": 0.025
+      },
+      {
+        "task": "group",
+        "observations": 5000,
+        "method": "ref",
+        "seconds": 1.644
+      },
+      {
+        "task": "group",
+        "observations": 5000,
+        "method": "c",
+        "seconds": 0.006
+      },
+      {
+        "task": "match",
+        "observations": 5000,
+        "method": "ref",
+        "seconds": 231.175
+      },
+      {
+        "task": "match",
+        "observations": 5000,
+        "method": "c",
+        "seconds": 0.019
+      },
+      {
+        "task": "link",
+        "observations": 5000,
+        "method": "ref",
+        "seconds": 33.359
+      },
+      {
+        "task": "link",
+        "observations": 5000,
+        "method": "c",
+        "seconds": 0.139
+      },
+      {
+        "task": "group",
+        "observations": 50000,
+        "method": "c",
+        "seconds": 0.444
+      },
+      {
+        "task": "match",
+        "observations": 50000,
+        "method": "c",
+        "seconds": 1.793
+      },
+      {
+        "task": "link_required",
+        "observations": 50000,
+        "method": "c",
+        "seconds": 1.056
+      }
+    ]
+  },
   "result_files": {
     "timings.csv": {
-      "sha256": "9a34ad87ef68f8dfdcd909e1b8917529e14ce959aa8b217f307c67c0284ef8f7"
+      "sha256": "165e6ebf96c58db17cd578c594c3e814314f83bc1328062a68178d38d414e916"
     },
     "results.md": {
-      "sha256": "566e60af02f51667e434edde9695c172928e0ddf723f2ec9a23c377244cebee8"
-    }
-  },
-  "ctools_threads_note": "ctools commands ran without threads(); the thread policy resolved to 16 (automatic: usable CPUs, at most 16). Stata references used set processors 4, the license limit; fereg and feppml used their own default thread count.",
-  "command_runs": {
-    "export": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "d49ac3ac13414189bc01e5628beff328818123b7",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "31e79dffa42e90ecd6ae11c8b0921fc3ba051485815c167a48db1ac7f5a9ad8b"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
+      "sha256": "29b2293ee8aefc64f651a44b7ea55540bfa59d9036a6dda88c482fb49a16d209"
     },
-    "export_excel": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "d49ac3ac13414189bc01e5628beff328818123b7",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "31e79dffa42e90ecd6ae11c8b0921fc3ba051485815c167a48db1ac7f5a9ad8b"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000
-      ]
+    "speedups.svg": {
+      "sha256": "bee586329348cac2e8c42bd204044813c3f31ae0af3efdc28c2a810bfae1e9b5"
     },
-    "export_spss": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "d49ac3ac13414189bc01e5628beff328818123b7",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "31e79dffa42e90ecd6ae11c8b0921fc3ba051485815c167a48db1ac7f5a9ad8b"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000
-      ]
-    },
-    "export_sasxport8": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "d49ac3ac13414189bc01e5628beff328818123b7",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "31e79dffa42e90ecd6ae11c8b0921fc3ba051485815c167a48db1ac7f5a9ad8b"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000
-      ]
-    },
-    "export_dbase": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "d49ac3ac13414189bc01e5628beff328818123b7",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "31e79dffa42e90ecd6ae11c8b0921fc3ba051485815c167a48db1ac7f5a9ad8b"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000
-      ]
-    },
-    "export_pq": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "d49ac3ac13414189bc01e5628beff328818123b7",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "31e79dffa42e90ecd6ae11c8b0921fc3ba051485815c167a48db1ac7f5a9ad8b"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "import": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "d49ac3ac13414189bc01e5628beff328818123b7",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "31e79dffa42e90ecd6ae11c8b0921fc3ba051485815c167a48db1ac7f5a9ad8b"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "import_excel": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "d49ac3ac13414189bc01e5628beff328818123b7",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "31e79dffa42e90ecd6ae11c8b0921fc3ba051485815c167a48db1ac7f5a9ad8b"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000
-      ]
-    },
-    "import_spss": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "d49ac3ac13414189bc01e5628beff328818123b7",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "31e79dffa42e90ecd6ae11c8b0921fc3ba051485815c167a48db1ac7f5a9ad8b"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000
-      ]
-    },
-    "import_sas": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "d49ac3ac13414189bc01e5628beff328818123b7",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "31e79dffa42e90ecd6ae11c8b0921fc3ba051485815c167a48db1ac7f5a9ad8b"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000
-      ]
-    },
-    "import_sasxport8": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "d49ac3ac13414189bc01e5628beff328818123b7",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "31e79dffa42e90ecd6ae11c8b0921fc3ba051485815c167a48db1ac7f5a9ad8b"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000
-      ]
-    },
-    "import_dbase": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "d49ac3ac13414189bc01e5628beff328818123b7",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "31e79dffa42e90ecd6ae11c8b0921fc3ba051485815c167a48db1ac7f5a9ad8b"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000
-      ]
-    },
-    "import_parquet": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "d49ac3ac13414189bc01e5628beff328818123b7",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "31e79dffa42e90ecd6ae11c8b0921fc3ba051485815c167a48db1ac7f5a9ad8b"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "import_pq": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "d49ac3ac13414189bc01e5628beff328818123b7",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "31e79dffa42e90ecd6ae11c8b0921fc3ba051485815c167a48db1ac7f5a9ad8b"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "replace": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "33ca6e63f43f81990f519ee6b3d3357c2d472162",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "e1fbfbe2610a963a3eda8d53ce1fdfbc163706aeba1cfe22f5b6c486f24aa7e3"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "replace_if": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "33ca6e63f43f81990f519ee6b3d3357c2d472162",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "e1fbfbe2610a963a3eda8d53ce1fdfbc163706aeba1cfe22f5b6c486f24aa7e3"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "replace_float": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "33ca6e63f43f81990f519ee6b3d3357c2d472162",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "e1fbfbe2610a963a3eda8d53ce1fdfbc163706aeba1cfe22f5b6c486f24aa7e3"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "replace_int": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "33ca6e63f43f81990f519ee6b3d3357c2d472162",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "e1fbfbe2610a963a3eda8d53ce1fdfbc163706aeba1cfe22f5b6c486f24aa7e3"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "replace_str": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "33ca6e63f43f81990f519ee6b3d3357c2d472162",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "e1fbfbe2610a963a3eda8d53ce1fdfbc163706aeba1cfe22f5b6c486f24aa7e3"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "tsfill": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "33ca6e63f43f81990f519ee6b3d3357c2d472162",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "e1fbfbe2610a963a3eda8d53ce1fdfbc163706aeba1cfe22f5b6c486f24aa7e3"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "tsfill_full": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "33ca6e63f43f81990f519ee6b3d3357c2d472162",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "e1fbfbe2610a963a3eda8d53ce1fdfbc163706aeba1cfe22f5b6c486f24aa7e3"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "tsfill_ts": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "33ca6e63f43f81990f519ee6b3d3357c2d472162",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "e1fbfbe2610a963a3eda8d53ce1fdfbc163706aeba1cfe22f5b6c486f24aa7e3"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "bsample": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-28",
-      "repetitions": 2,
-      "git_head_context": "33ca6e63f43f81990f519ee6b3d3357c2d472162",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "df444ad6fe9a9f277952c7c7f69e786b9290d20df013e3a38dbd56e6e5f8f163"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "binscatter": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "binscatter_controls": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "binscatter2": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "binsreg": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "binsreg_absorb": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "binsreg_controls": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "reghdfe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "reghdfe_1fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "reghdfe_3fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "reghdfe_cluster": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "reghdfe_aw": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "fereg": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "gregress": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "ivreghdfe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "ivreghdfe_3fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "ivreghdfe_cluster": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "givregress": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "ppmlhdfe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000
-      ]
-    },
-    "ppmlhdfe_1fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000
-      ]
-    },
-    "ppmlhdfe_3fe": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000
-      ]
-    },
-    "ppmlhdfe_cluster": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000
-      ]
-    },
-    "feppml": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000,
-        25000000
-      ]
-    },
-    "gpoisson": {
-      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
-      "date": "2026-11-29",
-      "repetitions": 2,
-      "git_head_context": "c6861af4734fbc2b7da384105c1b3bc62fdafe81",
-      "uncommitted_changes": true,
-      "plugin": {
-        "name": "ctools_windows.plugin",
-        "sha256": "1224c65cf8a1c37e71e033fa38a61b1ad79e6dc6ae61aa73170df33ea355da67"
-      },
-      "platform": "Windows-11-10.0.26200-SP0",
-      "observations": [
-        1000000,
-        10000000
-      ]
+    "other_workloads.csv": {
+      "sha256": "76791a4aaacfe86fe385a34c40cecc275e2eca33432eb7e8cecb11cc1767d5b3"
     }
   }
 }

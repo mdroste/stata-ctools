@@ -239,11 +239,12 @@ typos (with a city and a ZIP code for the record linkage), at 1,000, 2,000 and
 5,000 observations in each dataset, and `cfuzzyjoin` alone at a larger size.
 Outside the timed region it checks that both commands give the same result:
 reclink's pairs and scores, matchit's pairs and scores, strgroup's group
-numbers. The original commands run once, `cfuzzyjoin` best of ten (three
-at the larger size).
+numbers. Each original command runs once. By default the driver keeps the
+fastest of ten ctools runs at the comparison sizes and three at the larger
+size. Pass a final argument of `1` to time each command once.
 
 ```sh
-python3 benchmarks/bench.py do cfuzzyjoin_performance --output temp/timings-fuzzy "1000 2000 5000" "50000"
+python3 benchmarks/bench.py do cfuzzyjoin_performance --output temp/timings-fuzzy "1000 2000 5000" "50000" 1
 ```
 
 The results are on the [cfuzzyjoin page](../commands/cfuzzyjoin.md#performance).
@@ -317,12 +318,10 @@ on`/`off` and `profiler report` identify ado helper costs; temporary
 Published timings describe the builds and settings recorded with each run.
 The README profile
 measures linear `cinterpolate` against `ipolate`, `cinterpolate, cubic`
-against SSC `cipolate`, and `chdfe` against SSC `hdfe`. A published time is
-the smallest over the passes the manifest records (`repetitions`); a
-comparison it lists under `comparisons_not_measured` has no row. A comparison
-refreshed on its own after the shared run (see `command_runs` in the manifest)
-was measured on the build recorded there. `ineqdeco` and `ineqdec0` were
-added to the profile after the shared run and measured that way.
+against SSC `cipolate`, and `chdfe` against SSC `hdfe`. The published profile
+uses one pass at 1 million, 10 million and 25 million observations, subject to
+each workload's size limit.
+The manifest records the machine, thread counts and measured build.
 `csort` and `cmerge` do best on data with many
 observations relative to variables; their speedups shrink as the number of
 variables grows.

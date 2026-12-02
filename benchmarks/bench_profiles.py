@@ -484,9 +484,12 @@ def profile_chart_svg(speedups):
     """
     width, name_x, ref_x, left, right = 760, 8, 196, 206, 640
     bar_gap, block_gap, group_gap, top, bottom = 17, 9, 30, 44, 34
-    lo, hi = 1, profile_CHART_CAP
-    ticks = [10**e for e in range(int(math.log10(hi)) + 1)]
-    minor = [m * 10**e for e in range(len(ticks)) for m in (2, 5) if m * 10**e < hi]
+    # Keep ratios below parity on the left of the 1× gridline.
+    lo = min([1.0] + [low for low, _, _ in speedups.values()])
+    hi = profile_CHART_CAP
+    decades = range(math.floor(math.log10(lo)), int(math.log10(hi)) + 1)
+    ticks = [10**e for e in decades if 10**e >= lo]
+    minor = [m * 10**e for e in decades for m in (2, 5) if lo < m * 10**e < hi]
 
     def x(value):
         return left + (right - left) * math.log10(max(value, lo) / lo) / math.log10(hi / lo)

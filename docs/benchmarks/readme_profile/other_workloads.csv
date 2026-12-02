@@ -4,6 +4,6 @@ ccollapse,collapse,2.6,16,docs/commands/ccollapse.md#performance
 ccollapse,gcollapse,5.7,18,docs/commands/ccollapse.md#performance
 cegen,egen,3,63,docs/commands/cegen.md#performance
 cegen,gegen,1.3,52,docs/commands/cegen.md#performance
-cfuzzyjoin,reclink,479,781,docs/commands/cfuzzyjoin.md#performance
-cfuzzyjoin,matchit,2825,16193,docs/commands/cfuzzyjoin.md#performance
-cfuzzyjoin,strgroup,84,446,docs/commands/cfuzzyjoin.md#performance
+cfuzzyjoin,reclink,239.9928058,470.48,docs/commands/cfuzzyjoin.md#performance
+cfuzzyjoin,matchit,3218.666667,12167.10526,docs/commands/cfuzzyjoin.md#performance
+cfuzzyjoin,strgroup,22.66666667,274,docs/commands/cfuzzyjoin.md#performance

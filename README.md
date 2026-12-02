@@ -88,7 +88,7 @@ Each ctools command reimplements the commands next to it, except where marked â€
 
 <p align="center"><img src="docs/benchmarks/readme_profile/speedups.svg" alt="Speedup of each ctools command over the commands it replaces" width="760"></p>
 
-<sub>Your mileage may vary. See [benchmark details and results](docs/performance/README.md).</sub>
+<sub>One timed pass on an Apple M4 Pro with four Stata/MP processors and 12 ctools threads. See [benchmark details and results](docs/performance/README.md).</sub>
 
 
 ## Documentation
