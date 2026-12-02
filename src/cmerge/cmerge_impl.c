@@ -1165,7 +1165,9 @@ static ST_retcode cmerge_plan(const char *args)
             n1 += (m == MERGE_RESULT_MASTER_ONLY);
             n2 += (m == MERGE_RESULT_USING_ONLY);
             n3 += (m == MERGE_RESULT_BOTH);
-            identity &= specs[i].master_sorted_row == (int32_t)i && orig_rows[i] == (int32_t)i;
+            /* Physical identity depends on original rows, even when the
+             * intermediate key-sorted indices differ after preserve_order. */
+            identity &= orig_rows[i] == (int32_t)i;
         }
         plan.n_master_only = n1;
         plan.n_using_only = n2;
@@ -1487,6 +1489,9 @@ static stata_retcode cmerge_write_output(const cmerge_writer_t *w, size_t *n_upd
                 const stata_variable *src = &ku_cols[kv];
                 const ST_int dest = (ST_int)w->ku_dest[kv];
                 const int shared = w->ku_shared[kv];
+                /* No using-only rows and no updates: this entire shared
+                 * column is retained from the master without reading payload. */
+                if (shared && !checking && g_plan.n_using_only == 0) continue;
 #if defined(__GNUC__) || defined(__clang__)
                 /* unsorted using rows are read at random: fetch ahead (a
                  * string's pointer first, its bytes once the pointer is in) */

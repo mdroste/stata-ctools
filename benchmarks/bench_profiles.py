@@ -226,7 +226,8 @@ profile_PAIRS = (
     "binscatter2_5fe", "binsreg", "binsreg_absorb", "binsreg_controls", "binsreg_3fe", "binsreg_4fe",
     "binsreg_5fe", "reghdfe", "reghdfe_1fe", "reghdfe_3fe", "reghdfe_4fe", "reghdfe_5fe",
     "reghdfe_cluster", "reghdfe_aw", "fereg", "fereg_1fe", "fereg_3fe", "fereg_4fe", "fereg_5fe",
-    "fereg_cluster", "fereg_aw", "ivreghdfe", "ivreghdfe_3fe", "ivreghdfe_4fe", "ivreghdfe_5fe",
+    "fereg_cluster", "fereg_aw", "xhdfe", "xhdfe_1fe", "xhdfe_3fe", "xhdfe_4fe", "xhdfe_5fe",
+    "xhdfe_cluster", "xhdfe_aw", "ivreghdfe", "ivreghdfe_3fe", "ivreghdfe_4fe", "ivreghdfe_5fe",
     "ivreghdfe_cluster", "ppmlhdfe", "ppmlhdfe_1fe", "ppmlhdfe_3fe", "ppmlhdfe_4fe", "ppmlhdfe_5fe",
     "ppmlhdfe_cluster", "feppml", "feppml_1fe", "feppml_3fe", "feppml_4fe", "feppml_5fe",
     "feppml_cluster", "hdfe", "hdfe_1fe", "hdfe_3fe",
@@ -253,7 +254,7 @@ def profile_ctools_name(pair):
         "gdistinct": "cdistinct", "winsor2": "cwinsor", "ipolate": "cinterpolate",
         "cipolate": "cinterpolate, cubic", "ineqdeco": "cineq", "ineqdec0": "cineq, nonpositive",
         "geodist": "cgeonear", "binscatter2": "cbinscatter", "binsreg": "cbinscatter",
-        "fereg": "creghdfe", "feppml": "cppmlhdfe", "psmatch2": "cpsmatch",
+        "fereg": "creghdfe", "xhdfe": "creghdfe", "feppml": "cppmlhdfe", "psmatch2": "cpsmatch",
     }
     if pair == "export_pq":
         return "cexport"
@@ -403,7 +404,7 @@ profile_CHART = [
             ("cineq", ["ineqdeco", "ineqdec0"]),
             ("cbinscatter", ["binscatter", "binscatter2", "binsreg"]),
             ("cqreg", ["qreg"]),
-            ("creghdfe", ["reghdfe", "fereg"]),
+            ("creghdfe", ["reghdfe", "fereg", "xhdfe"]),
             ("civreghdfe", ["ivreghdfe"]),
             ("cppmlhdfe", ["ppmlhdfe", "feppml"]),
             ("chdfe", ["hdfe"]),

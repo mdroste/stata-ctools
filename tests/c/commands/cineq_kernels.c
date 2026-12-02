@@ -491,8 +491,8 @@ static void check_boot_support(const double *x, size_t n, const uint32_t *cnt, i
     size_t nd = grouped ? ci_decomp_columns(&plan) : 0;
     ci_bsums block[1];
     double subsums[2 * (4 + CI_MAX_ALPHA)], subgini[2], actual[32], expected[32];
-    ci_brep_values(&plan, nd, &grp, cnt, block, 1, grouped ? subsums : NULL,
-                   4 + plan.nalpha, subgini, actual, 1);
+    assert(ci_brep_values(&plan, nd, &grp, cnt, block, 1, grouped ? subsums : NULL,
+                         4 + plan.nalpha, subgini, actual, 1) == STATA_OK);
     double draw[16]; size_t count = 0;
     for (size_t i = 0; i < n; i++)
         for (uint32_t k = 0; k < cnt[i]; k++) draw[count++] = x[i];
@@ -540,6 +540,82 @@ static void test_boot_support(void)
     check_boot_support(subgroup, 3, with_zero, 1);
 }
 
+/* Closed forms for a two-point distribution, including tiny nonzero indices.
+   These relative assertions cannot accept a rounded zero, negative GE, or an
+   order-of-magnitude error hidden by an absolute tolerance. */
+static void test_numerical_replications(void)
+{
+    ci_stat stats[]={{CI_GINI,0,0,0,0},{CI_GE,2,0,0,0},{CI_GE,0,0,0,0},
+                     {CI_GE,1,0,0,0},{CI_ATK,1,0,0,0},{CI_ATK,2,0,0,0}};
+    ci_plan plan;
+    assert(!ci_plan_build(&plan,stats,6,0,MV));
+    const double spreads[]={1e-4,1e-6,1e-9}, units[]={1e-100,1,1e100};
+    const uint32_t counts[][2]={{2,0},{1,1},{0,2},{3,1},{1,3}};
+    for(size_t s=0;s<3;s++)for(size_t u=0;u<3;u++) {
+        double x[]={(1-spreads[s])*units[u],(1+spreads[s])*units[u]};
+        double point[6], lr[2]; ci_moments mom;
+        assert(!ci_segment_stats(&plan,x,NULL,2,point,&mom,1));
+        const double d=(x[1]-x[0])/(x[1]+x[0]), d2=d*d;
+        const double expected[]={d/2,d2/2,-.5*log1p(-d2),
+            d2*(.5+d2*(1./12+d2/30)), -expm1(.5*log1p(-d2)),d2};
+        for(size_t j=0;j<6;j++)assert(near(point[j],expected[j],1e-10));
+        ci_bgroup grp={0}; grp.n=2;grp.x=x;grp.m0=ci_mom_mean(&mom);grp.lr=lr;
+        double w[]={1,3};
+        for(int weighted=0;weighted<2;weighted++) {
+          grp.w=weighted?w:NULL;
+          grp.m0=weighted?x[0]/4+3*(x[1]/4):ci_mom_mean(&mom);
+          for(size_t i=0;i<2;i++)lr[i]=log(x[i]/grp.m0);
+          for(size_t k=0;k<5;k++) {
+            ci_bsums block[1]; double got[6];
+            assert(!ci_brep_values(&plan,0,&grp,counts[k],block,1,NULL,0,NULL,got,1));
+            const long double ca=counts[k][0], cb=counts[k][1]*(weighted?3:1);
+            const long double p=ca/(ca+cb);
+            const long double q=1-p, mean=p*x[0]+q*x[1];
+            const long double gap=((long double)x[1]-x[0])/mean;
+            assert(near(got[0],(double)(p*q*gap),1e-10));
+            if(!near(got[1],(double)(.5L*p*q*gap*gap),1e-10))
+                fprintf(stderr,"spread=%g unit=%g weighted=%d draw=%zu GE2=%.17g want=%.17g\n",
+                    spreads[s],units[u],weighted,k,got[1],(double)(.5L*p*q*gap*gap));
+            assert(near(got[1],(double)(.5L*p*q*gap*gap),1e-10));
+            for(size_t j=0;j<6;j++)assert(got[j]>=0 && got[j]<MV);
+            if(k==1&&!weighted)for(size_t j=0;j<6;j++)assert(near(got[j],expected[j],1e-10));
+          }
+        }
+    }
+}
+
+static void test_finite_extreme_gini(void)
+{
+    ci_stat stats[]={{CI_GINI,0,0,0,0},{CI_GE,2,0,0,0},{CI_MEAN,0,0,0,0}};
+    ci_plan plan; assert(!ci_plan_build(&plan,stats,3,1,MV));
+    const double weights[]={1e-300,1e-160,1,1e160,1e300};
+    const double units[]={1e-200,1,1e200,4e307};
+    for(size_t u=0;u<4;u++)for(size_t k=0;k<5;k++) {
+        double x[]={units[u],2*units[u]},w[]={weights[k],weights[k]},out[3];
+        ci_moments mom;
+        assert(!ci_segment_stats(&plan,x,w,2,out,&mom,1));
+        if(!near(out[0],1./6,1e-12)||!near(out[1],1./18,1e-12))
+            fprintf(stderr,"scale %.17g weight %.17g: G=%.17g GE2=%.17g\n",units[u],weights[k],out[0],out[1]);
+        assert(near(out[0],1./6,1e-12)&&near(out[1],1./18,1e-12));
+        assert(near(out[2]/units[u],1.5,1e-12));
+        assert(near(ci_mom_mean(&mom)/units[u],1.5,1e-12));
+        const double *src[]={x}, nu[]={2}; const size_t start[]={0,2};
+        const uint32_t index[]={0,1}; double sources[18];
+        ci_src_input in={.G=1,.starts=start,.xs=x,.w=w,.idx=index,.nsrc=1,
+            .src=src,.nnu=1,.nu=nu,.missval=MV,.threads=1};
+        assert(!ci_sources_compute(&in,sources));
+        assert(near(sources[0]/units[u],1.5,1e-12));
+        assert(near(sources[3],out[0],1e-12)&&near(sources[12],out[0],1e-12));
+        assert(near(sources[2],1,1e-12)); /* Shorrocks share */
+    }
+    double negative[]={-20,-10},zero[]={0,0},out[3];
+    ci_moments mom;
+    assert(!ci_segment_stats(&plan,negative,NULL,2,out,&mom,1));
+    assert(near(out[0],-1./6,1e-12)&&near(out[1],1./18,1e-12));
+    assert(!ci_segment_stats(&plan,zero,NULL,2,out,&mom,1));
+    assert(out[0]==0 && out[1]==0);
+}
+
 static void test_income_scales(void)
 {
     ci_stat stats[] = {{CI_GE, 0, 0, 0, 0}, {CI_GE, -1, 0, 0, 0},
@@ -571,6 +647,35 @@ static void test_income_scales(void)
     assert(ci_sources_check(x, sources, 3, 1, &bad));
 }
 
+/* Requesting log dispersion forces the original logarithm calculation.
+   Every entropy result must be bit-identical, including both sides of the
+   series boundaries and parameters whose alpha*d leaves the series range. */
+static void test_series_log_elision(void)
+{
+    ci_stat stats[]={{CI_GE,0,0,0,0},{CI_GE,1,0,0,0},{CI_GE,2,0,0,0},
+        {CI_GE,-1,0,0,0},{CI_GE,.5,0,0,0},{CI_GE,3.75,0,0,0},
+        {CI_GE,100,0,0,0},{CI_GE,10000,0,0,0}};
+    ci_plan fast; assert(!ci_plan_build(&fast,stats,8,0,MV));
+    ci_plan logged=fast; logged.need_log=1;
+    const double spreads[]={1e-9,1e-6,nextafter(1e-4,0),1e-4,nextafter(1e-4,1),.01};
+    const double scales[]={1e-100,1,1e100};
+    const size_t n=32769;
+    double *x=malloc(n*sizeof(*x)),*w=malloc(n*sizeof(*w)); assert(x&&w);
+    for(size_t s=0;s<6;s++)for(size_t u=0;u<3;u++) {
+        for(size_t i=0;i<n;i++) {
+            x[i]=scales[u]*(1+spreads[s]*(2*(double)i/(n-1)-1));
+            w[i]=1+i%5;
+        }
+        for(int weighted=0;weighted<2;weighted++) {
+            double a[8],b[8];
+            assert(!ci_segment_stats(&fast,x,weighted?w:NULL,n,a,NULL,4));
+            assert(!ci_segment_stats(&logged,x,weighted?w:NULL,n,b,NULL,4));
+            assert(!memcmp(a,b,sizeof(a)));
+        }
+    }
+    free(x);free(w);
+}
+
 #define STEP(f)                                                                                    \
     do                                                                                             \
     {                                                                                              \
@@ -586,7 +691,10 @@ int main(void)
     STEP(test_sources);
     STEP(test_boot);
     STEP(test_boot_support);
+    STEP(test_numerical_replications);
+    STEP(test_finite_extreme_gini);
     STEP(test_income_scales);
+    STEP(test_series_log_elision);
     puts("cineq_kernels: ok");
     return 0;
 }

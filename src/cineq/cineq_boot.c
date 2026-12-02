@@ -561,9 +561,123 @@ static void ci_bdraw(const ci_bgroup *grp, uint64_t seed, size_t r, uint32_t *cn
     }
 }
 
+/* A conservative conditioning check for the cached raw moments. Each block
+ * accumulates at most CI_BB terms, then blocks are combined with compensation.
+ * Allow for those sums, mean rescaling, and the final subtraction. Recompute
+ * when that roundoff estimate would consume the seven-figure accuracy budget.
+ * This is a relative-error check, not a clamp of small inequality values. */
+static int ci_bunstable(double value, double magnitude, size_t n)
+{
+    const size_t terms = n < CI_BB ? n : CI_BB;
+    const double roundoff = 8.0 * DBL_EPSILON * (double)terms * magnitude;
+    return !isfinite(value) || fabs(value) * 1e-8 <= roundoff;
+}
+
+/* Rare repair using the centered point-estimate kernels on the same draw
+ * counts. Compact only zero-count rows, retaining sorted order and all weight,
+ * cluster and stratum resampling semantics. Allocations and extra scans occur
+ * only for ill-conditioned moments, nonpositive means or extreme scales. */
+static stata_retcode ci_brepair(const ci_brep *rep, size_t ndecomp, double nrep,
+                               double *vals, int team)
+{
+    const ci_bgroup *grp = rep->grp;
+    const ci_plan *plan = rep->plan;
+    const double mv = plan->missval;
+    const size_t n = grp->n, K = grp->K, ns = plan->nstats;
+    double *x = malloc(n * sizeof(*x)), *w = malloc(n * sizeof(*w));
+    ci_moments *mom = ndecomp ? calloc(K ? K : 1, sizeof(*mom)) : NULL;
+    double *sub = ndecomp ? malloc((K ? K : 1) * ns * sizeof(*sub)) : NULL;
+    stata_retcode rc = STATA_ERR_MEMORY;
+    if (!x || !w || (ndecomp && (!mom || !sub)))
+        goto done;
+    double wu = 1.0;
+    if (grp->w && !(grp->fweights && !grp->cluster))
+    {
+        double maxw = 0.0;
+        for (size_t i = 0; i < n; i++)
+            if (grp->w[i] > maxw)
+                maxw = grp->w[i];
+        if (maxw > DBL_MAX / nrep || maxw < DBL_MIN)
+            wu = maxw;
+    }
+    size_t used = 0;
+    for (size_t i = 0; i < n; i++)
+    {
+        const double wb = wu == 1.0 ? ci_bw(rep, i) :
+                          (grp->w[i] / wu) * ci_bcount(rep, i);
+        if (wb == 0.0)
+            continue;
+        x[used] = grp->x[i];
+        w[used++] = wb;
+    }
+    ci_moments total;
+    rc = ci_segment_stats(plan, x, w, used, vals, &total, team);
+    if (rc != STATA_OK)
+        goto done;
+    total.wunit *= wu;
+    total.n = nrep;
+    for (size_t j = 0; j < ns; j++)
+    {
+        const ci_kind kind = plan->stats[j].kind;
+        if (kind == CI_N)
+            vals[j] = nrep;
+        else if (kind == CI_SUMW || kind == CI_TOTAL)
+            vals[j] = vals[j] < mv ? ci_storable(vals[j] * wu, mv) : mv;
+        else if (kind == CI_VAR || kind == CI_SD)
+        {
+            if (nrep <= 1.0)
+                vals[j] = mv;
+            else if (used == 1)
+                vals[j] = 0.0;
+            else if (vals[j] < mv)
+            {
+                const double adjustment = (nrep / (nrep - 1.0)) * ((double)(used - 1) / used);
+                vals[j] *= kind == CI_SD ? sqrt(adjustment) : adjustment;
+            }
+        }
+    }
+    if (!ndecomp)
+        goto done;
+    for (size_t k = 0; k < K; k++)
+    {
+        used = 0;
+        for (size_t p = grp->fstart[k]; p < grp->fstart[k + 1]; p++)
+        {
+            const size_t i = grp->fpos[p];
+            const double wb = wu == 1.0 ? ci_bw(rep, i) :
+                              (grp->w[i] / wu) * ci_bcount(rep, i);
+            if (wb == 0.0)
+                continue;
+            x[used] = grp->x[i];
+            w[used++] = wb;
+        }
+        if (used)
+        {
+            rc = ci_segment_stats(plan, x, w, used, sub + k * ns, mom + k, team);
+            if (rc != STATA_OK)
+                goto done;
+            mom[k].wunit *= wu;
+        }
+        else
+        {
+            mom[k].xunit = mom[k].wunit = 1.0;
+            for (size_t j = 0; j < ns; j++)
+                sub[k * ns + j] = mv;
+        }
+    }
+    ci_decomp_input in = {.K = K, .mom = mom, .sub = sub, .whole = vals, .total = total};
+    ci_decomp_compute(plan, &in, vals + ns);
+done:
+    free(x);
+    free(w);
+    free(mom);
+    free(sub);
+    return rc;
+}
+
 /* Writes replication values for the group's statistics and decomposition
  * columns into vals[0 .. nstats + ndecomp) */
-static void ci_brep_values(const ci_plan *plan, size_t ndecomp, const ci_bgroup *grp,
+static stata_retcode ci_brep_values(const ci_plan *plan, size_t ndecomp, const ci_bgroup *grp,
                            const uint32_t *cnt, ci_bsums *blocks, size_t nb, double *subsums,
                            size_t subcols, double *subgini, double *vals, int team)
 {
@@ -571,6 +685,29 @@ static void ci_brep_values(const ci_plan *plan, size_t ndecomp, const ci_bgroup 
     const size_t n = grp->n;
     ci_brep rep = {plan, grp, cnt};
     const size_t K = grp->K;
+    /* A distribution on [a,b], a>0, has GE(2)'s raw excess moment at
+     * most (b-a)^2/(4 a^2), and Gini at most (b-a)/(4a). If even this upper
+     * bound would fail the conditioning check, every draw needs repair.
+     * Bypass the doomed raw-moment/Gini passes, retaining the same counts. */
+    int repair_first = !(grp->m0 > 0.0);
+    if (!repair_first && grp->x[0] > 0.0 && grp->x[0] != grp->x[n - 1])
+    {
+        const double range = (grp->x[n - 1] - grp->x[0]) / grp->x[0];
+        if (isfinite(range))
+        {
+            repair_first = plan->need_gini && ci_bunstable(range / 4.0, 2.0, n);
+            const double bound = (range / 4.0) * range;
+            for (int k = 0; k < plan->nalpha && !repair_first; k++)
+                if (plan->alpha[k] == 2.0 && isfinite(bound))
+                    repair_first = ci_bunstable(bound, 2.0, n);
+        }
+    }
+    if (repair_first)
+    {
+        double nrep = 0.0;
+        for (size_t i = 0; i < n; i++) nrep += ci_bcount(&rep, i);
+        return ci_brepair(&rep, ndecomp, nrep, vals, team);
+    }
     if (subsums)
         memset(subsums, 0, (size_t)nb * K * subcols * sizeof(*subsums));
 
@@ -605,6 +742,10 @@ static void ci_brep_values(const ci_plan *plan, size_t ndecomp, const ci_bgroup 
     const double W = ci_sum_value(&sW), T = ci_sum_value(&sT), nrep = ci_sum_value(&sN);
     const double m = T / W, rho = grp->m0 / m;
     const int relative = m > 0.0 && m < mv && W > 0.0;
+    if (!relative || !(grp->m0 > 0.0) ||
+        ci_scale_needed(W, T, grp->x[0], grp->x[n - 1], plan->need_gini))
+        return ci_brepair(&rep, ndecomp, nrep, vals, team);
+    const int constant = grp->x[0] == grp->x[n - 1];
 
     double G = mv;
     if (plan->need_gini && relative)
@@ -619,6 +760,10 @@ static void ci_brep_values(const ci_plan *plan, size_t ndecomp, const ci_bgroup 
         for (size_t b = 0; b < nb; b++)
             ci_sum_add(&g, blocks[b].gini);
         G = ci_sum_value(&g) / (T * W) - 1.0;
+        if (constant)
+            G = 0.0;
+        else if (ci_bunstable(G, fabs(G + 1.0) + 1.0, n))
+            return ci_brepair(&rep, ndecomp, nrep, vals, team);
     }
     double sg[CI_MAX_ALPHA];
     for (int k = 0; k < plan->nnu; k++)
@@ -659,6 +804,11 @@ static void ci_brep_values(const ci_plan *plan, size_t ndecomp, const ci_bgroup 
         sv[k] = s;
         if (!relative || (has_negative && a != 2.0) || (has_zero && a <= 0.0))
             ge[k] = sv[k] = mv;
+        else if (constant)
+            ge[k] = sv[k] = 0.0;
+        else if (ci_bunstable(s, (fabs(s) + fabs(P) + fabs(log(rho)) + 1.0) *
+                                fmax(1.0, fabs(a)), n))
+            return ci_brepair(&rep, ndecomp, nrep, vals, team);
     }
 
     double pv[CI_MAX_TARGETS], yv[CI_MAX_TARGETS];
@@ -873,7 +1023,7 @@ static void ci_brep_values(const ci_plan *plan, size_t ndecomp, const ci_bgroup 
     }
 
     if (!ndecomp)
-        return;
+        return STATA_OK;
     /* the subgroups: their sums over the blocks, their Gini from the fine
      * order, then the decomposition of the replication */
     ci_moments *mom = malloc((K ? K : 1) * sizeof(*mom));
@@ -882,9 +1032,7 @@ static void ci_brep_values(const ci_plan *plan, size_t ndecomp, const ci_bgroup 
     {
         free(mom);
         free(sub);
-        for (size_t c = 0; c < ndecomp; c++)
-            vals[plan->nstats + c] = mv;
-        return;
+        return STATA_ERR_MEMORY;
     }
     for (size_t k = 0; k < K; k++)
     {
@@ -920,9 +1068,20 @@ static void ci_brep_values(const ci_plan *plan, size_t ndecomp, const ci_bgroup 
         const int has_zero = ss[2 + plan->nalpha] > 0.0;
         const int has_negative = ss[3 + plan->nalpha] > 0.0;
         const int rel_k = Wk > 0.0 && mk > 0.0 && mk < mv;
-        mom[k].W = Wk;
-        mom[k].T = Tk;
-        mom[k].n = 0.0;
+        if (Wk > 0.0 && (!rel_k || !isfinite(Wk) || !isfinite(Tk)))
+            goto repair_subgroups;
+        const size_t nk = grp->fstart[k + 1] - grp->fstart[k];
+        const int constant_k = nk && grp->x[grp->fpos[grp->fstart[k]]] ==
+                                    grp->x[grp->fpos[grp->fstart[k + 1] - 1]];
+        if (plan->need_gini && rel_k)
+        {
+            if (constant_k)
+                subgini[k] = 0.0;
+            else if (ci_bunstable(subgini[k], fabs(subgini[k] + 1.0) + 1.0, nk))
+                goto repair_subgroups;
+        }
+        mom[k] = (ci_moments){.W = Wk, .T = Tk, .xunit = 1.0, .wunit = 1.0,
+                             .gini_mean = plan->need_gini && rel_k ? mk * subgini[k] : 0.0};
         for (size_t j = 0; j < plan->nstats; j++)
         {
             const ci_stat *s = &plan->stats[j];
@@ -939,6 +1098,11 @@ static void ci_brep_values(const ci_plan *plan, size_t ndecomp, const ci_bgroup 
                     x = pow(rk, a) * P - 1.0;
                 if (!(has_negative && a != 2.0) && !(has_zero && a <= 0.0))
                 {
+                    if (constant_k)
+                        x = 0.0;
+                    else if (ci_bunstable(x, (fabs(x) + fabs(P) + fabs(log(rk)) + 1.0) *
+                                            fmax(1.0, fabs(a)), nk))
+                        goto repair_subgroups;
                     if (s->kind == CI_GE)
                         v = a == 0.0 || a == 1.0 ? x : x * ci_ge_scale(a);
                     else
@@ -957,12 +1121,15 @@ static void ci_brep_values(const ci_plan *plan, size_t ndecomp, const ci_bgroup 
     in.mom = mom;
     in.sub = sub;
     in.whole = vals;
-    in.total.W = W;
-    in.total.T = T;
-    in.total.n = nrep;
+    in.total = (ci_moments){.W = W, .T = T, .n = nrep, .xunit = 1.0, .wunit = 1.0};
     ci_decomp_compute(plan, &in, vals + plan->nstats);
     free(mom);
     free(sub);
+    return STATA_OK;
+repair_subgroups:
+    free(mom);
+    free(sub);
+    return ci_brepair(&rep, ndecomp, nrep, vals, team);
 }
 
 /* Percentile of sorted v[0..n) by _pctile's rule (h = n p / 100) */
@@ -1138,8 +1305,10 @@ static stata_retcode ci_boot_group(const ci_boot_job *job, size_t g, int team)
             break;
         }
         ci_bdraw(&grp, job->seed, (size_t)r, cnt, kb, team);
-        ci_brep_values(plan, job->ndecomp, &grp, cnt, blocks, nb, subsums, subcols, subgini,
-                       vals + (size_t)r * ncol, team);
+        rc = ci_brep_values(plan, job->ndecomp, &grp, cnt, blocks, nb, subsums, subcols, subgini,
+                           vals + (size_t)r * ncol, team);
+        if (rc != STATA_OK)
+            break;
     }
 
     if (rc == STATA_OK)

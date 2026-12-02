@@ -204,7 +204,11 @@ a warning. Statistics that are not defined for such incomes are missing:
 the generalized entropy indices GE(a) with a <= 0 when an income is zero,
 all but GE(2) when an income is negative, the Atkinson indices with an income
 below zero (with a zero income, A(e) = 1 for e >= 1), and the logarithmic
-measures. Relative measures are missing when the mean is not positive.
+measures. Gini and GE(2) remain defined for a negative, nonzero mean; the
+Gini then has a negative sign. For an all-zero sample both are zero. With
+a zero mean and nonconstant incomes, both relative indices are missing,
+but their within/between decomposition remains defined when the overall
+mean is nonzero. Other relative measures require a positive mean.
 
 {phang}
 {opt summarize} displays the number of observations, the sum of weights, the

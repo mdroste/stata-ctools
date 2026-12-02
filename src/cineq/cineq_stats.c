@@ -289,7 +289,20 @@ static void ci_pass2(const ci_plan *plan, const double *x, const double *w, size
         SG[k] = 0.0;
     const double inv_W = 1.0 / W;
     const int nalpha = plan->nalpha;
-    const int need_lr = plan->need_log || nalpha > 0;
+    const int need_lr = m != 0.0 && (plan->need_log || nalpha > 0);
+    /* Near equality ci_ge_term uses its existing centered series; none of
+     * those branches reads lr. Prove that the whole sorted block is inside
+     * that range once, rather than evaluating an unused log per observation.
+     * Log-dispersion statistics still require the actual logarithms. */
+    int series_only = !plan->need_log && m > 0.0;
+    if (series_only)
+    {
+        const double radius = fmax(fabs((x[lo] - m) / m), fabs((x[hi - 1] - m) / m));
+        series_only = radius < 1e-4;
+        for (int k = 0; k < nalpha && series_only; k++)
+            series_only = fabs(plan->alpha[k]) * radius < 1e-4;
+    }
+    const int need_m2 = plan->need_m2 || (plan->nonpositive && m == 0.0);
     double gini = 0.0, m2 = 0.0, ab = 0.0, l1 = 0.0, l2 = 0.0;
     double S[CI_MAX_ALPHA];
     for (int k = 0; k < nalpha; k++)
@@ -302,8 +315,10 @@ static void ci_pass2(const ci_plan *plan, const double *x, const double *w, size
         c += wi;
         const double dev = x[i] - m;
         if (plan->need_gini)
-            gini += wi * (2.0 * (C0 + c) - wi) * dev;
-        if (plan->need_m2)
+            /* Center ranks as well as incomes: their weighted coefficients
+             * sum to zero even when the rounded mean leaves sum w*dev != 0. */
+            gini += wi * (2.0 * (C0 + c) - wi - W) * dev;
+        if (need_m2)
             m2 += wi * dev * dev;
         if (plan->need_abs)
             ab += wi * fabs(dev);
@@ -320,7 +335,7 @@ static void ci_pass2(const ci_plan *plan, const double *x, const double *w, size
         if (need_lr)
         {
             const double d = dev / m, r = x[i] / m;
-            const double lr = ci_log_ratio(x[i], m, d);
+            const double lr = series_only ? 0.0 : ci_log_ratio(x[i], m, d);
             for (int k = 0; k < nalpha; k++)
                 S[k] += wi * ci_ge_term(plan->alpha[k], d, r, lr);
             if (plan->need_log)
@@ -509,6 +524,86 @@ static double ci_percentile(const double *x, size_t n, double W, double P, const
     return x[j];
 }
 
+/* A rare range repair. Ordinary segments allocate no scaled columns and keep
+ * their existing arithmetic. The recursive call has |x| <= 1 and w <= 1;
+ * only dimensional outputs are converted back to the caller's units. */
+static stata_retcode ci_segment_scaled(const ci_plan *plan, const double *x, const double *w,
+                                      size_t n, double *out, ci_moments *mom, int threads)
+{
+    double xu = fmax(fabs(x[0]), fabs(x[n - 1])), wu = 1.0;
+    if (xu == 0.0)
+        xu = 1.0;
+    if (w)
+    {
+        wu = 0.0;
+        for (size_t i = 0; i < n; i++)
+            if (w[i] > wu)
+                wu = w[i];
+    }
+    double *xs = malloc(n * sizeof(*xs)), *ws = w ? malloc(n * sizeof(*ws)) : NULL;
+    if (!xs || (w && !ws))
+    {
+        free(xs);
+        free(ws);
+        return STATA_ERR_MEMORY;
+    }
+    for (size_t i = 0; i < n; i++)
+    {
+        xs[i] = x[i] / xu;
+        if (w)
+            ws[i] = w[i] / wu;
+    }
+    ci_moments scaled;
+    stata_retcode rc = ci_segment_stats(plan, xs, ws, n, out, &scaled, threads);
+    free(xs);
+    free(ws);
+    if (rc != STATA_OK)
+        return rc;
+    for (size_t j = 0; j < plan->nstats; j++)
+    {
+        const ci_stat *s = &plan->stats[j];
+        double v = out[j];
+        if (!(v < plan->missval))
+            continue;
+        switch (s->kind)
+        {
+        case CI_SUMW:
+            v *= wu;
+            break;
+        case CI_TOTAL:
+            v = ci_product3(v, xu, wu);
+            break;
+        case CI_VAR:
+            v = (v * xu) * xu;
+            break;
+        case CI_MEAN: case CI_SD: case CI_MIN: case CI_MAX: case CI_PCT:
+        case CI_IQR: case CI_EDE: case CI_WGINI: case CI_GLORENZ:
+        case CI_QGL: case CI_QCUT:
+            v *= xu;
+            break;
+        case CI_LGMEAN:
+            v += log(xu);
+            break;
+        case CI_WELF:
+            if (s->a == 1.0)
+                v += log(xu);
+            else if (v != 0.0)
+                v = copysign(exp(log(fabs(v)) + (1.0 - s->a) * log(xu)), v);
+            break;
+        default:
+            break;
+        }
+        out[j] = ci_storable(v, plan->missval);
+    }
+    if (mom)
+    {
+        *mom = scaled;
+        mom->xunit *= xu;
+        mom->wunit *= wu;
+    }
+    return STATA_OK;
+}
+
 stata_retcode ci_segment_stats(const ci_plan *plan, const double *x, const double *w, size_t n,
                                double *out, ci_moments *mom, int threads)
 {
@@ -545,21 +640,28 @@ stata_retcode ci_segment_stats(const ci_plan *plan, const double *x, const doubl
         ci_sum_add(&st, blocks[b].T);
     }
     const double W = ci_sum_value(&sw), T = ci_sum_value(&st);
+    if (ci_scale_needed(W, T, x[0], x[n - 1], plan->need_gini))
+    {
+        if (blocks != &local)
+            free(blocks);
+        return ci_segment_scaled(plan, x, w, n, out, mom, threads);
+    }
     const double m = T / W;
     if (mom)
     {
-        mom->W = W;
-        mom->T = T;
-        mom->n = (double)n;
+        *mom = (ci_moments){.W = W, .T = T, .n = (double)n, .xunit = 1.0, .wunit = 1.0};
     }
     const int relative = m > 0.0 && m < mv;
+    const int signed_relative = m != 0.0 && isfinite(m) && m < mv;
+    const int constant = x[0] == x[n - 1];
+    const int all_zero = x[0] == 0.0 && x[n - 1] == 0.0;
 
     /* Pass 2 */
     ci_sum gini = {0, 0}, m2 = {0, 0}, ab = {0, 0}, l1 = {0, 0}, l2 = {0, 0};
     ci_sum S[CI_MAX_ALPHA], SG[CI_MAX_ALPHA];
     memset(S, 0, sizeof(S));
     memset(SG, 0, sizeof(SG));
-    if (plan->need_pass2 && relative)
+    if (plan->need_pass2 && (relative || plan->nonpositive))
     {
         #pragma omp parallel for schedule(static) num_threads(team) if (team > 1)
         for (size_t b = 0; b < nb; b++)
@@ -642,14 +744,25 @@ stata_retcode ci_segment_stats(const ci_plan *plan, const double *x, const doubl
         double s = ci_sum_value(&S[k]) / W; /* sum f (r^a - 1 - a (r - 1)) */
         sfr[k] = s;
         ge[k] = s * ci_ge_scale(a);
-        if (!relative || (has_negative && a != 2.0) || (has_zero && a <= 0.0))
+        if (!(a == 2.0 ? signed_relative : relative) ||
+            (has_negative && a != 2.0) || (has_zero && a <= 0.0))
             ge[k] = sfr[k] = mv;
+        if (all_zero && a == 2.0)
+            ge[k] = sfr[k] = 0.0;
+        else if (constant && ge[k] < mv)
+            ge[k] = sfr[k] = 0.0;
     }
-    const double G = relative ? ci_sum_value(&gini) / (m * W * W) : mv;
+    const double G = all_zero || (constant && signed_relative) ? 0.0 :
+                     signed_relative ? ci_sum_value(&gini) / (m * W * W) : mv;
     double sg[CI_MAX_ALPHA];
     for (int k = 0; k < plan->nnu; k++)
         sg[k] = relative ? -ci_sum_value(&SG[k]) / m : mv;
     const double M2 = ci_sum_value(&m2) / W, MA = ci_sum_value(&ab) / W;
+    if (mom)
+    {
+        mom->zero_sd = m == 0.0 ? sqrt(M2) : 0.0;
+        mom->gini_mean = (ci_sum_value(&gini) / W) / W;
+    }
 
     for (size_t k = 0; k < plan->nstats; k++)
     {

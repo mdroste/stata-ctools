@@ -15,9 +15,10 @@ foreach mode in ordinary cluster strata frequency {
     quietly cineq income `wt', nonpositive stats(a1 a2 gini) reps(200) seed(42) `opts' threads(1) noprint
     assert r(se_a1)>0 & r(se_a1)<.
     assert reldif(r(se_a1),r(se_a2))<1e-12
-    if "`mode'" != "frequency" assert reldif(r(se_a1),2*r(se_gini))<1e-12
     matrix nr=r(nreps)
-    assert nr[1,1]==nr[1,2] & nr[1,1]==nr[1,3]
+    * An all-zero draw has Gini zero under the ineqdec0 convention; its
+    * Atkinson indices still need a nonzero mean and are not counted.
+    assert nr[1,1]==nr[1,2] & nr[1,1]>0 & nr[1,1]<200 & nr[1,3]==200
     matrix first=r(se)
     quietly cineq income `wt', nonpositive stats(a1 a2 gini) reps(200) seed(42) `opts' threads(4) noprint
     assert mreldif(first,r(se))==0

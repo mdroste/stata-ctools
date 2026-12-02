@@ -326,6 +326,23 @@ program define cexport, rclass
                     }
                 }
             }
+            * Checked fixed-decimal formats can be written from the number.
+            * Preserve native formatting for all other formats and values.
+            if !`is_time' & "`trim'" == "strtrim" & `__cx_cells' {
+                local __cexport_fmtq `"`fmt'"'
+                local __cexport_fmtok 0
+                capture plugin call ctools_plugin `var', "cexport datafmtcheck"
+                local __cx_checkrc = _rc
+                if `__cx_checkrc' == 1 exit 1
+                if !`__cx_checkrc' & "`__cexport_fmtok'" == "1" {
+                    local __cexport_cell_`export_idx' 3
+                    local __cexport_fmt_`export_idx' `"`fmt'"'
+                    local __cexport_fmt_`export_idx'_len = strlen(`"`fmt'"')
+                    local new_export_varlist `new_export_varlist' `var'
+                    continue
+                }
+                capture confirm number 0
+            }
             tempvar formatted
             quietly gen `formatted' = cond(`var' == ., "", `trim'(string(`var', `"`fmt'"')))
             local new_export_varlist `new_export_varlist' `formatted'
@@ -1626,7 +1643,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "5"
+    local __ado_protocol "6"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

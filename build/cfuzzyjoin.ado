@@ -64,8 +64,12 @@ program define cfuzzyjoin, rclass byable(onecall)
     * (_cfuzzyjoin_t_* under verbose); drop them on every error exit.
     if "`sub'" == "group" capture noisily _cfuzzyjoin_group `rest' byvars(`byvars')
     else capture noisily _cfuzzyjoin_`sub' `rest'
-    if _rc {
-        local rc = _rc
+    local rc = _rc
+    if "`__cfj_match_texts'" != "" {
+        capture mata: mata drop _cfj_match_textm
+        capture mata: mata drop _cfj_match_textu
+    }
+    if `rc' {
         capture _ctools_cleanup cfuzzyjoin
         exit `rc'
     }
@@ -188,7 +192,7 @@ program define _cfuzzyjoin_match, rclass
     * callbacks dynamically. Delegate only those extensions; built-in
     * methods keep the compiled path, including their argument checks.
     gettoken method : similmethod, parse(", ")
-    local builtin bigram ngram ngram_circ token tkngram firstgram soundex soundex_nara soundex_fk soundex_ext nysiis_fk token_soundex tokenwrap
+    local builtin bigram ngram ngram_circ token cotoken scotoken tkngram firstgram soundex soundex_nara soundex_fk soundex_ext nysiis_fk token_soundex tokenwrap
     local custom = ("`method'" != "" & !`: list method in builtin') | ///
         !inlist("`weights'", "", "noweights", "simple", "root", "log") | ///
         !inlist("`score'", "", "jaccard", "simple", "minsimple")
@@ -366,6 +370,10 @@ program define _cfuzzyjoin_match, rclass
         local __n_master = _N
         quietly _ctools_clock __ct_call
     }
+    if "`curtype1'" == "strL" {
+        c_local __cfj_match_texts 1
+        mata: _cfj_match_textm = st_sdata(., st_local("txtmaster"))
+    }
     plugin call ctools_plugin `idmaster' `txtmaster', "cfuzzyjoin `threadopt' match_master `vflag'"
     if `timing' {
         quietly _ctools_clock __ct_done
@@ -392,6 +400,10 @@ program define _cfuzzyjoin_match, rclass
     confirm numeric variable `idusing'
     confirm string variable `txtusing'
     local curtype2 : type `txtusing'
+    if "`curtype2'" == "strL" {
+        c_local __cfj_match_texts 1
+        mata: _cfj_match_textu = st_sdata(., st_local("txtusing"))
+    }
     if "`stopwordsauto'" != "" {
         di "Generating stopwords automatically, threshold set at:" `swthreshold'
     }
@@ -462,18 +474,31 @@ program define _cfuzzyjoin_match, rclass
         local t4 `curtype2'
         local t5 double
     }
+    local longtext
+    local rowvars
+    if "`t2'" == "strL" | "`t4'" == "strL" {
+        tempvar mrow urow
+        local rowvars `mrow' `urow'
+        local longtext longtext
+    }
     nobreak {
         quietly drop _all
         label drop _all
         quietly set obs `npairs'
         mata: (void) st_addvar(tokens("`t1' `t2' `t3' `t4' `t5'"), ///
             tokens("`idmaster' `txtmaster' `idusing' `txtusing' `similscore'"), 1)
+        if "`longtext'" != "" mata: (void) st_addvar(("long", "long"), tokens(st_local("rowvars")), 1)
         * matchit makes them double, and compress keeps the format
         format `idmaster' `idusing' `similscore' %10.0g
         if `timing' quietly _ctools_clock __ct_call
-        capture noisily plugin call ctools_plugin `idmaster' `txtmaster' `idusing' `txtusing' `similscore', ///
-            "cfuzzyjoin `threadopt' match_store `vflag'"
+        capture noisily plugin call ctools_plugin `idmaster' `txtmaster' `idusing' `txtusing' `similscore' `rowvars', ///
+            "cfuzzyjoin `threadopt' match_store `vflag' `longtext'"
         local rc = _rc
+        if !`rc' & "`longtext'" != "" {
+            if "`t2'" == "strL" mata: st_sstore(., st_local("txtmaster"), _cfj_match_textm[st_data(., st_local("mrow"))])
+            if "`t4'" == "strL" mata: st_sstore(., st_local("txtusing"), _cfj_match_textu[st_data(., st_local("urow"))])
+            drop `rowvars'
+        }
         if `timing' quietly _ctools_clock __ct_done
     }
     if `rc' {
@@ -1087,7 +1112,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "5"
+    local __ado_protocol "6"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

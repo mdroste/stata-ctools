@@ -351,7 +351,7 @@ program define _cgeonear_impl
     local baselon `3'
     if "`: type `baseid''" == "strL" {
         dis as err "cgeonear: strL identifiers are not supported; recast `baseid' to str#"
-        exit 106
+        exit `=cond(`wide', 106, 109)'
     }
 
     _ctools_load
@@ -428,6 +428,8 @@ program define _cgeonear_impl
                     dis as err "`v' invalid name"
                     exit 198
                 }
+                * The merge key itself cannot also be a neighbor output.
+                if "`v'" == "`baseid'" error 110
                 if `: list v in outputnames' {
                     dis as err "variable `v' already defined"
                     exit 110
@@ -1088,7 +1090,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "5"
+    local __ado_protocol "6"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

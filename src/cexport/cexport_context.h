@@ -37,11 +37,14 @@ typedef enum {
 typedef enum {
     CEXPORT_CELL_PLAIN = 0, /* the number */
     CEXPORT_CELL_TIME  = 1, /* in its %t display format, never quoted */
-    CEXPORT_CELL_LABEL = 2  /* its value label's text; the number when unlabeled */
+    CEXPORT_CELL_LABEL = 2, /* its value label's text; the number when unlabeled */
+    CEXPORT_CELL_NUMBER = 3 /* a checked numeric display format */
 } cexport_cell_t;
 
 /* A compiled %t display format (cexport_format.c) */
 typedef struct cexport_timefmt cexport_timefmt;
+typedef struct cexport_numfmt cexport_numfmt;
+typedef struct { const char *text; size_t length; } cexport_text_span;
 
 /* ========================================================================
    Export Context and Configuration
@@ -96,6 +99,7 @@ typedef struct {
      * bytes such a cell can take. */
     unsigned char *cell_kind;     /* cexport_cell_t */
     cexport_timefmt **timefmt;
+    cexport_numfmt **numfmt;
     void **labelmap;              /* cdecode label maps */
     size_t *cell_reserve;
     /* Set with them by their owner (cexport_impl.c): the label of a value
@@ -107,7 +111,10 @@ typedef struct {
     /* Optimization flags */
     bool all_numeric;    /* True if all variables are numeric (fast path) */
     bool stream;         /* Format cells read directly from Stata (no loaded copy) */
+    bool long_stream;    /* strL batches read on the calling thread */
     unsigned char *is_string;  /* Per variable, for streaming */
+    cexport_text_span **long_values; /* strL cells of the current batch */
+    size_t batch_start;
 
     /* Arena for chunk metadata (format/write args, offsets) */
     ctools_arena chunk_arena;

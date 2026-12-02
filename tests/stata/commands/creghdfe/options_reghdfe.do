@@ -861,8 +861,19 @@ foreach o in "technique(map)" "transform(cim)" "transform(kac)" ///
     if _rc local fails `"`fails' [`o']"'
 }
 foreach o in "technique(lsmr)" "tech(lsqr)" {
-    capture creghdfe price weight, absorb(turn foreign) `o'
-    if _rc != 198 local fails `"`fails' [`o' must reject unsupported solver]"'
+    capture noisily {
+        quietly reghdfe price weight, absorb(turn foreign) `o'
+        matrix b = e(b)
+        matrix V = e(V)
+        gen byte refsample = e(sample)
+        quietly creghdfe price weight, absorb(turn foreign) `o' threads(2)
+        assert mreldif(e(b), b) == 0 & mreldif(e(V), V) == 0
+        assert e(sample) == refsample
+        assert "`e(cmd)'" == "reghdfe" & "`e(ctools_cmd)'" == "creghdfe"
+        quietly creghdfe
+        drop refsample
+    }
+    if _rc local fails `"`fails' [`o' reference solver]"'
 }
 foreach c in "3498|technique(cg)" "9|technique(foo)" "9|transform(foo)" "3498|transform(rand)" ///
     "9|acceleration(foo)" "9|preconditioner(foo)" {

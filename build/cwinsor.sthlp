@@ -25,6 +25,7 @@
 
 {synoptset 24 tabbed}{...}
 {synopthdr}
+{synopt:{opt compat(winsor2|gstats)}}select explicit reference output policies{p_end}
 {synoptline}
 {syntab:Percentile options}
 {synopt:{opt c:uts(# #)}}lower and upper percentile cutoffs{p_end}
@@ -265,6 +266,27 @@ source to double first to retain fractional cutoffs.
 Without weights and with {opt by()}, cutoffs are truncated for integer
 sources and rounded for float sources, as in {cmd:winsor2}. New variables
 are system missing where the source is missing.
+
+
+{pstd}
+{opt compat(winsor2)} creates {cmd:_w} (or {cmd:_tr} with {opt trim}) targets
+when neither output names nor {opt replace} are specified. It rejects
+{opt suffix()} with {opt replace}, treats {cmd:cuts(0 100)} as a successful
+no-op, and accepts reversed cuts. With {opt by()} and {opt replace},
+winsorization clears excluded rows as {cmd:winsor2} does; trimming retains
+them. The excluded-row replacement uses a snapshot for rollback unless
+{opt fast} was requested. Weights, {opt prefix()} and {opt generate()} are
+not part of this mode. Grouped percentile boundaries follow {cmd:egen}
+exactly, including its floating-point expression order.
+
+{pstd}
+{opt compat(gstats)} uses the same default suffixes and preserves source
+storage types and display formats in generated outputs, with or without
+{opt by()} or weights. Integer outputs therefore truncate fractional
+cutoffs. Both modes use the compiled percentile engine. Without
+{opt compat()}, the established ctools output defaults remain unchanged.
+The documented {cmd:gstats winsor} weighted {cmd:cuts(0 100)} zeroing bug
+is not reproduced, including in this mode.
 
 
 {marker examples}{...}

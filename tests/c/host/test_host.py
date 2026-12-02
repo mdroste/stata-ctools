@@ -55,17 +55,17 @@ def test_contracts_native():
             "-std=c11",
             "-O1",
             "-g",
-            "-fsanitize=" + os.environ.get("CTOOLS_SANITIZERS", "undefined"),
             "-I" + str(ROOT / "src"),
             "-pthread",
             "-ffunction-sections",
             "-fdata-sections",
         ]
-        flags += (
-            ["-DSYSTEM=APPLEMAC", "-D_DARWIN_C_SOURCE"]
-            if platform.system() == "Darwin"
-            else ["-DSYSTEM=STUNIX", "-D_GNU_SOURCE"]
-        )
+        if platform.system() == "Windows":
+            flags += ["-DSYSTEM=STWIN32", "-flto"]
+        else:
+            flags += ["-fsanitize=" + os.environ.get("CTOOLS_SANITIZERS", "undefined")]
+            flags += (["-DSYSTEM=APPLEMAC", "-D_DARWIN_C_SOURCE"]
+                      if platform.system() == "Darwin" else ["-DSYSTEM=STUNIX", "-D_GNU_SOURCE"])
         flags += ["-Wl,-dead_strip"] if platform.system() == "Darwin" else ["-Wl,--gc-sections"]
         compile_native(
             [

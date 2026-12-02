@@ -559,9 +559,12 @@ at its default, selects MAP. The estimates agree within the tolerance.
 {cmd:reghdfe}'s default iteration, in place of the default direct solve for
 the coefficients of the fixed effects. The estimates agree to within
 {opt tolerance()}; {cmd:e(ic)} then counts MAP iterations.
-With {opt individual()}, the default and only supported technique is {cmd:lsmr}.
-{cmd:technique(lsmr)} without {opt individual()} and {cmd:technique(lsqr)} are
-not allowed (error 198). {cmd:technique(cg)} is not allowed (error 3498), as
+With {opt individual()}, the compiled solver uses {cmd:lsmr}.
+{cmd:technique(lsmr)} without {opt individual()} and {cmd:technique(lsqr)}
+run the installed {cmd:reghdfe} with the requested solver. These calls keep
+its estimation results, prediction support and replay; {cmd:e(ctools_cmd)}
+is {cmd:creghdfe}. They require {cmd:reghdfe} and use its speed. Ordinary
+fits and individual-effects LSMR continue to use the compiled plugin. {cmd:technique(cg)} is not allowed (error 3498), as
 in {cmd:reghdfe}. Without {opt individual()}, {opt preconditioner(str)}
 also selects MAP. The individual-effects LSMR uses diagonal preconditioning.
 {opt prune}, {opt poolsize(#)}, {opt compact}, {opt fastregress} and

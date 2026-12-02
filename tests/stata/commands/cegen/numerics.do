@@ -61,26 +61,65 @@ foreach layout in interleaved sorted {
     }
 }
 
-* Accelerated functions freeze the qualifier before computation. The
-* caller's r(mean) must survive helpers; native egen re-evaluates it later.
+* The current wrapper delegates r()-dependent qualifiers to native egen.
+* Compare each call with the same incoming r(), including fixed local cutoffs.
 clear
 set obs 10
-generate double x = _n
-quietly summarize x, meanonly
-cegen double got = mean(x) if x<r(mean)
-assert got==3 in 1/5
-assert missing(got) in 6/10
-assert r(mean)==5.5
+generate double x=_n
+foreach fn in mean total {
+    quietly summarize x, meanonly
+    egen double ref=`fn'(x) if x<r(mean) & x>=sqrt(r(min))
+    quietly summarize x, meanonly
+    cegen double got=`fn'(x) if x<r(mean) & x>=sqrt(r(min))
+    assert got==ref
+    drop got ref
+    quietly summarize x, meanonly
+    local cutoff=r(mean)
+    egen double ref=`fn'(x) if x<`cutoff'
+    cegen double got=`fn'(x) if x<`cutoff'
+    assert got==ref
+    if "`fn'"=="mean" assert got==3 in 1/5
+    else assert got==15 in 1/5
+    assert missing(got) in 6/10
+    drop got ref
+}
+
+* Row functions and ungrouped MAD also retain representable results when
+* an intermediate is finite in C but outside Stata's nonmissing range.
+clear
+set obs 4
+generate double a=8e307
+generate double b=8e307
+foreach type in float double {
+    egen `type' native_mean=rowmean(a b)
+    egen `type' native_sd=rowsd(a b)
+    egen `type' native_mad=mad(a)
+    cegen `type' got_mean=rowmean(a b)
+    cegen `type' got_sd=rowsd(a b)
+    cegen `type' got_mad=mad(a)
+    assert missing(native_mean) & missing(native_sd) & missing(native_mad)
+    if "`type'"=="double" assert got_mean==8e307
+    else assert missing(got_mean)
+    assert got_sd==0 & got_mad==0
+    drop native_* got_*
+}
+replace b=-8e307
+cegen double got=rowmean(a b)
+assert got==0
 drop got
-quietly summarize x, meanonly
-local cutoff = r(mean)
-egen double ref = mean(x) if x<`cutoff'
-cegen double got = mean(x) if x<`cutoff'
-assert got==ref
-drop got ref
-* Nested result references use the same frozen sample for other functions.
-quietly summarize x, meanonly
-cegen double got = total(x) if (x<r(mean) & x>=sqrt(r(min)))
-assert got==15 in 1/5
-assert missing(got) in 6/10
+replace b=.
+cegen double got=rowmean(a b)
+cegen double sd=rowsd(a b)
+assert got==a & missing(sd)
+drop got sd
+replace a=.
+cegen double got=rowmean(a b)
+assert missing(got)
+drop got
+replace a=8e307
+replace b=8e307
+generate double c=8e307
+cegen double got=rowmean(a b c)
+assert missing(got) // true IEEE overflow is not promised a finite result
+
 global CTOOLS_TEST_COMPLETE "asserts"

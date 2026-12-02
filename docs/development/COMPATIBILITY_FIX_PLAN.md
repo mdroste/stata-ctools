@@ -1,30 +1,182 @@
-# Command compatibility fix plan
+# Command compatibility audit, fixes, and validation
 
-Audit date: December 1, 2026.
+Audit and implementation date: December 1, 2026.
 
-The highest-priority numerical fix is in grouped `cwinsor`: it uses the
-ungrouped percentile boundary rule where `winsor2` uses grouped `egen`.
-A reproducible example changes 999 output values from 0 to 500. Several
-other gaps reject valid reference syntax, change stored results, or prevent
-otherwise valid inputs from being processed.
+Grouped `cwinsor` now uses the exact grouped-`egen` percentile boundary rule.
+This fixes the highest-priority numerical defect: a fixture where 999 output
+values were 500 instead of the reference's 0. The other changes accept valid
+reference syntax, preserve stored results and metadata, and extend accepted
+inputs, with explicit modes for incompatible existing contracts.
 
-This plan contains 17 reproduced compatibility findings, their implementation
-locations, proposed changes, and acceptance tests. It distinguishes defects
-and missing features from deliberate ctools behavior. In particular, matching
-some reference quirks would discard values or weaken numerical behavior;
-those changes belong in an explicit compatibility mode, not a silent default
-change. All option names proposed below are proposals, not existing syntax.
+All 17 findings below now have implementations and regression coverage. The
+implementation record gives the actual interfaces and routing decisions;
+the original audit and proposals follow it for context. Reference behaviors
+that discard values or change an established ctools contract are available
+through explicit compatibility options. Ordinary supported operations retain
+their compiled implementations. A few previously unsupported cases use the
+installed reference command, as detailed below.
 
-## Scope and evidence
+## Implementation record
+
+| ID | Implemented behavior | Regression coverage |
+| --- | --- | --- |
+| 01 | Unweighted grouped `cwinsor` uses the exact grouped-`egen` percentile boundary test, including a single by-group. `compat(gstats)` selects the gstats rule. Both existing quickselect paths remain in place. | [rounding.do](../../tests/stata/commands/cwinsor/rounding.do): 33.3% boundaries, one/multiple groups, float/double, winsor/trim, and an ungrouped control. |
+| 02 | `cegen rank(), suffix()` labels tied integer ranks for `field`/`track` and accepts `unique` with its existing deterministic tie ordering. Label work runs only when requested; reference option conflicts retain their errors. | [options.do](../../tests/stata/commands/cegen/options.do): values, labels, qualifiers, no ties, unique ranks, and invalid combinations. |
+| 03 | `cegen` delegates expressions or qualifiers containing `r(...)` to `egen` before a helper can change the incoming results. Normal expressions remain compiled. | [options.do](../../tests/stata/commands/cegen/options.do): `mean`, `total`, and `rank` with a freshly established `r(mean)` qualifier for each reference/candidate call. |
+| 04 | `csort, compat(sort)` preserves the caller's complete `r()` state. The default still returns csort diagnostics. The preservation branch recurses without `compat()`; ordinary sorting has no additional worker call. | [reference_mode.do](../../tests/stata/commands/csort/reference_mode.do): scalars, macros, matrices, already-sorted/plugin/native-strL paths, `in`, `stable`, `verbose`, and errors. |
+| 05 | `cwinsor, compat(winsor2)` and `compat(gstats)` create `_w`/`_tr` outputs by default. Existing ordinary `cwinsor` calls retain their output policy. | [reference_modes.do](../../tests/stata/commands/cwinsor/reference_modes.do): both reference modes, winsor/trim, and unchanged source values. |
+| 06 | `compat(gstats)` preserves source storage and formats for generated targets and does not pre-round cutoff values to source storage. Integer rounding occurs when results are stored, as in gstats. | [reference_modes.do](../../tests/stata/commands/cwinsor/reference_modes.do): five storage types, grouped/ungrouped, winsor/trim, weighted/unweighted, values and metadata. |
+| 07 | Strict `compat(winsor2)` grouped replacement clears excluded rows for winsorization and retains them for trimming. A snapshot protects the extra writes on this specific path, unless `fast` was explicitly requested. | [reference_modes.do](../../tests/stata/commands/cwinsor/reference_modes.do): `if`/`in`, winsor/trim, and fault-injected rollback of excluded rows. |
+| 08 | Strict winsor2 mode accepts reversed cuts and returns without creating or changing outputs for the all-endpoints pair. It also uses winsor2's suffix/replace conflict and target-collision errors. | [reference_modes.do](../../tests/stata/commands/cwinsor/reference_modes.do): existing outputs, reversed endpoints, no-op, and validation. |
+| 09 | Wide `cgeonear` routes an overlapping output slot to a temporary variable and preserves the existing master column, including its type, format, label, and position. A collision with the master merge key remains an error. | [existing_outputs.do](../../tests/stata/commands/cgeonear/existing_outputs.do), [options.do](../../tests/stata/commands/cgeonear/options.do), and [parity.do](../../tests/stata/commands/cgeonear/parity.do): one/two neighbors, id/distance/both overlaps, incompatible existing types, and key protection. |
+| 10 | Wide `cgeonear` returns 106 for a strL master identifier, matching the reference branch. Other branches retain their existing validation. | [existing_outputs.do](../../tests/stata/commands/cgeonear/existing_outputs.do): direct reference return-code comparison. |
+| 11 | The CSV scan distinguishes a recognized but unavailable charset converter from bad input. Only that capability result routes to native `import delimited`, before dataset mutation, with original import options and returned results. | [encodings.do](../../tests/stata/commands/cimport/encodings.do): four audited converter gaps, non-ASCII HKSCS, stateful Japanese text, return metadata, and an unknown-name failure that preserves existing data. |
+| 12 | `cfuzzyjoin match` routes custom similarity, scoring, and weighting callbacks to `matchit`. Built-in functions keep the compiled path. Reference lookup errors propagate. | [extensions.do](../../tests/stata/commands/cfuzzyjoin/extensions.do): individual/combined custom Mata callbacks, column comparisons, joins, and a missing callback. |
+| 13 | Built-in matching loads complete long strL text. For joins with strL output, the plugin returns source-row indexes and Mata publishes the complete strings. Ordinary fixed-string joins retain the original five-output layout; link/group limits are unchanged. | [extensions.do](../../tests/stata/commands/cfuzzyjoin/extensions.do) and [options.do](../../tests/stata/commands/cfuzzyjoin/options.do): long column comparisons and joins, multiple scoring modes, exact output text, and the former 3,000-byte rejection fixture. |
+| 14 | `creghdfe` routes ordinary `technique(lsmr)` and `technique(lsqr)` to `reghdfe`, preserving native estimation and prediction/replay contracts. The existing compiled individual-effect LSMR implementation remains selected for that supported case. | [options_reghdfe.do](../../tests/stata/commands/creghdfe/options_reghdfe.do): exact coefficients, covariance matrices, samples, command identity, and replay for both techniques. |
+| 15 | `cppmlhdfe, groupvar()` reuses fitted FE factors and shared connectivity code, numbers components in reference order, and stages the requested output for publication after success. No connectivity output is computed without the option. | [mobility_groups.do](../../tests/stata/commands/cppmlhdfe/mobility_groups.do): FE order, nested effects, separation, qualifiers, DOF choices, values, metadata, collisions, and failed-fit cleanup. |
+| 16 | `civreghdfe, sw` routes to `ivreghdfe` before estimator setup, retaining the complete Stock–Watson covariance and auxiliary statistics, native prediction, and replay. | [stock_watson.do](../../tests/stata/commands/civreghdfe/stock_watson.do): coefficients, covariance, F/identification statistics, samples, robust/small variants, replay, and missing panel declaration. |
+| 17 | `cinterpolate, cubic compat(cipolate)` delegates to `cipolate` with the original selection and grouping. The ordinary distinct-anchor cubic algorithm remains compiled. Reference-only setup is isolated from the ordinary call path. | [reference_mode.do](../../tests/stata/commands/cinterpolate/reference_mode.do): duplicate anchors, grouped calls, qualifiers, invalid mode use, and the retained distinct-anchor result. |
+
+The shared estimator delegation helper is
+[`src/ado/_ctools_reference.ado`](../../src/ado/_ctools_reference.ado).
+It removes ctools execution controls and normalizes bare `verbose` without
+discarding analytical options. Delegated estimates retain the reference's
+`e(cmd)` and add `e(ctools_cmd)` so ctools replay can select the same reference.
+These routes require the corresponding community package to be installed.
+They run at reference-command speed; native LSMR/LSQR and Stock–Watson
+acceleration remain future work, rather than silently substituting a different
+solver or covariance estimate.
+
+The new interfaces are documented in the ten affected command guides and
+help files, [compatibility overview](../COMPATIBILITY.md), and
+[I/O notes](../IO_PARITY.md). The option evidence inventory includes the new
+options. The ado/plugin protocol is now **6**, since the import capability
+signal, long-text output layout, and PPML output slot require a matched build.
+
+Two deliberate policies remain: ordinary `cwinsor` keeps its established
+replacement/type behavior, and even `compat(gstats)` does not reproduce the
+reference's weighted all-endpoints zeroing defect. No published benchmark
+chart or timing file was edited.
+
+## Validation record
+
+- **Stata regression suites:** 44 distinct selected command suites passed
+  across the broad run and targeted reruns. Coverage included every cegen,
+  cwinsor, csort, cgeonear, cinterpolate, cimport, and cfuzzyjoin suite, plus
+  the affected OLS, IV, and PPML suites. PPML's existing parity suite alone
+  checked 1,310 comparisons; separation, rollback, and mobility output suites
+  also passed. Final sorting/interpolation dispatch changes were followed by
+  their seven suites and a corrected reference-mode rerun.
+- **Test isolation:** the cfuzzyjoin child-process test driver now derives its
+  filename from its unique result path, avoiding a collision with another
+  simultaneous test session. Its full options suite passed after this fix.
+- **Repository checks:** 17 of 21 repository checks passed. The remaining four
+  are host/harness limitations: `build.compiler_probes` requires Windows
+  symlink privileges; `build.fail_fast` does not produce its POSIX fake-compiler
+  log on this host; `build.incremental` loses Windows path separators through
+  POSIX argument parsing; and `release.macos_signing` requires unavailable
+  `shasum`. These are not recorded as passing. Package checking verifies every
+  embedded protocol stamp, including multiple consistent stamps in a loader.
+- **Documentation and release checks:** release synchronization passed, the
+  documentation checker passed for 68 files, and all 724 public options have
+  test evidence. The scoped whitespace check passed.
+- **Build:** the OpenMP Windows plugin built successfully in an isolated output
+  directory. The normal `build/ctools_windows.plugin` was locked by an existing
+  Stata session, which was left running. Tests used the matching isolated
+  ado/help/plugin directory through `CTOOLS_TEST_PLUGIN_DIR`. Close the Stata
+  session before rebuilding the normal location with the command below; the
+  protocol-6 ado files cannot use the older loaded plugin.
+
+Local logs, frozen baseline, candidate build, and timing scripts are in
+`temp/compatibility-fixes/` (ignored by Git). The broad suite log is
+`regressions.txt`; corrected suites are in `corrected-tests.txt`,
+`dispatch-tests.txt`, and `interpolate-dispatch-test.txt`. Repository outcomes
+are in `repo-supported.txt` and `repo-posix-path.txt`; the final supported
+subset passed together in `repo-final.txt` (17 passed, four excluded).
+
+```powershell
+$env:MSYSTEM='MINGW64'
+& C:\msys64\usr\bin\bash.exe -lc "cd /g/GitHub/stata-ctools && make windows"
+```
+
+## Performance validation
+
+The pre-edit `build/` was frozen before implementation. Both builds were run
+in fresh Stata processes on this Windows host, with a warmup and repeated
+measurements. The larger-workload sequence was baseline/candidate/candidate/
+baseline, giving 12 measured observations per task and build. After an initial
+small-call timing pass identified dispatch overhead, sorting and interpolation
+dispatch were simplified and the small-call measurements repeated with longer
+loops. These are local regression checks, not published speed claims: other
+work was active on the host, and short timings remain sensitive to scheduling.
+
+Larger-workload medians (milliseconds per command):
+
+| Workload | Observations | Before | After | Change |
+| --- | ---: | ---: | ---: | ---: |
+| `cegen_mean` | 1,000,000 | 10.0 | 9.0 | -10.0% |
+| `cegen_rank` | 1,000,000 | 23.5 | 22.5 | -4.3% |
+| `cwinsor` | 1,000,000 | 23.5 | 23.0 | -2.1% |
+| `cwinsor_by` | 1,000,000 | 27.5 | 24.0 | -12.7% |
+| `csort` | 1,000,000 | 23.0 | 22.0 | -4.3% |
+| `cinterpolate` | 1,000,000 | 38.0 | 36.0 | -5.3% |
+| `creghdfe` | 150,000 | 19.0 | 18.5 | -2.6% |
+| `civreghdfe` | 150,000 | 27.0 | 26.0 | -3.7% |
+| `cppmlhdfe` | 150,000 | 86.5 | 74.0 | -14.5% |
+| `cfuzzyjoin` | 75,000 | 18.0 | 16.0 | -11.1% |
+| `cimport` | 75,000 | 13.0 | 13.0 | +0.0% |
+| `cgeonear` | 20,000 × 2,000 neighbors | 10.0 | 10.0 | +0.0% |
+
+No larger-workload median increased in this snapshot comparison. The observed
+decreases are not claimed as speedups attributable to these fixes.
+
+Small-call follow-up: 12 alternating baseline/candidate pairs in one Stata
+session, clearing programs and selecting the appropriate frozen ado/plugin
+directory between builds. Each measurement follows a warmup and executes
+1,000 calls on 100 rows. The table reports milliseconds per call, including
+the same loop/cleanup overhead for both builds. The last column is the median
+of each paired percentage change, rather than the ratio of the two overall
+medians; disagreement between those statistics illustrates the timing noise.
+
+| Workload | Before (ms/call) | After (ms/call) | Median paired change |
+| --- | ---: | ---: | ---: |
+| `cegen_small` | 0.7920 | 0.8665 | +4.8% |
+| `csort_sorted` | 0.0765 | 0.0735 | +5.7% |
+| `cwinsor_small` | 0.8855 | 0.8940 | +1.1% |
+| `cinterpolate_small` | 0.2775 | 0.2950 | +2.6% |
+
+The final small-call comparison suggests roughly 1–6% fixed overhead, with
+substantial host variation. It does **not** establish zero regression for
+tiny repeated calls. Ordinary paths do not add observation-level passes;
+remaining overhead includes the compatibility-option checks and state-sensitive
+expression detection. New rank labels, PPML connectivity output, long-string
+publication, and strict winsor2 snapshots are charged only to the requesting
+paths. Reference-delegated calls run at reference speed.
+
+Raw and aggregate measurements are in `timings-raw.json`,
+`timings-small-raw.json`, and `timings-paired-raw.json`, with corresponding
+`*-summary.json` files under `temp/compatibility-fixes/`. The timing scripts
+are `timing.do`/`timing.py`, `timing-small.do`/`timing-small.py`, and
+`timing-paired.do`/`timing-paired.py`. The frozen baseline plugin SHA-256 is
+`77ce194eebf6e228db4533c1bd729ace188358d803cac629d45d7bbcaf3dcaad`;
+the tested candidate plugin SHA-256 is
+`aadaee7b2cfc03fe6a99f14070d6e2259ea5b7fd15def3a3b8685b607f450cc4`.
+These are snapshots of a working tree with pre-existing and concurrent edits,
+not an isolated release-to-release benchmark.
+
+
+## Original audit: scope and evidence
 
 - Reviewed the compatibility overview, file-format notes, all 32 command
   guides, and the wrappers, C implementations, and tests relevant to the
   candidate differences. This is a targeted compatibility audit, not a claim
   that every command and option has been exhaustively tested.
-- Reproduced the findings in four temporary Stata probe files, using the
+- During the audit, reproduced the findings in four temporary Stata probe files, using the
   repository's `tests.harness.stata.run_do` launcher. Each completed probe had
   a verified completion marker. Tests used generated data and temporary files;
-  no implementation, existing tests, plugin, or published benchmark was edited.
+  no implementation, existing tests, plugin, or published benchmark was edited
+  in that phase. Implementation and validation followed the user's next request.
 - Runtime: StataNow/MP 19.5 for Windows, revision October 14, 2026. Repository
   `build/` was first on the ado-path. References included `egen` 3.4.2,
   `_grank` 3.2.0, `winsor2` 1.1, `gstats.ado` 0.5.0, `geonear` 2.0.3,

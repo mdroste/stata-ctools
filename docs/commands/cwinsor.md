@@ -210,3 +210,17 @@ commands, 16 threads for ctools, on a machine shared with other work:
 | `gstats winsor` | 1M | 0.178 s | 0.046 s | 3.9× |
 | `gstats winsor` | 10M | 1.361 s | 0.409 s | 3.3× |
 | `gstats winsor` | 25M | 2.424 s | 0.963 s | 2.5× |
+
+## Explicit reference behavior
+
+`compat(winsor2)` selects native default suffixes (`_w` or `_tr`), rejects
+suffix with replace, treats `cuts(0 100)` as a no-op, and clears excluded
+rows during grouped replacement as winsor2 does. It does not accept weights,
+prefix, generate or nomissing. The uncommon excluded-row replacement uses
+a snapshot for rollback unless `fast` is specified.
+
+`compat(gstats)` selects the same default suffixes and retains source types
+and formats in generated outputs, including grouped integer sources. Both
+modes use the compiled engine. Established ctools defaults remain in place
+without `compat()`. The documented weighted `cuts(0 100)` zeroing bug in
+gstats is excluded from compatibility mode.

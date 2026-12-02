@@ -619,8 +619,19 @@ static ST_retcode cencode_stream(const cencode_options *o, double t_start)
  * Main Implementation
  * ============================================================================ */
 
+#include "ctools_sample.h"
+static ctools_sample cencode_sample;
+
+void cencode_cleanup_state(void)
+{
+    ctools_sample_clear(&cencode_sample);
+}
+
 ST_retcode cencode_main(const char *args)
 {
+    if (args && !strcmp(args, "clear")) { cencode_cleanup_state(); return 0; }
+    if (args && !strcmp(args, "sample")) return ctools_sample_capture(&cencode_sample);
+    if (args && !strcmp(args, "sample_store")) return ctools_sample_store(&cencode_sample);
     double t_start, t_parse, t_collect, t_sort, t_encode, t_labels, t_total;
     int var_idx = 0, gen_idx = 0;
     size_t nobs;

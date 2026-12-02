@@ -43,7 +43,7 @@ speedup over all its cases and sizes.
 | `crangestat` | `rangestat`, `rangestat_stats`, `rangestat_x` (window on a continuous key) |
 | `cwinsor` | `winsor` (`gstats winsor`), `winsor2` |
 | `cbinscatter` | `binscatter`, `binscatter_controls`, and for `binscatter2` and `binsreg` also `_absorb` (two absorbed effects), `_3fe`, `_4fe` and `_5fe` |
-| `creghdfe` | `reghdfe`, `reghdfe_1fe`, `reghdfe_3fe`, `reghdfe_4fe`, `reghdfe_5fe`, `reghdfe_cluster`, `reghdfe_aw`, and the same for `fereg` |
+| `creghdfe` | `reghdfe`, `reghdfe_1fe`, `reghdfe_3fe`, `reghdfe_4fe`, `reghdfe_5fe`, `reghdfe_cluster`, `reghdfe_aw`, and the same for `fereg` and `xhdfe` |
 | `civreghdfe` | `ivreghdfe`, `ivreghdfe_3fe`, `ivreghdfe_4fe`, `ivreghdfe_5fe`, `ivreghdfe_cluster` |
 | `cppmlhdfe` | `ppmlhdfe`, `ppmlhdfe_1fe`, `ppmlhdfe_3fe`, `ppmlhdfe_4fe`, `ppmlhdfe_5fe`, `ppmlhdfe_cluster`, and the same for `feppml` |
 | `chdfe` | `hdfe`, `hdfe_1fe`, `hdfe_3fe`, `hdfe_many` (six variables) |

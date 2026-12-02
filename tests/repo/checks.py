@@ -321,7 +321,9 @@ def package_stata_contract():
     if carriers < len(public):
         errors.append(f"only {carriers} package ado files carry _ctools_load")
     for name, values in stamped.items():
-        if values != [protocol]:
+        # An ado may also check a cached registration before calling the
+        # shared loader. Every identity check must use the same protocol.
+        if not values or any(value != protocol for value in values):
             errors.append(f"{name}: protocol {values}, config/release.json has {protocol}")
     plugin = (ROOT / "src/ctools_plugin.c").read_text()
     if 'SF_macro_save("_ctools_plugin_protocol", CTOOLS_PROTOCOL)' not in plugin:
@@ -389,6 +391,18 @@ def package_helpers():
     ado_helpers.inline_all(current)
     stale = sorted(name for name in files if current[name] != files[name])
     assert not stale, f"stale helper blocks (run scripts/sync_release.py): {stale}"
+    # Fast dispatch must use the same generated protocol as the shared loader.
+    # A protocol bump must update both without another hand-maintained literal.
+    from scripts import sync_release
+    from unittest.mock import patch
+    release = json.loads((ROOT / "config/release.json").read_text())
+    bumped = dict(release, protocol=release["protocol"] + 100)
+    with patch.object(sync_release.json, "loads", return_value=bumped):
+        generated = sync_release.generated()
+    fast = ado_helpers.strip_block(generated["build/creplace.ado"])
+    assert f'local __ado_protocol "{bumped["protocol"]}"' in fast
+    assert '"`ctools_plugin_protocol\'" != "`__ado_protocol\'"' in fast
+    assert f'local __ado_protocol "{bumped["protocol"]}"' in generated["src/ado/_ctools_load.ado"]
     carried = sum(ado_helpers.BEGIN in text for text in files.values())
     print(f"PASS helper inlining: closure, idempotence, clashes; {carried} files carry helpers")
 

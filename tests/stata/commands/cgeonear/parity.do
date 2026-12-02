@@ -370,12 +370,15 @@ else test_fail "message: latitude range" "r(`=_rc')"
 use `bg', clear
 gen nid = -1
 tempfile before
+preserve
+geonear bgid bglat bglon using `cell', n(ctid ctlat ctlon)
 save `before'
+restore
 capture cgeonear bgid bglat bglon using `cell', n(ctid ctlat ctlon)
 local rc = _rc
 capture cf _all using `before', all
-if `rc' == 110 & !_rc & c(k) == 4 test_pass "difference: an existing result variable is r(110)"
-else test_fail "difference: an existing result variable is r(110)" "r(`rc')"
+if `rc' == 0 & !_rc test_pass "existing wide result variable equals geonear's master merge"
+else test_fail "existing wide result variable equals geonear's master merge" "r(`rc')"
 use `bg', clear
 gen _merge = 1
 set seed 5

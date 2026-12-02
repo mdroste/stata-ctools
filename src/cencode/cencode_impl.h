@@ -35,5 +35,6 @@
  *   0 on success, Stata error code on failure
  */
 ST_retcode cencode_main(const char *args);
+void cencode_cleanup_state(void);
 
 #endif /* CENCODE_IMPL_H */

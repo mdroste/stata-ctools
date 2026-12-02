@@ -124,8 +124,10 @@ and `condition` (which requires two absorbed effects) stores
 `e(finite_condition)` = -1, as `ppmlhdfe` does. As in `ppmlhdfe`,
 `precondition` and `residuals()` are not allowed; `cppmlhdfe` exits with error
 198 for them and for the other values `reghdfe` rejects (`ppmlhdfe` gives Mata
-error 3498 for `precondition`, and `reghdfe` error 3598). `groupvar()` is not
-supported, although `ppmlhdfe` accepts it.
+error 3498 for `precondition`, and `reghdfe` error 3598). `groupvar(newvar)` saves the first mobility-group identifier on the final
+sample, matching `ppmlhdfe`'s numbering, long storage and label. No output
+is created without an eligible pair or mobility-group dof accounting.
+This uses the fitted factors and adds work only when requested.
 
 ## Output and replay
 
@@ -312,7 +314,7 @@ fails there).
 
 ## Limitations
 
-- `groupvar()` and `ppmlhdfe`'s hidden acceleration-scheduling controls are
+- `ppmlhdfe`'s hidden acceleration-scheduling controls are
   not available; unsupported options exit with an error.
 - `septolerance()` is accepted and has no effect; use `mu_tol()` with
   `separation(mu)` to control fitted-mean screening.

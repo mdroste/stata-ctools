@@ -26,15 +26,15 @@ not accepted. Follow a command link for its detailed differences.
 | [cegen](commands/cegen.md) | egen | — | Grouped sums and ties use observation order. Unsupported functions and long strings fall back to `egen`; see the guide for numerical limits. |
 | [creplace](commands/creplace.md) | replace | — | Exploratory. Accelerates supported expressions on large datasets; other cases run `replace`. |
 | [chdfe](commands/chdfe.md) | hdfe | aw/fw/pw | Supports categorical effects and slopes. Solver iteration counts can differ. |
-| [csort](commands/csort.md) | sort | — | Stable by default. `in` ranges and datasets containing `strL` use `sort, stable`. Replaces the caller's `r()`. |
+| [csort](commands/csort.md) | sort | — | Stable by default. `in` ranges and datasets containing `strL` use `sort, stable`. Replaces the caller's `r()` unless `compat(sort)` is requested. |
 | [cmerge](commands/cmerge.md) | merge | — | Keys must have matching string/numeric types, even with `force`. Failed `assert()` leaves the merged data in memory. |
 | [cjoinby](commands/cjoinby.md) | joinby | — | Pairs follow master order, then using order. Keys cannot be `strL`. |
-| [cfuzzyjoin](commands/cfuzzyjoin.md) | reclink / matchit / strgroup | — | Matching strings are limited to 2,045 bytes. Duplicate pairing, ties, and blank trimming have documented differences. |
+| [cfuzzyjoin](commands/cfuzzyjoin.md) | reclink / matchit / strgroup | — | `match` supports complete long text; `link` and `group` retain a 2,045-byte limit. Duplicate pairing, ties, and blank trimming have documented differences. |
 | [creshape](commands/creshape.md) | reshape | — | Can be mixed with `reshape`. `favor()` has no effect; see the guide for empty data, labels, and large `j` values. |
 | [csql](commands/csql.md) | New command | — | SQL numeric missing values become `NULL` and return as `.`. SQL names ignore case; check integer and metadata limits. |
 | [cineq](commands/cineq.md) | ineqdeco / ineqdec0 | aw/fw/pw/iw | Retains double precision for weights and intermediates. Adds measures and bootstrap inference. |
 | [ccollapse](commands/ccollapse.md) | collapse | aw/fw/pw/iw | Summation and weighted-percentile boundaries can differ through rounding. `strL` sources or groups use `collapse`. |
-| [csample](commands/csample.md) | sample | — | The same seed can produce different draws. Without `by()`, retained rows keep their order. |
+| [csample](commands/csample.md) | sample | — | The same seed can produce different draws. Without `by()`, retained rows keep their order. A result-publication failure after compaction does not restore overwritten rows; see the documented failure-path gap. |
 | [cbsample](commands/cbsample.md) | bsample | — | The same seed can produce different draws. |
 | [cencode](commands/cencode.md) | encode | — | Accepts multiple variables and `replace`; adds `r(N_unique)` and `r(N_vars)`. |
 | [cdecode](commands/cdecode.md) | decode | — | Accepts multiple variables and `replace`; adds `r(N_vars)` and `r(N_plugin)`. |
@@ -76,7 +76,7 @@ or binary data, but some commands reject those values or use Stata to process th
 | `cencode`, `cdecode`, `csplit`, `cmerge`, `creshape`, `csort` | Use Stata commands where the plugin cannot process the strings. See the command guide for restrictions. |
 | `cegen` | Passes unsupported string operations and values longer than 2,045 bytes to `egen`. |
 | `ccollapse` | Calls `collapse` for `strL` source or grouping variables. |
-| `cfuzzyjoin` matching variables | Text must fit within 2,045 bytes; longer or binary values cause an error. |
+| `cfuzzyjoin` matching variables | `match` supports long text; `link` and `group` require text within 2,045 bytes. Binary values cause an error. |
 | `chdfe` grouping keys | Text must fit within 2,045 bytes. |
 | `cgeonear` identifiers | Cannot be `strL`. |
 | `cjoinby` keys and `crangejoin` `by()` variables | Cannot be `strL`; other variables may be `strL`. |

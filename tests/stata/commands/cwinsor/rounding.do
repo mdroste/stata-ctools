@@ -131,6 +131,27 @@ assert `rc' == 1
 assert "`: type x'" == "int"
 cf _all using `original', all
 local ++cases
+* Egen's grouped percentile uses an exact boundary test, unlike _pctile.
+* A single by group must still use the grouped rule. The same boundary
+* exercises clipping and the strict inequality used for trimming.
+foreach groups in 1 2 {
+    foreach storage in float double {
+        foreach trim in "" "trim" {
+            clear
+            set obs `=3000*`groups''
+            gen byte g = ceil(_n/3000)
+            gen `storage' x = cond(mod(_n-1,3000)<999,0,1000)
+            winsor2 x, by(g) cuts(33.3 99) suffix(_ref) `trim'
+            cwinsor x, by(g) cuts(33.3 99) suffix(_ct) `trim'
+            assert x_ref == x_ct
+            drop x_ref x_ct
+            winsor2 x, cuts(33.3 99) suffix(_ref) `trim'
+            cwinsor x, cuts(33.3 99) suffix(_ct) `trim'
+            assert x_ref == x_ct
+            local ++cases
+        }
+    }
+}
 noi di "WINSOR_ROUNDING_CASES=`cases'"
 noi di "WINSOR_ROUNDING_COMPLETE"
     global CTOOLS_TEST_COMPLETE "asserts"

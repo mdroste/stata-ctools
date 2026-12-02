@@ -705,6 +705,9 @@ int cimport_convert_named_to_utf8(const char *data, size_t size, const char *nam
     if (java >= 0) name = cimport_java_charsets[java].converter;
     if (strlen(name)>=sizeof(canonical)) return 198;
     for (size_t i=0;i<=strlen(name);i++) canonical[i]=(char)tolower((unsigned char)name[i]);
+    /* Java's stateful ISCII decoder has no exact converter in our table.
+     * It must not be approximated with a single Indian Windows codepage. */
+    if (!strcmp(canonical, "x-iscii91")) return CIMPORT_NATIVE_ENCODING;
     /* ICU's UTF aliases have a big-endian default without a BOM. */
     if (!strcmp(canonical,"utf16") || !strcmp(canonical,"utf-16") ||
         !strcmp(canonical,"unicode")) {

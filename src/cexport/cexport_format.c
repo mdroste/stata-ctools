@@ -277,6 +277,92 @@ static int cexport_double_to_str(double val, char *buf, int buf_size,
     return len >= buf_size ? -1 : len;
 }
 
+/* Checked fixed-decimal display formats. A column takes this path only after
+ * every value passes the renderer, including width/rounding bounds. Other
+ * formats, overflow notation and very small/large values stay in Stata. */
+struct cexport_numfmt { int width, decimals; bool zero; uint64_t power5; };
+
+cexport_numfmt *cexport_numfmt_compile(const char *s)
+{
+#if !defined(__SIZEOF_INT128__)
+    /* The bounded exact renderer requires a 128-bit integer intermediate. */
+    return NULL;
+#endif
+    if (!s || *s++ != '%') return NULL;
+    bool left = *s == '-';
+    if (left) s++;
+    bool zero = *s == '0' && !left;
+    int width = 0, decimals = 0;
+    if (*s < '0' || *s > '9') return NULL;
+    while (*s >= '0' && *s <= '9') {
+        width = width * 10 + *s++ - '0';
+        if (width > 32) return NULL;
+    }
+    if (*s++ != '.' || *s < '0' || *s > '9') return NULL;
+    while (*s >= '0' && *s <= '9') {
+        decimals = decimals * 10 + *s++ - '0';
+        if (decimals > 16) return NULL;
+    }
+    if (*s++ != 'f' || *s || width < 1) return NULL;
+    cexport_numfmt *f = malloc(sizeof(*f));
+    uint64_t power5 = 1;
+    for (int i = 0; i < decimals; i++) power5 *= 5;
+    if (f) *f = (cexport_numfmt){width, decimals, zero, power5};
+    return f;
+}
+
+int cexport_numfmt_render(const cexport_numfmt *f, double value, char *out)
+{
+    if (is_stata_missing(value))
+        return cexport_double_to_str(value, out, CEXPORT_NUMBER_RESERVE, false, VARTYPE_DOUBLE);
+    double magnitude = fabs(value);
+    if (!isfinite(value) || (magnitude != 0 && (magnitude < 1e-5 || magnitude >= 1e16))) return -1;
+    uint64_t scaled = 0;
+    if (magnitude) {
+#if defined(__SIZEOF_INT128__)
+        /* Scale the exact binary significand by 5^decimals and a power of
+         * two. A decimal intermediate would double-round values just below
+         * a tie. The product needs at most 91 bits for <=16 decimals. */
+        uint64_t bits;
+        memcpy(&bits, &magnitude, sizeof(bits));
+        uint64_t significand = (bits & UINT64_C(0x000fffffffffffff)) | (UINT64_C(1) << 52);
+        int shift = (int)(bits >> 52) - 1023 - 52 + f->decimals;
+        __uint128_t exact = (__uint128_t)significand * f->power5;
+        __uint128_t rounded;
+        if (shift >= 0) rounded = exact << shift;
+        else {
+            int drop = -shift;
+            rounded = exact >> drop;
+            __uint128_t remainder = exact - (rounded << drop);
+            __uint128_t half = (__uint128_t)1 << (drop - 1);
+            if (remainder > half || (remainder == half && (rounded & 1))) rounded++;
+        }
+        if (rounded > UINT64_MAX) return -1;
+        scaled = (uint64_t)rounded;
+#else
+        return -1;
+#endif
+    }
+    uint64_t unit = cexport_pow10[f->decimals];
+    uint64_t whole = scaled / unit, frac = scaled - whole * unit;
+    int sign = value < 0, digits = whole ? cexport_digit_count(whole) : 1;
+    int len = sign + digits + (f->decimals ? 1 + f->decimals : 0);
+    if (len > f->width) return -1;
+    int zeros = f->zero ? f->width - len : 0;
+    char *p = out;
+    if (sign) *p++ = '-';
+    memset(p, '0', (size_t)zeros); p += zeros;
+    p += ctools_int64_to_str((int64_t)whole, p);
+    if (f->decimals) {
+        *p++ = '.';
+        char *end = p + f->decimals;
+        cexport_write_digits(frac, end, f->decimals);
+        p = end;
+    }
+    *p = 0;
+    return (int)(p - out);
+}
+
 /* ========================================================================
    String Quoting and Escaping
    ======================================================================== */
@@ -375,6 +461,84 @@ static int cexport_write_quoted_string(const char *str, char *buf, size_t buf_si
     buf[pos++] = '"';
     buf[pos] = '\0';
     return (int)pos;
+}
+
+/* One bounded scan supplies both the quote decision and exact escaped size.
+ * The source may be the destination: expand backwards after checking capacity. */
+static int cexport_write_text(const char *str, size_t len, char *buf, size_t cap,
+                             char delimiter, bool always, bool automatic)
+{
+    if (len > INT_MAX) return CEXPORT_ROW_TOO_LONG;
+    size_t quotes = 0, i = 0;
+    bool delim = false;
+    if (always || automatic) {
+#if CTOOLS_HAS_AVX2
+        const __m256i q32 = _mm256_set1_epi8('"'), d32 = _mm256_set1_epi8(delimiter);
+        for (; len - i >= 32; i += 32) {
+            __m256i x = _mm256_loadu_si256((const __m256i *)(str + i));
+            quotes += (unsigned)__builtin_popcount((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi8(x, q32)));
+            delim |= _mm256_movemask_epi8(_mm256_cmpeq_epi8(x, d32)) != 0;
+        }
+#endif
+#if CTOOLS_HAS_SSE2
+        const __m128i q = _mm_set1_epi8('"'), d = _mm_set1_epi8(delimiter);
+        for (; len - i >= 16; i += 16) {
+            __m128i x = _mm_loadu_si128((const __m128i *)(str + i));
+            quotes += (unsigned)__builtin_popcount((unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(x, q)));
+            delim |= _mm_movemask_epi8(_mm_cmpeq_epi8(x, d)) != 0;
+        }
+#elif CTOOLS_HAS_NEON
+        const uint8x16_t q = vdupq_n_u8('"'), d = vdupq_n_u8((uint8_t)delimiter);
+        for (; len - i >= 16; i += 16) {
+            uint8x16_t x = vld1q_u8((const uint8_t *)(str + i));
+            quotes += vaddvq_u8(vshrq_n_u8(vceqq_u8(x, q), 7));
+            delim |= vmaxvq_u8(vceqq_u8(x, d)) != 0;
+        }
+#endif
+        /* Most categorical values are shorter than a vector. Skip eight
+         * bytes at a time when they contain no quote; count any matching
+         * bytes individually (the zero-byte trick is an existence test). */
+        const uint64_t ones = UINT64_C(0x0101010101010101), high = UINT64_C(0x8080808080808080);
+        const uint64_t delimiter_bytes = ones * (unsigned char)delimiter;
+        for (; len - i >= 8; i += 8) {
+            uint64_t x;
+            memcpy(&x, str + i, sizeof(x));
+            uint64_t qx = x ^ UINT64_C(0x2222222222222222), dx = x ^ delimiter_bytes;
+            delim |= ((dx - ones) & ~dx & high) != 0;
+            if ((qx - ones) & ~qx & high)
+                for (size_t k = 0; k < 8; k++) quotes += str[i + k] == '"';
+        }
+        for (; i < len; i++) {
+            quotes += str[i] == '"';
+            delim |= str[i] == delimiter;
+        }
+    }
+    bool quoted = always || (automatic && (delim || quotes));
+    if (!quoted) {
+        if (len + 1 > cap) return -1;
+        if (str != buf) memcpy(buf, str, len);
+        buf[len] = 0;
+        return (int)len;
+    }
+    if (len > INT_MAX - 2 || quotes > (size_t)INT_MAX - len - 2) return CEXPORT_ROW_TOO_LONG;
+    size_t n = len + quotes + 2;
+    if (n + 1 > cap) return -1;
+    if (!quotes && str != buf) {
+        buf[0] = '"';
+        memcpy(buf + 1, str, len);
+        buf[n - 1] = '"';
+    } else {
+        size_t at = n - 1;
+        buf[at] = '"';
+        for (i = len; i; ) {
+            char c = str[--i];
+            buf[--at] = c;
+            if (c == '"') buf[--at] = c;
+        }
+        buf[0] = '"';
+    }
+    buf[n] = 0;
+    return (int)n;
 }
 
 /* ========================================================================
@@ -658,6 +822,8 @@ static int cexport_timefmt_render(const cexport_timefmt *f, double value, char *
 static int cexport_write_cell(const cexport_context *ctx, size_t j, double val, char *buf, size_t cap)
 {
     const vartype_t vtype = ctx->vartypes[j];
+    if (ctx->cell_kind[j] == CEXPORT_CELL_NUMBER)
+        return cexport_numfmt_render(ctx->numfmt[j], val, buf);
     if (ctx->cell_kind[j] == CEXPORT_CELL_TIME) {
         /* A missing value is written as in a plain column: nothing for .,
          * the code for .a-.z. A display-formatted cell is never quoted. */
@@ -815,7 +981,7 @@ int cexport_format_row(const cexport_context *ctx, size_t row_idx,
 /* Stata fixed strings hold at most 2045 bytes; SF_sdata adds a terminator. */
 #define CEXPORT_STR_READ_SIZE 2046
 
-int cexport_format_row_stream(const cexport_context *ctx, ST_int obs,
+int cexport_format_row_stream(const cexport_context *ctx, ST_int obs, size_t selected_row,
                               char *buf, size_t buf_size)
 {
     size_t pos = 0;
@@ -841,6 +1007,13 @@ int cexport_format_row_stream(const cexport_context *ctx, ST_int obs,
             } else {
                 field_len = cexport_double_to_str(val, buf + pos, CEXPORT_DBL_BUFFER_SIZE, false, ctx->vartypes[j]);
             }
+        } else if (ctx->is_string[j] == 2) {
+            const cexport_text_span *s = &ctx->long_values[j][selected_row - ctx->batch_start];
+            bool formatted = ctx->vartypes[j] == VARTYPE_FORMATTED;
+            field_len = cexport_write_text(s->text, s->length, buf + pos, buf_size - pos,
+                delimiter, !formatted && ctx->quote_strings, !formatted && ctx->quote_if_needed);
+            if (field_len < 0) return field_len;
+            if (pos + (size_t)field_len + 2 + (size_t)line_end_len > buf_size) return -1;
         } else {
             /* Read directly into the output; quote in place only when needed. */
             if (pos + CEXPORT_STR_READ_SIZE + 2 + (size_t)line_end_len > buf_size) return -1;

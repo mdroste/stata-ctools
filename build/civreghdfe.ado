@@ -163,6 +163,14 @@ program define civreghdfe, eclass byable(recall)
         TEChnique(string) TRAnsform(string) ACCELeration(string) PREConditioner(string) ///
         PRUNE NOSAMPle POOLsize(integer 10) GROUPVar(name) TIMEit noWARN]
 
+    * Stock-Watson changes the moment covariance used throughout IV
+    * diagnostics. Let ivreghdfe compute the complete reference contract.
+    if "`sw'" != "" {
+        _ctools_reference ivreghdfe `macval(reference_args)'
+        ereturn local ctools_cmd civreghdfe
+        exit
+    }
+
     * Freeze incoming-r() qualifiers before parsing helpers replace r().
     * An if that names no r() or s() result goes to marksample as it is,
     * which saves a marker variable (a pass over the data).
@@ -206,13 +214,6 @@ program define civreghdfe, eclass byable(recall)
         exit 198
     }
     local psd_code = cond("`psd0'" != "", 1, cond("`psda'" != "", 2, 0))
-    * Stock-Watson changes the moment covariance used throughout IV
-    * diagnostics. Let ivreghdfe compute the complete reference contract.
-    if "`sw'" != "" {
-        _ctools_reference ivreghdfe `macval(reference_args)'
-        ereturn local ctools_cmd civreghdfe
-        exit
-    }
     * tvar() and ivar() must name the tsset time and panel variables, which
     * is all ivreg2 accepts
     if "`tvar'" != "" & "`tvar'" != "`_dta[_TStvar]'" {
@@ -6697,7 +6698,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "5"
+    local __ado_protocol "6"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -6765,6 +6766,28 @@ program define _ctools_newvars
         confirm new variable `name'
         local seen `seen' `name'
     }
+end
+
+* Narrow delegation of unsupported reference options; no work on native paths
+program define _ctools_reference
+    version 14.1
+    gettoken command 0 : 0
+    local caller = _caller()
+    syntax anything(everything) [, THReads(integer 0) SNAPshot FAST *]
+    if `threads' < 0 error 198
+    if "`snapshot'`fast'" == "snapshotfast" error 198
+    * ctools also accepts bare verbose; both reference estimators require
+    * a numeric level. Bind option arguments so quoted text is untouched.
+    if strpos(`"`options'"', "verbose") {
+        local rest `"`macval(options)'"'
+        local options
+        while `"`rest'"' != "" {
+            gettoken token rest : rest, bind quotes
+            if `"`token'"' == "verbose" local token verbose(1)
+            local options `"`macval(options)' `macval(token)'"'
+        }
+    }
+    version `caller': `command' `macval(anything)', `macval(options)'
 end
 
 * _ctools_strw — set string width metadata for ctools flat buffer optimization

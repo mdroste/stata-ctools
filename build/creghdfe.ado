@@ -81,6 +81,14 @@ program define _creghdfe_impl, eclass
         noPARTIALout noREGress KEEPMATA varlist_is_touse ///
         Group_id(string) Individual_id(string) AGgregation(string) *]
 
+    * Delegate before sample or parsing helpers replace results that the
+    * original qualifier may read. Native individual-effects LSMR stays here.
+    if "`technique'" == "lsqr" | ("`technique'" == "lsmr" & "`individual_id'" == "") {
+        _ctools_reference reghdfe `macval(__creghdfe_args)'
+        ereturn local ctools_cmd creghdfe
+        exit
+    }
+
     * A refit must reuse the already evaluated sample, including random or
     * incoming-r() qualifiers, before any mark or helper evaluates them again.
     if "`__refit_sample'" != "" {
@@ -168,13 +176,6 @@ program define _creghdfe_impl, eclass
     local __teams = ("`group_id'" != "")
     local __indiv = ("`individual_id'" != "")
     local __indiv_mean = ("`s(aggregation)'" == "mean")
-    * Do not silently substitute MAP for the requested Krylov solver.
-    * The individual-effects path implements LSMR; categorical effects do not.
-    if "`__technique'" == "lsqr" | ("`__technique'" == "lsmr" & !`__indiv') {
-        _ctools_reference reghdfe `macval(__creghdfe_args)'
-        ereturn local ctools_cmd creghdfe
-        exit
-    }
     if `__indiv' & "`technique'" != "" & "`__technique'" != "lsmr" {
         di as error "creghdfe: individual() supports technique(lsmr) only; no estimates computed"
         exit 198
@@ -4031,7 +4032,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "5"
+    local __ado_protocol "6"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -4120,6 +4121,28 @@ program define _ctools_newvars
         confirm new variable `name'
         local seen `seen' `name'
     }
+end
+
+* Narrow delegation of unsupported reference options; no work on native paths
+program define _ctools_reference
+    version 14.1
+    gettoken command 0 : 0
+    local caller = _caller()
+    syntax anything(everything) [, THReads(integer 0) SNAPshot FAST *]
+    if `threads' < 0 error 198
+    if "`snapshot'`fast'" == "snapshotfast" error 198
+    * ctools also accepts bare verbose; both reference estimators require
+    * a numeric level. Bind option arguments so quoted text is untouched.
+    if strpos(`"`options'"', "verbose") {
+        local rest `"`macval(options)'"'
+        local options
+        while `"`rest'"' != "" {
+            gettoken token rest : rest, bind quotes
+            if `"`token'"' == "verbose" local token verbose(1)
+            local options `"`macval(options)' `macval(token)'"'
+        }
+    }
+    version `caller': `command' `macval(anything)', `macval(options)'
 end
 
 * _ctools_strw — set string width metadata for ctools flat buffer optimization

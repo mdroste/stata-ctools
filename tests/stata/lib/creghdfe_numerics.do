@@ -110,27 +110,20 @@ capture program drop _ct_creg_technique
 program define _ct_creg_technique
     sysuse auto, clear
     foreach technique in lsmr lsqr {
-        tempfile diagnostic
-        tempname audit fh
-        log using "`diagnostic'", name(`audit') text replace
-        capture noisily creghdfe price weight, absorb(turn foreign) technique(`technique')
-        local rc = _rc
-        log close `audit'
-        assert `rc' == 198 & "`e(cmd)'" == ""
-        file open `fh' using "`diagnostic'", read text
-        local found = 0
-        file read `fh' line
-        while r(eof)==0 {
-            if strpos(`"`line'"', "technique(`technique') is not implemented for this model") local found = 1
-            file read `fh' line
-        }
-        file close `fh'
-        assert `found'
+        * These explicit choices now use the installed reference solver.
+        * Require its estimates and replay identity, not the old r(198).
+        tempname b V
+        quietly reghdfe price weight, absorb(turn foreign) technique(`technique')
+        matrix `b'=e(b)
+        matrix `V'=e(V)
+        quietly creghdfe price weight, absorb(turn foreign) technique(`technique')
+        assert mreldif(`b',e(b))<1e-12 & mreldif(`V',e(V))<1e-12
+        assert "`e(cmd)'"=="reghdfe" & "`e(ctools_cmd)'"=="creghdfe"
     }
     quietly creghdfe price weight, absorb(turn foreign) technique(map)
     assert e(converged)==1
 end
 capture noisily _ct_creg_technique
-if _rc test_fail "creghdfe refuses unsupported Krylov solvers explicitly" "r(`=_rc')"
-else test_pass "creghdfe refuses unsupported Krylov solvers explicitly"
+if _rc test_fail "creghdfe explicit Krylov solvers match reghdfe" "r(`=_rc')"
+else test_pass "creghdfe explicit Krylov solvers match reghdfe"
 program drop _ct_creg_technique

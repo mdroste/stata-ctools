@@ -287,10 +287,9 @@ than {cmd:maxvar} allows, {cmd:cimport} exits with error 900, as in
 {cmd:x-MacCyrillic}, {cmd:IBM037}, {cmd:windows-31j}, {cmd:Shift_JIS},
 {cmd:GB18030}, {cmd:UTF-16} and so on. A byte that a single-byte charset does
 not map is dropped, as in {cmd:import delimited}. On Windows, {cmd:cimport}
-exits with error 198 for a few multibyte charsets: {cmd:Big5-HKSCS},
-{cmd:x-EUC-TW}, {cmd:x-ISCII91}, {cmd:ISO-2022-JP-2} and the IBM EBCDIC CJK
-pages.
-{opt charset()} is a synonym for {opt encoding()}.
+uses native import for recognized charsets without an exact converter,
+including {cmd:Big5-HKSCS}, {cmd:x-EUC-TW}, {cmd:x-ISCII91} and
+{cmd:ISO-2022-JP-2}. Unknown charset names still return error 198.
 
 {phang}
 {opt rowrange([start][:end])} specifies a range of rows to import. As in
@@ -624,6 +623,18 @@ As in {cmd:import excel}, {cmd:cimport} exits with error 603 when a
 compressed part of an .xlsx file reports an impossible size. When a part is
 larger than half of physical memory, or than {cmd:c(max_memory)} when that is
 set, it exits with error 909. In either case, the data in memory are kept.
+
+
+{pstd}
+If a recognized Java encoding has no exact converter on the current
+platform, {cmd:cimport delimited} delegates to {cmd:import delimited}
+before changing the data. This includes Windows {cmd:Big5-HKSCS},
+{cmd:x-EUC-TW}, {cmd:x-ISCII91} and {cmd:ISO-2022-JP-2}. The fallback
+retains native import options and returned metadata; it uses native speed.
+Unknown encoding names and malformed-input errors are not retried.
+Compiled platform converters can still replace invalid multibyte sequences
+where native import drops them; converter availability and malformed-input
+handling are separate compatibility questions.
 
 
 {marker examples}{...}

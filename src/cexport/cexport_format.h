@@ -58,17 +58,18 @@ int cexport_format_row(const cexport_context *ctx, size_t row_idx,
 
 /*
     Format one observation read directly from Stata (no loaded copy).
-    Requires ctx->is_string; strL variables are not supported.
+    Requires ctx->is_string; strL cells come from the caller's current batch.
 
     @param ctx       Export context
     @param obs       1-based Stata observation
+    @param selected_row  0-based index in the selected observations
     @param buf       Output buffer
     @param buf_size  Size of output buffer
     @return          Bytes written, -1 when the buffer is too small (retry with
                      a larger buffer), -2 when Stata data cannot be read, or
                      CEXPORT_ROW_TOO_LONG
 */
-int cexport_format_row_stream(const cexport_context *ctx, ST_int obs,
+int cexport_format_row_stream(const cexport_context *ctx, ST_int obs, size_t selected_row,
                               char *buf, size_t buf_size);
 
 /*
@@ -94,6 +95,11 @@ cexport_timefmt *cexport_timefmt_compile(const char *format);
 
 /* Bytes a cell in the format can take. */
 size_t cexport_timefmt_reserve(const cexport_timefmt *format);
+
+/* A bounded %w.df renderer. The caller checks every source value before
+ * selecting this path; unsupported formats/values keep Stata's formatter. */
+cexport_numfmt *cexport_numfmt_compile(const char *format);
+int cexport_numfmt_render(const cexport_numfmt *format, double value, char *out);
 
 /* Bytes any numeric cell can take when written as a plain number. */
 #define CEXPORT_NUMBER_RESERVE 48

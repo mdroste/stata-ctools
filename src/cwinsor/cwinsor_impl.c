@@ -538,6 +538,7 @@ ST_retcode cwinsor_main(const char *args)
         return 198;
     }
     size_t nby = (size_t)nby_value;
+    const int by_formula = nby > 0 && !ctools_parse_bool_option(args, "gstats");
     /* Sources, by-variables, then the weight */
     size_t nload = nvars + nby + (config.weighted ? 1 : 0);
     char bounds_name[256] = {0};
@@ -865,7 +866,7 @@ ST_retcode cwinsor_main(const char *args)
                 size_t n = extract_nonmissing(data, count, work);
                 if (n < MIN_OBS_WINSOR) continue;
                 compute_two_percentiles(work, n, config.lower_pctl, config.upper_pctl,
-                                        &lower, &upper, nby > 0);
+                                        &lower, &upper, by_formula);
             }
 
             if (lower > upper) {
@@ -918,7 +919,7 @@ ST_retcode cwinsor_main(const char *args)
                 size_t n = extract_nonmissing(&data[start], count, work);
                 if (n < MIN_OBS_WINSOR) continue;
                 compute_two_percentiles(work, n, config.lower_pctl, config.upper_pctl,
-                                        &lower, &upper, nby > 0);
+                                        &lower, &upper, by_formula);
             }
 
             if (lower > upper) {

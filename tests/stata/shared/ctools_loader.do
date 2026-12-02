@@ -11,14 +11,14 @@ foreach sub in "" /mismatch /none /damaged {
 * (scripts/ado_helpers.py), so the mocks are copies of the commands tested,
 * edited in their own loader.
 local mocked 1
-local mocked_cmds csort cexport cimport
+local mocked_cmds csort cexport cimport creplace
 foreach cmd of local mocked_cmds {
     findfile `cmd'.ado
     local source `"`r(fn)'"'
     filefilter `"`source'"' "`root'/mismatch/`cmd'.ado", from("__ado_protocol \Q") to("__ado_protocol \Q0")
-    local mocked = `mocked' & r(occurrences) == 1
+    local mocked = `mocked' & r(occurrences) == cond("`cmd'"=="creplace", 2, 1)
     filefilter `"`source'"' "`root'/none/`cmd'.ado", from("ctools_plugin, \Qversion\Q") to("ctools_plugin, \Qclock\Q")
-    local mocked = `mocked' & r(occurrences) == 1
+    local mocked = `mocked' & r(occurrences) == cond("`cmd'"=="creplace", 2, 1)
 }
 if `mocked' test_pass "loader mocks built from the commands' own _ctools_load"
 else test_fail "loader mocks" "the protocol stamp or the identity call was not found"
@@ -64,6 +64,16 @@ foreach mock in mismatch none {
         capture cf _all using "`original'"
         local same_xpt = !_rc
     }
+    preserve
+    clear
+    quietly set obs 1000000
+    generate double x=1
+    capture creplace x=2
+    local rc_replace=_rc
+    assert x==1
+    restore
+    if `rc_replace'==9 test_pass "`mock' protocol: accelerated creplace refuses before writing"
+    else test_fail "`mock' protocol: creplace" "rc=`rc_replace'"
     adopath - "`root'/`mock'"
     discard
     use "`original'", clear

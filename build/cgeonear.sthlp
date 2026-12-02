@@ -296,7 +296,8 @@ about 2e-13 relative.{p_end}
 {phang2}o A neighbor whose Vincenty distance does not converge ranks after all
 others; {cmd:geonear} can then return the same neighbor more than once in
 wide form.{p_end}
-{phang2}o {cmd:strL} identifiers are not supported (error 109), and
+{phang2}o {cmd:strL} identifiers are not supported (error 106 for a wide-form
+base identifier, as in {cmd:geonear}; error 109 otherwise), and
 {opt f()} must exceed 1.{p_end}
 {phang2}o {cmd:r()} is cleared; {cmd:geonear} leaves the results of the last
 command it ran internally.{p_end}
@@ -310,6 +311,12 @@ characteristics are added when the data have none of that name. In wide form,
 only the dataset notes and characteristics of {it:nborfile} are added.
 
 {pstd}Neither {cmd:geonear} nor {cmd:geodist} is required.
+
+{pstd}
+In wide form, result names already present in the master data retain their
+values, types, labels, formats and positions, as in {cmd:geonear}. Only
+absent result columns are added.
+
 
 {marker examples}{...}
 

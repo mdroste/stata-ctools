@@ -114,6 +114,7 @@ def test_io_performance_native():
     XML = harness("io_perf_xml.c")
     CSV = harness("io_perf_csv.c")
     EXPORT = harness("io_perf_export.c")
+    PIPELINE = harness("xlsx_pipeline.c")
     mac = platform.system() == "Darwin"
     vendor = ROOT / "src/vendor"
     with tempfile.TemporaryDirectory(prefix="ctools-io-performance-") as tmp:
@@ -184,6 +185,7 @@ def test_io_performance_native():
             ("xml", XML, xml_sources),
             ("csv", CSV, csv_sources),
             ("export", EXPORT, []),
+            ("pipeline", PIPELINE, [*xml_sources, ROOT / "src/ctools_hash.c"]),
         ]:
             cfile = directory / (name + ".c")
             cfile.write_text(source)

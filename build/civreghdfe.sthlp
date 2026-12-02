@@ -193,8 +193,11 @@ instrument absorbed by the fixed effects as omitted ({cmd:o.}{it:varname});
 {cmd:civreghdfe} also omits variables whose variation after removing the fixed
 effects falls below its numerical threshold. {cmd:ivreghdfe} may keep these,
 giving different coefficients and degrees of freedom. {cmd:ivreg2}'s
-{opt sw} option (Stock-Watson heteroskedasticity-robust standard errors) is
-not supported and exits with an error.
+{opt sw} option (Stock-Watson heteroskedasticity-robust standard errors)
+runs the installed {cmd:ivreghdfe}. The complete estimation results,
+diagnostics, predictions and replay use that command; {cmd:e(ctools_cmd)}
+is {cmd:civreghdfe}. This specialized option requires {cmd:ivreghdfe} and
+uses its speed; ordinary fits continue to use the compiled plugin.
 
 {pstd}
 Typed without a variable list, {cmd:civreghdfe} redisplays the last

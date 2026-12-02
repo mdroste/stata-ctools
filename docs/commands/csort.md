@@ -84,3 +84,8 @@ again even though the observations are already ordered.
 
 - [ctools Overview](../../README.md)
 - [cmerge](cmerge.md) - Merge datasets
+
+## Explicit reference behavior
+
+`compat(sort)` preserves incoming `r()` scalars, macros and matrices,
+including on errors. Without it, csort continues to post diagnostics.

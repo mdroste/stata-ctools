@@ -465,6 +465,13 @@ static int cr_eval_tile(const cr_parser *p, const int *rows, int count, int nobs
 enum
 {
     CR_AFFINE = CR_COND + 1,
+    CR_AFFINE_LADD,
+    CR_AFFINE_LMUL,
+    CR_AFFINE_LBOTH,
+    CR_LEFT_ADD,
+    CR_LEFT_SUB,
+    CR_LEFT_MUL,
+    CR_LEFT_DIV,
     CR_SELF_DIV
 };
 typedef struct
@@ -486,14 +493,25 @@ static cr_stream cr_stream_plan(const cr_parser *p, int root, int target)
         return (cr_stream){n->op, a->a, 0, 0};
     if (n->op >= CR_ADD && n->op <= CR_DIV && a->op == CR_VAR && b->op == CR_CONST)
         return (cr_stream){n->op, a->a, b->value, 0};
+    if (n->op >= CR_ADD && n->op <= CR_DIV && a->op == CR_CONST && b->op == CR_VAR)
+        return (cr_stream){CR_LEFT_ADD + n->op - CR_ADD, b->a, a->value, 0};
     if ((n->op == CR_MIN || n->op == CR_MAX) && a->op == CR_VAR && b->op == CR_CONST)
         return (cr_stream){n->op, a->a, b->value, 0};
     if (n->op == CR_INRANGE && a->op == CR_VAR && b->op == CR_CONST &&
         p->nodes[n->c].op == CR_CONST)
         return (cr_stream){n->op, a->a, b->value, p->nodes[n->c].value};
-    if (n->op == CR_ADD && b->op == CR_CONST && a->op == CR_MUL && p->nodes[a->a].op == CR_VAR &&
-        p->nodes[a->b].op == CR_CONST)
-        return (cr_stream){CR_AFFINE, p->nodes[a->a].a, p->nodes[a->b].value, b->value};
+    if (n->op == CR_ADD) {
+        const int left_add = a->op == CR_CONST;
+        const cr_node *mul = left_add ? b : a, *add = left_add ? a : b;
+        if (mul->op == CR_MUL && add->op == CR_CONST) {
+            const cr_node *ma = &p->nodes[mul->a], *mb = &p->nodes[mul->b];
+            const int left_mul = ma->op == CR_CONST;
+            const cr_node *var = left_mul ? mb : ma, *factor = left_mul ? ma : mb;
+            if (var->op == CR_VAR && factor->op == CR_CONST)
+                return (cr_stream){CR_AFFINE + left_add + 2 * left_mul,
+                                   var->a, factor->value, add->value};
+        }
+    }
     if (n->op == CR_ADD && a->op == CR_VAR && a->a == target && b->op == CR_DIV &&
         p->nodes[b->a].op == CR_VAR && p->nodes[b->b].op == CR_CONST)
         return (cr_stream){CR_SELF_DIV, p->nodes[b->a].a, p->nodes[b->b].value, 0};
@@ -652,6 +670,27 @@ static int cr_stream_store(cr_stream plan, int target, int is_float, const int *
      * them. No multiply-add contraction or algebraic rewriting is permitted. */
     case CR_AFFINE:
         CR_STREAM(cr_stream_add(cr_stream_multiply(a, b, missing), c, missing));
+        break;
+    case CR_AFFINE_LADD:
+        CR_STREAM(cr_stream_add(c, cr_stream_multiply(a, b, missing), missing));
+        break;
+    case CR_AFFINE_LMUL:
+        CR_STREAM(cr_stream_add(cr_stream_multiply(b, a, missing), c, missing));
+        break;
+    case CR_AFFINE_LBOTH:
+        CR_STREAM(cr_stream_add(c, cr_stream_multiply(b, a, missing), missing));
+        break;
+    case CR_LEFT_ADD:
+        CR_STREAM(cr_stream_add(b, a, missing));
+        break;
+    case CR_LEFT_SUB:
+        CR_STREAM(b >= missing || a >= missing ? missing : isfinite(b - a) ? b - a : missing);
+        break;
+    case CR_LEFT_MUL:
+        CR_STREAM(cr_stream_multiply(b, a, missing));
+        break;
+    case CR_LEFT_DIV:
+        CR_STREAM(cr_stream_divide(b, a, missing));
         break;
     case CR_SELF_DIV:
         CR_STREAM(cr_stream_add(old, cr_stream_divide(a, b, missing), missing));

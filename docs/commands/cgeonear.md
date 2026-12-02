@@ -140,9 +140,8 @@ leaves the data as they were.
 
 ## Differences from geonear and geodist
 
-- Wide form: if a variable already has the name of a result variable,
-  `cgeonear` exits with error 110; `geonear` keeps its values and adds the
-  other variables. A `_merge` variable in the data is allowed.
+- Wide form: existing master result columns retain their values and metadata,
+  as in `geonear`; only absent result columns are added.
 - Wide form: observations of one `baseid` keep their order. Data already
   sorted by `baseid` are left in order; other data are sorted by `baseid`, and
   the sort marker is set. `geonear` leaves ties in no particular order and
@@ -156,7 +155,7 @@ leaves the data as they were.
 - A neighbor whose Vincenty distance does not converge (nearly antipodal
   points) ranks after every other; `geonear` can then return one neighbor
   twice in wide form.
-- `strL` identifiers are not allowed (error 109), and `f()` must be greater than 1.
+- `strL` identifiers are not allowed (error 106 for a wide-form base identifier, as in `geonear`; error 109 otherwise), and `f()` must be greater than 1.
 - `cgeonear` shows the threads used where `geonear` shows its number of
   regions, and no progress lines.
 - `r()` is cleared after the nearest-neighbor form; `geonear` leaves the

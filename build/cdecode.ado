@@ -81,7 +81,10 @@ program define cdecode, rclass
     }
     _return restore `caller_r'
     return add
-    if `rc' exit `rc'
+    if `rc' {
+        capture plugin call ctools_plugin, "cdecode clear"
+        exit `rc'
+    }
     return scalar N_vars = `n_vars'
     return scalar N_plugin = `n_plugin'
 end
@@ -146,6 +149,11 @@ program define _cdecode_impl, rclass
         }
     }
 
+    local __stateif = 0
+    if strpos(`"`macval(if)'"', "c(") & _N > 0 {
+        _ctools_data_if if `"`macval(if)'"'
+        local __stateif = !`__ctools_data_if_safe'
+    }
     local maxopt ""
     if `maxlength' > 0 local maxopt "maxlength(`maxlength')"
     local threads_code ""
@@ -167,6 +175,10 @@ program define _cdecode_impl, rclass
         if _rc == 0 | _rc == 110 local have_plugin = 1
     }
     capture confirm number 0
+    if `__stateif' & `have_plugin' {
+        plugin call ctools_plugin `if' `in', "cdecode sample"
+    }
+    local __state_native = `__stateif' & !`have_plugin'
     local staged ""
     local new_names ""
     local new_types ""
@@ -191,6 +203,9 @@ program define _cdecode_impl, rclass
         }
         local __cd_map ""
     }
+    if `__state_native' {
+        _cdecode_state_native `varlist' `if' `in', outputs(`staged') `maxopt'
+    }
     if "`new_names'" != "" {
         mata: (void) st_addvar(tokens(st_local("new_types")), tokens(st_local("new_names")), 1)
     }
@@ -204,7 +219,7 @@ program define _cdecode_impl, rclass
     local plugin_sample `"`sample'"'
     local ifflag = cond(`"`if'"' != "", "ifcond", "")
     local touse ""
-    if `"`if'"' != "" {
+    if `"`if'"' != "" & !`__state_native' {
         local touse = strtrim(substr(`"`if'"', 3, .))
         capture confirm numeric variable `touse', exact
         if _rc | wordcount(`"`touse'"') != 1 local touse ""
@@ -214,7 +229,12 @@ program define _cdecode_impl, rclass
             local ifflag "ifcond touse"
         }
         else {
-            marksample touse, novarlist
+            if `__stateif' {
+                tempvar touse
+                mata: (void) st_addvar("byte", st_local("touse"), 1)
+                plugin call ctools_plugin `touse', "cdecode sample_store"
+            }
+            else marksample touse, novarlist
             local sample "if `touse'"
             local plugin_sample ""
             local ifflag "ifcond touse"
@@ -227,7 +247,7 @@ program define _cdecode_impl, rclass
     foreach v of local varlist {
         local ++i
         local decoded : word `i' of `staged'
-        local done = 0
+        local done = `__state_native'
         if `__cd_ok`i'' {
             local __cd_map : copy local __cd_map`i'
             local __cd_map`i' ""
@@ -330,6 +350,54 @@ program define _cdecode_impl, rclass
     return scalar N_plugin = `n_plugin'
 end
 
+* The accelerator is optional. In its absence, state-sensitive qualifiers
+* still see the original columns on every source. Keep the result strings
+* outside the dataset until all sources have been decoded.
+program define _cdecode_state_native
+    syntax varlist [if] [in], OUTputs(namelist) [MAXLength(integer 0)]
+    if `: word count `varlist'' == 1 {
+        local maxopt
+        if `maxlength' > 0 local maxopt "maxlength(`maxlength')"
+        quietly decode `varlist' `if' `in', generate(`outputs') `maxopt'
+        exit
+    }
+    tempname values
+    capture noisily _cdecode_state_native_work `0' buffer(`values')
+    local rc = _rc
+    capture mata: mata drop `values'
+    exit `rc'
+end
+
+program define _cdecode_state_native_work
+    syntax varlist [if] [in], OUTputs(namelist) BUFfer(name) [MAXLength(integer 0)]
+    local maxopt
+    if `maxlength' > 0 local maxopt "maxlength(`maxlength')"
+    local n : word count `varlist'
+    mata: `buffer' = J(st_nobs(), `n', "")
+    local changed = c(changed)
+    local types
+    local i = 0
+    foreach v of local varlist {
+        local ++i
+        tempvar decoded
+        quietly decode `v' `if' `in', generate(`decoded') `maxopt'
+        local types `types' `: type `decoded''
+        mata: `buffer'[., `i'] = st_sdata(., "`decoded'")
+        * The only added column is last, so dropping it does not move data.
+        * Restore c(changed) as well as c(k)/c(width) before the next source.
+        drop `decoded'
+        mata: st_updata(`changed')
+    }
+    mata: (void) st_addvar(tokens(st_local("types")), tokens(st_local("outputs")), 1)
+    mata: st_sstore(., tokens(st_local("outputs")), `buffer')
+    local i = 0
+    foreach v of local varlist {
+        local ++i
+        local dst : word `i' of `outputs'
+        mata: st_varlabel("`dst'", st_varlabel("`v'"))
+    }
+end
+
 * verbose: the timing breakdown (_ctools_timing). The C rows add up the
 * plugin's phases over its calls; the Stata rows are the rest of the wall
 * clock: the setup before the first variable (label maps, new variables, the
@@ -383,6 +451,89 @@ program define _ctools_clock
     c_local `target' `ctools_clock_value'
 end
 
+* Freeze dataset constants before temporary columns are added.
+capture mata: mata drop _ctools_data_if_expression()
+mata:
+string scalar _ctools_data_if_expression(string scalar expression)
+{
+    string scalar result, ch, pair, quote, open, close, name, previous
+    string rowvector names, values
+    real scalar i, n, simple, compound, stop, j, word
+
+    quote = char(34)
+    open = char(96) + quote
+    close = quote + char(39)
+    names = ("k", "width", "changed", "memory")
+    values = strtrim(strofreal((c("k"), c("width"), c("changed"), c("memory")), "%21.0f"))
+    result = ""
+    n = strlen(expression)
+    simple = compound = 0
+    for (i = 1; i <= n; i++) {
+        ch = substr(expression, i, 1)
+        pair = substr(expression, i, 2)
+        if (compound) {
+            if (pair == open | pair == close) {
+                compound = compound + (pair == open) - (pair == close)
+                result = result + pair
+                i++
+            }
+            else result = result + ch
+            continue
+        }
+        if (simple) {
+            result = result + ch
+            if (ch == quote) simple = 0
+            continue
+        }
+        if (pair == open) {
+            compound = 1
+            result = result + pair
+            i++
+            continue
+        }
+        if (ch == quote) {
+            simple = 1
+            result = result + ch
+            continue
+        }
+        word = 0
+        if (pair == "c(" & i > 1) {
+            previous = substr(expression, i-1, 1)
+            word = regexm(previous, "[a-zA-Z0-9_]") | ascii(previous) >= 128
+        }
+        if (pair == "c(" & !word) {
+            stop = strpos(substr(expression, i+2, .), ")")
+            if (stop) {
+                name = strtrim(substr(expression, i+2, stop-1))
+                for (j = 1; j <= cols(names); j++) {
+                    if (name == names[j]) {
+                        result = result + values[j]
+                        i = i + stop + 1
+                        break
+                    }
+                }
+                if (j <= cols(names)) continue
+            }
+        }
+        result = result + ch
+    }
+    st_local("safe", strofreal(simple == 0 & compound == 0))
+    if (simple | compound) return(expression)
+    return(result)
+}
+end
+
+program define _ctools_data_if
+    version 14.1
+    args target expression
+    * Only constants that temporary columns can change are substituted.
+    * Strings (including nested compound quotes) and other expressions stay
+    * intact. Stata still evaluates the qualifier in its usual fast loop.
+    mata: st_local("frozen", _ctools_data_if_expression(st_local("expression")))
+    c_local `target' `"`macval(frozen)'"'
+    c_local __ctools_data_if_safe `safe'
+end
+
 * Shared plugin loader and identity contract
 program define _ctools_load
     version 14.1
@@ -434,7 +585,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "5"
+    local __ado_protocol "6"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

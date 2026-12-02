@@ -33,6 +33,10 @@ static const ctools_command_descriptor io={"cio",CTOOLS_CMD_CIO,NULL,cio_cleanup
 static const ctools_command_descriptor join={"crangejoin",CTOOLS_CMD_CRANGEJOIN,NULL,crangejoin_cleanup_cache};
 static const ctools_command_descriptor winsor={"cwinsor",CTOOLS_CMD_CWINSOR,NULL,cwinsor_cleanup_state};
 static const ctools_command_descriptor sorter={"csort",CTOOLS_CMD_CSORT,NULL,csort_cleanup_state};
+void cencode_cleanup_state(void) { freed[CTOOLS_CMD_CENCODE]++; }
+void cdecode_cleanup_state(void) { freed[CTOOLS_CMD_CDECODE]++; }
+static const ctools_command_descriptor encoder={"cencode",CTOOLS_CMD_CENCODE,NULL,cencode_cleanup_state};
+static const ctools_command_descriptor decoder={"cdecode",CTOOLS_CMD_CDECODE,NULL,cdecode_cleanup_state};
 static void invoke(const ctools_command_descriptor *d,const char *phase,int rc) {
  assert(ctools_command_begin(d,phase)==0); ctools_command_finish(rc);
 }
@@ -100,6 +104,18 @@ static void lifecycle(void) {
  assert(ctools_command_begin(&sorter,"put")==198);
  invoke(&sorter,"hold keyslocal",0); invoke(&sorter,"keyslocal",0);
  assert(ctools_command_begin(&sorter,"put")==198);
+ // Qualifier snapshots are consumed once and invalidated by every other call.
+ ctools_command_reset();
+ invoke(&encoder,"sample",0); invoke(&encoder,"sample_store",0);
+ assert(ctools_command_begin(&encoder,"sample_store")==198);
+ invoke(&decoder,"sample",0); invoke(&decoder,"sample_store",459);
+ assert(ctools_command_begin(&decoder,"sample_store")==198);
+ invoke(&encoder,"sample",0); invoke(&decoder,"sample",0);
+ assert(ctools_command_begin(&encoder,"sample_store")==198);
+ invoke(&encoder,"sample",0); invoke(&encoder,"v3",0);
+ assert(ctools_command_begin(&encoder,"sample_store")==198);
+ invoke(&decoder,"sample",920);
+ assert(ctools_command_begin(&decoder,"sample_store")==198);
 }
 static void parsing(void) {
  char b[32]="untouched";int n=47;uint64_t u=47;double d=47;

@@ -16,12 +16,32 @@ int main(void) {
     memcpy(&mock.missval, &bits, 8);
     mock.ismissing = missing;
     char buffer[8192], source[2046];
+    cexport_numfmt *fixed=cexport_numfmt_compile("%12.2f");
+    assert(fixed);
+    const double fixed_values[]={.125,.375,.625,1.005,-.145};
+    const char *fixed_text[]={"0.12","0.38","0.62","1.00","-0.14"};
+    for(size_t i=0;i<sizeof(fixed_values)/sizeof(*fixed_values);i++) {
+        assert(cexport_numfmt_render(fixed,fixed_values[i],buffer)>0);
+        assert(!strcmp(buffer,fixed_text[i]));
+    }
+    assert(cexport_numfmt_render(fixed,1e30,buffer)<0);
+    free(fixed);
     for (int i=0; i<2045; i++) source[i] = i % 2 ? 'x' : '"';
     source[2045] = 0;
-    int n = cexport_write_quoted_string(source, buffer, sizeof(buffer));
+    int n = cexport_write_text(source, strlen(source), buffer, sizeof(buffer), ',', true, false);
     assert(n == 2045 + 1023 + 2);
     assert(buffer[0] == '"' && buffer[n-1] == '"');
-    assert(cexport_write_quoted_string(source, buffer, 256) == -1);
+    assert(cexport_write_text(source, strlen(source), buffer, 256, ',', true, false) == -1);
+    /* The streaming formatter expands in place, including SIMD boundaries. */
+    for (size_t len=0; len<96; len++) {
+        source[len]=0;
+        char inplace[512], expected[512];
+        memcpy(inplace,source,len+1);
+        int written=cexport_write_text(source,len,expected,sizeof(expected),',',false,true);
+        assert(written==cexport_write_text(inplace,len,inplace,sizeof(inplace),',',false,true));
+        assert(!memcmp(inplace,expected,(size_t)written+1));
+        source[len]=len%2?'x':'"';
+    }
     for (int i=1; i<=26; i++) {
         uint64_t encoded = bits + ((uint64_t)i << 40);
         double x, parsed;

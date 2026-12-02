@@ -2,28 +2,23 @@
 *! original: Stata's sort (built in)
 *! original: see help csort for details
 
-program define csort
+program define csort, rclass
     version 14.1
     * Only the explicit native-contract mode needs a return-results save.
-    * The worker retains csort's diagnostic r() results by default.
+    * The ordinary path retains csort's diagnostic r() results.
     if strpos(`"`0'"', "compat") {
         syntax varlist [in], [COMPAT(string) *]
         if "`compat'" != "" & "`compat'" != "sort" error 198
         if "`compat'" == "sort" {
             tempname held
             _return hold `held'
-            capture noisily _csort_impl `varlist' `in', `options'
+            capture noisily csort `varlist' `in', `options'
             local rc = _rc
             _return restore `held'
+            return add
             exit `rc'
         }
     }
-    _csort_impl `0'
-end
-
-program define _csort_impl, rclass
-    version 14.1
-
     * Check observation limit (Stata plugin API limitation)
     if _N > 2147483647 {
         di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
@@ -538,7 +533,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "5"
+    local __ado_protocol "6"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

@@ -77,6 +77,11 @@ The result is sorted by `idusing()`, with the unmatched master observations
 last, as `reclink` leaves it. A master record that ties between several using
 records appears once for each.
 
+`debug(filename)` saves the matched identifiers and scores, sorted by
+`idmaster()`. A filename without an extension gets `.dta`. Existing files
+are never replaced, and a failed debug save restores the original master
+data in memory.
+
 **Blocking** saves comparisons: `orblock()` compares a master record only with
 using records that equal it on at least one of the listed variables (the
 default when *varlist* has four or more variables; `orblock(none)` turns it
@@ -197,9 +202,11 @@ Results do not depend on the number of threads.
   `cfuzzyjoin group` compares whole strings, so strings longer than that can
   be grouped differently.
 
-Matching strings may contain at most 2,045 bytes. Longer `strL` values cause
-an error. Shorten the matching variables explicitly to compare prefixes.
-Binary strings are not supported.
+`cfuzzyjoin match` reads and returns complete text `strL` values, including
+strings beyond 2,045 bytes. `link` and `group` retain the 2,045-byte limit.
+Binary matching strings are not supported. Custom `simf_`, `score_` and
+`weight_` Mata callbacks, including custom token wrappers, use the installed
+`matchit`; built-in methods continue to use the compiled path.
 
 ## Performance
 

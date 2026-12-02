@@ -38,6 +38,15 @@ program define creplace, byable(onecall)
         version `caller': replace `original'
         exit
     }
+    * SPI stores into read-only frame aliases can succeed without writing.
+    * Keep native validation and messages; aliases used only as inputs are fine.
+    if c(stata_version) >= 18 {
+        local __cr_alias : isalias `target'
+        if `__cr_alias' {
+            version `caller': replace `original'
+            exit
+        }
+    }
     local sorted : sortedby
     if `: list target in sorted' {
         version `caller': replace `original'
@@ -175,8 +184,10 @@ program define creplace, byable(onecall)
     * The C recognizer refuses unsupported syntax before its first write.
     * A loaded plugin can verify its identity without repeating path discovery.
     * Missing or incompatible plugins still use the shared loader diagnostics.
+    * Stamped with the loader from config/release.json by sync_release.py.
+    local __ado_protocol "6"
     capture plugin call ctools_plugin, "version"
-    if _rc | "`ctools_plugin_protocol'" != "4" {
+    if _rc | "`ctools_plugin_protocol'" != "`__ado_protocol'" {
         _ctools_load
     }
     nobreak plugin call ctools_plugin `__cr_vars' `in', "creplace"
@@ -248,7 +259,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "5"
+    local __ado_protocol "6"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

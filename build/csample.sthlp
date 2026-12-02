@@ -151,6 +151,13 @@ ignored.
 {title:Stored results}
 
 {pstd}
+Known failure-path compatibility gap: if Stata refuses a result-scalar write
+after small-sample compaction succeeds, {cmd:csample} can return an error before
+dropping observations, with some original rows already overwritten. This late
+host-error path does not restore the original dataset. Full rollback is deferred
+to preserve sampling speed; normal successful draws are unaffected.
+
+{pstd}
 {cmd:csample} stores the following in global scalars (accessible via
 {cmd:scalar(_csample_...)}):
 

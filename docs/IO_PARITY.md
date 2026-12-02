@@ -28,7 +28,7 @@ On import, text longer than 2,045 bytes and shapefile binary headers are stored 
 
 - `delimiters()` with several characters, a multi-character string, or `collapse`
 - explicit variable names, row and column ranges, `favorstrfixed`, and `maxquotedrows()`
-- UTF-8, UTF-16, UTF-32, and every charset name and alias that `import delimited` accepts, with single-byte charsets decoded as `import delimited` decodes them; on Windows, Big5-HKSCS, x-EUC-TW, x-ISCII91, ISO-2022-JP-2 and the IBM EBCDIC CJK code pages exit with error 198
+- UTF-8, UTF-16, UTF-32, and every charset name and alias that `import delimited` accepts, with single-byte charsets decoded as `import delimited` decodes them; recognized encodings without an exact platform converter use native import, including Windows Big5-HKSCS, x-EUC-TW, x-ISCII91 and ISO-2022-JP-2
 - automatic encoding detection, using the same ICU detectors as Stata
 - `parselocale()` with 1,016 locale names and their conventions for digits, decimal and grouping separators, and signs
 

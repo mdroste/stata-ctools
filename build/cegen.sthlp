@@ -315,12 +315,19 @@ as missing: four double values equal to 8e307 give median 8e307 and MAD/IQR
 0, where native {cmd:egen} gives missing. Ordinary accumulation is unchanged.
 
 {pstd}
-{bf:Result-dependent qualifiers.} Accelerated functions materialize the
-{cmd:if} sample before computation. A qualifier such as {cmd:x < r(mean)}
-can differ from {cmd:egen} functions that evaluate it again after changing
-returned results. Save the cutoff into a local first when both commands
-must use the same fixed sample: {cmd:local cutoff = r(mean)}, followed by
-{cmd:if x < `cutoff'}.
+{cmd:rowmean()}, {cmd:rowsd()} and ungrouped {cmd:mad()} also retain finite
+results when their intermediate arithmetic fits in C but would be missing in
+Stata. With double inputs {cmd:a=b=8e307}, the row mean is {cmd:8e307} and row
+standard deviation is 0; ungrouped MAD of four {cmd:8e307} values is 0. Native
+{cmd:egen} returns missing in these cases. Results must still fit the output
+storage type, and true IEEE overflow can still produce missing.
+
+{pstd}
+{bf:Result-dependent qualifiers.} Qualifiers referencing {cmd:r()} are
+passed to native {cmd:egen}, so its helpers determine when returned results
+are read. To use an accelerated fixed sample, save the cutoff in a local
+first: {cmd:local cutoff = r(mean)}, followed by {cmd:if x < `cutoff'}.
+Other accelerated qualifiers are materialized before computing the result.
 
 {pstd}
 {bf:What egen still does.} {cmd:cegen} runs {cmd:egen} itself, with the same
@@ -328,8 +335,10 @@ arguments, in these cases: {cmd:mtr()}; functions that do not ship with
 Stata; {cmd:rowfirst()} and {cmd:rowlast()} of string variables; a result or
 key that needs a {cmd:strL} longer than 2,045 bytes; a word before {newvar}
 that is not a storage type; a function given no arguments (other than
-{cmd:seq()} and {cmd:group()}). The undocumented {cmd:suffix()} option of
-{cmd:rank()} is not supported.
+{cmd:seq()} and {cmd:group()}). Expressions or qualifiers that read {cmd:r()} also run through {cmd:egen},
+which preserves its helper evaluation sequence. The undocumented
+{cmd:rank(), suffix(text)} option is supported with {opt field}, {opt track},
+or {opt unique}; tied ranks receive value labels, as in {cmd:egen}.
 
 {pstd}
 {bf:Expressions.} An expression that is not a variable name costs one

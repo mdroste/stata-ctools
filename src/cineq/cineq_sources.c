@@ -102,6 +102,53 @@ static inline double ci_ratio(double a, double b, double mv)
     return a < mv && b < mv && b != 0.0 ? a / b : mv;
 }
 
+/* Normalize only the affected group. Unrelated by() groups can have very
+ * different units, so a single global scale could erase a small group. */
+static stata_retcode ci_sources_scaled(const ci_src_input *in, size_t g, double *out)
+{
+    const size_t lo = in->starts[g], n = in->starts[g + 1] - lo;
+    double xu = fmax(fabs(in->xs[lo]), fabs(in->xs[lo + n - 1])), wu = 1.0;
+    if (xu == 0.0) xu = 1.0;
+    if (in->w)
+    {
+        wu = 0.0;
+        for (size_t i = 0; i < n; i++) if (in->w[lo + i] > wu) wu = in->w[lo + i];
+    }
+    double *x = malloc(n * sizeof(*x)), *w = in->w ? malloc(n * sizeof(*w)) : NULL;
+    uint32_t *idx = malloc(n * sizeof(*idx));
+    double **src = calloc(in->nsrc, sizeof(*src));
+    stata_retcode rc = STATA_ERR_MEMORY;
+    if (!x || (in->w && !w) || !idx || !src) goto done;
+    for (size_t k = 0; k < in->nsrc; k++)
+    {
+        src[k] = malloc(n * sizeof(**src));
+        if (!src[k]) goto done;
+        for (size_t i = 0; i < n; i++) src[k][i] = in->src[k][in->idx[lo + i]] / xu;
+    }
+    for (size_t i = 0; i < n; i++)
+    {
+        x[i] = in->xs[lo + i] / xu;
+        if (w) w[i] = in->w[lo + i] / wu;
+        idx[i] = (uint32_t)i;
+    }
+    const size_t starts[] = {0, n};
+    ci_src_input scaled = *in;
+    scaled.G = 1; scaled.starts = starts; scaled.xs = x; scaled.w = w;
+    scaled.idx = idx; scaled.src = (const double *const *)src;
+    rc = ci_sources_compute(&scaled, out);
+    if (rc == STATA_OK)
+    {
+        const size_t ncol = CI_SRC_FIXED + CI_SRC_PERNU * (size_t)in->nnu;
+        for (size_t k = 0; k <= in->nsrc; k++)
+            if (out[k * ncol] < in->missval)
+                out[k * ncol] = ci_storable(out[k * ncol] * xu, in->missval);
+    }
+done:
+    if (src) for (size_t k = 0; k < in->nsrc; k++) free(src[k]);
+    free(src); free(idx); free(w); free(x);
+    return rc;
+}
+
 stata_retcode ci_sources_compute(const ci_src_input *in, double *out)
 {
     const size_t G = in->G, nsrc = in->nsrc, N = in->starts[G];
@@ -138,7 +185,15 @@ stata_retcode ci_sources_compute(const ci_src_input *in, double *out)
             ci_sum_add(&sW, w ? w[i] : 1.0);
             ci_sum_add(&sT, (w ? w[i] : 1.0) * x[i]);
         }
-        const double W = ci_sum_value(&sW), m = ci_sum_value(&sT) / W;
+        const double W = ci_sum_value(&sW), T = ci_sum_value(&sT), m = T / W;
+        const double xmax = fmax(fabs(x[0]), fabs(x[n - 1]));
+        const double variance_bound = (xmax * xmax) * W;
+        if (ci_scale_needed(W, T, x[0], x[n - 1], 1) ||
+            (xmax > 0.0 && (!(variance_bound >= DBL_MIN) || variance_bound > DBL_MAX / 8.0)))
+        {
+            gW[2 * g] = NAN; /* repaired after the ordinary groups */
+            continue;
+        }
         gW[2 * g] = W;
         gW[2 * g + 1] = m;
         for (int q = 0; q < nnu; q++)
@@ -154,6 +209,7 @@ stata_retcode ci_sources_compute(const ci_src_input *in, double *out)
     #pragma omp parallel for schedule(dynamic, 8) num_threads(threads) if (threads > 1 && G > 1)
     for (size_t g = 0; g < G; g++)
     {
+        if (!isfinite(gW[2 * g])) continue;
         const size_t lo = in->starts[g], n = in->starts[g + 1] - lo;
         const double *x = in->xs + lo, *w = in->w ? in->w + lo : NULL;
         const double m = gW[2 * g + 1];
@@ -205,6 +261,7 @@ stata_retcode ci_sources_compute(const ci_src_input *in, double *out)
         #pragma omp parallel for schedule(dynamic, 8) num_threads(threads) if (threads > 1 && G > 1)
         for (size_t g = 0; g < G; g++)
         {
+            if (!isfinite(gW[2 * g])) continue;
             const size_t lo = in->starts[g], n = in->starts[g + 1] - lo;
             const double *x = in->xs + lo, *w = in->w ? in->w + lo : NULL;
             const double *xv = xk + lo;
@@ -251,6 +308,9 @@ stata_retcode ci_sources_compute(const ci_src_input *in, double *out)
         if (ctools_cancel_requested())
             status = STATA_ERR_CANCELLED;
     }
+    for (size_t g = 0; g < G && status == STATA_OK; g++)
+        if (!isfinite(gW[2 * g]))
+            status = ci_sources_scaled(in, g, out + g * (nsrc + 1) * ncol);
 
 done:
     free(phi);

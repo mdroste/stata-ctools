@@ -337,7 +337,8 @@ program define _cfx_child
     tempname fh
     local tmp = c(tmpdir)
     if inlist(substr("`tmp'", -1, 1), "/", "\") local tmp = substr("`tmp'", 1, length("`tmp'") - 1)
-    local wrap `"`tmp'/cfx_child_`check'.do"'
+    * Parallel test runs must not overwrite or erase one another's driver.
+    local wrap `"`res'_child.do"'
     file open `fh' using `"`wrap'"', write text replace
     file write `fh' `"global S_ADO `"`c(adopath)'"'"' _n
     file write `fh' `"cd "`c(pwd)'""' _n
@@ -347,7 +348,7 @@ program define _cfx_child
     if c(os) == "Windows" quietly shell cd /d "`tmp'" && "`exe'" /e do "`wrap'"
     else quietly shell cd "`tmp'" && "`exe'" -b do "`wrap'"
     capture erase `"`wrap'"'
-    capture erase `"`tmp'/cfx_child_`check'.log"'
+    capture erase `"`res'_child.log"'
     capture confirm file `"`res'"'
     if _rc {
         test_fail "`testname'" "Stata stopped (crashed) before the check finished"
@@ -617,9 +618,8 @@ quietly set obs 2
 quietly gen strL s1 = "abcdefghij" * 300
 quietly gen strL s2 = s1 + "tail"
 quietly replace s2 = "zz" in 2
-capture noisily cfuzzyjoin match s1 s2, gen(sc)
-if _rc==198 & strlen(s1[1])==3000 test_pass "extra match columns: oversize strL refused intact"
-else test_fail "extra match columns: oversize strL refused intact" "unexpected result"
+_cfx_cpar s1 s2, testname("extra match columns: complete long strL equals matchit")
+assert strlen(s1[1]) == 3000
 * all strings empty
 clear
 quietly set obs 3

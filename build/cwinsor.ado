@@ -18,13 +18,14 @@ program define cwinsor, rclass
     local __command `"`0'"'
     if "`mode'" == "" {
         syntax varlist(numeric) [if] [in] [aw fw iw pw], [REPLACE ///
-            P(string) PREfix(string) Suffix(string) GENerate(namelist) *]
+            P(string) PREfix(string) Suffix(string) GENerate(namelist) COMPAT(string) BY(varlist) Trim *]
         local __target_prefix `"`prefix'"'
         if `"`p'"' != "" {
             capture confirm number `p'
             if _rc local __target_prefix `"`p'"'
         }
-        if "`replace'" != "" & "`__target_prefix'`suffix'`generate'" != "" {
+        if "`replace'" != "" & ("`__target_prefix'`suffix'`generate'" != "" | ///
+            ("`compat'" == "winsor2" & "`by'" != "" & "`trim'" == "" & `"`if'`in'"' != "")) {
             local mode snapshot
             local __command `"`__command' snapshot"'
         }
@@ -96,20 +97,20 @@ program define _cwinsor_impl, rclass
     * t trim, c() cuts, l label, gen() generate. p() holding a number is
     * cwinsor's lower percentile (a prefix cannot be a number).
     syntax varlist(numeric) [if] [in] [aw fw iw pw], [Cuts(numlist min=2 max=2 >=0 <=100) P(string) PREfix(string) Q(real 99) Trim BY(varlist) Suffix(string) GENerate(namelist) REPLACE Label noMISSing Verbose THReads(integer 0) SNAPshot FAST ///
-        compress forcestrl BENCHmark BENCHmarklevel(integer 0) HASHmethod(string) oncollision(string)]
+        compress forcestrl BENCHmark BENCHmarklevel(integer 0) HASHmethod(string) oncollision(string) COMPAT(string)]
+    if !inlist("`compat'", "", "winsor2", "gstats") error 198
+    if "`compat'" == "winsor2" {
+        if "`weight'" != "" error 101
+        if "`missing'" == "nomissing" error 198
+        if "`replace'" != "" & "`suffix'" != "" error 198
+        if "`generate'`prefix'" != "" error 198
+    }
     * verbose (or benchmark): wall-clock stamps around the plugin calls
     * (shown by _cwinsor_timing)
     local __timing = "`verbose'`benchmark'" != "" | `benchmarklevel' > 0
     if `__timing' {
         quietly _ctools_clock __ct_start
         local __ct_apply 0
-    }
-
-    * Freeze incoming-r() qualifiers before parsing helpers replace r().
-    if `"`if'"' != "" {
-        tempvar __incoming_sample
-        mark `__incoming_sample' `if' `in'
-        local if "if `__incoming_sample'"
     }
 
     local __p_arg `"`p'"'
@@ -149,6 +150,23 @@ program define _cwinsor_impl, rclass
     if "`cuts'" != "" {
         local p : word 1 of `cuts'
         local q : word 2 of `cuts'
+    }
+    if "`compat'" == "winsor2" & `p' > `q' {
+        local swap = `p'
+        local p = `q'
+        local q = `swap'
+    }
+    * winsor2 exits successfully before checking targets or changing data.
+    if "`compat'" == "winsor2" & `p' == 0 & `q' == 100 exit
+    if "`compat'" != "" & "`replace'`suffix'`prefix'`generate'" == "" {
+        local suffix = cond("`trim'" == "", "_w", "_tr")
+    }
+
+    * Evaluate the qualifier before helpers replace incoming r() results.
+    if `"`if'"' != "" {
+        tempvar __incoming_sample
+        mark `__incoming_sample' `if' `in'
+        local if "if `__incoming_sample'"
     }
 
     * Validate percentiles
@@ -258,8 +276,8 @@ program define _cwinsor_impl, rclass
     if "`replace'" != "" local direct_outputs = 0
     foreach v of local varlist {
         local output_type : type `v'
-        if "`by'" != "" & (!`precise_generated' | !inlist("`output_type'", "double", "long")) local output_type "`c(type)'"
-        if "`by'" != "" & `precise_generated' & "`output_type'" == "long" local output_type double
+        if "`compat'" != "gstats" & "`by'" != "" & (!`precise_generated' | !inlist("`output_type'", "double", "long")) local output_type "`c(type)'"
+        if "`compat'" != "gstats" & "`by'" != "" & `precise_generated' & "`output_type'" == "long" local output_type double
         if !inlist("`output_type'", "float", "double") local direct_outputs = 0
     }
 
@@ -278,6 +296,7 @@ program define _cwinsor_impl, rclass
             if _rc == 0 {
                 if "`replace'" == "" {
                     di as error "cwinsor: variable `newvar' already exists"
+                    if "`compat'" == "winsor2" exit 111
                     exit 110
                 }
                 capture confirm numeric variable `newvar', exact
@@ -321,8 +340,8 @@ program define _cwinsor_impl, rclass
             }
             if `direct_outputs' {
                 local output_type : type `v'
-                if "`by'" != "" & (!`precise_generated' | !inlist("`output_type'", "double", "long")) local output_type "`c(type)'"
-                if "`by'" != "" & `precise_generated' & "`output_type'" == "long" local output_type double
+                if "`compat'" != "gstats" & "`by'" != "" & (!`precise_generated' | !inlist("`output_type'", "double", "long")) local output_type "`c(type)'"
+                if "`compat'" != "gstats" & "`by'" != "" & `precise_generated' & "`output_type'" == "long" local output_type double
                 * Unfilled storage only when the plugin writes every
                 * observation (no if/in, and no weights or nomissing that
                 * leave observations out)
@@ -354,6 +373,7 @@ program define _cwinsor_impl, rclass
 
     * Build options
     local opts "p=`p' q=`q'"
+    if "`compat'" == "gstats" local opts "`opts' gstats"
     if `direct_outputs' local opts "`opts' newoutputs"
     * Every observation is in the sample without if/in (and without weights
     * or nomissing leaving some out): the plugin then reads no marker
@@ -376,7 +396,7 @@ program define _cwinsor_impl, rclass
         foreach v of local varlist {
             local vtype : type `v'
             * With weights the cutoffs are gstats winsor's, used as computed
-            if `weighted' local cwinsor_rounding = "`cwinsor_rounding'd"
+            if `weighted' | "`compat'" == "gstats" local cwinsor_rounding = "`cwinsor_rounding'd"
             else local cwinsor_rounding = "`cwinsor_rounding'" + cond(inlist("`vtype'", "byte", "int", "long"), "t", cond("`vtype'" == "float", "f", "d"))
         }
         local opts "`opts' rounding"
@@ -429,14 +449,14 @@ program define _cwinsor_impl, rclass
             local upper = `cwinsor_bounds'[`bound_index',2]
             * winsor2's macro expansion; gstats winsor (weights) uses the
             * cutoffs as computed
-            if !`weighted' {
+            if !`weighted' & "`compat'" != "gstats" {
                 matrix `cwinsor_bounds'[`bound_index',1] = `lower'
                 matrix `cwinsor_bounds'[`bound_index',2] = `upper'
             }
             * winsor2's replace promotes an integer variable that receives a
             * fractional cutoff: byte and int to float, long to double.
             local vtype : type `target'
-            if `inplace' & "`trim'" == "" & inlist("`vtype'", "byte", "int", "long") & ///
+            if `inplace' & "`compat'" != "gstats" & "`trim'" == "" & inlist("`vtype'", "byte", "int", "long") & ///
                 (`lower' != floor(`lower') | `upper' != floor(`upper')) {
                 local promoted = cond("`vtype'" == "long", "double", "float")
                 global CTOOLS_cwinsor_recast "$CTOOLS_cwinsor_recast `target' `vtype'"
@@ -454,6 +474,15 @@ program define _cwinsor_impl, rclass
             * The plugin restores a failed store before releasing its cache.
             macro drop CTOOLS_cwinsor_targets
             exit `apply_rc'
+        }
+    }
+
+    * Grouped winsor2 replaces the source with a sample-only temporary.
+    * The outer transaction snapshots this uncommon destructive mode when
+    * if/in leaves rows out. Trimming follows a different reference path.
+    if "`compat'" == "winsor2" & `inplace' & "`by'" != "" & "`trim'" == "" {
+        foreach v of local varlist {
+            quietly replace `v' = . if !`touse'
         }
     }
 
@@ -487,8 +516,8 @@ program define _cwinsor_impl, rclass
         label variable `target' `"`source_label'"'
         if "`target'"!="`v'" & !`direct_outputs' {
             local output_type : type `v'
-            if "`by'"!="" & "`trim'"=="" & (!`precise_generated' | !inlist("`output_type'", "double", "long")) local output_type "`c(type)'"
-            if "`by'" != "" & `precise_generated' & "`output_type'" == "long" local output_type double
+            if "`compat'" != "gstats" & "`by'"!="" & "`trim'"=="" & (!`precise_generated' | !inlist("`output_type'", "double", "long")) local output_type "`c(type)'"
+            if "`compat'" != "gstats" & "`by'" != "" & `precise_generated' & "`output_type'" == "long" local output_type double
             recast `output_type' `target', force
             * recast retains the double working copy's format. gen/egen use
             * the default format for the final storage type instead.
@@ -501,7 +530,7 @@ program define _cwinsor_impl, rclass
         * prefix(), generate() and weights are gstats winsor's, whose
         * targets keep the source's display format (winsor2's gen gives the
         * default one)
-        if "`target'" != "`v'" & ("`prefix'`generate'" != "" | `weighted') {
+        if "`target'" != "`v'" & ("`prefix'`generate'" != "" | `weighted' | "`compat'" == "gstats") {
             format `target' `: format `v''
         }
     }
@@ -660,7 +689,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "5"
+    local __ado_protocol "6"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

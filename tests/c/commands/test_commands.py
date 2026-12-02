@@ -28,15 +28,16 @@ def test_command_failure_paths_native():
             flags += ['-DSYSTEM=STUNIX', '-D_GNU_SOURCE', '-Wl,--gc-sections',
                       '-fsanitize=' + os.environ.get('CTOOLS_SANITIZERS', 'address,undefined,float-cast-overflow')]
         for name in ('parquet_page_bounds', 'cmerge_keepusing_failures', 'csort_stream_faults',
-                     'encode_scalar_failures'):
+                     'encode_scalar_failures', 'sample_compact_failures', 'selection_snapshot'):
             binary = folder / (name + ('.exe' if os.name == 'nt' else ''))
             subprocess.run([*compiler, *flags, str(unit(folder, name)), *shlex.split(os.environ.get('CTOOLS_TEST_LDFLAGS', '')), '-lm', '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True, timeout=60)
             print('PASS ' + name, flush=True)
-            if name == 'csort_stream_faults' and platform.system() == 'Linux':
+            if (name == 'csort_stream_faults' and platform.system() == 'Linux') or (
+                    name == 'sample_compact_failures' and platform.system() in ('Windows', 'Linux')):
                 subprocess.run([*compiler, *flags, '-fopenmp', str(unit(folder, name)), '-lm', '-o', str(binary)], check=True)
                 subprocess.run([str(binary)], check=True, timeout=60)
-                print('PASS csort_stream_faults OpenMP', flush=True)
+                print('PASS ' + name + ' OpenMP', flush=True)
         # These two fixtures use only ordinary allocation. The shared POSIX
         # fault allocator's aligned entry point must never run on Windows.
         preamble = ''

@@ -335,7 +335,8 @@ int main(void)
         "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
         "xxxxxxxxxxxxxxxxxxxx\n",
         "id,value\n",
-        "1,2\n3,4\n"};
+        "1,2\n3,4\n",
+        "id,value\n1,\"00012.500\"\n2,\"-00000\"\n3,\"late text\"\n"};
     for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++)
     {
         FILE *f = fopen(path, "wb");

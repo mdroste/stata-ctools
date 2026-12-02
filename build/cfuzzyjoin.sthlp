@@ -253,6 +253,8 @@ data already have are not brought in.
 {phang}
 {opt debug(filename)} saves the pairs found, {opt idmaster()}, the score and
 {opt idusing()}, sorted by {opt idmaster()}, as {cmd:reclink} does.
+The default extension is {cmd:.dta}. An existing output file is never
+replaced; if saving fails, the master data in memory are restored.
 
 {phang}
 {opt verbose} displays a timing breakdown after the results. {cmd:match} and
@@ -420,9 +422,16 @@ plugin reads only the first 244 bytes of each string; {cmd:cfuzzyjoin group}
 compares whole strings.
 
 {pstd}
-The data are limited to 2,147,483,647 observations. Matching strings may
-contain at most 2,045 bytes. Longer {cmd:strL} values cause an explicit error;
-shorten the matching variable explicitly if a prefix comparison is intended.
+The data are limited to 2,147,483,647 observations. {cmd:cfuzzyjoin match}
+reads complete text {cmd:strL} values, including strings longer than 2,045
+bytes, and retains complete text in join results. Binary matching text is
+not supported. The 2,045-byte limit still applies to {cmd:link} and {cmd:group}.
+
+{pstd}
+Custom {cmd:simf_}, {cmd:weight_} and {cmd:score_} Mata callbacks run through
+the installed {cmd:matchit}, including custom {cmd:tokenwrap} callbacks.
+These extensions require {cmd:matchit} and use its speed. Built-in methods
+and long text use the compiled implementation.
 
 
 {marker examples}{...}

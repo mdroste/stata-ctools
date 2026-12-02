@@ -410,3 +410,10 @@ predict double residual if e(sample), residuals
 - Conley, T. G. 1999. GMM estimation with cross sectional dependence. *Journal of Econometrics* 92: 1-45.
 - Hsiang, S. M. 2010. Temperatures and cyclones strongly associated with economic production in the Caribbean and Central America. *Proceedings of the National Academy of Sciences* 107: 15367-15372.
 - Colella, F., R. Lalive, S. O. Sakalli, and M. Thoenig. 2019. Inference with arbitrary clustering. IZA Discussion Paper 12584.
+
+## Explicit reference behavior
+
+`sw` delegates Stock-Watson estimation to the installed `ivreghdfe`,
+preserving its complete coefficient, covariance and diagnostic results,
+predictions and replay. `e(cmd)` remains `ivreghdfe`; `e(ctools_cmd)` records
+`civreghdfe`. Only these specialized calls use reference speed.

@@ -17,6 +17,7 @@
 #ifndef CINEQ_INTERNAL_H
 #define CINEQ_INTERNAL_H
 
+#include <float.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -112,7 +113,56 @@ int ci_pct_find(const ci_plan *plan, double p);
 typedef struct
 {
     double W, T, n;
+    /* Normally both units are one. Extreme segments retain scaled moments
+     * so a representable mean/share survives an overflowing raw total. */
+    double xunit, wunit;
+    /* Population SD when the mean is zero, and mean times the signed Gini.
+     * Both are in xunit units and remain defined for zero-mean subgroups. */
+    double zero_sd, gini_mean;
 } ci_moments;
+
+static inline double ci_mom_mean(const ci_moments *m)
+{
+    return (m->T / m->W) * m->xunit;
+}
+
+static inline double ci_mom_weight(const ci_moments *m)
+{
+    return m->W * m->wunit;
+}
+
+static inline double ci_mom_share(const ci_moments *sub, const ci_moments *total)
+{
+    return (sub->W / total->W) * (sub->wunit / total->wunit);
+}
+
+/* Check once per segment/replication, outside the observation loops. The
+ * bound covers the raw Gini rank-income products as well as its divisor. */
+static inline int ci_scale_needed(double W, double T, double xmin, double xmax, int gini)
+{
+    if (!(W >= DBL_MIN) || !isfinite(W) || !isfinite(T))
+        return 1;
+    const double x = fmax(fabs(xmin), fabs(xmax));
+    if (x > 0.0 && x * W < DBL_MIN)
+        return 1; /* a finite mean must not be lost in tiny weighted totals */
+    if (T == 0.0 && x > 0.0 && (x > 1e150 || x < 1e-150))
+        return 1; /* the zero-mean subgroup's centered dispersion */
+    if (!gini)
+        return 0;
+    if (W < sqrt(DBL_MIN) || W > sqrt(DBL_MAX / 8.0))
+        return 1; /* the rank product forms two weights before multiplying x */
+    const double bound = (x * W) * W;
+    return x > 0.0 && (!(bound >= DBL_MIN) || bound > DBL_MAX / 8.0);
+}
+
+/* Only used when restoring extreme units: avoid an intermediate underflow or
+ * overflow even when the product of all three factors is representable. */
+static inline double ci_product3(double a, double b, double c)
+{
+    int ea, eb, ec;
+    const double fa = frexp(a, &ea), fb = frexp(b, &eb), fc = frexp(c, &ec);
+    return scalbn((fa * fb) * fc, ea + eb + ec);
+}
 
 /*
     The statistics of one segment: x[0 .. n) ascending, w[0 .. n) their
@@ -245,9 +295,18 @@ static inline double ci_ge_term(double alpha, double d, double r, double lr)
     if (alpha == 2.0)
         return d * d;
     if (alpha == 1.0)
+    {
+        if (fabs(d) < 1e-4)
+            return d * d * (0.5 + d * (-1.0 / 6.0 + d * (1.0 / 12.0 +
+                   d * (-1.0 / 20.0 + d / 30.0))));
         return r == 0.0 ? 1.0 : r * lr - d;
+    }
     if (alpha == 0.0)
+    {
+        if (fabs(d) < 1e-4)
+            return d * d * (0.5 + d * (-1.0 / 3.0 + d * (0.25 + d * (-0.2 + d / 6.0))));
         return d - lr;
+    }
     if (alpha == -1.0)
         return r > 0.0 ? d * d / r : d * d * exp(-lr);
     if (alpha == 0.5)
@@ -258,6 +317,17 @@ static inline double ci_ge_term(double alpha, double d, double r, double lr)
     }
     if (r == 0.0 && lr == -INFINITY)
         return alpha - 1.0;
+    if (fabs(d) < 1e-4 && fabs(alpha * d) < 1e-4)
+    {
+        /* The binomial series after removing its constant and linear terms.
+         * Terms through d^6 leave relative error below double precision in
+         * this range, without subtracting two first-order quantities. */
+        double p = 1.0 + (alpha - 5.0) * d / 6.0;
+        p = 1.0 + (alpha - 4.0) * d * p / 5.0;
+        p = 1.0 + (alpha - 3.0) * d * p / 4.0;
+        p = 1.0 + (alpha - 2.0) * d * p / 3.0;
+        return (0.5 * alpha * (alpha - 1.0)) * (d * d) * p;
+    }
     return expm1(alpha * lr) - alpha * d;
 }
 

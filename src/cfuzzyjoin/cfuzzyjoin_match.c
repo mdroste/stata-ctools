@@ -919,13 +919,16 @@ ST_retcode cfj_match_using(const char *args)
 ST_retcode cfj_match_store(const char *args)
 {
     const int verbose = cfj_flag(args, "verbose");
+    const int longtext = cfj_flag(args, "longtext");
     const double t0 = verbose ? ctools_timer_seconds() : 0;
-    if (mt.phase != 2 || SF_nvars() != 5 || (size_t)SF_nobs() != mt.npairs)
+    if (mt.phase != 2 || SF_nvars() != (longtext ? 7 : 5) || (size_t)SF_nobs() != mt.npairs)
         return fail(198);
     const stata_variable *im = &mt.mfd.data.vars[0], *xm = &mt.mfd.data.vars[1];
     const stata_variable *iu = &mt.ufd.data.vars[0], *xu = &mt.ufd.data.vars[1];
     atomic_int err = 0;
     const size_t n = mt.npairs;
+    const int longm = longtext && SF_var_is_strl(2);
+    const int longu = longtext && SF_var_is_strl(4);
     int team = ctools_get_max_threads();
     if ((size_t)team > n / 4096 + 1)
         team = (int)(n / 4096 + 1);
@@ -935,10 +938,14 @@ ST_retcode cfj_match_store(const char *args)
         const ST_int obs = (ST_int)(q + 1);
         const uint32_t m = mt.pm[q], u = mt.pu[q];
         int w = CFJ_VSTORE(1, obs, im->data.dbl[m]);
-        w |= SF_sstore(2, obs, xm->data.str[m] ? xm->data.str[m] : (char *)"");
+        if (!longm) w |= SF_sstore(2, obs, xm->data.str[m] ? xm->data.str[m] : (char *)"");
         w |= CFJ_VSTORE(3, obs, iu->data.dbl[u]);
-        w |= SF_sstore(4, obs, xu->data.str[u] ? xu->data.str[u] : (char *)"");
+        if (!longu) w |= SF_sstore(4, obs, xu->data.str[u] ? xu->data.str[u] : (char *)"");
         w |= CFJ_VSTORE(5, obs, mt.ps[q]);
+        if (longtext) {
+            w |= CFJ_VSTORE(6, obs, m + 1);
+            w |= CFJ_VSTORE(7, obs, u + 1);
+        }
         if (w)
             atomic_store(&err, 1);
     }

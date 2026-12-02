@@ -1551,6 +1551,16 @@
           "anchor": "test_pass \"conley: sample, refusals and vce(con)/vce(conv)\""
         }
       ]
+    },
+    "groupvar": {
+      "kind": "differential",
+      "reason": "Mobility identifiers, sample, storage and labels are compared with ppmlhdfe across FE order, separation, clustering and dof choices.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cppmlhdfe/mobility_groups.do",
+          "anchor": "Requested mobility groups"
+        }
+      ]
     }
   },
   "cppmlhdfe_p": {
@@ -2303,6 +2313,16 @@
           "anchor": "foreach o in \"oncollision(foo)\" \"hashmethod(foo)\""
         }
       ]
+    },
+    "compat": {
+      "kind": "differential",
+      "reason": "Default names, source preservation, output storage and metadata, grouped exclusions and endpoint no-ops are checked against winsor2 and gstats winsor.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cwinsor/reference_modes.do",
+          "anchor": "Output policy, storage"
+        }
+      ]
     }
   },
   "crangejoin": {
@@ -2351,6 +2371,16 @@
         {
           "path": "tests/stata/commands/cinterpolate/parity.do",
           "anchor": "cubic rejects extrapolation without creating output"
+        }
+      ]
+    },
+    "compat": {
+      "kind": "differential",
+      "reason": "Duplicate anchors, groups and qualifiers are compared with cipolate while the distinct-anchor default remains finite.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cinterpolate/reference_mode.do",
+          "anchor": "Explicit cipolate semantics"
         }
       ]
     }
@@ -3055,6 +3085,16 @@
         {
           "path": "tests/stata/commands/csort/parity.do",
           "anchor": "SORT-02 csort x, stable"
+        }
+      ]
+    },
+    "compat": {
+      "kind": "contract",
+      "reason": "Caller scalar, macro and matrix results survive sorting, already-sorted paths and errors; default diagnostics remain available.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/csort/reference_mode.do",
+          "anchor": "sort preserves every caller"
         }
       ]
     }
@@ -3973,6 +4013,16 @@
         {
           "path": "tests/stata/commands/cegen/xtile.do",
           "anchor": "cegen_xtile cutpoints all missing"
+        }
+      ]
+    },
+    "suffix": {
+      "kind": "differential",
+      "reason": "Rank values, tied-rank labels and validation errors are compared directly with egen.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cegen/options.do",
+          "anchor": "rank suffix() labels only tied integer ranks"
         }
       ]
     }

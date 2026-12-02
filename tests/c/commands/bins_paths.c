@@ -69,6 +69,26 @@ static int sampled_case(int weighted,int failure)
     }
     last_count=allocations;free(cut);assert(!live);return rc;
 }
+static void median_boundaries(void)
+{
+    const double x[]={0,10};
+    const double weights[][2]={{1,1}, {1,1.00000011920928955078125},
+        {1,.999999940395355224609375}, {1,1.000001}, {10000000,10000001}};
+    const double expected[]={5,5,5,10,5};
+    const double units[]={1e-20,1,1e20};
+    for(size_t k=0;k<sizeof(weights)/sizeof(weights[0]);k++)
+        for(size_t u=0;u<3;u++) {
+            double w[]={weights[k][0]*units[u],weights[k][1]*units[u]};
+            assert(pctile_sorted(x,w,2,1,2)==expected[k]);
+        }
+    /* Both adjacent boundaries are close: the exact boundary wins, otherwise
+       use the crossing observation rather than averaging either neighbor. */
+    const double y[]={0,10,20,30}, exact[]={1,1e-9,1e-9,1};
+    const double both[]={1,1e-9,2e-9,1};
+    assert(pctile_sorted(y,exact,4,1,2)==15);
+    assert(pctile_sorted(y,both,4,1,2)==20);
+    assert(pctile_sorted(x,NULL,2,1,2)==5);
+}
 static int fit_case(int weighted,int order,int controls,int absorb,int many,int failure)
 {
     reset(0);int n=many?196608:48;
@@ -140,6 +160,7 @@ static int translated_case(int failure)
 int main(void)
 {
     mock.missval=8.98846567431158e307;mock.ismissing=ismissing;mock.spouterr=mock.spoutsml=message;
+    median_boundaries();
     for(threads=1;threads<=4;threads*=4)for(int weighted=0;weighted<2;weighted++) {
         assert(!translated_case(0)); int nf=last_count;
         for(int f=1;f<=nf;f++)assert(translated_case(f)==920);

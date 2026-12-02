@@ -79,7 +79,7 @@ static cexport_context g_ctx;
 static inline int format_row_at(size_t i, char *buf, size_t size)
 {
     if (g_ctx.stream)
-        return cexport_format_row_stream(&g_ctx, (ST_int)g_ctx.filtered.obs_map[i], buf, size);
+        return cexport_format_row_stream(&g_ctx, (ST_int)g_ctx.filtered.obs_map[i], i, buf, size);
     if (g_ctx.all_numeric) return cexport_format_row_numeric(&g_ctx, i, buf, size);
     return cexport_format_row(&g_ctx, i, buf, size);
 }
@@ -747,6 +747,8 @@ static ST_retcode export_pwrite(size_t nobs, size_t mean_row_size, size_t chunk_
     return ret;
 }
 
+#include "cexport_long.inc"
+
 /* ========================================================================
    Main Export Function
    ======================================================================== */
@@ -757,14 +759,17 @@ static void cexport_cells_free(void *context)
     cexport_context *ctx = (cexport_context *)context;
     for (size_t j = 0; j < ctx->nvars; j++) {
         if (ctx->timefmt) free(ctx->timefmt[j]);
+        if (ctx->numfmt) free(ctx->numfmt[j]);
         if (ctx->labelmap) cdecode_label_map_free(ctx->labelmap[j]);
     }
     free(ctx->cell_kind);
     free(ctx->timefmt);
+    free(ctx->numfmt);
     free(ctx->labelmap);
     free(ctx->cell_reserve);
     ctx->cell_kind = NULL;
     ctx->timefmt = NULL;
+    ctx->numfmt = NULL;
     ctx->labelmap = NULL;
     ctx->cell_reserve = NULL;
     ctx->cells_free = NULL;
@@ -782,7 +787,7 @@ static int cexport_load_cells(cexport_context *ctx)
         int kind = 0;
         snprintf(macro, sizeof(macro), "___cexport_cell_%zu", j + 1);
         if (SF_macro_use(macro, value, sizeof(value)) || !value[0]) continue;
-        if (!ctools_safe_atoi(value, &kind) || kind < 0 || kind > 2) return 198;
+        if (!ctools_safe_atoi(value, &kind) || kind < 0 || kind > 3) return 198;
         if (kind == CEXPORT_CELL_PLAIN) continue;
         if (ctx->vartypes[j] < VARTYPE_BYTE || ctx->vartypes[j] > VARTYPE_DOUBLE) return 198;
         if (!ctx->cell_kind) {
@@ -790,12 +795,21 @@ static int cexport_load_cells(cexport_context *ctx)
             ctx->label_text = cdecode_label_map_text;
             ctx->cell_kind = ctools_safe_calloc2(ctx->nvars, 1);
             ctx->timefmt = ctools_safe_calloc2(ctx->nvars, sizeof(*ctx->timefmt));
+            ctx->numfmt = ctools_safe_calloc2(ctx->nvars, sizeof(*ctx->numfmt));
             ctx->labelmap = ctools_safe_calloc2(ctx->nvars, sizeof(*ctx->labelmap));
             ctx->cell_reserve = ctools_safe_calloc2(ctx->nvars, sizeof(*ctx->cell_reserve));
-            if (!ctx->cell_kind || !ctx->timefmt || !ctx->labelmap || !ctx->cell_reserve) return 920;
+            if (!ctx->cell_kind || !ctx->timefmt || !ctx->numfmt || !ctx->labelmap || !ctx->cell_reserve) return 920;
         }
         char *text = NULL;
-        if (kind == CEXPORT_CELL_TIME) {
+        if (kind == CEXPORT_CELL_NUMBER) {
+            snprintf(field, sizeof(field), "fmt_%zu", j + 1);
+            ST_retcode rc = cexport_read_local(field, &text);
+            if (rc) return rc;
+            ctx->numfmt[j] = cexport_numfmt_compile(text);
+            free(text);
+            if (!ctx->numfmt[j]) return 198;
+            ctx->cell_reserve[j] = CEXPORT_NUMBER_RESERVE;
+        } else if (kind == CEXPORT_CELL_TIME) {
             snprintf(field, sizeof(field), "fmt_%zu", j + 1);
             ST_retcode rc = cexport_read_local(field, &text);
             if (rc) return rc;
@@ -840,6 +854,26 @@ static ST_retcode cexport_fmtcheck(void)
     return rc;
 }
 
+/* Validate the complete column before the ado omits its formatted copy. */
+static ST_retcode cexport_datafmtcheck(void)
+{
+    char format[256], cell[CEXPORT_NUMBER_RESERVE];
+    cexport_numfmt *f = NULL;
+    if (!SF_macro_use("___cexport_fmtq", format, sizeof(format)) &&
+        strlen(format) < sizeof(format) - 1) f = cexport_numfmt_compile(format);
+    bool ok = f != NULL;
+    const ST_int last = SF_in2();
+    for (size_t i = (size_t)SF_in1(); ok && last > 0 && i <= (size_t)last; i++) {
+        double value;
+        if ((i & 4095) == 0 && SF_poll()) { free(f); return 1; }
+        ST_retcode rc = SF_vdata(1, (ST_int)i, &value);
+        if (rc) { free(f); return rc; }
+        ok = cexport_numfmt_render(f, value, cell) >= 0;
+    }
+    free(f);
+    return SF_macro_save("___cexport_fmtok", ok ? "1" : "0");
+}
+
 ST_retcode cexport_main(const char *args)
 {
     double t_start, t_phase;
@@ -847,6 +881,7 @@ ST_retcode cexport_main(const char *args)
     ST_retcode rc;
     size_t nobs, nvars;
 
+    if (args && strstr(args, "datafmtcheck")) return cexport_datafmtcheck();
     if (args && strstr(args, "fmtcheck")) return cexport_fmtcheck();
 
     /* Initialize context */
@@ -905,16 +940,21 @@ ST_retcode cexport_main(const char *args)
         return 920;
     }
     bool longtext = false;
+    size_t longvars = 0;
     g_ctx.all_numeric = true;
     for (size_t j = 0; j < nvars; j++) {
         ST_int var = (ST_int)(j + 1);
         g_ctx.is_string[j] = SF_var_is_string(var) != 0;
         if (g_ctx.is_string[j]) {
             g_ctx.all_numeric = false;
-            if (SF_var_is_strl(var)) longtext = true;
+            if (SF_var_is_strl(var)) { longtext = true; longvars++; g_ctx.is_string[j] = 2; }
         }
     }
-    g_ctx.stream = g_ctx.io_backend != CEXPORT_IO_MMAP && !longtext;
+    /* Mixed data benefits from streaming the ordinary columns. With only
+     * strL columns, the existing column loader benchmarks faster than a
+     * sequence of short format/write batches; keep that path. */
+    g_ctx.stream = g_ctx.io_backend != CEXPORT_IO_MMAP && longvars < nvars;
+    g_ctx.long_stream = g_ctx.stream && longtext;
 
     ctools_filtered_data_init(&g_ctx.filtered);
     const int selection = g_ctx.skip_if ? CTOOLS_LOAD_SKIP_IF
@@ -951,7 +991,9 @@ ST_retcode cexport_main(const char *args)
     if (num_threads < 1) num_threads = 1;
 
     size_t mean_row_size;
-    size_t avg_row_size = sample_row_sizes(nobs, longtext, &mean_row_size);
+    size_t avg_row_size;
+    if (g_ctx.long_stream) avg_row_size = mean_row_size = nvars * 64;
+    else avg_row_size = sample_row_sizes(nobs, longtext, &mean_row_size);
     if (avg_row_size == 0) {
         if (nvars > SIZE_MAX / 22) {
             SF_error("cexport: variable count too large\n");
@@ -1026,7 +1068,10 @@ ST_retcode cexport_main(const char *args)
     /* Choose export path */
     ST_retcode export_rc;
 
-    if (!g_ctx.use_parallel_io || nobs < CTOOLS_EXPORT_CHUNK_SIZE || num_threads == 1 || avg_row_size>1024*1024) {
+    if (g_ctx.long_stream) {
+        export_rc = export_long_stream(nobs, header_buf, header_len);
+        g_ctx.time_format = ctools_timer_seconds() - t_phase;
+    } else if (!g_ctx.use_parallel_io || nobs < CTOOLS_EXPORT_CHUNK_SIZE || num_threads == 1 || avg_row_size>1024*1024) {
         export_rc = export_single_threaded(nobs, avg_row_size, header_buf, header_len);
         g_ctx.time_format = ctools_timer_seconds() - t_phase;
         g_ctx.time_write = g_ctx.time_format;

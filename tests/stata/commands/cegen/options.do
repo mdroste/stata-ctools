@@ -584,5 +584,54 @@ foreach spec in "median(y), by(key)" "rank(y), field by(key)" "pctile(y), p(10) 
     drop o1 o2 u
 }
 }
+* rank suffix() labels only tied integer ranks; no per-row work otherwise.
+clear
+input double x byte g
+3 1
+3 1
+1 1
+2 2
+. 2
+end
+foreach mode in field track {
+    _cegen_xcmp : NEW = rank(x), `mode' suffix("=")
+    _cegen_xcmp : NEW = rank(x) if x>1, `mode' suffix(" tie")
+    _cegen_xcmp : NEW = rank(x), `mode' suffix("=") by(g)
+}
+* unique breaks ties in observation order, whereas egen randomizes them.
+* Check the specified ranks and absence of tied-rank labels directly.
+cegen unique_all = rank(x), unique suffix("=")
+assert unique_all==_n+2 in 1/2
+assert unique_all==1 in 3
+assert unique_all==2 in 4
+assert missing(unique_all) in 5
+assert "`: value label unique_all'"==""
+cegen unique_if = rank(x) if x>1, unique suffix(" tie")
+assert unique_if==_n+1 in 1/2
+assert unique_if==1 in 4
+assert missing(unique_if) in 3
+assert missing(unique_if) in 5
+assert "`: value label unique_if'"==""
+drop unique_all unique_if
+test_pass "cegen unique suffix: observation-order ties and no tied-rank label"
+_cegen_xcmp : NEW = rank(x), unique suffix("=") by(g)
+_cegen_xcmp : NEW = rank(x), suffix("=")
+_cegen_xcmp : NEW = rank(x), field track suffix("=")
+replace x = _n
+_cegen_xcmp : NEW = rank(x), field suffix("=")
+
+* Returned results are intentionally evaluated in egen's helper sequence.
+clear
+set obs 4
+gen double x = _n
+foreach expression in "mean(x)" "total(x)" "rank(x)" {
+    quietly summarize x in 1/2
+    egen ref = `expression' if x<r(mean)
+    quietly summarize x in 1/2
+    cegen actual = `expression' if x<r(mean), threads(2)
+    assert actual == ref
+    drop ref actual
+}
+test_pass "cegen returned-result qualifier sequencing"
 print_summary "cegen_extra"
     global CTOOLS_TEST_COMPLETE "checks"

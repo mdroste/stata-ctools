@@ -191,6 +191,44 @@ foreach op1 in + - * / == != ~= > < >= <= & | {
     }
 }
 
+* Aliases are read-only even when SPI writes report success. Exercise both
+* sides of the float/integer/string and double acceleration thresholds.
+if c(stata_version) >= 18 {
+    foreach n in 499999 500000 999999 1000000 {
+        clear
+        capture frame drop _cr_alias_source
+        quietly set obs `n'
+        generate long id = _n
+        frame copy default _cr_alias_source
+        frame _cr_alias_source {
+            generate double ax = 10
+            generate float af = 10
+            generate byte ai = 10
+            generate str8 astr = "before"
+        }
+        quietly frlink 1:1 id, frame(_cr_alias_source)
+        fralias add ax af ai astr, from(_cr_alias_source)
+        foreach call in "ax=20" "af=20" "ai=20" "ax=ax+1 if id>1" "af=20 in 1/l, nopromote" {
+            capture replace `call'
+            local native_rc = _rc
+            capture creplace `call'
+            assert _rc == `native_rc' & `native_rc' == 109
+        }
+        capture replace astr = "after"
+        local native_rc = _rc
+        capture creplace astr = "after"
+        assert _rc == `native_rc' & `native_rc' == 109
+        assert ax==10 & af==10 & ai==10 & astr=="before"
+        frame _cr_alias_source: assert ax==10 & af==10 & ai==10 & astr=="before"
+        generate double writable = 0
+        creplace writable = ax + af
+        assert writable == 20
+        test_pass "frame alias targets refused; alias inputs supported at N=`n'"
+    }
+    clear
+    frame drop _cr_alias_source
+}
+
 global CTOOLS_TEST_COMPLETE "asserts"
 di "CREPLACE_PARITY_OK passed=$TESTS_PASSED"
 di "CREPLACE_PARITY_OK"

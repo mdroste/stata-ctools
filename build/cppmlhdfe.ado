@@ -67,7 +67,7 @@ program define _cppmlhdfe_impl, eclass
         EXPosure(varname) OFFset(varname) ///
         IRLSTOLerance(real 0) IRLSMAXiter(integer 10000) ///
         SEPTOLerance(real 1e-8) ///
-        DOFadjustments(string) D(name) D2 NOAbsorb KEEPSINgletons ///
+        DOFadjustments(string) D(name) D2 NOAbsorb KEEPSINgletons GROUPVar(name) ///
         CLuster(string) MAXITerations(integer 10000) ITOLerance(real 0) ///
         SEParation(string) EForm IRr noLog TIMEit ///
         GUESS(string) Standardize_data(integer 1) Min_ok(integer 1) ///
@@ -1084,6 +1084,13 @@ program define _cppmlhdfe_impl, eclass
     * plugin to skip that column's per-observation stores.
     * st_addvar fills these with missing, including all excluded rows.
     tempvar saved_d
+    tempvar saved_groupvar
+    scalar __cppmlhdfe_groupvar_idx = 0
+    if "`groupvar'" != "" {
+        quietly mata: st_addvar("long", "`saved_groupvar'")
+        local plugin_varlist `plugin_varlist' `saved_groupvar'
+        scalar __cppmlhdfe_groupvar_idx = `: word count `plugin_varlist''
+    }
     scalar __cppmlhdfe_d_idx = 0
     if "`d'" != "" {
         quietly mata: st_addvar("double", "`saved_d'")
@@ -1512,10 +1519,20 @@ program define _cppmlhdfe_impl, eclass
     * remain intact until all estimation, posting and display work succeeds.
     local publish_sources
     local publish_targets
+    if "`groupvar'" != "" {
+    if scalar(__cppmlhdfe_groupvar_fe2) > 0 {
+        confirm new variable `groupvar'
+        local ga = scalar(__cppmlhdfe_groupvar_fe1)
+        local gb = scalar(__cppmlhdfe_groupvar_fe2)
+        label variable `saved_groupvar' "Mobility group between `fe_name_`ga'' and `fe_name_`gb''"
+        local publish_sources `saved_groupvar'
+        local publish_targets `groupvar'
+    }
+    }
     if "`d'" != "" {
         label variable `saved_d' "Sum of fixed effects"
-        local publish_sources `saved_d'
-        local publish_targets `d'
+        local publish_sources `publish_sources' `saved_d'
+        local publish_targets `publish_targets' `d'
     }
     forvalues g=1/`nfe' {
         if "`fe_target_`g''"!="" {
@@ -3477,7 +3494,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "5"
+    local __ado_protocol "6"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

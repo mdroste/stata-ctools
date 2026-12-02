@@ -887,7 +887,7 @@ static ST_retcode ci_compute(const char *args)
     {
         info[g * 3] = (double)loaded.obs_map[cells.first[g]];
         info[g * 3 + 1] = mom[g].n;
-        info[g * 3 + 2] = mom[g].W;
+        info[g * 3 + 2] = ci_storable(ci_mom_weight(&mom[g]), missval);
     }
     seconds[4] = ctools_timer_seconds() - mark;
 
@@ -957,15 +957,15 @@ static ST_retcode ci_compute(const char *args)
         }
         for (size_t g = 0; g < G; g++)
         {
-            const double Wg = mom[g].W, mg = mom[g].T / mom[g].W;
+            const double mg = ci_mom_mean(&mom[g]);
             for (size_t f = cell_fine[g]; f < cell_fine[g + 1]; f++)
             {
                 double *row = S + f * (9 + K);
-                const double mk = fmom[f].T / fmom[f].W, v = fmom[f].W / Wg;
+                const double mk = ci_mom_mean(&fmom[f]), v = ci_mom_share(&fmom[f], &mom[g]);
                 row[0] = (double)(g + 1);
                 row[1] = (double)loaded.obs_map[fine.first[f]];
                 row[2] = fmom[f].n;
-                row[3] = fmom[f].W;
+                row[3] = ci_storable(ci_mom_weight(&fmom[f]), missval);
                 row[4] = ci_storable(v, missval);
                 row[5] = ci_storable(mk, missval);
                 row[6] = ci_storable(mk / mg, missval);
@@ -1041,7 +1041,7 @@ static ST_retcode ci_compute(const char *args)
             goto failed;
         }
         for (size_t g = 0; g < G; g++)
-            mean0[g] = mom[g].T / mom[g].W;
+            mean0[g] = ci_mom_mean(&mom[g]);
         if (config.cluster)
         {
             cluspos = ctools_safe_malloc2(N, sizeof(*cluspos));
@@ -1128,12 +1128,12 @@ static ST_retcode ci_compute(const char *args)
                                             "_cineq_t_boot", "_cineq_t_total"};
         double W = 0.0;
         for (size_t g = 0; g < G; g++)
-            W += mom[g].W;
+            W += ci_mom_weight(&mom[g]);
         rc = ctools_scal_save("_cineq_G", (double)G);
         rc = rc ? rc : ctools_scal_save("_cineq_nfine", (double)nfine);
         rc = rc ? rc : ctools_scal_save("_cineq_ndecomp", (double)D);
         rc = rc ? rc : ctools_scal_save("_cineq_N", (double)N);
-        rc = rc ? rc : ctools_scal_save("_cineq_W", W);
+        rc = rc ? rc : ctools_scal_save("_cineq_W", ci_storable(W, missval));
         rc = rc ? rc : ctools_scal_save("_cineq_nneg", nneg);
         rc = rc ? rc : ctools_scal_save("_cineq_nzero", nzero);
         rc = rc ? rc : ctools_scal_save("_cineq_threads", (double)threads);

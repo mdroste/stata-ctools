@@ -30,6 +30,7 @@
 {synopthdr}
 {synoptline}
 {syntab:Options}
+{synopt:{opt compat(sort)}}preserve caller {cmd:r()} results, as {cmd:sort} does{p_end}
 {synopt:{opt alg:orithm(name)}}sorting algorithm (see below){p_end}
 {synopt:{opt str:eam(#)}}streaming mode, loading {it:#} variables at a time (1-16){p_end}
 {synopt:{opt nostr:eam}}disable automatic streaming for wide datasets{p_end}
@@ -167,6 +168,12 @@ Skipping that step can make later commands sort the data again.
 {pstd}
 {bf:Limitations:} {cmd:csort} does not support datasets exceeding 2^31 - 1
 (2,147,483,647) observations.
+
+
+{pstd}
+{opt compat(sort)} preserves the caller's scalars, macros and matrices in
+{cmd:r()}, including on an error. Without this option, {cmd:csort} posts its
+own diagnostics as before. Sorting still uses the same compiled path.
 
 
 {marker examples}{...}

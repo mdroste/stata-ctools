@@ -630,8 +630,11 @@ typedef struct {
     xlsx_segment *segments;
     size_t num_segments;
     size_t total_size;
+    bool packed;
+    uint32_t crc32;
     /* Ownership tracking for cleanup */
     StringBuffer preamble_buf;
+    StringBuffer footer_buf;
     StringBuffer *chunk_bufs;  /* Array of chunk StringBuffers (num_segments - 2) */
     size_t num_chunks;
     char (*col_letters_arr)[8];
@@ -649,6 +652,7 @@ static void xlsx_segments_free(xlsx_worksheet_segments *segs) {
         free(segs->chunk_bufs);
     }
     free(segs->preamble_buf.data);
+    free(segs->footer_buf.data);
     free(segs->segments);
     free(segs->col_letters_arr);
     free(segs->col_letters_len);
@@ -746,6 +750,44 @@ static void *xlsx_comp_worker(void *arg) {
     return NULL;
 }
 
+/* Multiply reflected CRC polynomials modulo x^32 + 0xedb88320. The
+ * high bit represents one, so multiplying by x shifts towards bit zero. */
+static uint32_t xlsx_crc_multiply(uint32_t a, uint32_t b)
+{
+    uint32_t result = 0;
+    for (uint32_t bit = UINT32_C(0x80000000); bit; bit >>= 1) {
+        if (a & bit) result ^= b;
+        b = (b >> 1) ^ ((b & 1) ? UINT32_C(0xedb88320) : 0);
+    }
+    return result;
+}
+
+static uint32_t xlsx_crc_join(uint32_t left, uint32_t right, size_t right_size)
+{
+    uint32_t power = UINT32_C(0x00800000); /* x^8 */
+    while (right_size) {
+        if (right_size & 1) left = xlsx_crc_multiply(power, left);
+        right_size >>= 1;
+        if (right_size) power = xlsx_crc_multiply(power, power);
+    }
+    return left ^ right;
+}
+
+/* Preamble/footer use their own byte-aligned deflate blocks. */
+static bool xlsx_pack_buffer(StringBuffer *buffer, bool last)
+{
+    xlsx_segment segment = {buffer->data, buffer->len};
+    xlsx_comp_task task = {.segments = &segment, .num_segs = 1, .is_last = last};
+    task.comp = malloc(sizeof(*task.comp));
+    if (!task.comp) return false;
+    xlsx_comp_worker(&task);
+    free(task.comp);
+    if (task.failed) { free(task.output.data); return false; }
+    free(buffer->data);
+    *buffer = (StringBuffer){(char *)task.output.data, task.output.len, task.output.cap};
+    return true;
+}
+
 /* Compress worksheet segments in parallel.
  * Returns compressed buffer, compressed size, uncompressed size, and CRC-32.
  * Caller must free the returned buffer. Returns true on success. */
@@ -753,6 +795,23 @@ static bool xlsx_compress_parallel(const xlsx_worksheet_segments *segs,
                                     uint8_t **out_data, size_t *out_comp_size,
                                     size_t *out_uncomp_size, uint32_t *out_crc32)
 {
+    if (segs->packed) {
+        size_t size = 0;
+        for (size_t i = 0; i < segs->num_segments; i++) {
+            if (segs->segments[i].len > SIZE_MAX - size) return false;
+            size += segs->segments[i].len;
+        }
+        uint8_t *data = malloc(size ? size : 1);
+        if (!data) return false;
+        size_t offset = 0;
+        for (size_t i = 0; i < segs->num_segments; i++) {
+            memcpy(data + offset, segs->segments[i].data, segs->segments[i].len);
+            offset += segs->segments[i].len;
+        }
+        *out_data = data; *out_comp_size = size;
+        *out_uncomp_size = segs->total_size; *out_crc32 = segs->crc32;
+        return true;
+    }
     /* Compute CRC-32 over all segments using libdeflate (SIMD-accelerated) */
     uint32_t crc = 0;
     for (size_t i = 0; i < segs->num_segments; i++) {
@@ -1078,42 +1137,69 @@ typedef struct {
     const char *escaped_missing;
     size_t escaped_missing_len;
     StringBuffer sb;            /* output buffer */
+    xlsx_comp_task *compression;
+    size_t raw_size;
+    uint32_t raw_crc;
     bool failed;                /* escape buffer or output growth failed */
 } xlsx_chunk_args_t;
+
+#ifndef XLSX_PIPELINE_THRESHOLD
+#define XLSX_PIPELINE_THRESHOLD 65536
+#endif
+#define XLSX_XML_BATCH_BYTES ((size_t)4 << 20)
+
+/* Feed a bounded XML batch to this worker's compressor. CRC work stays on
+ * the same worker; only the small CRC states are combined in row order. */
+static bool xlsx_flush_chunk(xlsx_chunk_args_t *a, tdefl_flush flush)
+{
+    StringBuffer *sb = &a->sb;
+    if (!sb->data || sb->len > SIZE_MAX - a->raw_size) return false;
+    a->raw_crc = libdeflate_crc32(a->raw_crc, sb->data, sb->len);
+    a->raw_size += sb->len;
+    if (tdefl_compress_buffer(a->compression->comp, sb->data, sb->len, flush) != TDEFL_STATUS_OKAY)
+        return false;
+    sb->len = 0; sb->data[0] = 0;
+    return true;
+}
 
 
 /* Well-formed UTF-8 (no overlong forms, surrogates or values past U+10FFFF),
  * without U+FFFE and U+FFFF, which XML cannot carry. */
-static bool xlsx_valid_utf8(const char *text)
+static int xlsx_text_flags(const char *text)
 {
     const unsigned char *p = (const unsigned char *)text;
-    if (!p) return true;
+    int special = 0;
+    if (!p) return 0;
     while (*p) {
         unsigned c = *p;
-        if (c < 0x80) { p++; continue; }
+        if (c < 0x80) {
+            special |= (c == '_' && p[1] == 'x') ||
+                       (c < 32 && c != '\t' && c != '\n' && c != '\r');
+            p++; continue;
+        }
         int n = c >= 0xC2 && c <= 0xDF ? 1 : c >= 0xE0 && c <= 0xEF ? 2 : c >= 0xF0 && c <= 0xF4 ? 3 : 0;
-        if (!n) return false;
+        if (!n) return -1;
         unsigned code = c & (0x3F >> n);
         for (int k = 1; k <= n; k++) {
-            if ((p[k] & 0xC0) != 0x80) return false;
+            if ((p[k] & 0xC0) != 0x80) return -1;
             code = (code << 6) | (p[k] & 0x3F);
         }
         if ((n == 2 && (code < 0x800 || (code >= 0xD800 && code <= 0xDFFF) || code >= 0xFFFE)) ||
             (n == 3 && (code < 0x10000 || code > 0x10FFFF)))
-            return false;
+            return -1;
         p += n + 1;
     }
-    return true;
+    return special;
 }
+
+static bool xlsx_valid_utf8(const char *text) { return xlsx_text_flags(text) >= 0; }
 
 /* Native Excel readers decode ST_Xstring in the shared-string table only.
  * Keep ordinary text inline, and intern text requiring OOXML escapes. */
 static int xlsx_collect_string(XLSXExportContext *ctx, const char *text)
 {
-    if (!text || !*text) return 0;
-    bool special = strstr(text,"_x") != NULL;
-    for (const unsigned char *p=(const unsigned char *)text; *p && !special;p++)
-        special = *p<32 && *p!='\t' && *p!='\n' && *p!='\r';
+    int special = xlsx_text_flags(text);
+    if (special < 0) return 9901;
     if (!special) return 0;
     if (!ctx->shared_map.capacity && ctools_str_hash_init(&ctx->shared_map,64)) return 920;
     int existing;
@@ -1299,6 +1385,8 @@ static void *xlsx_format_chunk(void *arg) {
         }
 
         strbuf_append_n(sb, "    </row>\n", 11);
+        if (a->compression && sb->len >= XLSX_XML_BATCH_BYTES &&
+            !xlsx_flush_chunk(a, TDEFL_NO_FLUSH)) { a->failed = true; break; }
         row_num++;
     }
 
@@ -1311,6 +1399,31 @@ static void *xlsx_format_chunk(void *arg) {
     return NULL;
 }
 
+static void *xlsx_format_compressed_chunk(void *arg)
+{
+    xlsx_chunk_args_t *a = arg;
+    xlsx_comp_task task = {0};
+    task.comp = malloc(sizeof(*task.comp));
+    int flags = tdefl_create_comp_flags_from_zip_params(1, -15, MZ_DEFAULT_STRATEGY);
+    if (!task.comp || !strbuf_init(&a->sb, a->sb.capacity) ||
+        tdefl_init(task.comp, xlsx_deflate_callback, &task.output, flags) != TDEFL_STATUS_OKAY)
+        a->failed = true;
+    else {
+        a->compression = &task;
+        xlsx_format_chunk(a);
+        if (!a->failed && !xlsx_flush_chunk(a, TDEFL_SYNC_FLUSH)) a->failed = true;
+    }
+    free(task.comp);
+    free(a->sb.data);
+    a->compression = NULL;
+    if (a->failed) {
+        free(task.output.data);
+        memset(&a->sb, 0, sizeof(a->sb));
+    } else
+        a->sb = (StringBuffer){(char *)task.output.data, task.output.len, task.output.cap};
+    return NULL;
+}
+
 /* Generate worksheet XML as segments (preamble + chunks + footer).
  * Returns true on success, false on failure.
  * Caller must call xlsx_segments_free(segs) when done. */
@@ -1319,6 +1432,8 @@ static bool xlsx_gen_worksheet_segments(XLSXExportContext *ctx,
                                          xlsx_worksheet_segments *segs) {
     memset(segs, 0, sizeof(*segs));
     size_t nobs_filtered = filtered->data.nobs;
+    bool packed = nobs_filtered && (size_t)ctx->nvars >=
+                  (XLSX_PIPELINE_THRESHOLD + nobs_filtered - 1) / nobs_filtered;
 
     /* Pre-compute column letters for all variables */
     char (*col_letters_arr)[8] = (char (*)[8])malloc(ctx->nvars * 8);
@@ -1409,7 +1524,7 @@ static bool xlsx_gen_worksheet_segments(XLSXExportContext *ctx,
     size_t est_bytes_per_row = (size_t)ctx->nvars * 50 + 50;
     size_t chunk_size;
     if (est_bytes_per_row > 0) {
-        chunk_size = (384 * 1024) / est_bytes_per_row;
+        chunk_size = (packed ? XLSX_XML_BATCH_BYTES : 384 * 1024) / est_bytes_per_row;
         if (chunk_size < 1000) chunk_size = 1000;
         if (chunk_size > 50000) chunk_size = 50000;
     } else {
@@ -1457,7 +1572,9 @@ static bool xlsx_gen_worksheet_segments(XLSXExportContext *ctx,
         size_t est_chunk_size = chunk_rows * est_bytes_per_row;
         if (est_chunk_size < INITIAL_XML_SIZE / 4) est_chunk_size = INITIAL_XML_SIZE / 4;
 
-        if (!strbuf_init(&chunks[c].sb, est_chunk_size)) {
+        if (packed) {
+            chunks[c].sb.capacity = est_chunk_size < XLSX_XML_BATCH_BYTES ? est_chunk_size : XLSX_XML_BATCH_BYTES;
+        } else if (!strbuf_init(&chunks[c].sb, est_chunk_size)) {
             init_ok = false;
             break;
         }
@@ -1486,16 +1603,17 @@ static bool xlsx_gen_worksheet_segments(XLSXExportContext *ctx,
     }
 
     bool format_ok = true;
+    ctools_thread_func worker = packed ? xlsx_format_compressed_chunk : xlsx_format_chunk;
     if (use_parallel) {
         for (size_t c = 0; c < num_chunks; c++) {
             /* A chunk the pool rejects is formatted on this thread. */
-            if (ctools_persistent_pool_submit(pool, xlsx_format_chunk, &chunks[c]) != 0)
-                xlsx_format_chunk(&chunks[c]);
+            if (ctools_persistent_pool_submit(pool, worker, &chunks[c]) != 0)
+                worker(&chunks[c]);
         }
         if (ctools_persistent_pool_wait(pool) != 0) format_ok = false;
     } else {
         for (size_t c = 0; c < num_chunks; c++) {
-            xlsx_format_chunk(&chunks[c]);
+            worker(&chunks[c]);
         }
     }
 
@@ -1503,6 +1621,25 @@ static bool xlsx_gen_worksheet_segments(XLSXExportContext *ctx,
     if (!preamble.data) format_ok = false;
     for (size_t c = 0; c < num_chunks; c++) {
         if (chunks[c].failed || !chunks[c].sb.data) format_ok = false;
+    }
+
+    size_t total_size = preamble.len + footer_len;
+    StringBuffer packed_footer = {0};
+    uint32_t crc = 0;
+    if (packed && format_ok) {
+        crc = libdeflate_crc32(0, preamble.data, preamble.len);
+        for (size_t c = 0; c < num_chunks; c++) {
+            crc = xlsx_crc_join(crc, chunks[c].raw_crc, chunks[c].raw_size);
+            if (chunks[c].raw_size > SIZE_MAX - total_size) { format_ok = false; break; }
+            total_size += chunks[c].raw_size;
+        }
+        crc = xlsx_crc_join(crc, libdeflate_crc32(0, footer, footer_len), footer_len);
+        if (!strbuf_init(&packed_footer, footer_len + 1)) format_ok = false;
+        if (format_ok) {
+            strbuf_append_n(&packed_footer, footer, footer_len);
+            if (!xlsx_pack_buffer(&preamble, false) || !xlsx_pack_buffer(&packed_footer, true))
+                format_ok = false;
+        }
     }
 
     /* Build segment array: preamble + num_chunks + footer */
@@ -1520,6 +1657,7 @@ static bool xlsx_gen_worksheet_segments(XLSXExportContext *ctx,
         }
         free(chunks);
         free(preamble.data);
+        free(packed_footer.data);
         free(col_letters_arr);
         free(col_letters_len);
         free(col_prefix);
@@ -1533,19 +1671,21 @@ static bool xlsx_gen_worksheet_segments(XLSXExportContext *ctx,
 
     /* Transfer chunk StringBuffers to segments */
     segs->num_chunks = num_chunks;
-    size_t total_size = preamble.len + footer_len;
 
     for (size_t c = 0; c < num_chunks; c++) {
         segs->segments[1 + c].data = chunks[c].sb.data;
         segs->segments[1 + c].len = chunks[c].sb.len;
         segs->chunk_bufs[c] = chunks[c].sb;
-        total_size += chunks[c].sb.len;
+        if (!packed) total_size += chunks[c].sb.len;
     }
 
-    segs->segments[total_segments - 1].data = footer;
-    segs->segments[total_segments - 1].len = footer_len;
+    segs->segments[total_segments - 1].data = packed ? packed_footer.data : footer;
+    segs->segments[total_segments - 1].len = packed ? packed_footer.len : footer_len;
 
     segs->total_size = total_size;
+    segs->packed = packed;
+    segs->crc32 = crc;
+    segs->footer_buf = packed_footer;
     segs->preamble_buf = preamble;
     segs->col_letters_arr = col_letters_arr;
     segs->col_letters_len = col_letters_len;
@@ -1663,14 +1803,10 @@ static ST_retcode xlsx_write_file(XLSXExportContext *ctx, ctools_filtered_data *
         return 603;
     }
 
-    /* Generate worksheet XML as parallel segments, then compress in parallel.
-     *
-     * Phase 1: Generate XML chunks in parallel (existing infrastructure).
-     * Phase 2: Compress segments in parallel using per-thread tdefl compressors.
-     *          Intermediate threads use TDEFL_SYNC_FLUSH (byte-aligned, BFINAL=0),
-     *          last thread uses TDEFL_FINISH (BFINAL=1). CRC-32 computed via
-     *          libdeflate (SIMD-accelerated).
-     * Phase 3: Write pre-compressed data to ZIP via MZ_ZIP_FLAG_COMPRESSED_DATA. */
+    /* Large worksheets compress bounded XML batches on the formatting
+     * workers. Concatenate their byte-aligned blocks and combine their CRCs
+     * in row order; only compressed data remains until the ZIP write. Small
+     * worksheets keep the simpler separate formatting/compression path. */
     xlsx_worksheet_segments segs;
     if (!xlsx_gen_worksheet_segments(ctx, filtered, &segs)) {
         mz_zip_writer_end(&zip);
@@ -1842,11 +1978,11 @@ ST_retcode cexport_xlsx_main(const char *args) {
     /* Text that is not valid UTF-8 cannot be written as XML; native export
      * excel fails with r(9901) and leaves the destination as it was. */
     for (int j=0;j<ctx.nvars && !rc;j++) {
-        if (ctx.firstrow && !xlsx_valid_utf8(ctx.varnames[j])) rc=9901;
+        if (ctx.firstrow) rc=xlsx_collect_string(&ctx,ctx.varnames[j]);
         if (ctx.vartypes[j]==0)
             for (size_t i=0;i<filtered.data.nobs && !rc;i++)
-                if (!xlsx_valid_utf8(filtered.data.vars[j].data.str[i])) rc=9901;
-        if (rc) {
+                rc=xlsx_collect_string(&ctx,filtered.data.vars[j].data.str[i]);
+        if (rc==9901) {
             char msg[160];
             snprintf(msg,sizeof(msg),"cexport excel: text in exported column %d is not valid UTF-8\n",j+1);
             SF_error(msg);
@@ -1855,11 +1991,6 @@ ST_retcode cexport_xlsx_main(const char *args) {
     if (!rc && (!xlsx_valid_utf8(ctx.missing_value) || !xlsx_valid_utf8(ctx.sheet_name))) {
         SF_error("cexport excel: missing() or sheet() text is not valid UTF-8\n");
         rc=9901;
-    }
-    for (int j=0;j<ctx.nvars && !rc;j++) {
-        if (ctx.firstrow) rc=xlsx_collect_string(&ctx,ctx.varnames[j]);
-        if (ctx.vartypes[j]==0)
-            for (size_t i=0;i<filtered.data.nobs && !rc;i++) rc=xlsx_collect_string(&ctx,filtered.data.vars[j].data.str[i]);
     }
     if (!rc) rc=xlsx_collect_string(&ctx,ctx.missing_value);
     if (rc) {ctools_filtered_data_free(&filtered);xlsx_context_free(&ctx);return rc;}

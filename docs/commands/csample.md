@@ -99,6 +99,11 @@ If no observations are eligible, the counts and `_csample_threads` are 0.
   leaves them in random order.
 - `count(#)` is an alternative to `sample`'s `#, count`.
 - `pduplicates()` is accepted and has no effect.
+- If Stata refuses a result-scalar write after the small-sample compaction
+  succeeds, `csample` can exit with an error before dropping observations,
+  while some original rows have already been overwritten. This late host-error
+  path does not restore the original dataset. Full rollback is deferred to
+  preserve sampling speed; normal successful draws are unaffected.
 
 ## Performance
 

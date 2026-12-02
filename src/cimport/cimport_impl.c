@@ -119,8 +119,8 @@ static char cimport_extract_quote(const CImportContext *ctx) {
 }
 
 /* Inference and cached values must see the same decoded quote policy. */
-static bool cimport_context_number(CImportContext *ctx, CImportFieldRef *field,
-                                   double *value) {
+static bool cimport_context_number_decoded(CImportContext *ctx, CImportFieldRef *field,
+                                           double *value, int *width) {
   int len = (int)CIMPORT_FIELD_LENGTH(*field);
   const char *src = ctx->file_data + field->offset;
   char stack[256], *decoded = NULL;
@@ -135,6 +135,7 @@ static bool cimport_context_number(CImportContext *ctx, CImportFieldRef *field,
                                      cimport_extract_quote(ctx));
     src = decoded;
   }
+  if (width) *width = len;
   bool valid = cimport_field_looks_unquoted_numeric_sep(
                    src, len, ctx->decimal_separator, ctx->group_separator) &&
                cimport_parse_unquoted_number(src, len, value, SV_missval,
@@ -147,6 +148,10 @@ static bool cimport_context_number(CImportContext *ctx, CImportFieldRef *field,
   if (decoded && decoded != stack)
     free(decoded);
   return valid;
+}
+static bool cimport_context_number(CImportContext *ctx, CImportFieldRef *field,
+                                   double *value) {
+  return cimport_context_number_decoded(ctx, field, value, NULL);
 }
 static bool cimport_context_numeric(CImportContext *ctx,
                                     CImportFieldRef *field) {
@@ -553,8 +558,8 @@ static void cimport_init_col_stats(CImportColumnParseStats *stats, int count) {
 /* Gather every per-field statistic type inference needs while the parse
  * workers already have the field in cache: the numeric test, decoded string
  * widths and bytes, and numeric extrema while the column can still be
- * numeric. Returns the field's value for the store when it is a plain
- * number (identical to cimport_context_number), else CIMPORT_NO_VALUE. */
+ * numeric. Cache every successful conversion, including quoted/locale
+ * numbers, so the store does not decode and convert the field again. */
 static inline uint64_t cimport_accumulate_field(CImportContext *ctx, CImportColumnParseStats *stats,
                                                 const CImportFieldRef *field, int force) {
     uint32_t flen = CIMPORT_FIELD_LENGTH(*field);
@@ -565,20 +570,40 @@ static inline uint64_t cimport_accumulate_field(CImportContext *ctx, CImportColu
     bool quoted = (field->length & CIMPORT_FIELD_QUOTED_FLAG) != 0;
     double val;
     bool have_value = false;
-    int decoded;
+    int decoded = (int)flen;
 
-    if (!quoted && ctx->plain_numbers && cimport_parse_plain_decimal(src, (int)flen, &val)) {
+    const char *plain = src;
+    int plain_len = (int)flen;
+    bool plain_candidate = !quoted;
+    if (quoted) {
+        stats->has_quotes = true;
+        /* A single outer pair needs no copy. The plain parser rejects any
+         * interior quote, escape or embedded newline. Keep decoded width
+         * separate: CR before the closing quote is part of the string. */
+        char policy = cimport_extract_quote(ctx);
+        if (policy == ctx->quote_char || policy == '\1') {
+            while (plain_len && src[plain_len - 1] == '\r') plain_len--;
+            if (plain_len >= 2 && src[0] == ctx->quote_char && src[plain_len - 1] == ctx->quote_char) {
+                plain++;
+                plain_len -= 2;
+                plain_candidate = true;
+            }
+        }
+    }
+    if (plain_candidate && ctx->plain_numbers && cimport_parse_plain_decimal(plain, plain_len, &val)) {
         /* Plain numbers pass the numeric test; one scan suffices. */
         have_value = true;
-        decoded = (int)flen - (src[flen-1] == '\r');
+        decoded = quoted ? plain_len : (int)flen - (src[flen-1] == '\r');
     } else {
-        if (quoted) stats->has_quotes = true;
-        if (!stats->seen_string && !cimport_context_numeric(ctx, (CImportFieldRef *)field))
-            stats->seen_string = true;
-        if (ctx->retain_quotes || quoted) {
+        bool need_number = !stats->seen_string || force == CIMPORT_FORCE_NUMERIC;
+        if (need_number) {
+            have_value = cimport_context_number_decoded(ctx, (CImportFieldRef *)field, &val, &decoded);
+            if (!have_value) stats->seen_string = true;
+        }
+        if ((ctx->retain_quotes || quoted) && !need_number) {
             decoded = cimport_extract_field_fast(ctx->file_data, (CImportFieldRef *)field, NULL, INT_MAX,
                                                  cimport_extract_quote(ctx));
-        } else {
+        } else if (!quoted) {
             decoded = (int)flen;
             while (decoded > 0 && (src[decoded-1] == '\r' || src[decoded-1] == '\n')) decoded--;
         }
@@ -590,8 +615,7 @@ static inline uint64_t cimport_accumulate_field(CImportContext *ctx, CImportColu
     if (have_value) memcpy(&cached, &val, sizeof(cached));
 
     if (force == CIMPORT_FORCE_STRING || (force != CIMPORT_FORCE_NUMERIC && stats->seen_string)) return cached;
-    if (!have_value && (!cimport_context_number(ctx, (CImportFieldRef *)field, &val) ||
-                        !isfinite(val) || val >= SV_missval)) {
+    if (!have_value || !isfinite(val) || val >= SV_missval) {
         return cached;
     }
     if (!cimport_integral(val)) stats->num_nonint = true;

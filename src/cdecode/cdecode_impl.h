@@ -3,6 +3,7 @@
 #define CDECODE_IMPL_H
 #include "stplugin.h"
 ST_retcode cdecode_main(const char *args);
+void cdecode_cleanup_state(void);
 ST_retcode cdecode_scan_main(const char *args);
 
 /* A value-label mapping in cdecode's wire format (see cdecode_impl.c), for

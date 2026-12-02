@@ -1394,6 +1394,62 @@ static ST_retcode ppml_ids_of_effect(const ST_int *levels, ST_int L, const ST_do
     return rc;
 }
 
+typedef struct {
+    double value;
+    int root;
+} ppml_mobility_root;
+
+static int ppml_mobility_compare(const void *a, const void *b)
+{
+    const double x = ((const ppml_mobility_root *)a)->value;
+    const double y = ((const ppml_mobility_root *)b)->value;
+    return (x > y) - (x < y);
+}
+
+/* Optional groupvar(): reuse the fitted factors and the shared parallel
+ * union-find. Only this requested output reads raw FE values again, once
+ * per level, to number components by their smallest first-effect value. */
+static int ppml_save_groupvar(const HDFE_State *S, int ga, int gb, int first_var,
+                             int output, const perm_idx_t *obs_map)
+{
+    const int L = S->factors[ga].num_levels;
+    const int *levels = S->factors[ga].levels;
+    int *roots = malloc((size_t)L * sizeof(*roots));
+    int *numbers = calloc((size_t)L, sizeof(*numbers));
+    unsigned char *seen = calloc((size_t)L, 1);
+    ppml_mobility_root *order = malloc((size_t)L * sizeof(*order));
+    double *minimum = malloc((size_t)L * sizeof(*minimum));
+    int rc = 920;
+    if (!roots || !numbers || !seen || !order || !minimum) goto done;
+    if (ctools_connected_component_roots(levels, S->factors[gb].levels,
+            S->N, L, S->factors[gb].num_levels, roots)) goto done;
+    for (int l = 0; l < L; l++) minimum[l] = DBL_MAX;
+    for (int i = 0, filled = 0; i < S->N && filled < L; i++) {
+        const int l = levels[i] - 1;
+        if (seen[l]) continue;
+        double raw;
+        rc = SF_vdata(first_var, (int)obs_map[i], &raw);
+        if (rc) goto done;
+        minimum[roots[l]] = fmin(minimum[roots[l]], raw);
+        seen[l] = 1;
+        filled++;
+    }
+    int count = 0;
+    for (int l = 0; l < L; l++) if (roots[l] == l) {
+        order[count++] = (ppml_mobility_root){minimum[l], l};
+    }
+    qsort(order, (size_t)count, sizeof(*order), ppml_mobility_compare);
+    for (int j = 0; j < count; j++) numbers[order[j].root] = j + 1;
+    for (int i = 0; i < S->N; i++) {
+        rc = SF_vstore(output, (int)obs_map[i], numbers[roots[levels[i] - 1]]);
+        if (rc) goto done;
+    }
+    rc = 0;
+done:
+    free(roots); free(numbers); free(seen); free(order); free(minimum);
+    return rc;
+}
+
 /* The outcome's column, copied as ppml_copy_rows() copies one, with the
  * check that it is non-negative in the same pass: 1 when a value is negative
  * (in parallel row blocks, in chunks that stay in the cache) */
@@ -2572,6 +2628,7 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
     /* Count each marginal cluster and detect FE nesting on the retained sample.
      * Subset indices are bitmasks; powers of two are marginal dimensions. */
     ST_int nested[10] = {0};
+    const int groupvar_idx = (int)ppml_option("groupvar_idx", 0);
     if (vcetype == 2) {
         cluster_ids = malloc(N * sizeof(ST_int));
         if (!cluster_ids) { output_rc = 920; goto ppml_cleanup; }
@@ -2670,6 +2727,21 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
         if ((output_rc = ctools_scal_save(scalar_name, exact[g]))) goto ppml_cleanup;
     }
     df_a = df_initial - df_redundant;
+    if (groupvar_idx > 0) {
+        int ga = -1, gb = -1;
+        if (dof_flags & 3) for (g = 0; g < G && gb < 0; g++) {
+            if (slope_only[g] || nested[g]) continue;
+            if (ga < 0) ga = g;
+            else gb = g;
+        }
+        if (gb >= 0) {
+            output_rc = ppml_save_groupvar(g_ppml_state, ga, gb, K + ga + 1,
+                                          groupvar_idx, obs_map);
+            if (output_rc) goto ppml_cleanup;
+        }
+        if ((output_rc = ctools_scal_save("__cppmlhdfe_groupvar_fe1", ga + 1))) goto ppml_cleanup;
+        if ((output_rc = ctools_scal_save("__cppmlhdfe_groupvar_fe2", gb + 1))) goto ppml_cleanup;
+    }
     if ((output_rc = ctools_scal_save("__cppmlhdfe_df_initial", df_initial))) goto ppml_cleanup;
     if ((output_rc = ctools_scal_save("__cppmlhdfe_df_nested", df_nested))) goto ppml_cleanup;
     if ((output_rc = ctools_scal_save("__cppmlhdfe_df_redundant", df_redundant))) goto ppml_cleanup;

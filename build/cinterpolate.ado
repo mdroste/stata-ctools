@@ -5,18 +5,10 @@
 *! original: see help cinterpolate for details
 program define cinterpolate, byable(onecall)
     version 14.1
-    local cvers = _caller()
     syntax varlist(numeric min=2 max=2) [if] [in], Generate(name) ///
         [BY(varlist) Epolate CUBic Verbose THReads(integer 0) COMPAT(string)]
     if "`compat'" != "" {
-        if "`compat'" != "cipolate" | "`cubic'" == "" | "`epolate'" != "" | `threads' < 0 error 198
-        if _by() {
-            if "`by'" != "" error 190
-            local by "`_byvars'"
-        }
-        local pre
-        if "`by'" != "" local pre "bysort `by':"
-        version `cvers': `pre' cipolate `varlist' `if' `in', generate(`generate')
+        _cinterpolate_cipolate `=_caller()' "`compat'" "`cubic'" "`epolate'" `threads' "`_byvars'" "`by'" "`generate'" `"`varlist' `if' `in'"'
         exit
     }
     * verbose: the timing breakdown (_cinterpolate_timing)
@@ -138,6 +130,20 @@ program define cinterpolate, byable(onecall)
     if `__timing' _cinterpolate_timing `__ct_start' "`__ct_call'" "`__ct_done'" `__times'
 end
 
+* Keep reference-only validation out of the ordinary interpolation path.
+program define _cinterpolate_cipolate
+    version 14.1
+    args caller compat cubic epolate threads prefix by generate selection
+    if "`compat'" != "cipolate" | "`cubic'" == "" | "`epolate'" != "" | `threads' < 0 error 198
+    if "`prefix'" != "" {
+        if "`by'" != "" error 190
+        local by "`prefix'"
+    }
+    local pre
+    if "`by'" != "" local pre "bysort `by':"
+    version `caller': `pre' cipolate `macval(selection)', generate(`generate')
+end
+
 * verbose: the timing breakdown (_ctools_timing). The C rows are the plugin's
 * phases; the Stata rows are the rest of the wall clock: the setup before the
 * plugin call, the call beyond the plugin's own time, and the rename and
@@ -245,7 +251,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "5"
+    local __ado_protocol "6"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

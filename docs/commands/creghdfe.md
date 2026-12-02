@@ -41,7 +41,7 @@ creghdfe depvar indepvars [if] [in] [weight] [, absorb(varlist) options]
 | `tolerance(#)` | Projection tolerance; default `1e-8` |
 | `iterate(#)` | Maximum solver iterations; default 16,000. Without `individual()`, a limit below 1,000 selects MAP |
 | `transform(str)`, `acceleration(str)` | reghdfe's MAP variants, with its names and abbreviations: `symmetric_kaczmarz` (default), `kaczmarz`, `cimmino`; `cg` (default), `sd`, `aitken`, `none`. Without `individual()`, either option selects MAP, even when it names the default. As in reghdfe, `kaczmarz` with `cg` displays a warning, and `rand_kaczmarz` exits with error 3498 |
-| `technique(map\|lsmr\|lsqr)`, `preconditioner()` | Without `individual()`, `technique(map)` or any `preconditioner()` selects MAP, with the same tolerance. With `individual()`, LSMR is the default and the only technique allowed. `technique(lsmr)` without `individual()` and `technique(lsqr)` exit with error 198; `technique(cg)` exits with error 3498 |
+| `technique(map\|lsmr\|lsqr)`, `preconditioner()` | Without `individual()`, `technique(map)` or any `preconditioner()` selects MAP, with the same tolerance. With `individual()`, the compiled solver uses LSMR. `technique(lsmr)` without `individual()` and `technique(lsqr)` run the installed `reghdfe` with its full estimation results and replay; `technique(cg)` exits with error 3498 |
 | `prune`, `poolsize(#)`, `compact`, `fastregress`, `parallel(#)` | Accepted for compatibility with reghdfe; no effect |
 | `abort(0)` | reghdfe's undocumented solver property: keep the projection after `iterate()` iterations without convergence, `e(converged)` = 0. `miniter()`, `min_ok()`, `accel_start()`, `accel_freq()` are accepted with no effect; other `key(value)` options exit with error 198 |
 | `version(#)` | Not supported: `version(3)` and `version(5)` (historical reghdfe) exit with error 198, other numbers with error 9, as in reghdfe |
@@ -382,3 +382,10 @@ The names in `residuals()` and `groupvar()` and the names of saved fixed effects
 - [cqreg](cqreg.md) - Quantile regression
 - [civreghdfe](civreghdfe.md) - IV regression with HDFE
 - [HDFE benchmark datasets](../performance/HDFE_DATASETS.md) - `creghdfe` compared with `reghdfe` on 15 benchmark graphs
+
+## Explicit reference behavior
+
+LSMR without individual effects, and LSQR requests, use the installed
+`reghdfe`. Its prediction and replay commands remain valid: `e(cmd)` is
+`reghdfe`, with `e(ctools_cmd)` set to `creghdfe`. Ordinary fits and native
+individual-effects LSMR retain the compiled path.

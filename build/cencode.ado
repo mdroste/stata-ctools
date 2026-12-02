@@ -30,6 +30,7 @@ program define cencode, rclass
     capture noisily _cencode_impl `0'
     local rc = _rc
     if `rc' {
+        capture plugin call ctools_plugin, "cencode clear"
         capture mata: _cencode_labels_restore()
         capture mata: mata drop __cencode_vl_saved __cencode_vl_names
         _return restore `__caller_r'
@@ -62,6 +63,19 @@ program define _cencode_impl, rclass
     }
     local n_vars : word count `varlist'
     unab original_order : _all
+    local __stateif = 0
+    if strpos(`"`macval(if)'"', "c(") & _N > 0 {
+        * Freeze dataset constants once, with no extra observation pass.
+        * An unbalanced quote is left intact for Stata's own diagnostics.
+        _ctools_data_if if `"`macval(if)'"'
+        local __stateif = !`__ctools_data_if_safe'
+    }
+    if `__stateif' {
+        _ctools_load
+        capture program ctools_plugin, plugin using("`__ctools_plugin'")
+        if _rc != 0 & _rc != 110 exit 601
+        plugin call ctools_plugin `if' `in', "cencode sample"
+    }
     * The outputs are created first, without initial values (the plugin
     * writes every observation), so that the if marker made next is the last
     * variable: Stata drops that one at no cost, and one in the middle at the
@@ -77,7 +91,11 @@ program define _cencode_impl, rclass
     * the r() or e() results it may name.
     if `"`if'"' != "" {
         tempvar __iftouse
-        mark `__iftouse' `if' `in'
+        if `__stateif' {
+            mata: (void) st_addvar("byte", st_local("__iftouse"), 1)
+            plugin call ctools_plugin `__iftouse', "cencode sample_store"
+        }
+        else mark `__iftouse' `if' `in'
         local if "if `__iftouse'"
     }
 
@@ -678,6 +696,89 @@ program define _ctools_clock
     c_local `target' `ctools_clock_value'
 end
 
+* Freeze dataset constants before temporary columns are added.
+capture mata: mata drop _ctools_data_if_expression()
+mata:
+string scalar _ctools_data_if_expression(string scalar expression)
+{
+    string scalar result, ch, pair, quote, open, close, name, previous
+    string rowvector names, values
+    real scalar i, n, simple, compound, stop, j, word
+
+    quote = char(34)
+    open = char(96) + quote
+    close = quote + char(39)
+    names = ("k", "width", "changed", "memory")
+    values = strtrim(strofreal((c("k"), c("width"), c("changed"), c("memory")), "%21.0f"))
+    result = ""
+    n = strlen(expression)
+    simple = compound = 0
+    for (i = 1; i <= n; i++) {
+        ch = substr(expression, i, 1)
+        pair = substr(expression, i, 2)
+        if (compound) {
+            if (pair == open | pair == close) {
+                compound = compound + (pair == open) - (pair == close)
+                result = result + pair
+                i++
+            }
+            else result = result + ch
+            continue
+        }
+        if (simple) {
+            result = result + ch
+            if (ch == quote) simple = 0
+            continue
+        }
+        if (pair == open) {
+            compound = 1
+            result = result + pair
+            i++
+            continue
+        }
+        if (ch == quote) {
+            simple = 1
+            result = result + ch
+            continue
+        }
+        word = 0
+        if (pair == "c(" & i > 1) {
+            previous = substr(expression, i-1, 1)
+            word = regexm(previous, "[a-zA-Z0-9_]") | ascii(previous) >= 128
+        }
+        if (pair == "c(" & !word) {
+            stop = strpos(substr(expression, i+2, .), ")")
+            if (stop) {
+                name = strtrim(substr(expression, i+2, stop-1))
+                for (j = 1; j <= cols(names); j++) {
+                    if (name == names[j]) {
+                        result = result + values[j]
+                        i = i + stop + 1
+                        break
+                    }
+                }
+                if (j <= cols(names)) continue
+            }
+        }
+        result = result + ch
+    }
+    st_local("safe", strofreal(simple == 0 & compound == 0))
+    if (simple | compound) return(expression)
+    return(result)
+}
+end
+
+program define _ctools_data_if
+    version 14.1
+    args target expression
+    * Only constants that temporary columns can change are substituted.
+    * Strings (including nested compound quotes) and other expressions stay
+    * intact. Stata still evaluates the qualifier in its usual fast loop.
+    mata: st_local("frozen", _ctools_data_if_expression(st_local("expression")))
+    c_local `target' `"`macval(frozen)'"'
+    c_local __ctools_data_if_safe `safe'
+end
+
 * _ctools_group — group identifiers from the ctools plugin, in place of egen group()
 * 
 * Usage:  _ctools_group varlist [if] [in], generate(newvar) [label]
@@ -942,7 +1043,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "5"
+    local __ado_protocol "6"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

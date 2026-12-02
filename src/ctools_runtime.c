@@ -214,6 +214,12 @@ int ctools_command_begin(const ctools_command_descriptor *cmd, const char *args)
         else if (!strcmp(op, "apply")) { required = 1; next_phase = 2; }
         else next_phase = 1;
         break;
+    case CTOOLS_CMD_CENCODE:
+    case CTOOLS_CMD_CDECODE:
+        /* Freeze a state-sensitive if before its marker/output columns exist. */
+        if (!strcmp(op, "sample")) next_phase = 1;
+        else if (!strcmp(op, "sample_store")) required = 1;
+        break;
     case CTOOLS_CMD_CDESTRING:
         /* parse keeps the converted values for store; any other call frees them */
         if (!strcmp(op, "parse")) next_phase = 1;

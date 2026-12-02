@@ -79,7 +79,7 @@ Each ctools command reimplements the commands next to it, except where marked �
 | [`cineq`](docs/commands/cineq.md) | [`ineqdeco`](https://ideas.repec.org/c/boc/bocode/s366002.html)<br>[`ineqdec0`](https://ideas.repec.org/c/boc/bocode/s366007.html) | Inequality measures, shares, Lorenz ordinates, decompositions |
 | [`cbinscatter`](docs/commands/cbinscatter.md) | [`binscatter`](https://github.com/michaelstepner/binscatter)<br>`binscatter2`†<br>[`binsreg`](https://github.com/nppackages/binsreg) | Binned scatter plots |
 | [`cqreg`](docs/commands/cqreg.md) | `qreg` | Quantile regression |
-| [`creghdfe`](docs/commands/creghdfe.md) | [`reghdfe`](https://github.com/sergiocorreia/reghdfe)<br>`fereg`† | OLS with multi-way fixed effects |
+| [`creghdfe`](docs/commands/creghdfe.md) | [`reghdfe`](https://github.com/sergiocorreia/reghdfe)<br>`fereg`†<br>[`xhdfe`](https://github.com/reisportela/xhdfe-xfe)† | OLS with multi-way fixed effects |
 | [`civreghdfe`](docs/commands/civreghdfe.md) | [`ivreghdfe`](https://github.com/sergiocorreia/ivreghdfe) | 2SLS/GMM with multi-way fixed effects |
 | [`cppmlhdfe`](docs/commands/cppmlhdfe.md) | [`ppmlhdfe`](https://github.com/sergiocorreia/ppmlhdfe)<br>`feppml`† | PPML with multi-way fixed effects |
 | [`chdfe`](docs/commands/chdfe.md) | [`hdfe`](https://ideas.repec.org/c/boc/bocode/s457985.html) | Partial fixed effects out of variables |

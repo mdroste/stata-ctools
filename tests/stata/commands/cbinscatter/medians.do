@@ -7,10 +7,13 @@ generate double x=g
 * cumulative weights both lie within the weighted percentile tolerance.
 foreach wt in aw pw iw {
     quietly cbinscatter y y2 x [`wt'=w], discrete medians linetype(none) nograph
-    matrix bins=e(bindata)
+    matrix bins=e(bindata_y1)
     matrix bins2=e(bindata_y2)
     forvalues g=1/12 {
         quietly _pctile y [aw=w] if g==`g' & !missing(y2,x,w) & w>0, p(50)
+        if reldif(bins[`g',4],r(r1))>=1e-12 | reldif(bins2[`g',4],2*r(r1)+3)>=1e-12 {
+            di "median fixture `g' weight `wt': " bins[`g',4] " " bins2[`g',4] " reference " r(r1)
+        }
         assert reldif(bins[`g',4],r(r1))<1e-12
         assert reldif(bins2[`g',4],2*r(r1)+3)<1e-12
     }
@@ -43,8 +46,13 @@ assert bins[1,4]==5 & bins[2,4]==5
 * changing the method that assigns observations to quantile bins.
 generate byte bin=group
 replace x=y/10
-quietly cbinscatter y x [aw=w], xq(bin) medians linetype(none) nograph
+tempfile medians
+quietly cbinscatter y x [aw=w], xq(bin) medians linetype(none) nograph savedata(`medians')
 matrix bins=e(bindata)
 assert bins[1,3]==.5 & bins[1,4]==5
 assert bins[2,3]==.5 & bins[2,4]==5
+preserve
+use `medians', clear
+assert _N==2 & x_mean==.5 & y_mean==5
+restore
 global CTOOLS_TEST_COMPLETE "asserts"

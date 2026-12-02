@@ -67,18 +67,18 @@ void ci_decomp_compute(const ci_plan *plan, const ci_decomp_input *in, double *o
 {
     const double mv = plan->missval;
     const size_t K = in->K, nstats = plan->nstats;
-    const double W = in->total.W, m = in->total.T / in->total.W;
+    const double m = ci_mom_mean(&in->total);
     double vstack[64], rstack[64];
     double *v = K <= 64 ? vstack : malloc(K * sizeof(*v));
     double *r = K <= 64 ? rstack : malloc(K * sizeof(*r));
     ci_mean_weight *mw = NULL;
-    const int ok = v && r && m > 0.0 && m < mv;
+    const int ok = v && r && isfinite(m) && m < mv;
     if (ok)
     {
         for (size_t k = 0; k < K; k++)
         {
-            v[k] = in->mom[k].W / W;
-            r[k] = in->mom[k].W > 0.0 ? in->mom[k].T / in->mom[k].W / m : 1.0;
+            v[k] = ci_mom_share(&in->mom[k], &in->total);
+            r[k] = in->mom[k].W > 0.0 && m != 0.0 ? ci_mom_mean(&in->mom[k]) / m : 1.0;
         }
     }
     size_t at = 0;
@@ -89,43 +89,70 @@ void ci_decomp_compute(const ci_plan *plan, const ci_decomp_input *in, double *o
             continue;
         const size_t ncol = s->kind == CI_GINI ? 3 : 2;
         double within = mv, between = mv, overlap = mv;
-        int complete = ok && in->whole[j] < mv;
+        const int signed_index = s->kind == CI_GINI || (s->kind == CI_GE && s->a == 2.0);
+        int complete = ok && m != 0.0 && (signed_index || m > 0.0) && in->whole[j] < mv;
+        if (ok && m == 0.0 && signed_index && in->whole[j] == 0.0)
+            within = between = overlap = 0.0; /* the all-zero convention */
         for (size_t k = 0; k < K && complete; k++)
             if (v[k] > 0.0)
-                complete = in->sub[k * nstats + j] < mv && r[k] > 0.0;
+                complete = signed_index && r[k] == 0.0 ?
+                    isfinite(s->kind == CI_GINI ? in->mom[k].gini_mean : in->mom[k].zero_sd) :
+                    in->sub[k * nstats + j] < mv && (signed_index || r[k] > 0.0);
         if (complete && s->kind == CI_GE)
         {
             const double a = s->a;
             ci_sum acc = {0, 0};
             for (size_t k = 0; k < K; k++)
                 if (v[k] > 0.0)
-                    ci_sum_add(&acc, v[k] * pow(r[k], a) * in->sub[k * nstats + j]);
+                {
+                    if (a == 2.0 && r[k] == 0.0)
+                    {
+                        const double sd = (in->mom[k].zero_sd * in->mom[k].xunit) / m;
+                        ci_sum_add(&acc, (0.5 * v[k] * sd) * sd);
+                    }
+                    else
+                        ci_sum_add(&acc, v[k] * pow(r[k], a) * in->sub[k * nstats + j]);
+                }
             within = ci_sum_value(&acc);
-            between = ci_ge_between(a, v, r, K);
+            ci_sum bacc = {0, 0};
+            for (size_t k = 0; k < K; k++)
+                if (v[k] > 0.0)
+                {
+                    const double mk = ci_mom_mean(&in->mom[k]);
+                    /* Subtract before dividing: r-1 loses digits when the
+                     * subgroup means are almost equal. */
+                    const double d = (mk - m) / m;
+                    ci_sum_add(&bacc, v[k] * ci_ge_term(a, d, r[k],
+                        a == 2.0 ? 0.0 : ci_log_ratio(mk, m, d)));
+                }
+            between = ci_sum_value(&bacc) * ci_ge_scale(a);
         }
         else if (complete && s->kind == CI_ATK)
         {
             /* Yede = m (1 - A) */
-            ci_sum acc = {0, 0}, ede = {0, 0};
+            ci_sum acc = {0, 0};
             for (size_t k = 0; k < K; k++)
             {
                 if (v[k] <= 0.0)
                     continue;
                 const double Ak = in->sub[k * nstats + j];
                 ci_sum_add(&acc, v[k] * r[k] * Ak);
-                ci_sum_add(&ede, v[k] * m * r[k] * (1.0 - Ak));
             }
             within = ci_sum_value(&acc);
-            const double sum_ede = ci_sum_value(&ede);
-            if (sum_ede > 0.0)
-                between = 1.0 - m * (1.0 - in->whole[j]) / sum_ede;
+            if (within < 1.0)
+                between = (in->whole[j] - within) / (1.0 - within);
         }
         else if (complete && s->kind == CI_GINI)
         {
             ci_sum acc = {0, 0};
             for (size_t k = 0; k < K; k++)
                 if (v[k] > 0.0)
-                    ci_sum_add(&acc, v[k] * v[k] * r[k] * in->sub[k * nstats + j]);
+                {
+                    const double contribution = r[k] == 0.0 ?
+                        (in->mom[k].gini_mean * in->mom[k].xunit) / m :
+                        r[k] * in->sub[k * nstats + j];
+                    ci_sum_add(&acc, v[k] * v[k] * contribution);
+                }
             within = ci_sum_value(&acc);
             /* the Gini of the subgroup means, by ineqdeco's formula: the
              * subgroups in ascending order of their means, each a tie */
@@ -135,8 +162,8 @@ void ci_decomp_compute(const ci_plan *plan, const ci_decomp_input *in, double *o
             {
                 for (size_t k = 0; k < K; k++)
                 {
-                    mw[k].m = r[k] * m;
-                    mw[k].W = in->mom[k].W;
+                    mw[k].m = v[k] > 0.0 ? ci_mom_mean(&in->mom[k]) : m;
+                    mw[k].W = v[k];
                 }
                 qsort(mw, K, sizeof(*mw), ci_cmp_mean);
                 ci_sum g = {0, 0};
@@ -144,9 +171,11 @@ void ci_decomp_compute(const ci_plan *plan, const ci_decomp_input *in, double *o
                 for (size_t k = 0; k < K; k++)
                 {
                     C += mw[k].W;
-                    ci_sum_add(&g, mw[k].W * (2.0 * C - mw[k].W) * (mw[k].m - m));
+                    const double d = (mw[k].m - m) / m;
+                    ci_sum_add(&g, mw[k].W * (2.0 * C - mw[k].W - 1.0) *
+                                    (isfinite(d) ? d : mw[k].m / m - 1.0));
                 }
-                between = ci_sum_value(&g) / (m * W * W);
+                between = ci_sum_value(&g);
                 overlap = in->whole[j] - within - between;
             }
         }

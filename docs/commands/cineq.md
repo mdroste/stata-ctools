@@ -102,6 +102,17 @@ thread count. See the [developer guide](../development/README.md) for implementa
   a float does not hold exactly, results can differ after about seven digits.
 - The entropy indices are summed as terms of one sign, which keeps their
   accuracy for nearly equal distributions where `ineqdeco`'s sums lose digits.
+  Bootstrap replications use the same centered calculations when cached
+  moments lose precision, without changing the resampling draws.
+- With `nonpositive`, Gini and GE(2) are defined for a negative nonzero mean
+  (Gini is signed), and both are zero for an all-zero sample. A zero-mean
+  subgroup with variation has missing standalone relative indices, but its
+  dispersion still contributes to the overall Gini and GE(2) decomposition
+  when the overall mean is nonzero. Other relative measures require a
+  positive mean and their usual income domain.
+- Extreme common income or weight scales are normalized internally when
+  necessary. Dimensionless indices remain valid even if a dimensional
+  result such as total income exceeds Stata's numeric range.
 - Percentiles follow `summarize, detail` exactly, including its tolerance: a
   cumulative weight within 1e-7 of the total weight of the target counts as
   reaching it, but only when no other cumulative weight is that close (with

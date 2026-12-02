@@ -127,7 +127,8 @@ static void xlsx_column_type(XLSXContext *x, cio_column *c, int col, int r0, int
 }
 
 /* Column col's values, rows start to r1: 0, or 109 or 909 */
-static int xlsx_column_values(XLSXContext *x, cio_column *c, int col, int start, int r1)
+static int xlsx_column_values(XLSXContext *x, cio_column *c, int col, int start, int r1,
+                              cio_arena **arena)
 {
     for (int r = start; r <= r1; r++)
     {
@@ -161,9 +162,11 @@ static int xlsx_column_values(XLSXContext *x, cio_column *c, int col, int start,
             size_t n = strlen(text);
             if (n > INT_MAX)
                 return 109;
-            c->strings[i] = strdup(text);
+            c->strings[i] = cio_arena_alloc(arena, n + 1);
             if (!c->strings[i])
                 return 909;
+            memcpy(c->strings[i], text, n + 1);
+            c->lengths[i] = n;
             if ((int)n > c->width)
                 c->width = (int)n;
         }
@@ -174,6 +177,8 @@ static int xlsx_column_values(XLSXContext *x, cio_column *c, int col, int start,
             c->numbers[i] =
                 c->date_kind ? cio_excel_stata_value(value, x->date1904, c->date_kind) : value;
         }
+        else
+            c->numbers[i] = SV_missval;
     }
     return 0;
 }
@@ -285,21 +290,47 @@ int cio_scan_xlsx(cio_dataset *dataset, const char *path)
 #pragma omp parallel for schedule(dynamic, 1) if (split)
     for (int j = 0; j < ncol; j++)
         xlsx_column_type(&x, &dataset->cols[j], c0 + j, r0, start, r1, *allfmt != 0);
-    if (r1 >= start)
-    {
-        if ((rc = cio_reserve_rows(dataset, (size_t)(r1 - start + 1))))
-            goto done;
-        dataset->nobs = (size_t)(r1 - start + 1);
-    }
+    dataset->nobs = r1 >= start ? (size_t)(r1 - start + 1) : 0;
+    dataset->capacity = dataset->nobs;
     int *col_rc = calloc((size_t)ncol, sizeof(int));
-    if (!col_rc)
+    cio_arena **arenas = calloc((size_t)ncol, sizeof(*arenas));
+    if (!col_rc || !arenas)
     {
+        free(col_rc);
+        free(arenas);
         rc = 909;
         goto done;
     }
 #pragma omp parallel for schedule(dynamic, 1) if (split)
     for (int j = 0; j < ncol; j++)
-        col_rc[j] = xlsx_column_values(&x, &dataset->cols[j], c0 + j, start, r1);
+    {
+        cio_column *c = &dataset->cols[j];
+        size_t rows = dataset->nobs;
+        if (!rows) continue;
+        int col = c0 + j;
+        bool reuse = !c->is_string && cio_xlsx_stored(&x, r1, col);
+        if (c->is_string) {
+            c->arena = 1;
+            c->strings = calloc(rows, sizeof(*c->strings));
+            c->lengths = calloc(rows, sizeof(*c->lengths));
+            if (!c->strings || !c->lengths) { col_rc[j] = 909; continue; }
+        }
+        if (reuse)
+            c->numbers = x.cm_numeric[col];
+        else if (!c->is_string || c->format_numbers) {
+            c->numbers = cio_realloc(NULL, rows, sizeof(*c->numbers));
+            if (!c->numbers) { col_rc[j] = 909; continue; }
+            if (c->format_numbers)
+                for (size_t i = 0; i < rows; i++) c->numbers[i] = SV_missval;
+        }
+        /* Moving each number towards the start of its own column leaves
+         * all unread cells intact, including when firstrow/cellrange skip
+         * a prefix. The dataset becomes the sole owner of this buffer. */
+        col_rc[j] = xlsx_column_values(&x, c, col, start, r1, &arenas[j]);
+        if (reuse) x.cm_numeric[col] = NULL;
+    }
+    for (int j = 0; j < ncol; j++) cio_arena_join(dataset, arenas[j]);
+    free(arenas);
     /* The first failing column reports, as when they were filled in turn */
     for (int j = 0; j < ncol && !rc; j++)
         rc = col_rc[j];

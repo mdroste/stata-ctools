@@ -11,7 +11,7 @@
 {title:Syntax}
 
 {p 8 12 2}{cmd:cinterpolate} {it:yvar xvar} {ifin}, {opt gen:erate(newvar)}
-[{opt by(varlist)} {opt ep:olate} {opt cub:ic} {opt threads(#)} {opt verbose}]
+[{opt by(varlist)} {opt ep:olate} {opt cub:ic} {opt compat(cipolate)} {opt threads(#)} {opt verbose}]
 
 {marker description}{...}
 
@@ -20,7 +20,7 @@
 {pstd}{cmd:cinterpolate} creates {it:newvar} by interpolating {it:yvar} on
 {it:xvar}: linearly by default, as {help ipolate} does, or, with {opt cubic},
 by local cubic interpolation, as Nicholas J. Cox's {help cipolate} (SSC) does.
-Neither {cmd:ipolate} nor {cmd:cipolate} is required. Missing values of
+Neither {cmd:ipolate} nor {cmd:cipolate} is required for the compiled modes. Missing values of
 {it:yvar} between known points are filled in. Within each group, nonmissing
 y values at the same x are averaged. {it:newvar} is stored as {cmd:double}. It
 is missing where {it:xvar} is missing, outside {cmd:if}/{cmd:in}, and, without
@@ -68,6 +68,15 @@ values in the new variable in {cmd:r(N)} and reports it as
 {synoptset 15 tabbed}{...}
 {p2col 5 15 19 2: Scalars}{p_end}
 {synopt:{cmd:r(N)}}number of missing values generated{p_end}
+
+{pstd}
+{opt compat(cipolate)}, with {opt cubic}, runs the installed {cmd:cipolate}
+to reproduce its exact anchor selection and intermediate rounding. Duplicate
+x anchors can leave interpolated y values missing in that command. This
+mode requires {cmd:cipolate} and uses its speed. The default compiled cubic
+mode continues to select distinct anchors and can return a finite result
+for those cases. {opt epolate} cannot be combined with this mode.
+
 
 {marker examples}{...}
 

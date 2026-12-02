@@ -262,8 +262,19 @@ static ST_retcode cdecode_reject_legacy(void)
     return 198;
 }
 
+#include "ctools_sample.h"
+static ctools_sample cdecode_sample;
+
+void cdecode_cleanup_state(void)
+{
+    ctools_sample_clear(&cdecode_sample);
+}
+
 ST_retcode cdecode_main(const char *args)
 {
+    if (args && !strcmp(args, "clear")) { cdecode_cleanup_state(); return 0; }
+    if (args && !strcmp(args, "sample")) return ctools_sample_capture(&cdecode_sample);
+    if (args && !strcmp(args, "sample_store")) return ctools_sample_store(&cdecode_sample);
     double t_start = ctools_timer_seconds();
     while (args && (*args == ' ' || *args == '\t'))
         args++;

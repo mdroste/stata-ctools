@@ -108,3 +108,10 @@ of two passes):
 
 See the [published results](../benchmarks/readme_profile/results.md) and
 [how the comparison is run](../performance/README.md).
+
+## Explicit reference behavior
+
+`cubic compat(cipolate)` delegates to the installed `cipolate` for exact
+anchor selection and intermediate rounding, including missing results from
+duplicate anchors. The default compiled mode continues to use distinct
+anchors. The explicit mode requires cipolate and uses its speed.

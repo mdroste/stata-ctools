@@ -129,6 +129,15 @@ static void cr_mock_reset(void)
 }
 int main(void)
 {
+    api.isstr = cr_mock_is_string;
+    /* Operand orientation must select a stream without reassociation. */
+    const char *fused[] = {"2+y", "17-y", "2*y", "17/y", "1+2*y",
+                           "1+y*2", "2*y+1", "y*2+1"};
+    for (size_t k = 0; k < sizeof(fused)/sizeof(*fused); k++) {
+        cr_parser p = {.p = fused[k], .vars = "x y", .missing = 0x1p+1023};
+        int root = cr_expression(&p, 0);
+        assert(!p.failed && cr_stream_plan(&p, root, 1).op >= 0);
+    }
     api.nobs = api.nobs2 = cr_mock_nobs;
     api.nvars = cr_mock_nvars;
     api.nobs1 = cr_mock_first;

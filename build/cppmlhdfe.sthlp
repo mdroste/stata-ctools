@@ -27,6 +27,7 @@
 
 {synoptset 32 tabbed}{...}
 {synopthdr}
+{synopt:{opt groupvar(newvar)}}save the first mobility-group identifier{p_end}
 {synoptline}
 {syntab:Model}
 {synopt:{opt a:bsorb(varlist)}}categorical interactions and heterogeneous slopes; optional{p_end}
@@ -408,8 +409,12 @@ and unused, as in {cmd:ppmlhdfe}; {cmd:rre(varname)} is accepted; and
 {cmd:prune} is accepted but does not post {cmd:e(pruned)}. {cmd:condition}
 requires two absorbed effects and posts {cmd:e(finite_condition)} = -1, as in
 {cmd:ppmlhdfe}. {cmd:precondition} and {cmd:residuals()} are not allowed, as
-in {cmd:ppmlhdfe}. {cmd:groupvar()}, which {cmd:ppmlhdfe} accepts, is not
-supported.
+in {cmd:ppmlhdfe}. {cmd:groupvar(newvar)} saves the first mobility-group identifier from the
+final estimation sample, including the reference numbering, long storage
+and variable label. It uses the fitted factors and adds work only when
+requested. As in {cmd:ppmlhdfe}, no variable is created when fewer than two
+eligible intercept effects remain, or when the degree-of-freedom options
+do not request mobility-group accounting.
 {cmd:poolsize(0)} projects all columns together; positive values limit each pool.
 LSMR accepts {cmd:btol(1e-8)} and {cmd:conlim(1e8)}.
 

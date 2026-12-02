@@ -131,18 +131,24 @@ those options within each group; without them it is `egen`'s `pctile()`.
   when C can represent an intermediate sum that Stata treats as missing.
   For four double values equal to `8e307`, `cegen` gives median `8e307` and
   MAD/IQR 0; native `egen` gives missing.
-- Accelerated functions materialize the `if` sample before computing the
-  result. A qualifier using `r()`, such as `x < r(mean)`, can differ from
-  `egen` functions that evaluate it again after changing returned results.
-  Save the cutoff into a local first when both commands must use the same
-  fixed sample: `local cutoff = r(mean)`, then ``if x < `cutoff'``.
+- `rowmean()`, `rowsd()` and ungrouped `mad()` also retain finite results
+  when their intermediate arithmetic is representable in C but would be
+  missing in Stata. With double inputs `a=b=8e307`, the row mean is `8e307`
+  and row standard deviation is 0; ungrouped MAD of four `8e307` values is
+  0. Native `egen` returns missing in these cases. Results still have to fit
+  the requested output type, and true IEEE overflow can still give missing.
+- Qualifiers referencing `r()` are passed to native `egen`, so its helpers
+  determine when returned results are read. For an accelerated fixed sample,
+  save the cutoff in a local first: `local cutoff = r(mean)`, then
+  ``if x < `cutoff'``. Other accelerated qualifiers are materialized before
+  the result is computed.
 - These calls are passed to `egen`, with the same arguments: `mtr()`;
   functions from other packages (such as the other functions of `egenmore`); `rowfirst()` and
   `rowlast()` of string variables; results or keys that need a `strL` longer
   than 2,045 bytes; calls with a word before the new variable that is not a
   storage type; and functions given no arguments (except `seq()` and
   `group()`).
-- The undocumented `suffix()` option of `rank()` is not supported.
+- `rank(), suffix(text)` supports tied-rank value labels with `field`, `track` or `unique`. Expressions and qualifiers reading `r()` run through `egen` to retain its evaluation sequence.
 - `cegen` does not sort the data, so it never changes the sort order or the
   sort marker. `egen` restores the order after its own sorts.
 
