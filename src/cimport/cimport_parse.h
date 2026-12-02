@@ -142,6 +142,12 @@ const char *cimport_find_next_row(const char *ptr, const char *end, char quote, 
  * @param had_unmatched_quote If non-NULL, set to true if row ended inside quotes
  * @return                   Number of fields parsed, or CIMPORT_FIELD_TOO_LONG
  */
+/* Optimistic ordinary numeric row: zero requests the general parser.
+ * No caller may infer types from this fast-path choice. */
+int cimport_parse_numeric_row(const char *start, const char *end, char delim,
+    CImportFieldRef *fields, double *values, int capacity, const char *base,
+    const char **next);
+
 int cimport_parse_row_fast(const char *start, const char *end, char delim, char quote,
                            CImportFieldRef *fields, int max_fields, const char *file_base,
                            CImportBindQuotesMode bindquotes,

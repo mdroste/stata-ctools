@@ -11,7 +11,55 @@ ST_plugin *_stata_ = &mock;
 static ST_boolean missing(double x) { return x >= mock.missval; }
 #include "cexport/cexport_format.c"
 #include "cimport/cimport_parse.c"
+#include "../support/cimport_row_reference.h"
+static void structural_parity(void) {
+    char input[256]; uint32_t state = 1729;
+    const char alphabet[] = "012abc,;\t\r\n\" \xc3\xa9";
+    for (int trial=0; trial<30000; trial++) {
+        size_t n=(size_t)trial%sizeof(input);
+        for(size_t i=0;i<n;i++) { state=state*1664525u+1013904223u; input[i]=alphabet[state%(sizeof(alphabet)-1)]; }
+        for(int mode=0;mode<3;mode++) {
+            CImportFieldRef a[16],b[16];const char *an,*bn;bool aq,bq;
+            int cap=1+trial%16; char delim=trial%2?',':';';
+            int ac=cimport_reference_row(input,input+n,delim,'"',a,cap,input,(CImportBindQuotesMode)mode,&an,&aq);
+            int bc=cimport_parse_row_fast(input,input+n,delim,'"',b,cap,input,(CImportBindQuotesMode)mode,&bn,&bq);
+            assert(ac==bc && an==bn && aq==bq);
+            for(int i=0;i<ac;i++) assert(a[i].offset==b[i].offset && a[i].length==b[i].length);
+        }
+    }
+}
+static int numeric_row_parity(const char *input, char delimiter) {
+    size_t len=strlen(input);CImportFieldRef fields[32],ref[32];double values[32];
+    const char *next,*expected;bool quoted;
+    int n=cimport_parse_numeric_row(input,input+len,delimiter,fields,values,32,input,&next);
+    if(!n)return 0;
+    int count=cimport_reference_row(input,input+len,delimiter,'"',ref,32,input,CIMPORT_BINDQUOTES_LOOSE,&expected,&quoted);
+    assert(n==count && next==expected && !quoted);
+    for(int i=0;i<n;i++) {
+        double value;
+        assert(fields[i].offset==ref[i].offset && fields[i].length==ref[i].length);
+        assert(cimport_parse_plain_decimal(input+ref[i].offset,(int)ref[i].length,&value));
+        assert(!memcmp(&value,&values[i],sizeof(value)));
+    }
+    return 1;
+}
+static void fused_numeric_parity(void) {
+    const char *cases[]={"1,-0,.5,-.5,1.e2,2E-4\r\n", "1\r", "1", "1,", "1,,2", "1e300", "1e-9999", "+3", "1.2.3", "1\r\r", "1\"2", "9999999999999999999999999999999"};
+    for(size_t i=0;i<sizeof(cases)/sizeof(*cases);i++) numeric_row_parity(cases[i],',');
+    char row[256];int successes=0;
+    for(int i=0;i<30000;i++) {
+        snprintf(row,sizeof(row),"%d.125,-0,%dE-8,%.17g,%s",i,i-15000,(i-10000)/7.0,i%2?".25\r\n":"-23.45e+2");
+        successes+=numeric_row_parity(row,',');
+    }
+    assert(successes>25000);
+    for(int delimiter=1;delimiter<128;delimiter++) {
+        snprintf(row,sizeof(row),"17%c32\n",delimiter);
+        numeric_row_parity(row,(char)delimiter);
+    }
+}
 int main(void) {
+    structural_parity();
+    fused_numeric_parity();
     uint64_t bits = UINT64_C(0x7fe0000000000000);
     memcpy(&mock.missval, &bits, 8);
     mock.ismissing = missing;

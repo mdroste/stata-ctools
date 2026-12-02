@@ -291,6 +291,22 @@ static int cimport_parse_row_grow(const CImportContext *ctx, const char *row, co
     }
 }
 
+/* Stop speculating after the first nonnumeric data row in a chunk. A header
+ * does not disable it. This affects execution only, never type inference. */
+static int cimport_parse_data_row(CImportContext *ctx, const char *ptr, const char *end,
+    CImportFieldRef **fields, int *capacity, const char **next, bool *unmatched,
+    double *values, bool *try_numeric, bool header, bool *fused)
+{
+    *fused = false;
+    if (*try_numeric && !header && ctx->num_columns <= *capacity) {
+        int n = cimport_parse_numeric_row(ptr, end, ctx->delimiter, *fields, values,
+                                         ctx->num_columns, ctx->file_data, next);
+        if (n) { *fused = true; *unmatched = false; return n; }
+        *try_numeric = false;
+    }
+    return cimport_parse_row_grow(ctx, ptr, end, fields, capacity, next, unmatched);
+}
+
 /* Display warnings for unmatched quotes (Stata-compatible format) */
 /* emptylines(include): native counts the empty text after a final line
  * terminator as one more empty line, so the row parsed at that terminator is
@@ -560,8 +576,8 @@ static void cimport_init_col_stats(CImportColumnParseStats *stats, int count) {
  * widths and bytes, and numeric extrema while the column can still be
  * numeric. Cache every successful conversion, including quoted/locale
  * numbers, so the store does not decode and convert the field again. */
-static inline uint64_t cimport_accumulate_field(CImportContext *ctx, CImportColumnParseStats *stats,
-                                                const CImportFieldRef *field, int force) {
+static inline uint64_t cimport_accumulate_known(CImportContext *ctx, CImportColumnParseStats *stats,
+                                                const CImportFieldRef *field, int force, const double *known) {
     uint32_t flen = CIMPORT_FIELD_LENGTH(*field);
     if ((int)flen > stats->max_field_len) stats->max_field_len = flen;
     if (flen == 0) return CIMPORT_NO_VALUE;
@@ -590,7 +606,11 @@ static inline uint64_t cimport_accumulate_field(CImportContext *ctx, CImportColu
             }
         }
     }
-    if (plain_candidate && ctx->plain_numbers && cimport_parse_plain_decimal(plain, plain_len, &val)) {
+    if (known) {
+        val = *known;
+        have_value = true;
+        decoded = (int)flen - (src[flen-1] == '\r');
+    } else if (plain_candidate && ctx->plain_numbers && cimport_parse_plain_decimal(plain, plain_len, &val)) {
         /* Plain numbers pass the numeric test; one scan suffices. */
         have_value = true;
         decoded = quoted ? plain_len : (int)flen - (src[flen-1] == '\r');
@@ -626,6 +646,11 @@ static inline uint64_t cimport_accumulate_field(CImportContext *ctx, CImportColu
     if (val < stats->num_min) stats->num_min = val;
     if (val > stats->num_max) stats->num_max = val;
     return cached;
+}
+
+static inline uint64_t cimport_accumulate_field(CImportContext *ctx, CImportColumnParseStats *stats,
+                                               const CImportFieldRef *field, int force) {
+    return cimport_accumulate_known(ctx, stats, field, force, NULL);
 }
 
 static void cimport_infer_column_types(CImportContext *ctx) {
@@ -787,15 +812,46 @@ typedef struct {
 /* A zero byte in w, any byte (exact for the yes/no answer) */
 #define CIMPORT_HAS_ZERO(w) (((w) - UINT64_C(0x0101010101010101)) & ~(w) & UINT64_C(0x8080808080808080))
 
-static void *cimport_byte_scan_task(void *arg) {
-    CImportByteScan *scan = arg;
+/* Runtime dispatch keeps the Windows baseline usable without AVX2. */
+#if defined(__GNUC__) && (defined(__x86_64__) || defined(__i386__))
+#include <immintrin.h>
+#define CIMPORT_DISPATCH_AVX2 1
+#else
+#define CIMPORT_DISPATCH_AVX2 0
+#endif
+#include "ctools_simd.h"
+static void cimport_byte_scan_tail(CImportByteScan *scan, const char *p,
+                                   bool nul, bool lone_cr) {
     const char *end = scan->start + scan->size;
-    /* One pass while the bytes are ASCII: NUL and a CR not followed by LF are
-     * noted on the way, eight bytes a word. The rest of the segment, from
-     * the first byte above 0x7f, takes the three scans below (an ASCII
-     * prefix adds nothing to the UTF-8 check). */
-    const char *p = scan->start;
+    size_t rest = (size_t)(end - p);
+    /* A segment starts invalid only after four continuation bytes. */
+    if (scan->valid) scan->valid = cimport_scan_utf8(p, rest, &scan->high);
+    else scan->high = true;
+    scan->nul = nul || (rest && memchr(p, 0, rest) != NULL);
+    scan->lone_cr = lone_cr;
+    for (const char *cr = p; !scan->lone_cr && cr < end && (cr = memchr(cr, '\r', (size_t)(end - cr))); cr++)
+        if (cr + 1 == scan->limit || cr[1] != '\n') { scan->lone_cr = true; break; }
+}
+
+static void *cimport_byte_scan_portable(void *arg) {
+    CImportByteScan *scan = arg;
+    const char *p = scan->start, *end = p + scan->size;
     bool nul = false, lone_cr = false;
+#if CTOOLS_HAS_SSE2
+    const __m128i zero = _mm_setzero_si128(), cr = _mm_set1_epi8('\r');
+    while ((size_t)(end - p) >= 16) {
+        __m128i x = _mm_loadu_si128((const __m128i *)p);
+        if (_mm_movemask_epi8(x)) break;
+        nul |= _mm_movemask_epi8(_mm_cmpeq_epi8(x, zero)) != 0;
+        unsigned mask = (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(x, cr));
+        while (mask && !lone_cr) {
+            const char *at = p + __builtin_ctz(mask);
+            lone_cr = at + 1 == scan->limit || at[1] != '\n';
+            mask &= mask - 1;
+        }
+        p += 16;
+    }
+#else
     while ((size_t)(end - p) >= 32) {
         uint64_t w[4];
         memcpy(w, p, 32);
@@ -809,15 +865,37 @@ static void *cimport_byte_scan_task(void *arg) {
         }
         p += 32;
     }
-    size_t rest = (size_t)(end - p);
-    /* A segment starts invalid only after four continuation bytes. */
-    if (scan->valid) scan->valid = cimport_scan_utf8(p, rest, &scan->high);
-    else scan->high = true;
-    scan->nul = nul || (rest && memchr(p, 0, rest) != NULL);
-    scan->lone_cr = lone_cr;
-    for (const char *cr = p; !scan->lone_cr && cr < end && (cr = memchr(cr, '\r', (size_t)(end - cr))); cr++)
-        if (cr + 1 == scan->limit || cr[1] != '\n') { scan->lone_cr = true; break; }
+#endif
+    cimport_byte_scan_tail(scan, p, nul, lone_cr);
     return NULL;
+}
+#if CIMPORT_DISPATCH_AVX2
+static __attribute__((target("avx2"))) void *cimport_byte_scan_avx2(void *arg) {
+    CImportByteScan *scan = arg;
+    const char *p = scan->start, *end = p + scan->size;
+    bool nul = false, lone_cr = false;
+    const __m256i zero = _mm256_setzero_si256(), cr = _mm256_set1_epi8('\r');
+    while ((size_t)(end - p) >= 32) {
+        __m256i x = _mm256_loadu_si256((const __m256i *)p);
+        if (_mm256_movemask_epi8(x)) break;
+        nul |= _mm256_movemask_epi8(_mm256_cmpeq_epi8(x, zero)) != 0;
+        unsigned mask = (unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi8(x, cr));
+        while (mask && !lone_cr) {
+            const char *at = p + __builtin_ctz(mask);
+            lone_cr = at + 1 == scan->limit || at[1] != '\n';
+            mask &= mask - 1;
+        }
+        p += 32;
+    }
+    cimport_byte_scan_tail(scan, p, nul, lone_cr);
+    return NULL;
+}
+#endif
+static void *cimport_byte_scan_task(void *arg) {
+#if CIMPORT_DISPATCH_AVX2
+    if (__builtin_cpu_supports("avx2")) return cimport_byte_scan_avx2(arg);
+#endif
+    return cimport_byte_scan_portable(arg);
 }
 
 /* Stats of one chunk for the columns a wider row added after it was parsed. */
@@ -1086,10 +1164,11 @@ static void *cimport_parse_chunk_parallel(void *arg) {
     CImportCacheBuilder builder = {0};
     double *row_values = NULL;
     bool caching = ctx->compact_rows && !cimport_cache_init(&builder, ctx->num_columns);
-    if (caching) {
-        row_values = ctools_safe_malloc2((size_t)ctx->num_columns, sizeof(double));
-        if (!row_values) { cimport_cache_destroy(&builder); caching = false; }
-    }
+    row_values = ctools_safe_malloc2((size_t)ctx->num_columns, sizeof(double));
+    if (!row_values && caching) { cimport_cache_destroy(&builder); caching = false; }
+    /* The fused scalar decoder wins for one chunk; parallel chunks retain
+     * SIMD structure scanning, which measured faster at higher thread counts. */
+    bool try_numeric = row_values && ctx->plain_numbers && ctx->num_chunks == 1;
     const char *ptr = task->start;
     const char *end = task->end;
     bool trailing_empty = task->chunk_id == ctx->num_chunks - 1 && cimport_trailing_empty_line(ctx, end);
@@ -1101,8 +1180,10 @@ static void *cimport_parse_chunk_parallel(void *arg) {
         }
         const char *next_row;
         bool had_unmatched;
-        int num_fields = cimport_parse_row_grow(ctx, ptr, end, &field_buf, &field_capacity,
-                                                &next_row, &had_unmatched);
+        bool fused;
+        int num_fields = cimport_parse_data_row(ctx, ptr, end, &field_buf, &field_capacity,
+            &next_row, &had_unmatched, row_values, &try_numeric,
+            ctx->has_header && task->chunk_id == 0 && chunk->num_rows == 0, &fused);
         if (num_fields < 0) {
             atomic_store(&ctx->error_code, num_fields == CIMPORT_FIELD_TOO_LONG ? 109 : 920);
             break;
@@ -1154,7 +1235,7 @@ static void *cimport_parse_chunk_parallel(void *arg) {
 
         if ((ctx->stream_rows || ctx->compact_rows) && !is_header_row) {
             for (int f = 0; f < num_fields && f < chunk->num_col_stats; f++) {
-                uint64_t bits = cimport_accumulate_field(ctx, &chunk->col_stats[f], &field_buf[f], ctx->col_force[f]);
+                uint64_t bits = cimport_accumulate_known(ctx, &chunk->col_stats[f], &field_buf[f], ctx->col_force[f], fused ? row_values + f : NULL);
                 if (caching) {
                     double value = SV_missval;
                     if (bits != CIMPORT_NO_VALUE) memcpy(&value, &bits, sizeof(value));
@@ -1179,7 +1260,7 @@ static void *cimport_parse_chunk_parallel(void *arg) {
             uint64_t *values = cimport_row_values(row);
             for (int f = 0; f < num_fields; f++) {
                 values[f] = !is_header_row && f < chunk->num_col_stats
-                    ? cimport_accumulate_field(ctx, &chunk->col_stats[f], &field_buf[f], ctx->col_force[f])
+                    ? cimport_accumulate_known(ctx, &chunk->col_stats[f], &field_buf[f], ctx->col_force[f], fused ? row_values + f : NULL)
                     : CIMPORT_NO_VALUE;
             }
             chunk->rows[chunk->num_rows] = row;
@@ -1567,6 +1648,8 @@ parse_rows:
         if (!field_buf) {
             return cimport_fail(ctx, 920);
         }
+        double *row_values = ctools_safe_malloc2((size_t)ctx->num_columns, sizeof(double));
+        bool try_numeric = row_values && ctx->plain_numbers;
         bool failed = false;
         const char *ptr = ctx->file_data;
         const char *end = ctx->file_data + ctx->file_size;
@@ -1584,8 +1667,10 @@ parse_rows:
             }
             const char *next_row;
             bool had_unmatched;
-            int num_fields = cimport_parse_row_grow(ctx, ptr, end, &field_buf, &field_capacity,
-                                                    &next_row, &had_unmatched);
+            bool fused;
+            int num_fields = cimport_parse_data_row(ctx, ptr, end, &field_buf, &field_capacity,
+                &next_row, &had_unmatched, row_values, &try_numeric,
+                ctx->has_header && chunk->num_rows == 0, &fused);
             if (num_fields < 0) {
                 if (num_fields == CIMPORT_FIELD_TOO_LONG) atomic_store(&ctx->error_code, 109);
                 failed = true;
@@ -1635,7 +1720,7 @@ parse_rows:
             uint64_t *values = cimport_row_values(row);
             for (int f = 0; f < num_fields; f++) {
                 values[f] = !is_header_row && f < chunk->num_col_stats
-                    ? cimport_accumulate_field(ctx, &chunk->col_stats[f], &field_buf[f], ctx->col_force[f])
+                    ? cimport_accumulate_known(ctx, &chunk->col_stats[f], &field_buf[f], ctx->col_force[f], fused ? row_values + f : NULL)
                     : CIMPORT_NO_VALUE;
             }
             chunk->rows[chunk->num_rows++] = row;
@@ -1646,6 +1731,7 @@ parse_rows:
 
             ptr = next_row;
         }
+        free(row_values);
         free(field_buf);
         if (failed) {
             if (atomic_load(&ctx->error_code) == 109) cimport_display_error(CIMPORT_FIELD_TOO_LONG_MSG);

@@ -294,11 +294,49 @@ const char *cimport_find_next_row(const char *ptr, const char *end, char quote, 
  * Field Parsing
  * ============================================================================ */
 
+/* Keep every structural position in the loaded vector. A quote handler can
+ * jump forward within or beyond it; discard only positions before that jump. */
+typedef struct { const char *base, *next; uint32_t mask; } CImportStructuralScan;
+static inline const char *cimport_next_structural(CImportStructuralScan *scan,
+                                                 const char *ptr, const char *end, char delim)
+{
+#if CTOOLS_HAS_AVX2 || CTOOLS_HAS_SSE2
+    if (ptr >= scan->next) { scan->mask = 0; scan->next = ptr; }
+    else scan->mask &= UINT32_MAX << (unsigned)(ptr - scan->base);
+    while (!scan->mask) {
+        const char *p = scan->next;
+#if CTOOLS_HAS_AVX2
+        if ((size_t)(end - p) < 32) return cimport_find_delim_or_newline_simd(p, end, delim);
+        __m256i x = _mm256_loadu_si256((const __m256i *)p);
+        scan->mask = (uint32_t)_mm256_movemask_epi8(_mm256_or_si256(
+            _mm256_cmpeq_epi8(x, _mm256_set1_epi8(delim)), _mm256_or_si256(
+            _mm256_cmpeq_epi8(x, _mm256_set1_epi8('\n')),
+            _mm256_cmpeq_epi8(x, _mm256_set1_epi8('"')))));
+        scan->next = p + 32;
+#else
+        if ((size_t)(end - p) < 16) return cimport_find_delim_or_newline_simd(p, end, delim);
+        __m128i x = _mm_loadu_si128((const __m128i *)p);
+        scan->mask = (uint32_t)_mm_movemask_epi8(_mm_or_si128(
+            _mm_cmpeq_epi8(x, _mm_set1_epi8(delim)), _mm_or_si128(
+            _mm_cmpeq_epi8(x, _mm_set1_epi8('\n')),
+            _mm_cmpeq_epi8(x, _mm_set1_epi8('"')))));
+        scan->next = p + 16;
+#endif
+        scan->base = p;
+    }
+    return scan->base + __builtin_ctz(scan->mask);
+#else
+    (void)scan;
+    return cimport_find_delim_or_newline_simd(ptr, end, delim);
+#endif
+}
+
 int cimport_parse_row_fast(const char *start, const char *end, char delim, char quote,
                            CImportFieldRef *fields, int max_fields, const char *file_base,
                            CImportBindQuotesMode bindquotes,
                            const char **next_row_out, bool *had_unmatched_quote)
 {
+    CImportStructuralScan scan = {start, start, 0};
     int field_count = 0;
     const char *ptr = start;
     const char *field_start = start;
@@ -307,7 +345,7 @@ int cimport_parse_row_fast(const char *start, const char *end, char delim, char 
 
     while (ptr < end && field_count < max_fields) {
         if (!in_quotes) {
-            const char *found = cimport_find_delim_or_newline_simd(ptr, end, delim);
+            const char *found = cimport_next_structural(&scan, ptr, end, delim);
 
             if (found < end) {
                 char c = *found;
@@ -419,6 +457,65 @@ int cimport_parse_row_fast(const char *start, const char *end, char delim, char 
     if (had_unmatched_quote) *had_unmatched_quote = in_quotes;
 
     return field_count;
+}
+
+/* Discover field boundaries while collecting the decimal significand. Only
+ * successful complete rows are used; all other syntax keeps the general path. */
+int cimport_parse_numeric_row(const char *start, const char *end, char delim,
+    CImportFieldRef *fields, double *values, int capacity, const char *base,
+    const char **next)
+{
+    if ((delim >= '0' && delim <= '9') || delim == '.' || delim == '-' ||
+        delim == '+' || delim == 'e' || delim == 'E' || delim == '"' ||
+        delim == '\r' || delim == '\n') return 0;
+    const char *p = start;
+    int count = 0;
+    while (p < end && count < capacity) {
+        const char *begin = p;
+        bool negative = *p == '-';
+        if (negative) p++;
+        uint64_t mantissa = 0;
+        int digits = 0, frac = -1, exponent = 0;
+        bool scientific = false;
+        for (; p < end; p++) {
+            unsigned d = (unsigned)(unsigned char)*p - '0';
+            if (d < 10) {
+                if (digits == 19) return 0;
+                mantissa = mantissa * 10 + d;
+                digits++;
+                if (frac >= 0) frac++;
+            } else if (*p == '.' && frac < 0) frac = 0;
+            else if ((*p == 'e' || *p == 'E') && digits) {
+                p++;
+                bool down = p < end && *p == '-';
+                if (p < end && (*p == '-' || *p == '+')) p++;
+                int ndig = 0;
+                while (p < end && (unsigned)(unsigned char)*p - '0' < 10) {
+                    if (ndig++ == 4) return 0;
+                    exponent = exponent * 10 + *p++ - '0';
+                }
+                if (!ndig) return 0;
+                if (down) exponent = -exponent;
+                scientific = true;
+                break;
+            } else break;
+        }
+        if (!digits || digits > 19) return 0;
+        const char *before_cr = p;
+        if (p < end && *p == '\r') p++;
+        if (p < end && *p != delim && *p != '\n') return 0;
+        /* EOF trims CR; a field ending at a delimiter/LF retains it. */
+        size_t length = (size_t)((p == end ? before_cr : p) - begin);
+        if (length > CIMPORT_FIELD_MAX_LENGTH) return 0;
+        double value;
+        if (!eisel_lemire_compute(mantissa, exponent - (frac > 0 ? frac : 0), negative, &value) ||
+            (scientific && !(value > -1e300 && value < 1e300))) return 0;
+        fields[count] = (CImportFieldRef){(uint64_t)(begin - base), (uint32_t)length};
+        values[count++] = value;
+        if (p == end || *p == '\n') { *next = p < end ? p + 1 : p; return count; }
+        p++;
+    }
+    return 0; /* Empty final field or wider row: retain the original grammar. */
 }
 
 int cimport_extract_field_fast(const char *file_base, CImportFieldRef *field,

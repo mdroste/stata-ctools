@@ -48,6 +48,20 @@ double ctools_timer_ms(void)
 #include "cimport/cimport_impl.c"
 #include "cimport/cimport_cache.c"
 
+#include "../support/cimport_byte_reference.h"
+static void byte_scan_parity(void) {
+    char data[96];
+    for (size_t n=0;n<=80;n++) for(size_t j=0;j<n;j++) for(int ch=0;ch<256;ch++) {
+        memset(data,'x',sizeof(data));data[j]=(char)ch;data[j+1]='\n';
+        for(int tail=0;tail<2;tail++) {
+            CImportByteScan a={data,n,false,true,false,false,data+(tail?n:sizeof(data))},b=a,c=a;
+            cimport_reference_byte_scan(&a);cimport_byte_scan_portable(&b);cimport_byte_scan_task(&c);
+            assert(a.high==b.high && a.valid==b.valid && a.nul==b.nul && a.lone_cr==b.lone_cr);
+            assert(a.high==c.high && a.valid==c.valid && a.nul==c.nul && a.lone_cr==c.lone_cr);
+        }
+    }
+}
+
 typedef struct
 {
     double number;
@@ -310,6 +324,7 @@ static void cache_boundaries(void)
 
 int main(void)
 {
+    byte_scan_parity();
     mock.macuse = macro;
     mock.spoutsml = display;
     mock.spouterr = display;
@@ -319,7 +334,11 @@ int main(void)
     uint64_t bits = UINT64_C(0x7fe0000000000000);
     memcpy(&mock.missval, &bits, 8);
     cache_boundaries();
+#ifdef _WIN32
+    char path[] = "ctools-stream-XXXXXX";
+#else
     char path[] = "/tmp/ctools-stream-XXXXXX";
+#endif
     int fd = mkstemp(path);
     assert(fd >= 0);
     close(fd);
