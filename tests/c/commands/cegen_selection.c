@@ -90,6 +90,41 @@ static int reference_cmp(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
+/* The weight carries the original row so that equal values, including the
+ * two signed zeros, must retain both their payload and their original order. */
+static void weighted_sort_stability(void)
+{
+    const size_t n = 70001;
+    const double pool[] = {-3.5, 0.0, 12.25, -0.0, 1e150, -1e-150};
+    const size_t levels = sizeof(pool) / sizeof(pool[0]);
+    double *x = malloc(n * sizeof(*x)), *w = malloc(n * sizeof(*w));
+    double *tx = malloc(n * sizeof(*tx)), *tw = malloc(n * sizeof(*tw));
+    size_t *counts = malloc(XT_RADIX_PASSES * XT_RADIX_SIZE * sizeof(*counts));
+    assert(x && w && tx && tw && counts);
+    fail_at = 0;
+    for (int parallel = 0; parallel <= 1; parallel++)
+    {
+        for (size_t i = 0; i < n; i++)
+        {
+            x[i] = pool[i % levels];
+            w[i] = (double)i;
+        }
+        if (parallel)
+            assert(radix_sort_parallel(x, w, n, tx, tw, 4));
+        else
+            radix_sort_serial(x, w, n, tx, tw, counts);
+        for (size_t i = 0; i < n; i++)
+        {
+            size_t row = (size_t)w[i];
+            assert(row < n && memcmp(&x[i], &pool[row % levels], sizeof(*x)) == 0);
+            if (i)
+                assert(x[i - 1] < x[i] || (x[i - 1] == x[i] && w[i - 1] < w[i]));
+        }
+    }
+    assert(atomic_load(&live) == 0);
+    free(x); free(w); free(tx); free(tw); free(counts);
+}
+
 int main(void)
 {
     const size_t sizes[] = {1, 24, 25, 1025, 262143, 262144, 300001};
@@ -103,7 +138,7 @@ int main(void)
         double *work = malloc(n * sizeof(double));
         size_t *ranks = malloc(n * sizeof(size_t));
         assert(input && sorted && work && ranks);
-        for (int shape = 0; shape < 7; shape++)
+        for (int shape = 0; shape < 9; shape++)
         {
             uint64_t state = 1234567;
             for (size_t i = 0; i < n; i++)
@@ -117,7 +152,9 @@ int main(void)
                 case 3: input[i] = (double)(n - i); break;
                 case 4: input[i] = (double)(i < n / 2 ? i : n - i); break;
                 case 5: input[i] = i % 2 ? -0.0 : 0.0; break;
-                default: input[i] = i % 2 ? 1e300 : -1e300; break;
+                case 6: input[i] = i % 2 ? 1e300 : -1e300; break;
+                case 7: input[i] = i == 0 ? 1e300 : (double)(state % 1009); break;
+                default: input[i] = (double)(state % 31) * 0x1p-1074; break;
                 }
             }
             memcpy(sorted, input, n * sizeof(double));
@@ -149,6 +186,7 @@ int main(void)
     }
     printf("PASS shared selection: %zu sorted-reference checks, %zu allocation failures\n",
            checks, failures);
+    weighted_sort_stability();
     cut_allocation_failures();
     return 0;
 }

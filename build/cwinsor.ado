@@ -1,4 +1,4 @@
-*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
+*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
 *! original: winsor2 1.1 (December 16, 2014) by Yujun Lian
 *! original: gstats winsor from gtools 1.10.1 (December 5, 2022) by Mauricio Caceres Bravo
 *! original: see help cwinsor for details
@@ -227,18 +227,37 @@ program define _cwinsor_impl, rclass
     * weights are excluded, negative ones refused (also iweights, which
     * gstats accepts; the weighted percentile needs positive weights), and
     * fweights must be integers.
-    marksample touse, novarlist
     local weighted = ("`weight'" != "")
+    local need_marker = `"`if'`in'"' != "" | `weighted' | ("`missing'" == "nomissing" & "`by'" != "")
+    if !`weighted' & `"`if'"' != "" local touse `__incoming_sample'
+    else if `need_marker' {
+        marksample touse, novarlist
+    }
+    else local touse 1
     if `weighted' {
-        tempvar wvar
-        quietly generate double `wvar' `exp' if `touse'
-        quietly count if `touse' & `wvar' < 0
-        if r(N) {
-            di as error "negative weights encountered"
-            exit 402
+        * marksample has checked the weights and excluded zeros and missings.
+        * An existing weight column can be read directly unless setting up
+        * the outputs could overwrite it before the plugin reads it.
+        local wvar = strtrim(substr(strtrim(`"`exp'"'), 2, .))
+        capture confirm name `wvar'
+        local direct_weight = !_rc & ("`replace'" == "" | `inplace')
+        if `direct_weight' {
+            capture confirm numeric variable `wvar', exact
+            local direct_weight = !_rc
         }
-        markout `touse' `wvar'
-        quietly replace `touse' = 0 if `wvar' == 0
+        if !`direct_weight' {
+            tempvar wvar
+            quietly generate double `wvar' `exp' if `touse'
+            markout `touse' `wvar'
+            quietly replace `touse' = 0 if `wvar' == 0
+        }
+        if "`weight'" == "iweight" | !`direct_weight' {
+            quietly count if `touse' & `wvar' < 0
+            if r(N) {
+                di as error "negative weights encountered"
+                exit 402
+            }
+        }
     }
     * nomissing: with by(), groups with a missing by-value are left out
     if "`missing'" == "nomissing" & "`by'" != "" markout `touse' `by', strok
@@ -251,8 +270,11 @@ program define _cwinsor_impl, rclass
     capture confirm number 0
 
     * Count observations
-    quietly count if `touse'
-    local nobs_sample = r(N)
+    local nobs_sample = _N
+    if `need_marker' {
+        quietly count if `touse'
+        local nobs_sample = r(N)
+    }
     if `nobs_sample' == 0 {
         di as error "cwinsor: no observations"
         exit 2000
@@ -428,8 +450,10 @@ program define _cwinsor_impl, rclass
     if `direct_outputs' local plugin_varlist `varlist' `by' `wvar' `target_varlist'
     * Pass the sample marker directly, avoiding serial SF_ifobs evaluation.
     * Keep the same varlist for the deferred-bound application below.
-    local plugin_varlist `plugin_varlist' `touse'
-    local opts `opts' touse
+    if `nobs_sample' < _N {
+        local plugin_varlist `plugin_varlist' `touse'
+        local opts `opts' touse
+    }
     if `__timing' quietly _ctools_clock __ct_call
     plugin call ctools_plugin `plugin_varlist', ///
         "cwinsor `threads_opt' `nvars_target' `nby' `store_indices' `opts' `undo_opt'"
@@ -477,12 +501,14 @@ program define _cwinsor_impl, rclass
         }
     }
 
-    * Grouped winsor2 replaces the source with a sample-only temporary.
-    * The outer transaction snapshots this uncommon destructive mode when
-    * if/in leaves rows out. Trimming follows a different reference path.
+    * Grouped winsor2 replaces the source with a sample-only temporary
+    * (rowmin() if !missing(), then an unqualified replace), so rows out of
+    * the sample and extended missing values (.a-.z) in it become system
+    * missing. The outer transaction snapshots this uncommon destructive mode
+    * when if/in leaves rows out. Trimming follows a different reference path.
     if "`compat'" == "winsor2" & `inplace' & "`by'" != "" & "`trim'" == "" {
         foreach v of local varlist {
-            quietly replace `v' = . if !`touse'
+            quietly replace `v' = . if !`touse' | missing(`v')
         }
     }
 
@@ -511,7 +537,13 @@ program define _cwinsor_impl, rclass
         local target : word `target_index' of `target_varlist'
         local source_label : variable label `v'
         if `"`source_label'"'=="" local source_label "`v'"
-        * label: winsor2's note of the cuts
+        * label: winsor2's note of the cuts. winsor2 prefixes the 0 to its
+        * lower cut once per variable inside its loop, so under compat(winsor2)
+        * the j-th variable reads p0.5, p00.5, p000.5, ...
+        if "`label'" != "" & "`compat'" == "winsor2" & `p' < 1 & `target_index' > 1 {
+            local label_low "0`label_low'"
+            local label_note = cond("`trim'" != "", "-Trim", "-Winsor") + "(p`label_low',p`label_high')"
+        }
         if "`label'" != "" local source_label `"`source_label'`label_note'"'
         label variable `target' `"`source_label'"'
         if "`target'"!="`v'" & !`direct_outputs' {
@@ -734,6 +766,9 @@ program define _ctools_load
         di as error "  Then restart Stata, because a plugin stays loaded until Stata exits."
         exit 9
     }
+    * Stata keeps a loaded plugin until it exits: ctools, update checks this
+    * (Windows cannot replace a loaded plugin file)
+    global CTOOLS_PLUGIN_LOADED 1
     c_local __ctools_plugin "`__plugin'"
     c_local __ctools_plugin_version "`ctools_plugin_version'"
     c_local __ctools_plugin_revision "`ctools_plugin_revision'"

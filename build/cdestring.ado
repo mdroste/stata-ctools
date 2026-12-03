@@ -1,4 +1,4 @@
-*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
+*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
 *! original: Stata's destring (destring.ado 2.4.4, September 15, 2016), originally written by Nicholas J. Cox
 *! original: see help cdestring for details
 
@@ -322,6 +322,9 @@ program define cdestring
                         * column. Avoid Stata's redundant missing-value pass.
                         if `nobs_read' == _N mata: (void) st_addvar("`ptype_`i''", "`tmp`i''", 1)
                         else quietly generate `ptype_`i'' `tmp`i'' = .
+                        * destring generates double (float) and compresses,
+                        * which keeps that type's format: %10.0g (%9.0g)
+                        format `tmp`i'' `=cond("`float'" != "", "%9.0g", "%10.0g")'
                         local plugin_publish `plugin_publish' `tmp`i''
                     }
                 }
@@ -652,8 +655,8 @@ program define cdestring
         di as text "{hline 55}"
         di as text "  C plugin internals:"
         di as text "    Argument parsing:       " as result %8.4f scalar(_cdestring_time_parse) " sec"
-        di as text "    Data load:              " as result %8.4f scalar(_cdestring_time_load) " sec"
-        di as text "    String conversion:      " as result %8.4f scalar(_cdestring_time_convert) " sec"
+        di as text "    Select rows / load:     " as result %8.4f scalar(_cdestring_time_load) " sec"
+        di as text "    Read / convert strings: " as result %8.4f scalar(_cdestring_time_convert) " sec"
         di as text "    Store results:          " as result %8.4f scalar(_cdestring_time_store) " sec"
         di as text "  {hline 53}"
         di as text "    C plugin total:         " as result %8.4f scalar(_cdestring_time_total) " sec"
@@ -813,6 +816,9 @@ program define _ctools_load
         di as error "  Then restart Stata, because a plugin stays loaded until Stata exits."
         exit 9
     }
+    * Stata keeps a loaded plugin until it exits: ctools, update checks this
+    * (Windows cannot replace a loaded plugin file)
+    global CTOOLS_PLUGIN_LOADED 1
     c_local __ctools_plugin "`__plugin'"
     c_local __ctools_plugin_version "`ctools_plugin_version'"
     c_local __ctools_plugin_revision "`ctools_plugin_revision'"

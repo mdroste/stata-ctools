@@ -123,7 +123,9 @@ With `verbose` it also stores:
 | Result | Description |
 |--------|-------------|
 | `_cdestring_time_parse` | Seconds parsing the arguments |
-| `_cdestring_time_convert` | Seconds converting the strings |
+| `_cdestring_time_load` | Seconds selecting rows and loading inputs when the plugin varlist contains strL |
+| `_cdestring_time_convert` | Seconds converting strings and determining output types, including reads when all plugin inputs are fixed-width strings |
+| `_cdestring_time_store` | Seconds writing the converted values |
 | `_cdestring_time_total` | Seconds in the C plugin |
 | `_cdestring_openmp_enabled` | 1 if OpenMP is enabled, 0 otherwise |
 | `_cdestring_threads_max` | Maximum number of threads available |

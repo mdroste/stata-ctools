@@ -178,9 +178,16 @@ two runs, 20-observation groups unless noted.
 `gegen` passes the functions it does not implement to `egen`; those rows show
 `cegen` against `egen`'s own speed.
 
-By-groups are found fastest on data already sorted by the by-variables, then
-with numeric by-variables in any order; string by-variables are sorted, which
-is the slowest.
+On data already in key order, `cegen` reads consecutive groups directly.
+For unordered string or mixed keys with repeated combinations, it ranks the
+distinct combinations and groups observations in their original order within
+each combination. When each column has few distinct values, it can combine
+their ranks directly. High-cardinality keys can fall back to sorting rows.
+
+For large unweighted samples, `xtile()`, `median()`, `pctile()`, `iqr()` and
+`mad()` can locate the requested ranks in parallel. They select the exact
+observed values needed for each cut point and apply the function's usual
+averaging or interpolation rule.
 
 ## Examples
 

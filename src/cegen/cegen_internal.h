@@ -178,7 +178,7 @@ typedef struct
    --------------------------------------------------------------------------- */
 
 /*
-    The by-groups of the loaded rows, in one or both of two forms.
+    The by-groups of the loaded rows, as runs or per-row IDs.
 
     Runs: group g holds the rows at positions starts[g] .. starts[g+1]-1 of
     order, in observation order within the group. order is NULL when the rows
@@ -187,7 +187,8 @@ typedef struct
 
     Numbers: ids[row] is the group of the row, 1 .. ngroups. Set when the
     groups were numbered without sorting (numeric keys of unsorted data);
-    the numbering is then arbitrary, not key order.
+    the numbering is then arbitrary, not key order. For hashed string tuples,
+    rank[row] instead gives the zero-based group in key order.
 */
 typedef struct
 {
@@ -196,12 +197,15 @@ typedef struct
     const perm_idx_t *order; /* rows in group order, or NULL */
     perm_idx_t *owned_order; /* order when it was built here (owned) */
     ST_int *ids;             /* group of each row (owned), or NULL */
+    uint32_t *rank;          /* hashed string tuples: zero-based rank of each row */
+    perm_idx_t *first;       /* earliest row of each rank (owned with rank) */
     size_t max_count;        /* rows of the largest group (with runs) */
 } cegen_groups;
 
 /* cegen_groups_build flags */
 #define CEGEN_GROUPS_RUNS 0x01      /* the caller reads starts and order */
 #define CEGEN_GROUPS_KEY_ORDER 0x02 /* groups must ascend in key order */
+#define CEGEN_GROUPS_RANKS 0x04 /* allow rank and first for unordered string keys */
 
 /*
     Group the loaded rows by columns first_key .. first_key+nkeys-1 (exact
@@ -211,9 +215,9 @@ typedef struct
     Rows already in nondecreasing key order are grouped by one pass over
     neighbours. Otherwise numeric keys are numbered through the shared
     parallel remap (no sort); runs, when asked for, then come from one
-    stable counting pass. String keys, and CEGEN_GROUPS_KEY_ORDER, sort
-    data->sort_order instead. Without CEGEN_GROUPS_RUNS the result may hold
-    only ids.
+    stable counting pass. Repeated string tuples use key-ordered ranks
+    and a stable counting pass unless the caller accepts ranks directly.
+    Unordered keys that cannot be numbered are sorted in data->sort_order.
 */
 stata_retcode cegen_groups_build(stata_data *data, size_t first_key, size_t nkeys, int flags,
                                  cegen_groups *groups);
@@ -252,16 +256,9 @@ stata_retcode cegen_strings_run(const cegen_job *job, stata_data *data, cegen_re
    Shared numeric helpers (cegen_stats.c)
    --------------------------------------------------------------------------- */
 
-/*
-    Percentile p (0 < p < 100) of the n nonmissing values in work, which is
-    reordered. by_formula selects egen's by-group arithmetic (see the
-    definition); otherwise the rule of _pctile, which egen uses without by.
-    n 0 gives missing.
-*/
-double cegen_percentile(double *work, size_t n, double p, int by_formula);
-
-/* Median of the n nonmissing values in work (reordered); missing when n is 0 */
-double cegen_median(double *work, size_t n);
+/* Resolve ranks without modifying the input; zero requests serial fallback. */
+int cegen_select_parallel(const double *values, size_t n, const size_t *ranks, size_t nr,
+                          double *out, int threads);
 
 /* Select ascending, distinct zero-based ranks of n nonmissing values in work
  * (cegen_xtile.c). Afterwards work[ranks[j]] is the requested order statistic;
