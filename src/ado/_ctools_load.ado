@@ -1,4 +1,4 @@
-*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
+*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
 *! Shared plugin loader and identity contract
 program define _ctools_load
     version 14.1

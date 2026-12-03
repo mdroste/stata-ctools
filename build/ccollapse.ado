@@ -1,4 +1,4 @@
-*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
+*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
 *! C-accelerated collapse: make a dataset of summary statistics
 *! original: Stata's collapse (collapse.ado 6.2.2, June 28, 2020)
 *! original: see help ccollapse for details

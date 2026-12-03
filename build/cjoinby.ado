@@ -1,4 +1,4 @@
-*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
+*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
 *! C-accelerated joinby: all pairwise combinations within groups (ctools)
 *! original: Stata's joinby (joinby.ado 2.1.0, December 22, 2022)
 *! original: see help cjoinby for details

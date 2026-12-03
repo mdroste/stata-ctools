@@ -37,11 +37,11 @@ d   cpsmatch        - Propensity score matching (ATT)
 d   cppmlhdfe       - PPML with high-dimensional fixed effects
 d   chdfe           - Partial out high-dimensional fixed effects
 d
-d Version: 1.5.2
+d Version: 1.5.3
 d
 d Requires: Stata 14.1 or later
 d
-d Distribution-Date: 20261202
+d Distribution-Date: 20261203
 
 f ctools.ado
 f ctools.sthlp

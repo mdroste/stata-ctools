@@ -1,4 +1,4 @@
-*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
+*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
 *! C-accelerated fuzzy joins: record linkage, similarity joins and grouping of similar strings (ctools)
 *! original: reclink 1.7 (January 14, 2010) by Michael Blasnik
 *! original: matchit 1.5.2 (May 2020) by Julio D. Raffo

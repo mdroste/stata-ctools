@@ -1,4 +1,4 @@
-*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
+*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
 *! original: Stata's egen (egen.ado 3.4.2, April 13, 2020)
 *! original: egen xtile() 2.1 (January 14, 2019) from egenmore by Ulrich Kohler and Nicholas J. Cox
 *! original: see help cegen for details

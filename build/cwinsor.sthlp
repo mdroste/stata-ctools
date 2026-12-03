@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.2 20261202}{...}
+{* *! version 1.5.3 20261203}{...}
 {viewerjumpto "Syntax" "cwinsor##syntax"}{...}
 {viewerjumpto "Description" "cwinsor##description"}{...}
 {viewerjumpto "Options" "cwinsor##options"}{...}

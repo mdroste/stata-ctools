@@ -1,4 +1,4 @@
-*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
+*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
 
 program define ctools, rclass
     version 14.1
@@ -14,7 +14,7 @@ program define ctools, rclass
         exit 198
     }
 
-    local __ado_version "1.5.2"
+    local __ado_version "1.5.3"
     if "`update'" != "" {
         if "`version'`environment_check'`verbose'`permanently'" != "" | `"`threads'"' != "" {
             di as error "update may only be combined with force"
@@ -281,7 +281,7 @@ program define ctools, rclass
     di as result "╚██████╗   ██║   ╚██████╔╝╚██████╔╝███████╗███████║"
     di as result " ╚═════╝   ╚═╝    ╚═════╝  ╚═════╝ ╚══════╝╚══════╝"
     di as text ""
-    di as text "  {it:C-accelerated tools for Stata}{col 56}v1.5.2"
+    di as text "  {it:C-accelerated tools for Stata}{col 56}v1.5.3"
     di as text "{hline 60}"
     di as text ""
     di as text "{ul:Data Management}"

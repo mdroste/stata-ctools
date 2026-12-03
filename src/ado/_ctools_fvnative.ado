@@ -1,4 +1,4 @@
-*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
+*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
 *! ctools: i.f indicators built by the plugin instead of fvrevar and fvexpand
 * _ctools_fvnative <terms>, touse(varname) plugin(string) [threads(#)]
 *

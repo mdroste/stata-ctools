@@ -1,4 +1,4 @@
-*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
+*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
 *! original: Stata's bsample (bsample.ado 2.0.8, January 17, 2025)
 *! original: see help cbsample for details
 

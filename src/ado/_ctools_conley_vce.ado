@@ -1,4 +1,4 @@
-*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
+*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
 *! vce(conley) of the HDFE estimators.
 * _ctools_conley_vce, spec(string) touse(varname) cmd(name) prefix(name)
 *

@@ -1,4 +1,4 @@
-*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
+*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
 *! original: Stata's export delimited (export_delimited.ado 1.0.9, June 13, 2020)
 *! original: Stata's export excel (export_excel.ado 1.1.1, July 30, 2018)
 *! original: see help cexport for details

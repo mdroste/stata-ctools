@@ -1,4 +1,4 @@
-*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
+*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
 *! ctools: a file name with a leading ~ read as the home directory
 * _ctools_home lname name sets the caller's local lname to name, with a
 * leading ~ (alone, or before / or \) replaced by the home directory: HOME,

@@ -1,4 +1,4 @@
-*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
+*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
 *! original: Stata's import delimited (import_delimited.ado 1.3.5, April 18, 2022)
 *! original: Stata's import excel (import_excel.ado 1.0.15, September 20, 2019)
 *! original: see help cimport for details

@@ -1,4 +1,4 @@
-*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
+*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
 *! C-accelerated filling of gaps in time-series and panel data (ctools)
 *! original: Stata's tsfill (tsfill.ado 6.2.1, May 2, 2007)
 *! original: see help ctsfill for details
