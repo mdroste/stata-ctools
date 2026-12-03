@@ -13,8 +13,9 @@
  * time a query reads a strL column. Variable names, labels, formats and
  * value labels are recorded so that results keep them.
  *
- * Strings are passed on as stored: UTF-8 in formats 118 and 119, the file's
- * own encoding (often Latin-1) in older ones, as Stata's use does.
+ * Strings are passed on as stored in formats 118 and 119 (UTF-8). Older
+ * formats hold the file's own encoding, Windows-1252 (Latin-1) in practice:
+ * their non-ASCII strings are converted to UTF-8 for DuckDB.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -249,12 +250,13 @@ static int dta_parse_new(dta_file *f, csql_source *s, char *msg, size_t cap)
     if (!p || p + 14 > end) return 610;
     f->msf = memcmp(p + 11, "MSF", 3) == 0;
     p = find_tag(p, end, "<K>");
-    if (!p) return 610;
     int kbytes = f->release == 119 ? 4 : 2;
+    /* a truncated file may end right after a tag: read nothing past the map */
+    if (!p || p + 3 + kbytes > end) return 610;
     f->nvar = (uint32_t)rd_u(f, p + 3, kbytes);
     p = find_tag(p, end, "<N>");
-    if (!p) return 610;
     int nbytes = f->release == 117 ? 4 : 8;
+    if (!p || p + 3 + nbytes > end) return 610;
     f->nobs = rd_u(f, p + 3, nbytes);
     /* </N><label>, the data label with its length, </label><timestamp>,
      * the timestamp with its length, </timestamp></header><map> */
@@ -572,6 +574,56 @@ static int gso_build(dta_file *f)
     return 0;
 }
 
+/* Formats 113-117 store strings in the file's own encoding, Windows-1252
+ * (Latin-1) in practice; DuckDB takes UTF-8. legacy_bytes: the UTF-8 length
+ * of such a string; legacy_utf8 writes it (dst has legacy_bytes room). */
+static const uint16_t cp1252_high[32] = {
+    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160,
+    0x2039, 0x0152, 0x008D, 0x017D, 0x008F, 0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022,
+    0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178};
+
+static size_t legacy_bytes(const unsigned char *s, size_t n)
+{
+    size_t out = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned cp = s[i] < 0x80 ? s[i] : s[i] < 0xA0 ? cp1252_high[s[i] - 0x80] : s[i];
+        out += cp < 0x80 ? 1 : cp < 0x800 ? 2 : 3;
+    }
+    return out;
+}
+
+static size_t legacy_utf8(const unsigned char *s, size_t n, char *dst)
+{
+    size_t o = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned cp = s[i] < 0x80 ? s[i] : s[i] < 0xA0 ? cp1252_high[s[i] - 0x80] : s[i];
+        if (cp < 0x80) {
+            dst[o++] = (char)cp;
+        } else if (cp < 0x800) {
+            dst[o++] = (char)(0xC0 | (cp >> 6));
+            dst[o++] = (char)(0x80 | (cp & 0x3F));
+        } else {
+            dst[o++] = (char)(0xE0 | (cp >> 12));
+            dst[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            dst[o++] = (char)(0x80 | (cp & 0x3F));
+        }
+    }
+    return o;
+}
+
+/* Room in the arena for a legacy string: its UTF-8 copy, or NULL when it is
+ * plain ASCII (passed on as stored) */
+static const char *legacy_take(csql_arena *a, const unsigned char *s, size_t n, size_t *len)
+{
+    size_t need = legacy_bytes(s, n);
+    if (need == n) return NULL;
+    if (a->len + need > a->cap) return NULL;
+    char *dst = a->p + a->len;
+    *len = legacy_utf8(s, n, dst);
+    a->len += *len;
+    return dst;
+}
+
 static int gso_find(const dta_file *f, uint64_t v, uint64_t o, const char **ptr, uint32_t *len)
 {
     uint64_t key = (v << 40) | o;
@@ -661,6 +713,33 @@ static int dta_decode(void *arg, const idx_t *proj, size_t nproj, csql_pre *pre)
     const unsigned char *rows = f->map.base + f->data_off + (uint64_t)pre->r0 * f->width;
     for (size_t c = 0; c < nproj; c++)
         if (proj[c] < f->nvar && b->decode[proj[c]]) need += n * 32;
+    /* formats before 118: room for the UTF-8 copies of non-ASCII strings */
+    const int legacy = f->release < 118;
+    if (legacy) {
+        for (size_t c = 0; c < nproj; c++) {
+            idx_t j = proj[c];
+            if (j >= f->nvar) continue;
+            uint16_t t = f->types[j];
+            const unsigned char *cell = rows + f->offs[j];
+            if (t >= 1 && t <= CSQL_STR_MAX) {
+                for (size_t i = 0; i < n; i++, cell += f->width) {
+                    const unsigned char *z = memchr(cell, 0, t);
+                    size_t len = z ? (size_t)(z - cell) : t, u = legacy_bytes(cell, len);
+                    if (u != len) need += u;
+                }
+            } else if (t == CTOOLS_DTA_CODE_STRL) {
+                for (size_t i = 0; i < n; i++, cell += f->width) {
+                    uint64_t v = rd_u(f, cell, 4), o = rd_u(f, cell + 4, 4);
+                    const char *ptr = "";
+                    uint32_t len = 0;
+                    if ((v || o) && gso_find(f, v, o, &ptr, &len)) {
+                        size_t u = legacy_bytes((const unsigned char *)ptr, len);
+                        if (u != len) need += u;
+                    }
+                }
+            }
+        }
+    }
     if (need && csql_arena_reserve(&pre->arena, need) != 0) return 920;
     for (size_t c = 0; c < nproj; c++) {
         idx_t j = proj[c];
@@ -673,6 +752,18 @@ static int dta_decode(void *arg, const idx_t *proj, size_t nproj, csql_pre *pre)
             for (size_t i = 0; i < n; i++, cell += f->width) {
                 const unsigned char *z = memchr(cell, 0, t);
                 size_t len = z ? (size_t)(z - cell) : t;
+                if (legacy) {
+                    size_t ulen = 0;
+                    const char *u = legacy_take(&pre->arena, cell, len, &ulen);
+                    if (u) {
+                        csql_str_set(&out[i], u, (uint32_t)ulen);
+                        pre->copy[c] = 1;
+                    } else {
+                        csql_str_set(&out[i], (const char *)cell, (uint32_t)len);
+                    }
+                    csql_valid_set(valid, i);
+                    continue;
+                }
                 if (!ctools_utf8_valid((const char *)cell, len)) {
                     snprintf(pre->error, sizeof(pre->error), "invalid UTF-8 in variable %s", f->meta->vars[j].name);
                     return 459;
@@ -699,6 +790,18 @@ static int dta_decode(void *arg, const idx_t *proj, size_t nproj, csql_pre *pre)
                 if ((v || o) && !gso_find(f, v, o, &ptr, &len)) {
                     ptr = "";
                     len = 0;
+                }
+                if (legacy) {
+                    size_t ulen = 0;
+                    const char *u = legacy_take(&pre->arena, (const unsigned char *)ptr, len, &ulen);
+                    if (u) {
+                        csql_str_set(&out[i], u, (uint32_t)ulen);
+                        pre->copy[c] = 1;
+                    } else {
+                        csql_str_set(&out[i], ptr, len);
+                    }
+                    csql_valid_set(valid, i);
+                    continue;
                 }
                 if (!ctools_utf8_valid(ptr, len)) {
                     snprintf(pre->error, sizeof(pre->error), "invalid UTF-8 in variable %s", f->meta->vars[j].name);

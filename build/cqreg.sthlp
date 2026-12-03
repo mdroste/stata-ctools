@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.0 20261129}{...}
+{* *! version 1.5.2 20261202}{...}
 {viewerjumpto "Syntax" "cqreg##syntax"}{...}
 {viewerjumpto "Description" "cqreg##description"}{...}
 {viewerjumpto "Options" "cqreg##options"}{...}
@@ -145,7 +145,12 @@ Powell sandwich estimator.
 {cmd:vce(cluster} {it:clustvar}{cmd:)} computes cluster-robust standard errors
 clustered on {it:clustvar}. With a single cluster the covariance is undefined:
 as with {cmd:qreg}, {cmd:cqreg} posts a zero {cmd:e(V)} with {cmd:e(rank)} 0 and
-displays no standard errors.
+displays no standard errors. As in {cmd:qreg}, observations whose residual is
+(almost) zero, {it:|r|} < 1e-10, add no score; {cmd:cqreg} applies that rule
+to the residuals of the internally scaled response (see {opt tolerance()}),
+so the covariance scales exactly with {it:depvar}. {cmd:qreg} applies it in
+the units of {it:depvar}, so for a response measured on a very small scale
+(around 1e-7 or below) the two can differ slightly.
 
 {phang}
 {opt denmethod(method)} specifies the density estimation method for computing

@@ -43,7 +43,10 @@ int ppml_fe_sample_is_whole(const ST_double *y, ST_int *const *levels,
     size_t *first = (size_t *)calloc((size_t)G + 1, sizeof(size_t));
     if (!first) return 0;
     for (g = 0; g < G; g++) {
-        const int checked = !(slope_only && slope_only[g]);
+        /* every absorbed term, slope-only ones included: ppmlhdfe's
+           drop_singletons(zero_threshold) runs on each absvar's levels */
+        const int checked = 1;
+        (void)slope_only;
         if (num_levels[g] < 1) {
             free(first);
             return 0;
@@ -238,9 +241,22 @@ ST_int ppml_select_fe_sample_counted(const ST_double *y, ST_int *const *levels,
     const ST_int *slope_only, ST_int keep_singletons, ST_int check_separation,
     ST_int ***rows_left)
 {
+    return ppml_select_fe_sample_counted_fw(y, levels, num_levels, G, N, mask, num_singletons,
+        num_separated, slope_only, keep_singletons, check_separation, NULL, rows_left);
+}
+
+ST_int ppml_select_fe_sample_counted_fw(const ST_double *y, ST_int *const *levels,
+    const ST_int *num_levels, ST_int G, ST_int N, ST_int *mask,
+    ST_int *num_singletons, ST_int *num_separated,
+    const ST_int *slope_only, ST_int keep_singletons, ST_int check_separation,
+    const ST_double *fw, ST_int ***rows_left)
+{
+    (void)slope_only;
     /* counts[g][2 * l]: kept rows of level l; counts[g][2 * l + 1]: those
        with a positive outcome */
     ST_int **counts = calloc((size_t)(G > 0 ? G : 1), sizeof(*counts));
+    /* fw: wsum[g][l], the fweights of level l's kept rows */
+    ST_double **wsum = fw && !keep_singletons ? calloc((size_t)(G > 0 ? G : 1), sizeof(*wsum)) : NULL;
     const int B = ctools_hdfe_row_blocks(N);
     ppml_removed *removed = calloc((size_t)B, sizeof(*removed));
     ST_int rc = -1, g;
@@ -280,6 +296,15 @@ ST_int ppml_select_fe_sample_counted(const ST_double *y, ST_int *const *levels,
         }
     }
     if (bad) goto cleanup;
+    if (fw && !keep_singletons) {
+        if (!wsum) goto cleanup;
+        for (g = 0; g < G; g++) {
+            wsum[g] = calloc((size_t)num_levels[g] + 1, sizeof(**wsum));
+            if (!wsum[g]) goto cleanup;
+            for (ST_int i = 0; i < N; i++)
+                if (mask[i]) wsum[g][levels[g][i]] += fw[i];
+        }
+    }
 
     for (;;) {
         ST_int round_singletons = 0, round_separated = 0;
@@ -296,9 +321,10 @@ ST_int ppml_select_fe_sample_counted(const ST_double *y, ST_int *const *levels,
                 ST_int singleton = 0, separated = 0;
                 for (ST_int h = 0; h < G; h++) {
                     const ST_int *slot = &counts[h][2 * (size_t)levels[h][i]];
-                    singleton |= !keep_singletons && slot[0] == 1;
-                    separated |= check_separation && !(slope_only && slope_only[h]) &&
-                                 slot[1] == 0;
+                    singleton |= !keep_singletons &&
+                                 (wsum ? wsum[h][levels[h][i]] == 1.0 : slot[0] == 1);
+                    /* slope-only terms too, as ppmlhdfe screens every absvar */
+                    separated |= check_separation && slot[1] == 0;
                 }
                 if (singleton || separated) {
                     if (ppml_removed_push(list, i)) {
@@ -328,6 +354,7 @@ ST_int ppml_select_fe_sample_counted(const ST_double *y, ST_int *const *levels,
                     ST_int *slot = &c[2 * (size_t)lev[i]];
                     slot[0]--;
                     slot[1] -= y[i] > 0;
+                    if (wsum) wsum[g][lev[i]] -= fw[i];
                 }
             }
         }
@@ -339,6 +366,8 @@ ST_int ppml_select_fe_sample_counted(const ST_double *y, ST_int *const *levels,
         counts = NULL;
     }
 cleanup:
+    for (g = 0; wsum && g < G; g++) free(wsum[g]);
+    free(wsum);
     for (g = 0; counts && g < G; g++) free(counts[g]);
     for (b = 0; removed && b < B; b++) free(removed[b].rows);
     free(counts); free(removed);

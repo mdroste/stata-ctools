@@ -43,7 +43,7 @@ typedef struct
     ST_double *b_hat;
     ST_int K_keep;
     ST_int maxiter, drop_singletons, use_quad;
-    ST_double tolerance, collinear_tol;
+    ST_double tolerance, collinear_tol, fe_recover_tol;
     /* Resampling frame */
     ST_int *unit_of_row, *stratum_start;
     ST_double *unit_freq;
@@ -431,6 +431,7 @@ ST_retcode creghdfe_boot_retain(const creghdfe_boot_source *src)
     m->use_quad = src->use_quad;
     m->tolerance = src->tolerance;
     m->collinear_tol = src->collinear_tol;
+    m->fe_recover_tol = src->fe_recover_tol > 0 ? src->fe_recover_tol : src->tolerance;
     m->raw = copy_doubles(src->raw, NK);
     m->tilde = copy_doubles(src->tilde, NK);
     m->stdevs = copy_doubles(src->stdevs, (size_t)src->K);
@@ -616,8 +617,20 @@ static ST_retcode replicate_effects(const boot_model *m, HDFE_State *S, const ST
             goto done;
         }
     }
-    rc = m->slope ? creghdfe_fe_recover_slopes(S, &m->slope_in, error, alpha)
-                  : hdfe_fe_recover(S, error, alpha);
+    {
+        /* as the fit's savefe: the recovery's tolerance, else the fit's */
+        const ST_double fit_tol = S->tolerance;
+        S->tolerance = m->fe_recover_tol < fit_tol ? m->fe_recover_tol : fit_tol;
+        rc = m->slope ? creghdfe_fe_recover_slopes(S, &m->slope_in, error, alpha)
+                      : hdfe_fe_recover(S, error, alpha);
+        if (rc == 430 && S->tolerance < fit_tol)
+        {
+            S->tolerance = fit_tol;
+            rc = m->slope ? creghdfe_fe_recover_slopes(S, &m->slope_in, error, alpha)
+                          : hdfe_fe_recover(S, error, alpha);
+        }
+        S->tolerance = fit_tol;
+    }
     if (rc == 430)
     {
         rc = 0; /* not converged: this replicate's effects stay missing */
@@ -1618,6 +1631,7 @@ ST_retcode creghdfe_wild_chunk(const char *args)
         in.test = m->wb_test;
         in.null_imposed = m->wb_null;
         in.projected = m->wb_projected;
+        in.fweights = m->weights && m->weight_type == 2;
         if ((rc = hdfe_wild_setup(&in, total, &m->wild)))
             return rc;
         if (m->wb_projected && !m->wb_S_ready && (rc = wild_projection(m)))

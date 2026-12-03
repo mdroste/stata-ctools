@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.0 20261129}{...}
+{* *! version 1.5.2 20261202}{...}
 {viewerjumpto "Syntax" "civreghdfe##syntax"}{...}
 {viewerjumpto "Description" "civreghdfe##description"}{...}
 {viewerjumpto "Options" "civreghdfe##options"}{...}
@@ -231,8 +231,8 @@ variable, an {cmd:i.}{it:var}, or an interaction {it:var1}{cmd:#}{it:var2}
 absorbed as one effect. Heterogeneous slopes are absorbed as {cmd:reghdfe}
 absorbs them: {it:id}{cmd:#c.}{it:x} (the slope alone), {it:id}{cmd:##c.}{it:x}
 (intercept and slope), {it:id}{cmd:##c.(}{it:x z}{cmd:)} and
-{it:id}{cmd:##(c.}{it:x} {cmd:c.}{it:z}{cmd:)}, with at most ten intercepts and
-slopes in all. Their degrees of freedom follow {cmd:reghdfe}'s rules
+{it:id}{cmd:##(c.}{it:x} {cmd:c.}{it:z}{cmd:)}. At most ten intercepts and
+slopes may be absorbed in all, as in {cmd:creghdfe}. The slopes degrees of freedom follow {cmd:reghdfe}'s rules
 ({cmd:e(extended_absvars)}, and {cmd:?} in the absorbed degrees-of-freedom table
 where the redundant count may be higher). {opt vce(bootstrap)},
 {opt fevce()} and {opt wildbootstrap()} are not available with slopes.

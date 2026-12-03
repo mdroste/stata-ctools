@@ -393,8 +393,20 @@ static ST_retcode store_fixed_effects(HDFE_State *S, const perm_idx_t *obs_map,
     if (rc) goto cleanup;
     /* With slopes, each absorbed effect's intercept and slopes are fitted
      * together (creghdfe_hdfe.c); a slope factor stores its coefficient */
-    rc = in->num_slopes ? creghdfe_fe_recover_slopes(S, in, error, alpha)
-                        : hdfe_fe_recover(S, error, alpha);
+    {
+        /* tighter than the projection when savefe asks for it; if that is
+         * not reached within iterate(), continue to the user's tolerance */
+        const ST_double fit_tol = S->tolerance;
+        S->tolerance = in->fe_recover_tol < fit_tol ? in->fe_recover_tol : fit_tol;
+        rc = in->num_slopes ? creghdfe_fe_recover_slopes(S, in, error, alpha)
+                            : hdfe_fe_recover(S, error, alpha);
+        if (rc == 430 && S->tolerance < fit_tol) {
+            S->tolerance = fit_tol;
+            rc = in->num_slopes ? creghdfe_fe_recover_slopes(S, in, error, alpha)
+                                : hdfe_fe_recover(S, error, alpha);
+        }
+        S->tolerance = fit_tol;
+    }
     if (rc == 430)
         SF_error("creghdfe: the fixed effects for savefe did not converge; try a larger iterate()\n");
     if (rc) goto cleanup;
@@ -724,8 +736,11 @@ ST_retcode creghdfe_full_regression(int retain)
         SF_error("creghdfe: need a dependent variable (K < 1)\n");
         return 198;
     }
-    if (K > 1000) {
-        SF_error("creghdfe: too many variables (K > 1000)\n");
+    /* K x K matrices are sized and indexed in int arithmetic (K*K must
+       stay below 2^31); reghdfe's own limit, c(max_matdim), is about the
+       same. A fixed cap of 1000 used to refuse models reghdfe estimates. */
+    if (K > 46340) {
+        SF_error("creghdfe: at most 46,339 regressors are supported\n");
         return 198;
     }
 
@@ -2374,6 +2389,7 @@ ST_retcode creghdfe_full_regression(int retain)
             .b_hat = beta_keep, .K_keep = K_keep,
             .maxiter = maxiter, .drop_singletons = drop_singletons, .use_quad = use_quad,
             .tolerance = tolerance, .collinear_tol = input.collinear_tol,
+            .fe_recover_tol = input.fe_recover_tol,
             .mask = mask, .obs_map = obs_map, .N_orig = N_orig,
             .unit_var = input.bs_unit_idx, .strata_var = input.bs_strata_idx,
             .in = &input,

@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.0 20261129}{...}
+{* *! version 1.5.2 20261202}{...}
 {viewerjumpto "Syntax" "cpsmatch##syntax"}{...}
 {viewerjumpto "Description" "cpsmatch##description"}{...}
 {viewerjumpto "Options" "cpsmatch##options"}{...}
@@ -121,7 +121,9 @@ instead of the probability.
 {phang}
 {opt odds} matches on the log odds ln(p/(1-p)) of the score, stored in
 {cmd:_pscore}. Common support ({opt common}, {opt trim()}) uses the score
-itself. Observations with a score of 0 or 1 have no log odds and are excluded.
+itself. Observations with a score of 0 or 1 have no log odds and are not
+matched, but as in {cmd:psmatch2} the common-support range still includes
+their scores.
 
 {phang}
 {opt quietly} does not display the output of the score model.

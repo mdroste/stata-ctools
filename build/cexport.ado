@@ -1,4 +1,4 @@
-*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
+*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
 *! original: Stata's export delimited (export_delimited.ado 1.0.9, June 13, 2020)
 *! original: Stata's export excel (export_excel.ado 1.1.1, July 30, 2018)
 *! original: see help cexport for details
@@ -1268,16 +1268,19 @@ program define _cio_export, rclass
     }
     local __cio_nmeta `j' 
     local exportvars `varlist'
-    * SPSS and SAS version 8 transport timestamps exclude leap seconds, and
-    * both store monthly, quarterly, weekly and half-yearly dates as the date
-    * of the period's first day. Keep source metadata and convert only the
-    * values passed to the writer; version 5 transport retains Stata units.
-    if inlist("`kind'","spss","sasxport8") {
+    * SPSS, SAS (.sas7bdat) and SAS version 8 transport timestamps exclude
+    * leap seconds, so %tC values pass through cofC(). SPSS and version 8
+    * transport also store monthly, quarterly, weekly and half-yearly dates as
+    * the date of the period's first day. Keep source metadata and convert
+    * only the values passed to the writer; version 5 transport retains Stata
+    * units.
+    if inlist("`kind'","spss","sasxport8","sas") {
         local exportvars ""
         foreach v of local varlist {
             local fmt : format `v'
             local unit ""
             if regexm("`fmt'","^%-?t([Cmqwh])") local unit = regexs(1)
+            if "`kind'" == "sas" & "`unit'" != "C" local unit ""
             if "`unit'" != "" {
                 local convert = cond("`unit'"=="C","cofC",cond("`unit'"=="m","dofm",cond("`unit'"=="q","dofq",cond("`unit'"=="w","dofw","dofh"))))
                 tempvar ordinary_time
@@ -1688,6 +1691,9 @@ program define _ctools_load
         di as error "  Then restart Stata, because a plugin stays loaded until Stata exits."
         exit 9
     }
+    * Stata keeps a loaded plugin until it exits: ctools, update checks this
+    * (Windows cannot replace a loaded plugin file)
+    global CTOOLS_PLUGIN_LOADED 1
     c_local __ctools_plugin "`__plugin'"
     c_local __ctools_plugin_version "`ctools_plugin_version'"
     c_local __ctools_plugin_revision "`ctools_plugin_revision'"

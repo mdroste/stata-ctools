@@ -37,6 +37,25 @@ capture noisily {
 }
 if _rc test_fail "A05/A06 dates, datetimes, literal export paths" "r(`=_rc')"
 else test_pass "A05/A06 dates, datetimes, literal export paths"
+* SAS datetimes have no leap seconds, so %tC goes to .sas7bdat through
+* cofC(): 2020 and 1980 values used to come back 27 and 9 seconds late.
+capture noisily {
+    clear
+    set obs 3
+    generate double t = clock("01jan2020 00:00:00", "DMYhms") in 1
+    replace t = clock("15jun1980 12:30:00", "DMYhms") in 2
+    replace t = clock("01jan1965 08:00:00", "DMYhms") in 3
+    generate double tC = Cofc(t)
+    format t %tc
+    format tC %tC
+    cexport sas t tC using "temp/cexport_sas_leap.sas7bdat", replace
+    cimport sas using "temp/cexport_sas_leap.sas7bdat", clear
+    assert t == clock("01jan2020 00:00:00", "DMYhms") in 1
+    assert tC == t
+    erase "temp/cexport_sas_leap.sas7bdat"
+}
+if _rc test_fail "cexport sas writes %tC without leap seconds" "r(`=_rc')"
+else test_pass "cexport sas writes %tC without leap seconds"
 print_summary "dates_and_paths"
 if $TESTS_FAILED > 0 exit 9
     global CTOOLS_TEST_COMPLETE "checks"

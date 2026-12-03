@@ -1,4 +1,4 @@
-*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
+*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
 *! original: psmatch2 4.1.0 (June 11, 2026) by Edwin Leuven and Barbara Sianesi
 *! original: see help cpsmatch for details
 
@@ -290,9 +290,16 @@ program define cpsmatch, rclass sortpreserve
     * odds: match on the log odds; common support still uses the score. A
     * row without log odds (a score of 0 or 1, or with index one outside
     * (0, 1)) leaves the sample, where psmatch2 keeps it unmatchable.
+    * psmatch2 marks the sample out before the odds transform, so its common
+    * support (on the score) still spans those rows: oddsample keeps them.
+    local __oddsdrop = 0
     if "`odds'" != "" & "`score'" != "" {
+        tempvar oddsample
+        quietly gen byte `oddsample' = `touse'
         quietly replace _pscore = ln(_pscore/(1 - _pscore))
         markout `touse' _pscore
+        quietly count if `oddsample' & !`touse'
+        local __oddsdrop = r(N)
     }
 
     * The plugin makes _treated and _support itself (common support
@@ -302,6 +309,8 @@ program define cpsmatch, rclass sortpreserve
     * before matching keep generating them here.
     local __fast = !`__mata' & !`willsmooth' & `trim' == 100
     if ("`common'" != "" | `trim' < 100) & "`score'" == "" local __fast = 0
+    * (the plugin's support spans only the matching sample)
+    if ("`common'" != "" | `trim' < 100) & `__oddsdrop' > 0 local __fast = 0
     if `__fast' {
         quietly count if `touse'
         local nobs = r(N)
@@ -338,7 +347,9 @@ program define cpsmatch, rclass sortpreserve
             di as error "Trim level out of range"
             exit 198
         }
-        quietly _cpsmatch_support `score', level(`trim') `ate'
+        local __supopts
+        if `__oddsdrop' > 0 local __supopts sample(`oddsample') treat(`depvar')
+        quietly _cpsmatch_support `score', level(`trim') `ate' `__supopts'
     }
 
     if !`__fast' {
@@ -1126,29 +1137,37 @@ end
 * or with trim(#) the treated where the controls' score density is zero or
 * in its lowest # percent (with ate, the controls likewise). The score is the
 * one estimated or given, before odds.
+* sample() and treat(): the arms over that sample (psmatch2's, before the
+* odds transform drops scores of 0 or 1) rather than over _treated.
 program define _cpsmatch_support
-    syntax varname, level(real) [ate]
+    syntax varname, level(real) [ate sample(varname) treat(varname)]
+    local arm0 _treated == 0
+    local arm1 _treated == 1
+    if "`sample'" != "" {
+        local arm0 `sample' & `treat' == 0
+        local arm1 `sample' & `treat' == 1
+    }
     if `level' == 100 {
-        summarize `varlist' if _treated == 0, meanonly
+        summarize `varlist' if `arm0', meanonly
         replace _support = 0 if (`varlist' < r(min) | `varlist' > r(max)) & _treated == 1
         if "`ate'" != "" {
-            summarize `varlist' if _treated == 1, meanonly
+            summarize `varlist' if `arm1', meanonly
             replace _support = 0 if (`varlist' < r(min) | `varlist' > r(max)) & _treated == 0
         }
     }
     else {
-        _cpsmatch_trim `varlist', level(`level') arm(1)
-        if "`ate'" != "" _cpsmatch_trim `varlist', level(`level') arm(0)
+        _cpsmatch_trim `varlist', level(`level') arm(1) other(`arm0') own(`arm1')
+        if "`ate'" != "" _cpsmatch_trim `varlist', level(`level') arm(0) other(`arm1') own(`arm0')
     }
 end
 
 program define _cpsmatch_trim
-    syntax varname, level(real) arm(integer)
+    syntax varname, level(real) arm(integer) other(string) own(string)
     tempvar at density
-    kdensity `varlist' if _treated == (1 - `arm'), nograph at(`varlist') generate(`at' `density')
+    kdensity `varlist' if `other', nograph at(`varlist') generate(`at' `density')
     replace _support = 0 if `density' == 0 & _treated == `arm'
     if `level' > 0 {
-        _pctile `density' if _treated == `arm', percentiles(`level')
+        _pctile `density' if `own', percentiles(`level')
         replace _support = 0 if `density' < r(r1) & _treated == `arm'
     }
 end
@@ -1611,6 +1630,9 @@ program define _ctools_load
         di as error "  Then restart Stata, because a plugin stays loaded until Stata exits."
         exit 9
     }
+    * Stata keeps a loaded plugin until it exits: ctools, update checks this
+    * (Windows cannot replace a loaded plugin file)
+    global CTOOLS_PLUGIN_LOADED 1
     c_local __ctools_plugin "`__plugin'"
     c_local __ctools_plugin_version "`ctools_plugin_version'"
     c_local __ctools_plugin_revision "`ctools_plugin_revision'"

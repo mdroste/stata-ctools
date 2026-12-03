@@ -26,6 +26,9 @@ struct civ_wre_model_s
     int est;
     double kclass, fuller_adj;
     int vce, null_imposed, projected;
+    /* robust with frequency weights: each vce() group is one row standing for
+     * w copies, whose squared scores sum to (w s)^2 / w, not (w s)^2 */
+    int fw_rows;
     ST_int G, C, H;
     int score_agg; /* robust or cluster: sums per (cluster x bootstrap cluster) group */
     int aggc;      /* nested: sums per bootstrap cluster for X'WQ and Q'WQ */
@@ -277,6 +280,7 @@ ST_retcode civ_wre_setup(const civ_wre_input *in, ST_int B, civ_wre_model **out)
     m->kclass = in->kclass;
     m->fuller_adj = in->fuller_adj;
     m->vce = in->vce;
+    m->fw_rows = in->fweights && in->vce == 1;
     m->null_imposed = in->null_imposed;
     m->projected = in->projected;
     m->B = B;
@@ -1227,6 +1231,17 @@ static int wre_core(const civ_wre_model *m, const wre_dgp *d, ST_int k, const do
     return 1;
 }
 
+/* Group g's term of the sandwich's middle from its weighted score sum sg:
+ * sg^2, or sg^2 / w for a robust row with frequency weight w (its w copies
+ * each contribute (sg / w)^2), as the analytic robust VCE weights it */
+static inline double wre_meat_term(const civ_wre_model *m, ST_int g, double sg)
+{
+    if (!m->fw_rows)
+        return sg * sg;
+    const double w = m->w[g]; /* robust: group g is row g */
+    return w > 0.0 ? sg * sg / w : 0.0;
+}
+
 /* The sandwich's middle from per-cluster sums: sum over g of
  * (m'XX_g th + m'X_g'W_g Q_g cv)^2, with X_g'W_g Q_g from the groups'
  * sums and the weights (nested) or kept (projected) */
@@ -1273,7 +1288,7 @@ static double wre_meat_agg(const civ_wre_model *m, ST_int r, const wre_scratch *
                 sg += wre_v(m, r, m->h_c[h]) * sh;
             }
         }
-        tot += sg * sg;
+        tot += wre_meat_term(m, g, sg);
     }
     return tot;
 }
@@ -1316,7 +1331,7 @@ static double wre_meat_rows(const civ_wre_model *m, ST_int r, const wre_scratch 
                 sg += m->w[i] * mx * (xt + qc);
             }
         }
-        tot += sg * sg;
+        tot += wre_meat_term(m, g, sg);
     }
     return tot;
 }

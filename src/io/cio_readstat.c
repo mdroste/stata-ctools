@@ -11,9 +11,16 @@ int cio_metadata_cb(readstat_metadata_t *m, void *ctx)
 {
     cio_dataset *d = ctx;
     d->nvar = readstat_get_var_count(m);
-    if (d->nvar < 0 || d->nvar > 32767)
+    /* as native, within c(maxvar) (Stata/MP allows more than 32,767) */
+    const int limit = d->maxvar > 0 ? d->maxvar : 32767;
+    if (d->nvar < 0 || d->nvar > 120000)
     {
         d->error = 103;
+        return READSTAT_HANDLER_ABORT;
+    }
+    if (d->nvar > limit)
+    {
+        d->error = 900;
         return READSTAT_HANDLER_ABORT;
     }
     d->cols = calloc((size_t)d->nvar, sizeof(cio_column));
@@ -886,6 +893,11 @@ static int cio_scan_once(cio_dataset *dataset, const char *kind, int fast)
     cio_dataset_free(dataset);
     cio_copy_text(dataset->kind, sizeof(dataset->kind), kind);
     dataset->raw_storage = !strcmp(kind, "sasxport8") && atoi(raw_storage) != 0;
+    {
+        char maxvar[40];
+        cio_local_text("__cio_maxvar", maxvar, sizeof(maxvar));
+        dataset->maxvar = atoi(maxvar);
+    }
     if (!strcmp(kind, "sas") || !strcmp(kind, "spss"))
     {
         /* The namelist and in range the ado passes (both optional). */
@@ -1008,7 +1020,12 @@ static int cio_scan_once(cio_dataset *dataset, const char *kind, int fast)
             rc = 601;
         if (!dataset->error && err == READSTAT_ERROR_MALLOC)
             rc = 909;
-        ctools_error("cimport", "%s", readstat_error_message(err));
+        if (dataset->error == 900)
+            SF_error("no room to add more variables\n    Up to the current maxvar variables are "
+                     "allowed, although you could reset the\n    maximum using set maxvar; see "
+                     "help memory.\n");
+        else
+            ctools_error("cimport", "%s", readstat_error_message(err));
         cio_dataset_free(dataset);
         return rc;
     }

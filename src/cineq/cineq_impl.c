@@ -771,9 +771,13 @@ static ST_retcode ci_compute(const char *args)
     /* Groups */
     mark = ctools_timer_seconds();
     size_t bycols[64];
-    if (config.nby > 64)
+    /* every key set below (by() plus cluster() and strata(), or by() plus
+       bygroup()) is grouped through 64-column arrays */
+    if (config.nby > 64 || config.nby + config.nstrata + (config.cluster ? 1 : 0) > 64 ||
+        config.nby + (config.bygroup ? 1 : 0) > 64)
     {
-        ctools_error(CINEQ_MODULE, "too many by() variables");
+        ctools_error(CINEQ_MODULE, "too many variables in by(), bygroup(), cluster() and "
+                                   "strata(); at most 64 together");
         rc = 103;
         goto done;
     }

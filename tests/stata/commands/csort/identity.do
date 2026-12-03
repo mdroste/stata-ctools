@@ -359,5 +359,24 @@ quietly {
         }
     }
 }
+* csort on an empty dataset posts its own r() and leaves no plugin scalars
+capture noisily {
+    clear
+    set obs 300000
+    generate double price = runiform()
+    quietly csort price, stream(4)
+    clear
+    set obs 0
+    generate x = .
+    csort x
+    assert r(N) == 0 & r(stream) == 0
+    local left : all scalars "_csort_*"
+    local keep _csort_held
+    local left : list left - keep
+    assert "`left'" == ""
+}
+if _rc test_fail "csort on an empty dataset posts its own r() and leaves no plugin scalars" "r(`=_rc')"
+else test_pass "csort on an empty dataset posts its own r() and leaves no plugin scalars"
+
 print_summary "csort_identity"
     global CTOOLS_TEST_COMPLETE "checks"

@@ -1213,6 +1213,27 @@ else test_pass "P3-10 negative code: generated variables"
 
 * SUMMARY
 do "tests/stata/lib/numerics_oracles.do" cpsmatch
+* odds and common: scores of 0 or 1 still bound the support, as psmatch2
+capture noisily {
+    clear
+    set seed 1
+    set obs 300
+    generate t = runiform() < .5
+    generate ps = runiform()*0.9
+    replace ps = 1 in 1
+    replace t = 0 in 1
+    replace ps = .999 in 2
+    replace t = 1 in 2
+    generate y = rnormal()
+    quietly psmatch2 t, pscore(ps) outcome(y) odds common
+    local ratt = r(att)
+    capture drop _treated _support _weight _pscore _y _id _n1 _nn _pdif
+    quietly cpsmatch t, pscore(ps) outcome(y) odds common
+    assert reldif(r(att), `ratt') < 1e-7
+}
+if _rc test_fail "odds and common: scores of 0 or 1 still bound the support, as psmatch2" "r(`=_rc')"
+else test_pass "odds and common: scores of 0 or 1 still bound the support, as psmatch2"
+
 noi print_summary "cpsmatch"
 }
 

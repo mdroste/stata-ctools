@@ -80,5 +80,20 @@ global CTOOLS_cwinsor_fault
 assert `rc' == 1
 assert x == original
 test_pass "strict grouped replacement rolls back excluded rows on failure"
+* compat(winsor2) by() replace turns extended missings into ., as winsor2
+capture noisily {
+    sysuse auto, clear
+    replace price = .a in 1/3
+    replace price = .b in 4
+    clonevar p2 = price
+    quietly winsor2 price, by(foreign) replace
+    quietly cwinsor p2, by(foreign) replace compat(winsor2)
+    assert price == p2 | (price >= . & p2 >= . & missing(price) == missing(p2))
+    count if price != p2
+    assert r(N) == 0
+}
+if _rc test_fail "compat(winsor2) by() replace turns extended missings into ., as winsor2" "r(`=_rc')"
+else test_pass "compat(winsor2) by() replace turns extended missings into ., as winsor2"
+
 print_summary "cwinsor reference modes"
 global CTOOLS_TEST_COMPLETE "checks"

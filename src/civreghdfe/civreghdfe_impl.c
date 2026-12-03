@@ -1969,10 +1969,15 @@ static ST_retcode do_iv_regression(void)
        regressors). is_partial: 1 = partialled out, 2 = dropped as redundant. */
     ST_double dval_partial;
     ST_int n_partial = 0;
+    /* partial() columns in the small-sample degrees of freedom: without
+       absorb() only those kept, as ivreg2 drops collinear ones from partial()
+       first; with absorb() all of them, as ivreghdfe counts them */
+    ST_int n_partial_dof = 0;
 
     if (SF_scal_use("__civreghdfe_n_partial", &dval_partial) == 0) {
         n_partial = (ST_int)dval_partial;
     }
+    n_partial_dof = n_partial;
 
     if (n_partial > 0 && K_exog > 0) {
         is_partial = (ST_int *)calloc(K_exog, sizeof(ST_int));
@@ -2183,6 +2188,8 @@ static ST_retcode do_iv_regression(void)
             if (is_partial[k] == 2 &&
                 (iv_rc = ctools_mat_store("__civreghdfe_partial_flags", 1, k + 1, 2.0)))
                 goto iv_cleanup;
+            if (is_partial[k] == 2 && G == 0)
+                n_partial_dof--;
         }
 
         /* Remove partial columns from X_exog (and their pre-partialling SS) */
@@ -2838,7 +2845,7 @@ static ST_retcode do_iv_regression(void)
        sdofminus is sdofminus() + the partialled-out regressors + absorb_ct
        (max(1, df_a), the nested-in-cluster convention), and nopartialsmall
        is ignored. dofminus() is the large-sample adjustment. */
-    ST_int sdof_extra = sdofminus_opt + ((G > 0 || !nopartialsmall) ? n_partial : 0);
+    ST_int sdof_extra = sdofminus_opt + ((G > 0 || !nopartialsmall) ? n_partial_dof : 0);
     ST_double small_value = 0, has_cons_value = 0;
     SF_scal_use("__civreghdfe_small", &small_value);
     SF_scal_use("__civreghdfe_has_cons", &has_cons_value);
@@ -2911,6 +2918,8 @@ static ST_retcode do_iv_regression(void)
             }
             if (!rc && needs_center) {
                 center_cons = c;
+                xb.ex.cons_col = c;
+                xb.ex.cons_means = center_means;
                 for (ST_int i = 0; i < N; i++) center_y += (weights_c ? weights_c[i] : 1) * y_dem[i];
                 center_y /= sw;
                 for (ST_int i = 0; i < N; i++) y_dem[i] -= center_y;

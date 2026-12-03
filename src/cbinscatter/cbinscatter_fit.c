@@ -404,7 +404,10 @@ ST_retcode fit_group_polynomial(
 
     group->fit_order = 0;
     group->fit_coefs = NULL;
-    if (order < 1 || N < order + 1) return CBINSCATTER_OK;
+    /* binscatter's regress fits any group of two or more observations,
+     * omitting the powers its x cannot identify (fit_few_values does the
+     * same); with controls or absorbed effects the fit needs order + 1 */
+    if (order < 1 || N < 2 || ((K > 0 || G > 0) && N < order + 1)) return CBINSCATTER_OK;
 
     group->fit_coefs = (ST_double *)calloc((size_t)order + 1, sizeof(ST_double));
     if (!group->fit_coefs) return CBINSCATTER_ERR_MEMORY;
@@ -450,7 +453,7 @@ ST_retcode fit_all_groups(
         ByGroupResult *group = &results->groups[g];
         ST_int first = group_start[g], n_group = group_start[g + 1] - first;
 
-        if (n_group < order + 1) {
+        if (n_group < 2) {
             group->fit_order = 0;
             group->fit_coefs = NULL;
             continue;

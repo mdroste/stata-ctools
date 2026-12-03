@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.0 20261129}{...}
+{* *! version 1.5.2 20261202}{...}
 {viewerjumpto "Syntax" "cexport##syntax"}{...}
 {viewerjumpto "Description" "cexport##description"}{...}
 {viewerjumpto "Options for delimited" "cexport##options"}{...}
@@ -407,8 +407,10 @@ retained in dataset characteristics by a prior dBase import.
 As with {cmd:export spss} and {cmd:export sasxport8}, SPSS and XPORT8 exports
 write {cmd:%tC} values with {cmd:cofC()}, and write monthly, quarterly, weekly
 and half-yearly dates as the first day of the period with the matching SPSS or
-SAS date format. Business-calendar ({cmd:%tb}) values are written as numbers.
-Each converted date variable needs one temporary variable, which counts toward
+SAS date format. SAS ({cmd:.sas7bdat}) exports also write {cmd:%tC} values
+with {cmd:cofC()}, since SAS datetimes have no leap seconds; their other
+period dates keep Stata's units. Business-calendar ({cmd:%tb}) values are
+written as numbers. Each converted date variable needs one temporary variable, which counts toward
 the {help maxvar} limit.
 
 {pstd}

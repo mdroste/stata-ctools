@@ -1,4 +1,4 @@
-*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
+*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
 *! Remove absorbed fixed effects from a list of variables
 *! original: hdfe 3.2.9 (February 21, 2016; SSC distribution of August 6, 2016) by Sergio Correia
 *! original: see help chdfe for details
@@ -905,6 +905,9 @@ program define _ctools_load
         di as error "  Then restart Stata, because a plugin stays loaded until Stata exits."
         exit 9
     }
+    * Stata keeps a loaded plugin until it exits: ctools, update checks this
+    * (Windows cannot replace a loaded plugin file)
+    global CTOOLS_PLUGIN_LOADED 1
     c_local __ctools_plugin "`__plugin'"
     c_local __ctools_plugin_version "`ctools_plugin_version'"
     c_local __ctools_plugin_revision "`ctools_plugin_revision'"

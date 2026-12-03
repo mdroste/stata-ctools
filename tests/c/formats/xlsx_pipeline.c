@@ -48,9 +48,18 @@ int main(void)
             data.data.nobs=sizes[k];
             xlsx_worksheet_segments plain, packed;
             threshold=(size_t)1<<30;
-            assert(xlsx_gen_worksheet_segments(&ctx,&data,&plain));
+            assert(xlsx_gen_worksheet_segments(&ctx,&data,&plain,true));
             threshold=1;
-            assert(xlsx_gen_worksheet_segments(&ctx,&data,&packed));
+            /* Editing an existing workbook needs the raw XML whatever the size */
+            xlsx_worksheet_segments edit;
+            assert(xlsx_gen_worksheet_segments(&ctx,&data,&edit,false));
+            assert(!edit.packed && edit.total_size==plain.total_size &&
+                   edit.num_segments==plain.num_segments);
+            for(size_t j=0;j<plain.num_segments;j++)
+                assert(edit.segments[j].len==plain.segments[j].len &&
+                       !memcmp(edit.segments[j].data,plain.segments[j].data,plain.segments[j].len));
+            xlsx_segments_free(&edit);
+            assert(xlsx_gen_worksheet_segments(&ctx,&data,&packed,true));
             uint8_t *compressed; size_t compressed_size, raw_size; uint32_t crc;
             assert(xlsx_compress_parallel(&packed,&compressed,&compressed_size,&raw_size,&crc));
             assert(raw_size==plain.total_size);

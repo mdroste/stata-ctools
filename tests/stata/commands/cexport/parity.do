@@ -3098,6 +3098,42 @@ foreach f of local files {
     capture erase "temp/`f'"
 }
 
+* Writing 65,536 or more cells into an existing workbook (a new sheet, or
+* sheet modify/replace): the worksheet must reach the editor as plain XML.
+* The boundary for 10 variables is 6,554 rows.
+foreach rows in 6553 6554 70000 {
+    clear
+    set obs `rows'
+    local nv = cond(`rows' == 70000, 1, 10)
+    forvalues j = 1/`nv' {
+        generate double v`j' = _n * `j' + 0.5
+    }
+    capture erase "temp/xlsx_edit_big.xlsx"
+    export excel using "temp/xlsx_edit_big.xlsx", sheet("First") firstrow(variables)
+    local ok 1
+    foreach how in new modify replace {
+        if "`how'" == "new" local sheetopt sheet("Added")
+        else local sheetopt sheet("First", `how')
+        capture cexport excel using "temp/xlsx_edit_big.xlsx", `sheetopt' firstrow(variables)
+        if _rc {
+            local ok 0
+            test_fail "xlsx edit at `rows' rows: `how'" "rc=`=_rc'"
+            continue
+        }
+        preserve
+        if "`how'" == "new" import excel using "temp/xlsx_edit_big.xlsx", sheet("Added") firstrow clear
+        else import excel using "temp/xlsx_edit_big.xlsx", sheet("First") firstrow clear
+        capture assert _N == `rows' & v`nv' == _n * `nv' + 0.5
+        if _rc {
+            local ok 0
+            test_fail "xlsx edit at `rows' rows: `how'" "imported values differ"
+        }
+        restore
+    }
+    if `ok' test_pass "xlsx edit of an existing workbook at `rows' rows x `nv' vars"
+}
+capture erase "temp/xlsx_edit_big.xlsx"
+
 * End of cexport validation
 * Rejected options say why
 do "tests/stata/lib/message_helpers.do"

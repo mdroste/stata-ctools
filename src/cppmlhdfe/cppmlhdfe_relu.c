@@ -664,9 +664,13 @@ ST_int ppml_relu_ex3(const PPML_Options *options, HDFE_State *S, const ST_double
         }
     }
     /* As in ppmlhdfe's default non-strict ReLU check, a limit does not
-     * certify any observation as separated. IRLS still must converge. */
+     * certify any observation as separated. IRLS still must converge.
+     * *iterations < 0 tells the caller the limit was reached (ppmlhdfe says
+     * so). */
     if (options->relu_strict)
         rc = -9010;
+    else if (iterations)
+        *iterations = -options->relu_maxiter;
 done:
     S->tolerance = saved_tol;
     if (!scratch)

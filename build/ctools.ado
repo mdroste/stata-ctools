@@ -1,4 +1,4 @@
-*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
+*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
 
 program define ctools, rclass
     version 14.1
@@ -14,7 +14,7 @@ program define ctools, rclass
         exit 198
     }
 
-    local __ado_version "1.5.0"
+    local __ado_version "1.5.2"
     if "`update'" != "" {
         if "`version'`environment_check'`verbose'`permanently'" != "" | `"`threads'"' != "" {
             di as error "update may only be combined with force"
@@ -68,16 +68,31 @@ program define ctools, rclass
             di as text "Type {cmd:ctools, update force} to install release `__latest' instead."
         }
         else {
+            * Windows cannot overwrite a plugin this session has loaded: net
+            * install would stop after replacing the ado files, leaving them
+            * with the old plugin
+            if c(os) == "Windows" & "$CTOOLS_PLUGIN_LOADED" == "1" {
+                di as error "ctools: the plugin is loaded in this Stata session, and Windows cannot replace it."
+                di as error "  Restart Stata and run {cmd:ctools, update} before any other ctools command."
+                exit 498
+            }
             di as text ""
             di as text "Installing ctools `__latest'..."
             local __from "`__site'/`__tag'/build"
             capture noisily net install ctools, from("`__from'") replace
             local __rc = _rc
             if `__rc' {
-                * r(631) is net's "host not found".
                 di as error ""
                 di as error "Update failed with error code `__rc'."
-                di as error "Please check your internet connection and try again."
+                * r(631)-r(633) are net's host and connection errors, r(2) and
+                * r(601) a file not found at the source
+                if inlist(`__rc', 2, 601, 631, 632, 633) {
+                    di as error "Please check your internet connection and try again."
+                }
+                else {
+                    di as error "The installed files could not all be replaced; restart Stata and run"
+                    di as error "  {cmd:ctools, update force} before any other ctools command."
+                }
                 exit `__rc'
             }
 
@@ -266,7 +281,7 @@ program define ctools, rclass
     di as result "╚██████╗   ██║   ╚██████╔╝╚██████╔╝███████╗███████║"
     di as result " ╚═════╝   ╚═╝    ╚═════╝  ╚═════╝ ╚══════╝╚══════╝"
     di as text ""
-    di as text "  {it:C-accelerated tools for Stata}{col 56}v1.5.0"
+    di as text "  {it:C-accelerated tools for Stata}{col 56}v1.5.2"
     di as text "{hline 60}"
     di as text ""
     di as text "{ul:Data Management}"
@@ -414,6 +429,9 @@ program define _ctools_load
         di as error "  Then restart Stata, because a plugin stays loaded until Stata exits."
         exit 9
     }
+    * Stata keeps a loaded plugin until it exits: ctools, update checks this
+    * (Windows cannot replace a loaded plugin file)
+    global CTOOLS_PLUGIN_LOADED 1
     c_local __ctools_plugin "`__plugin'"
     c_local __ctools_plugin_version "`ctools_plugin_version'"
     c_local __ctools_plugin_revision "`ctools_plugin_revision'"

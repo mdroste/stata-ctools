@@ -2062,6 +2062,22 @@ noisily _ct_same_output "DESTR-03 empty dataset" "destring, replace" "cdestring,
 * SUMMARY
 * End of cdestring validation
 do "tests/stata/lib/command_edge_cases.do" cdestring
+* converted variables keep destring's display format
+capture noisily {
+    clear
+    set obs 3
+    generate str3 s1 = string(_n)
+    generate str3 s2 = string(_n)
+    generate str8 s3 = string(_n * 100000)
+    generate str8 s4 = string(_n * 100000)
+    quietly destring s1 s3, replace
+    quietly cdestring s2 s4, replace
+    assert "`: type s1'" == "`: type s2'" & "`: format s1'" == "`: format s2'"
+    assert "`: type s3'" == "`: type s4'" & "`: format s3'" == "`: format s4'"
+}
+if _rc test_fail "converted variables keep destring's display format" "r(`=_rc')"
+else test_pass "converted variables keep destring's display format"
+
 noi print_summary "cdestring"
 }
 

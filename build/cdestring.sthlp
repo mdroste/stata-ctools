@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.0 20261129}{...}
+{* *! version 1.5.2 20261202}{...}
 {viewerjumpto "Syntax" "cdestring##syntax"}{...}
 {viewerjumpto "Description" "cdestring##description"}{...}
 {viewerjumpto "Options" "cdestring##options"}{...}
@@ -238,7 +238,9 @@ variable gets the characteristics {cmd:destring} (the characters removed) and
 When the {opt verbose} option is specified, {cmd:cdestring} additionally stores:
 
 {synopt:{cmd:_cdestring_time_parse}}time to parse arguments (seconds){p_end}
-{synopt:{cmd:_cdestring_time_convert}}time to convert strings (seconds){p_end}
+{synopt:{cmd:_cdestring_time_load}}time to select rows and load inputs when the plugin varlist contains strL (seconds){p_end}
+{synopt:{cmd:_cdestring_time_convert}}time to convert strings and determine output types, including reads when all plugin inputs are fixed-width strings (seconds){p_end}
+{synopt:{cmd:_cdestring_time_store}}time to write the converted values (seconds){p_end}
 {synopt:{cmd:_cdestring_time_total}}total C plugin time (seconds){p_end}
 {synopt:{cmd:_cdestring_openmp_enabled}}1 if OpenMP is enabled, 0 otherwise{p_end}
 {synopt:{cmd:_cdestring_threads_max}}maximum available threads{p_end}

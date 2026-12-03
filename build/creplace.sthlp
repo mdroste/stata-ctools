@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.0 20261129}{...}
+{* *! version 1.5.2 20261202}{...}
 {viewerjumpto "Syntax" "creplace##syntax"}{...}
 {viewerjumpto "Description" "creplace##description"}{...}
 {viewerjumpto "Remarks" "creplace##remarks"}{...}

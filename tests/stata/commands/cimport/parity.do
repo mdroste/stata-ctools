@@ -3571,6 +3571,31 @@ foreach f of local files {
 }
 
 * End of cimport validation
+* cellrange() may start where the range itself has no cell, inside the
+* sheet's data area (a title in A1, the table in B3:D5)
+capture noisily {
+    clear
+    putexcel set "temp/cr_area.xlsx", replace
+    putexcel A1 = "Title"
+    putexcel B3 = 1 C3 = 2 D3 = 3
+    putexcel B4 = 4 C4 = 5 D4 = 6
+    putexcel B5 = 7 C5 = 8 D5 = 9
+    putexcel save
+    import excel using "temp/cr_area.xlsx", cellrange(A3:D5) clear
+    local nn = _N
+    local nk = c(k)
+    cimport excel using "temp/cr_area.xlsx", cellrange(A3:D5) clear
+    assert _N == `nn' & c(k) == `nk'
+    capture cimport excel using "temp/cr_area.xlsx", cellrange(A3:E5) clear
+    capture import excel using "temp/cr_area.xlsx", cellrange(A3:E5) clear
+    local nrc = _rc
+    capture cimport excel using "temp/cr_area.xlsx", cellrange(A3:E5) clear
+    assert _rc == `nrc'
+    erase "temp/cr_area.xlsx"
+}
+if _rc test_fail "cellrange() starting in an empty column of the data area" "r(`=_rc')"
+else test_pass "cellrange() starting in an empty column of the data area"
+
 noi print_summary "cimport"
 }
 

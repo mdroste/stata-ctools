@@ -933,9 +933,11 @@ gen x = rnormal()
 gen y = rpoisson(exp(0.3 * x))
 gen bad_exp = rnormal()
 
+capture ppmlhdfe y x, absorb(fe1) exposure(bad_exp)
+local ref_rc = _rc
 capture cppmlhdfe y x, absorb(fe1) exposure(bad_exp)
-if _rc == 198 test_pass "error: negative exposure rejected (rc=`=_rc')"
-else test_fail "error: negative exposure" "should error on non-positive exposure"
+if _rc == 459 & _rc == `ref_rc' test_pass "error: negative exposure rejected with ppmlhdfe's r(459)"
+else test_fail "error: negative exposure" "cppmlhdfe rc=`=_rc', ppmlhdfe rc=`ref_rc' (expected 459)"
 
 * SECTION 24: Additional real datasets
 noi di as text "--- Section 24: Additional Datasets ---"
@@ -1808,6 +1810,19 @@ else test_fail "PPML-16 predict's default note" "lines differ"
 capture drop pq_d1 pq_d2 pq_m1 pq_m2
 
 * Summary
+* itolerance() is bounded as ppmlhdfe bounds it
+capture noisily {
+    ctools_fixture nlswork, clear
+    keep in 1/4000
+    generate long wage = round(exp(ln_wage) * 10)
+    quietly cppmlhdfe wage tenure, absorb(idcode year)
+    matrix b0 = e(b)
+    quietly cppmlhdfe wage tenure, absorb(idcode year) itolerance(1e-5)
+    assert mreldif(e(b), b0) == 0
+}
+if _rc test_fail "itolerance() is bounded as ppmlhdfe bounds it" "r(`=_rc')"
+else test_pass "itolerance() is bounded as ppmlhdfe bounds it"
+
 print_summary "cppmlhdfe"
 
 * Reached only after the complete component script.

@@ -1,4 +1,4 @@
-*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
+*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
 *! original: ivreghdfe 1.1.4 (November 29, 2025) by Sergio Correia
 *! original: ivreg2 4.1.12 (August 14, 2024) by Christopher F Baum, Mark E Schaffer, and Steven Stillman
 *! original: see help civreghdfe for details
@@ -532,6 +532,9 @@ program define civreghdfe, eclass byable(recall)
     * (vce( or tolerance( is not one), and with noreturn, which posts
     * nothing. A fit that fails after this point leaves e() empty, as a
     * failed creghdfe does.
+    * a misspelled absorbed variable is an error of the command line: it
+    * leaves the previous results
+    if `"`absorb'"' != "" _ctools_absorb_check `absorb'
     if "`noreturn'" == "" & ///
         !ustrregexm(`"`cmdline'"', "(^|[^A-Za-z0-9_])(e[(]|_b\[|_se\[|_coef\[)") {
         ereturn clear
@@ -704,8 +707,8 @@ program define civreghdfe, eclass byable(recall)
             }
         }
         local absorb_names : list retokenize absorb_names
-        if `any_slopes' & `G' > 10 {
-            di as error "civreghdfe: at most ten absorbed intercepts and slopes are supported with heterogeneous slopes"
+        if `G' > 10 {
+            di as error "civreghdfe: at most ten absorbed intercepts and slopes are supported"
             exit 198
         }
     }
@@ -2159,13 +2162,22 @@ program define civreghdfe, eclass byable(recall)
     local __collin `civcollin'
     local __ecollin `civecollin'
 
-    * partial() variables the plugin dropped as collinear or absorbed by the FEs
+    * partial() variables the plugin dropped as collinear or absorbed by the FEs.
+    * Without absorb() ivreg2 drops them from partial() before counting, so
+    * they leave e(partial), e(partial_ct) and the small-sample degrees of
+    * freedom (n_partial_dof); with absorb() ivreghdfe still counts them.
+    local n_partial_dof = `n_partial'
+    local __pdropped ""
     if `n_partial' > 0 {
         local __k = 0
         foreach __v of local exogvars_coef {
             local ++__k
             if el(__civreghdfe_partial_flags, 1, `__k') == 2 {
                 di as text "note: `__v' omitted from partial() because of collinearity"
+                if `G' == 0 {
+                    local --n_partial_dof
+                    local __pdropped `__pdropped' `__v'
+                }
             }
         }
     }
@@ -2673,9 +2685,14 @@ program define civreghdfe, eclass byable(recall)
     ereturn local ecollin "`__ecollin'"
     ereturn scalar nocollin = ("`nocollin'" != "")
     * partial(): the partialled-out terms, which e(b) leaves out (predict needs them)
-    ereturn scalar partial_ct = `n_partial'
+    ereturn scalar partial_ct = `n_partial_dof'
     * (without _cons, as ivreg2 lists them)
-    if `n_partial' > 0 ereturn local partial "`: list partial_terms - __pc'"
+    if `n_partial_dof' > 0 ereturn local partial "`: list partial_terms - __pc'"
+    if "`__pdropped'" != "" {
+        local __pkept `e(partial)'
+        local __pkept : list __pkept - __pdropped
+        ereturn local partial "`__pkept'"
+    }
 
     * ivreg2's e(model): liml (LIML, Fuller's LIML, liml with kclass()),
     * kclass, cue (CUE, b0()), gmm2s, gmmw (wmatrix(), set below), iv, or
@@ -2756,7 +2773,7 @@ program define civreghdfe, eclass byable(recall)
     if "`small'`absorb'" == "" {
         if `vce_type' < 2 local F_wald = `F_wald' * `df_r' / (`N_used' - `dofminus')
         else local F_wald = `F_wald' * `df_r'/(`df_r'+1) * ///
-            (`N_used'-`K'-`sdofminus'-cond("`nopartialsmall'"=="",`n_partial',0))/(`N_used'-1)
+            (`N_used'-`K'-`sdofminus'-cond("`nopartialsmall'"=="",`n_partial_dof',0))/(`N_used'-1)
     }
     if `__bs' {
         ereturn scalar chi2 = `bs_chi2'
@@ -2857,7 +2874,7 @@ program define civreghdfe, eclass byable(recall)
     * partialled-out constant (the absorbed effects with absorb()). Also
     * ivreg2's sdofminus, partialcons and cons.
     local __partialcons = cond(`G' > 0, max(1, `df_a_for_vce'), `partial_cons')
-    local __iv_sdof = `sdofminus' + cond(`G' > 0 | "`nopartialsmall'" == "", `n_partial', 0) + ///
+    local __iv_sdof = `sdofminus' + cond(`G' > 0 | "`nopartialsmall'" == "", `n_partial_dof', 0) + ///
         cond(`G' > 0, `__partialcons', 0)
     ereturn scalar df_m = `model_df' + `__iv_sdof' - `__partialcons'
     ereturn scalar sdofminus = `__iv_sdof'
@@ -2906,7 +2923,7 @@ program define civreghdfe, eclass byable(recall)
         local sdofminus = max(1, `df_a_for_vce') + `sdofminus' + `n_partial' + `dofminus'
     }
     else {
-        local sdofminus = `sdofminus' + `dofminus' + cond("`nopartialsmall'" == "", `n_partial', 0)
+        local sdofminus = `sdofminus' + `dofminus' + cond("`nopartialsmall'" == "", `n_partial_dof', 0)
     }
     * Use K (plugin's non-collinear count) not K_total, so vars absorbed by FE
     * don't inflate the denominator (matches df_r = N - K - df_a from plugin)
@@ -5500,6 +5517,31 @@ void _civreghdfe_collin_rules()
 end
 
 * ctools-helpers:begin (generated by scripts/sync_release.py from src/ado; edit those files)
+* ctools: an absorb() list names variables that exist
+* _ctools_absorb_check terms: the base variables of absorb() terms (i.x,
+* x#y, id##c.(x z), newvar=term) must exist, so that a misspelled name is an
+* error of the command line, raised (r(111), as unab gives it) before an
+* estimator releases the previous estimation results. Only tokens that are
+* plain names are checked; anything else is left to the full parser.
+program define _ctools_absorb_check
+    version 14.1
+    * the terms, without suboptions (, savefe ...)
+    local terms `"`0'"'
+    if strpos(`"`terms'"', ",") local terms = substr(`"`terms'"', 1, strpos(`"`terms'"', ",") - 1)
+    * savefe-style targets (newvar=term) are new names, not checked
+    local terms = ustrregexra(`"`terms'"', "[A-Za-z_][A-Za-z0-9_]*[ ]*=", " ")
+    local terms : subinstr local terms "#" " ", all
+    local terms : subinstr local terms "(" " ", all
+    local terms : subinstr local terms ")" " ", all
+    foreach term of local terms {
+        * the variable of a factor or continuous prefix (i., c., ib2.)
+        local base = ustrregexra(`"`term'"', "^.*[.]", "")
+        if !ustrregexm(`"`base'"', "^[A-Za-z_][A-Za-z0-9_]*$") continue
+        capture unab __ctools_chk : `base', max(1)
+        if _rc unab __ctools_chk : `base', max(1)
+    }
+end
+
 * ctools: drop the scalars and matrices a command and its plugin leave behind
 * _ctools_cleanup <command> [<command> ...] drops every scalar and matrix
 * named __<command>_* or _<command>_*.
@@ -6743,6 +6785,9 @@ program define _ctools_load
         di as error "  Then restart Stata, because a plugin stays loaded until Stata exits."
         exit 9
     }
+    * Stata keeps a loaded plugin until it exits: ctools, update checks this
+    * (Windows cannot replace a loaded plugin file)
+    global CTOOLS_PLUGIN_LOADED 1
     c_local __ctools_plugin "`__plugin'"
     c_local __ctools_plugin_version "`ctools_plugin_version'"
     c_local __ctools_plugin_revision "`ctools_plugin_revision'"

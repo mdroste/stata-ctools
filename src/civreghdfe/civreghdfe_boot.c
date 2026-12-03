@@ -1908,6 +1908,7 @@ ST_retcode civreghdfe_wild_setup(const char *args)
     in->fuller_adj =
         m->est_method == 2 ? m->fuller_alpha / ((ST_double)m->N_eff - (ST_double)m->K_iv_fit) : 0.0;
     in->vce = vcetype;
+    in->fweights = m->weights && m->weight_type == 2;
     in->vce_id = m->wb_vce;
     in->G = G;
     in->boot_id = m->wb_boot;

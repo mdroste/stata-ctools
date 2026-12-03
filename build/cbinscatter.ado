@@ -1,4 +1,4 @@
-*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
+*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
 *! original: binscatter 7.02 (November 24, 2013) by Michael Stepner
 *! original: binsreg 2.2 (August 20, 2026) by Matias D. Cattaneo, Richard K. Crump, Max H. Farrell, and Yingjie Feng
 *! original: see help cbinscatter for details
@@ -638,53 +638,6 @@ program define _cbinscatter_impl, eclass
         di as text "(dropped " as result `N_dropped' as text " observations due to missing values)"
     }
 
-    * Save bin data if requested. The bins are built in a frame of their own
-    * (Stata 16 or later), so the data in memory are neither copied nor
-    * cleared; before Stata 16 they are preserved (on disk above
-    * c(max_preservemem)) and restored.
-    if "`savedata'" != "" {
-        if c(stata_version) >= 16 {
-            tempname binframe
-            frame create `binframe'
-            frame `binframe': _cbinscatter_savebins `"`savedata'"'
-            frame drop `binframe'
-        }
-        else {
-            preserve
-            _cbinscatter_savebins `"`savedata'"'
-            restore
-        }
-        di as text "(bin data saved to " as result "`savedata'" as text ")"
-        if `save_csv' {
-            local bykeys
-            forvalues g = 1/`actual_num_groups' {
-                local bykeys `"`bykeys' `"`by_key`g''"'"'
-            }
-            local save_gropts
-            if `"`title'"' != "" local save_gropts `"`save_gropts' title(`title')"'
-            if `"`ytitle'"' != "" local save_gropts `"`save_gropts' ytitle(`ytitle')"'
-            if `"`xtitle'"' != "" local save_gropts `"`save_gropts' xtitle(`xtitle')"'
-            if `"`legend'"' != "" local save_gropts `"`save_gropts' legend(`legend')"'
-            local save_gropts `"`save_gropts' `options'"'
-            local save_coefs
-            if `linetype_num' > 0 local save_coefs coefs(__cbinscatter_fit_basis)
-            local save_discrete
-            if "`discrete'" != "" | `discrete_used' local save_discrete discrete
-            local save_connect
-            if "`linetype_lower'" == "connect" local save_connect connect
-            local save_by
-            if "`by_orig'" != "" local save_by by(`by_orig')
-            local save_xq
-            if "`xq'" != "" local save_xq xq
-            _cbinscatter_savecsv, file(`"`savedata'"') yvars(`depvar') xvar(`xvar') ///
-                ngroups(`actual_num_groups') bins(__cbinscatter_bins) linetype(`linetype_num') ///
-                nquantiles(`nquantiles') `save_xq' ///
-                `save_coefs' `save_connect' `save_discrete' rd(`rd') `save_by' bykeys(`bykeys') ///
-                colors(`colors') mcolors(`mcolors') lcolors(`lcolors') msymbols(`msymbols') ///
-                gropts(`save_gropts') `savereplace'
-        }
-    }
-
     * Create graph if not suppressed
     if `__timing' quietly _ctools_clock __ct_graph
     local graphcmd
@@ -835,6 +788,55 @@ program define _cbinscatter_impl, eclass
     }
 
     if `__timing' quietly _ctools_clock __ct_graphed
+
+    * savedata() after the graph, as binscatter: a graph error leaves no
+    * file written (or replaced) by a failed command
+    * Save bin data if requested. The bins are built in a frame of their own
+    * (Stata 16 or later), so the data in memory are neither copied nor
+    * cleared; before Stata 16 they are preserved (on disk above
+    * c(max_preservemem)) and restored.
+    if "`savedata'" != "" {
+        if c(stata_version) >= 16 {
+            tempname binframe
+            frame create `binframe'
+            frame `binframe': _cbinscatter_savebins `"`savedata'"'
+            frame drop `binframe'
+        }
+        else {
+            preserve
+            _cbinscatter_savebins `"`savedata'"'
+            restore
+        }
+        di as text "(bin data saved to " as result "`savedata'" as text ")"
+        if `save_csv' {
+            local bykeys
+            forvalues g = 1/`actual_num_groups' {
+                local bykeys `"`bykeys' `"`by_key`g''"'"'
+            }
+            local save_gropts
+            if `"`title'"' != "" local save_gropts `"`save_gropts' title(`title')"'
+            if `"`ytitle'"' != "" local save_gropts `"`save_gropts' ytitle(`ytitle')"'
+            if `"`xtitle'"' != "" local save_gropts `"`save_gropts' xtitle(`xtitle')"'
+            if `"`legend'"' != "" local save_gropts `"`save_gropts' legend(`legend')"'
+            local save_gropts `"`save_gropts' `options'"'
+            local save_coefs
+            if `linetype_num' > 0 local save_coefs coefs(__cbinscatter_fit_basis)
+            local save_discrete
+            if "`discrete'" != "" | `discrete_used' local save_discrete discrete
+            local save_connect
+            if "`linetype_lower'" == "connect" local save_connect connect
+            local save_by
+            if "`by_orig'" != "" local save_by by(`by_orig')
+            local save_xq
+            if "`xq'" != "" local save_xq xq
+            _cbinscatter_savecsv, file(`"`savedata'"') yvars(`depvar') xvar(`xvar') ///
+                ngroups(`actual_num_groups') bins(__cbinscatter_bins) linetype(`linetype_num') ///
+                nquantiles(`nquantiles') `save_xq' ///
+                `save_coefs' `save_connect' `save_discrete' rd(`rd') `save_by' bykeys(`bykeys') ///
+                colors(`colors') mcolors(`mcolors') lcolors(`lcolors') msymbols(`msymbols') ///
+                gropts(`save_gropts') `savereplace'
+        }
+    }
 
     * binscatter's e(sample), e(y1_coefs) (each fit's coefficients, x terms
     * first, rows by#:rd#) and, for a numeric by(), e(byvalues)
@@ -1631,69 +1633,6 @@ program define _cbinscatter_multi, eclass
         }
     }
 
-    if `"`savedata'"' != "" {
-        tempname allbins
-        forval j = 1/`ynum' {
-            tempname bj
-            matrix `bj' = J(rowsof(`bins`j''), 1, `j'), `bins`j''
-            if `j' == 1 matrix `allbins' = `bj'
-            else matrix `allbins' = `allbins' \ `bj'
-        }
-        preserve
-        quietly {
-            clear
-            svmat `allbins'
-            rename (`allbins'1 `allbins'2 `allbins'3 `allbins'4 `allbins'5 `allbins'6) ///
-                (y_index by_group bin_id x_mean y_mean n_obs)
-            drop if missing(bin_id)
-            generate str32 depvar = ""
-            forval j = 1/`ynum' {
-                replace depvar = "`: word `j' of `yvars''" if y_index == `j'
-            }
-            order depvar, after(y_index)
-            save `"`savedata'"', replace
-        }
-        restore
-        di as text "(bin data saved to " as result `"`savedata'"' as text ")"
-        if `save_csv' {
-            local bykeys
-            local coefs_list
-            local bins_list
-            forval g = 1/`ngroups' {
-                local bykeys `"`bykeys' `"`by_key`g''"'"'
-            }
-            forval j = 1/`ynum' {
-                local bins_list `bins_list' `bins`j''
-                if `has_fit' local coefs_list `coefs_list' `basis`j''
-            }
-            local lt = lower("`ltype'")
-            local lt_num = cond(inlist("`lt'", "none", "n", "connect"), 0, ///
-                cond(inlist("`lt'", "quadratic", "qfit"), 2, cond("`lt'" == "cubic", 3, 1)))
-            local save_coefs
-            if `has_fit' & `lt_num' > 0 local save_coefs coefs(`coefs_list')
-            local save_discrete
-            if `discrete_used' local save_discrete discrete
-            local save_connect
-            if "`lt'" == "connect" local save_connect connect
-            local save_by
-            if "`by'" != "" local save_by by(`by')
-            local save_gropts
-            if `"`title'"' != "" local save_gropts `"`save_gropts' title(`title')"'
-            if `"`ytitle'"' != "" local save_gropts `"`save_gropts' ytitle(`ytitle')"'
-            if `"`xtitle'"' != "" local save_gropts `"`save_gropts' xtitle(`xtitle')"'
-            if `"`legend'"' != "" local save_gropts `"`save_gropts' legend(`legend')"'
-            local save_gropts `"`save_gropts' `options'"'
-            local save_xq
-            if "`xq'" != "" local save_xq xq
-            _cbinscatter_savecsv, file(`"`savedata'"') yvars(`yvars') xvar(`xvar') ///
-                ngroups(`ngroups') bins(`bins_list') linetype(`lt_num') ///
-                nquantiles(`nq') `save_xq' ///
-                `save_coefs' `save_connect' `save_discrete' rd(`rd') `save_by' bykeys(`bykeys') ///
-                colors(`colors') mcolors(`mcolors') lcolors(`lcolors') msymbols(`msymbols') ///
-                gropts(`save_gropts') `replace'
-        }
-    }
-
     if `__timing' quietly _ctools_clock __ct_graph
     if "`nograph'" == "" {
         local colorlist "navy maroon forest_green dkorange teal cranberry lavender khaki sienna emidblue emerald brown erose gold bluishgray"
@@ -1796,6 +1735,71 @@ program define _cbinscatter_multi, eclass
     }
 
     if `__timing' quietly _ctools_clock __ct_graphed
+
+    * savedata() after the graph, as binscatter: a graph error leaves no
+    * file written (or replaced) by a failed command
+    if `"`savedata'"' != "" {
+        tempname allbins
+        forval j = 1/`ynum' {
+            tempname bj
+            matrix `bj' = J(rowsof(`bins`j''), 1, `j'), `bins`j''
+            if `j' == 1 matrix `allbins' = `bj'
+            else matrix `allbins' = `allbins' \ `bj'
+        }
+        preserve
+        quietly {
+            clear
+            svmat `allbins'
+            rename (`allbins'1 `allbins'2 `allbins'3 `allbins'4 `allbins'5 `allbins'6) ///
+                (y_index by_group bin_id x_mean y_mean n_obs)
+            drop if missing(bin_id)
+            generate str32 depvar = ""
+            forval j = 1/`ynum' {
+                replace depvar = "`: word `j' of `yvars''" if y_index == `j'
+            }
+            order depvar, after(y_index)
+            save `"`savedata'"', replace
+        }
+        restore
+        di as text "(bin data saved to " as result `"`savedata'"' as text ")"
+        if `save_csv' {
+            local bykeys
+            local coefs_list
+            local bins_list
+            forval g = 1/`ngroups' {
+                local bykeys `"`bykeys' `"`by_key`g''"'"'
+            }
+            forval j = 1/`ynum' {
+                local bins_list `bins_list' `bins`j''
+                if `has_fit' local coefs_list `coefs_list' `basis`j''
+            }
+            local lt = lower("`ltype'")
+            local lt_num = cond(inlist("`lt'", "none", "n", "connect"), 0, ///
+                cond(inlist("`lt'", "quadratic", "qfit"), 2, cond("`lt'" == "cubic", 3, 1)))
+            local save_coefs
+            if `has_fit' & `lt_num' > 0 local save_coefs coefs(`coefs_list')
+            local save_discrete
+            if `discrete_used' local save_discrete discrete
+            local save_connect
+            if "`lt'" == "connect" local save_connect connect
+            local save_by
+            if "`by'" != "" local save_by by(`by')
+            local save_gropts
+            if `"`title'"' != "" local save_gropts `"`save_gropts' title(`title')"'
+            if `"`ytitle'"' != "" local save_gropts `"`save_gropts' ytitle(`ytitle')"'
+            if `"`xtitle'"' != "" local save_gropts `"`save_gropts' xtitle(`xtitle')"'
+            if `"`legend'"' != "" local save_gropts `"`save_gropts' legend(`legend')"'
+            local save_gropts `"`save_gropts' `options'"'
+            local save_xq
+            if "`xq'" != "" local save_xq xq
+            _cbinscatter_savecsv, file(`"`savedata'"') yvars(`yvars') xvar(`xvar') ///
+                ngroups(`ngroups') bins(`bins_list') linetype(`lt_num') ///
+                nquantiles(`nq') `save_xq' ///
+                `save_coefs' `save_connect' `save_discrete' rd(`rd') `save_by' bykeys(`bykeys') ///
+                colors(`colors') mcolors(`mcolors') lcolors(`lcolors') msymbols(`msymbols') ///
+                gropts(`save_gropts') `replace'
+        }
+    }
 
     * binscatter's e(sample), e(y#_coefs) and e(byvalues)
     ereturn post, esample(`touse')
@@ -2204,6 +2208,9 @@ program define _ctools_load
         di as error "  Then restart Stata, because a plugin stays loaded until Stata exits."
         exit 9
     }
+    * Stata keeps a loaded plugin until it exits: ctools, update checks this
+    * (Windows cannot replace a loaded plugin file)
+    global CTOOLS_PLUGIN_LOADED 1
     c_local __ctools_plugin "`__plugin'"
     c_local __ctools_plugin_version "`ctools_plugin_version'"
     c_local __ctools_plugin_revision "`ctools_plugin_revision'"

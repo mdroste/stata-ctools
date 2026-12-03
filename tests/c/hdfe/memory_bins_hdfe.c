@@ -143,7 +143,14 @@ int main(int argc, char **argv)
     fflush(stdout);
     assert(alive == 0);
     if (failure)
-        assert(rc == CBINSCATTER_ERR_MEMORY);
+    {
+        /* An allocation of the coefficient solver that fails is retried on
+         * the rows (partial_out_columns), which need less memory: then the
+         * projection must still be exact. Any other failure is r(920). */
+        assert(rc == CBINSCATTER_ERR_MEMORY || rc == 0);
+        if (rc == 0)
+            assert(dropped == 0 && error < 1e-9 && group_mean < 1e-10);
+    }
     else if (maxiter <= 1)
         assert(rc == CBINSCATTER_ERR_HDFE);
     else

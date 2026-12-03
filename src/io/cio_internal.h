@@ -67,6 +67,7 @@ typedef struct
     size_t nlabels;
     char datalabel[1025], kind[24];
     int error;
+    int maxvar; /* c(maxvar), the variables a ReadStat file may have (0: 32767) */
     int shp_blob, shp_z, shp_m, shp_order;
     int raw_storage;
     /* SAS/SPSS selection, applied while reading as native does: select holds

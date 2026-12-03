@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.0 20261129}{...}
+{* *! version 1.5.2 20261202}{...}
 {viewerjumpto "Syntax" "crangestat##syntax"}{...}
 {viewerjumpto "Description" "crangestat##description"}{...}
 {viewerjumpto "Options" "crangestat##options"}{...}
@@ -318,7 +318,10 @@ window with no nonmissing source values after exclusions, {opt count} and
 observation even with {opt excludeself}, and {opt missing} then counts it as
 missing. Standard
 deviation and variance require two nonmissing values. Skewness and kurtosis
-use population moments and are missing when the variance is zero.
+use population moments and are missing when the variance is zero. As in
+{cmd:rangestat}, an unweighted {opt skewness} or {opt kurtosis} of several
+variables uses, in each window, only the observations where none of them is
+missing.
 
 
 {marker examples}{...}

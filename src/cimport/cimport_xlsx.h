@@ -129,6 +129,8 @@ typedef struct XLSXContext {
      * the data area that native checks cellrange() against. */
     int area_max_col;         /* last column with a value (0-based), -1 if none */
     int area_max_row;         /* last row element or valued cell (1-based) */
+    int area_min_col;         /* first column with a cell element (0-based), INT32_MAX if none */
+    int area_min_row;         /* first row element or cell (1-based), INT32_MAX if none */
     /* Most cells the dense storage may hold (0 = no limit); set by callers
      * so an impossible shape fails with r(909) before memory is touched. */
     size_t max_cells;

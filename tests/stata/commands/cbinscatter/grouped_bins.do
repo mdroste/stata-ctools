@@ -36,6 +36,21 @@ end
 capture noisily p1_bins
 if _rc test_fail "P1 bins" "r(`=_rc')"
 else test_pass "P1 bins"
+* a qfit group of two observations is fitted, as binscatter
+capture noisily {
+    clear
+    set obs 12
+    generate g = cond(_n <= 2, 1, 2)
+    generate x = _n
+    generate y = x^2 + mod(_n, 3)
+    quietly binscatter y x, by(g) linetype(qfit)
+    matrix rc = e(y1_coefs)
+    quietly cbinscatter y x, by(g) linetype(qfit) nograph
+    assert mreldif(e(y1_coefs), rc) < 1e-7
+}
+if _rc test_fail "a qfit group of two observations is fitted, as binscatter" "r(`=_rc')"
+else test_pass "a qfit group of two observations is fitted, as binscatter"
+
 print_summary "grouped_bins"
 
 * Reached only after the complete component script.

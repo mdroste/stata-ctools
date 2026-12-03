@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.0 20261129}{...}
+{* *! version 1.5.2 20261202}{...}
 {viewerjumpto "Syntax" "cgeonear##syntax"}{...}
 {viewerjumpto "Description" "cgeonear##description"}{...}
 {viewerjumpto "Options for nearest neighbors" "cgeonear##options_near"}{...}
@@ -180,7 +180,8 @@ location. A string identifier cannot be compared with a numeric one
 
 {phang}{opt genstub(str)} names the neighbor variables {it:str} and
 {cmd:km_to_}{it:str} (or {it:str}{it:#} and {cmd:km_to_}{it:str}{it:#}) in
-place of {cmd:nid}. The variables must not exist (error 110).
+place of {cmd:nid}. As in {cmd:geonear}, a variable that already has one of
+these names keeps its values; only the others are added.
 
 {dlgtab:Long form only}
 
@@ -277,9 +278,9 @@ number of Vincenty iterations.
 
 {pstd}Where the nearest-neighbor form differs from {cmd:geonear} 2.0.3:
 
-{phang2}o In wide form, an existing variable with the name of a result
-variable causes error 110; {cmd:geonear} leaves its values in place and adds
-the others. A variable named {cmd:_merge} is allowed.{p_end}
+{phang2}o In wide form, a variable named {cmd:_merge} is allowed. (An
+existing variable with the name of a result variable keeps its values, as in
+{cmd:geonear}.){p_end}
 {phang2}o In wide form, observations with the same {it:baseid} keep their
 order. Data already in {it:baseid} order are left as they are; others are
 reordered and marked as sorted by {it:baseid}. {cmd:geonear} orders them by

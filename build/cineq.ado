@@ -1,4 +1,4 @@
-*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
+*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
 *! C-accelerated inequality measures and distributional statistics
 *! original: ineqdeco 2.2.0 (March 2024) by Stephen P. Jenkins
 *! original: ineqdec0 2.2.0 (March 2024) by Stephen P. Jenkins
@@ -148,18 +148,18 @@ program define _cineq_impl, rclass
     local cineq_shown `stats'
     if `"`stats'"' == "" local cineq_shown p90p10 p90p50 p10p50 p75p25 gem1 ge0 ge1 ge2 gini ahalf a1 a2
     if "`welfare'" != "" local cineq_shown `cineq_shown' `welfstats'
+    * the ordinates and shares at the exact fractions k/# (the plugin names
+    * them by the %9.0g values, as lorenz# and share(#-#) would be)
     foreach opt in lorenz glorenz {
         if ``opt'' {
             forvalues k = 1/`=``opt''-1' {
-                local cineq_shown `cineq_shown' `opt'`=string(100*`k'/``opt'', "%9.0g")'
+                local cineq_shown `cineq_shown' `opt'(`k'/``opt'')
             }
         }
     }
     if `shares' {
         forvalues k = 1/`shares' {
-            local lo = string(100*(`k'-1)/`shares', "%9.0g")
-            local hi = string(100*`k'/`shares', "%9.0g")
-            local cineq_shown `cineq_shown' share(`lo'-`hi')
+            local cineq_shown `cineq_shown' share(`k'/`shares')
         }
     }
     foreach nu of local sgini {
@@ -370,6 +370,12 @@ program define _cineq_impl, rclass
     local threadopt
     if `threads' > 0 local threadopt threads(`threads')
     local nstrata : word count `strata'
+    * The plugin groups by(), cluster() and strata() (or by() and bygroup())
+    * together, at most 64 variables
+    if `nby' + `nstrata' + ("`cluster'" != "") > 64 | `nby' + ("`bygroup'" != "") > 64 {
+        di as error "too many variables in by(), bygroup(), cluster() and strata(); at most 64 together"
+        exit 103
+    }
     local bootopt
     if `reps' > 0 {
         if `"`seed'"' == "" {
@@ -1555,6 +1561,9 @@ program define _ctools_load
         di as error "  Then restart Stata, because a plugin stays loaded until Stata exits."
         exit 9
     }
+    * Stata keeps a loaded plugin until it exits: ctools, update checks this
+    * (Windows cannot replace a loaded plugin file)
+    global CTOOLS_PLUGIN_LOADED 1
     c_local __ctools_plugin "`__plugin'"
     c_local __ctools_plugin_version "`ctools_plugin_version'"
     c_local __ctools_plugin_revision "`ctools_plugin_revision'"

@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.0 20261129}{...}
+{* *! version 1.5.2 20261202}{...}
 {viewerjumpto "Syntax" "cppmlhdfe##syntax"}{...}
 {viewerjumpto "Description" "cppmlhdfe##description"}{...}
 {viewerjumpto "Options" "cppmlhdfe##options"}{...}
@@ -117,7 +117,7 @@ regressors are allowed.
 
 {phang}
 {opt exposure(varname)} specifies an exposure variable. This adds the logarithm of {it:varname} to the linear predictor. Values must
-be positive. It cannot be combined with {opt offset()}.
+be positive (otherwise error 459, as {cmd:ppmlhdfe}). It cannot be combined with {opt offset()}.
 
 {phang}
 {opt offset(varname)} specifies an offset variable that enters the linear

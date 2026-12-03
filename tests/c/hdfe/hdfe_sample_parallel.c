@@ -63,6 +63,7 @@ static ST_int ref_ppml_select(const double *y, ST_int *const *lev, const ST_int 
                               ST_int *mask, ST_int *ns, ST_int *nz, const ST_int *slope_only,
                               ST_int keep_singletons, ST_int check_separation)
 {
+    (void)slope_only; /* screened like every other term */
     ST_int *cnt[3] = {0};
     unsigned char *pos[3] = {0};
     *ns = *nz = 0;
@@ -86,7 +87,9 @@ static ST_int ref_ppml_select(const double *y, ST_int *const *lev, const ST_int 
             int singleton = 0, separated = 0;
             for (int g = 0; g < G; g++) {
                 singleton |= !keep_singletons && cnt[g][lev[g][i] - 1] == 1;
-                separated |= check_separation && !(slope_only && slope_only[g]) && !pos[g][lev[g][i] - 1];
+                /* every absorbed term, slope-only ones included, as
+                 * ppmlhdfe's drop_singletons(zero_threshold) on each absvar */
+                separated |= check_separation && !pos[g][lev[g][i] - 1];
             }
             if (singleton || separated) {
                 mask[i] = 0;

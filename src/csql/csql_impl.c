@@ -1425,6 +1425,28 @@ static void combo_take(void *arg, char **t, size_t *l, int n)
 /* COPY <table | (query)> TO 'file.dta' [(FORMAT dta, PARTITION_BY (cols),
  * OVERWRITE_OR_IGNORE)]: through csql's .dta writer. With PARTITION_BY, a
  * folder of Hive partitions, path/col=value/.../data_0.dta. */
+
+/* The hive folder of one partition: path/col=value/... (NULL for a missing
+ * value), the column names without their quotes */
+static void copy_partition_dir(csql_buf *dir, const char *path, char (*cols)[256], size_t ncols,
+                               char **vals)
+{
+    csql_buf_str(dir, path);
+    for (size_t k = 0; k < ncols; k++) {
+        const char *v = vals[k];
+        char name[256];
+        size_t o2 = 0;
+        for (const char *s = cols[k]; *s && o2 + 1 < sizeof(name); s++)
+            if (*s != '"') name[o2++] = *s;
+        name[o2] = '\0';
+        csql_buf_str(dir, "/");
+        csql_buf_str(dir, name);
+        csql_buf_str(dir, "=");
+        if (v) hive_value(dir, v);
+        else csql_buf_str(dir, "NULL");
+    }
+}
+
 static int copy_dta(csql_ctx *ctx, const char *sql, const csql_copy_stmt *cp, const run_opts *o, const run_args *a,
                     const char *prefix, int64_t *rows)
 {
@@ -1508,22 +1530,23 @@ static int copy_dta(csql_ctx *ctx, const char *sql, const csql_copy_stmt *cp, co
         rc = b.p ? query_texts(ctx, b.p, (int)ncols, combo_take, &combos, NULL) : 920;
         if (!rc && combos.failed) rc = 920;
     }
+    /* Without OVERWRITE_OR_IGNORE, every partition file is checked before
+     * any is written, so a conflict leaves the folder as it was */
+    for (size_t r = 0; !rc && !cp->overwrite && r < combos.nrows; r++) {
+        csql_buf dir = {0};
+        copy_partition_dir(&dir, cp->path, cols, ncols, combos.vals + r * ncols);
+        csql_buf_str(&dir, "/data_0.dta");
+        if (!dir.p) rc = 920;
+        else if (file_exists(dir.p)) {
+            snprintf(ctx->error, sizeof(ctx->error), "%sfile %s already exists; add OVERWRITE_OR_IGNORE (saving(..., replace))",
+                     prefix, dir.p);
+            rc = 602;
+        }
+        csql_buf_free(&dir);
+    }
     for (size_t r = 0; !rc && r < combos.nrows; r++) {
         csql_buf dir = {0}, q = {0};
-        csql_buf_str(&dir, cp->path);
-        for (size_t k = 0; k < ncols; k++) {
-            const char *v = combos.vals[r * ncols + k];
-            char name[256];
-            size_t o2 = 0;
-            for (const char *s = cols[k]; *s && o2 + 1 < sizeof(name); s++)
-                if (*s != '"') name[o2++] = *s;
-            name[o2] = '\0';
-            csql_buf_str(&dir, "/");
-            csql_buf_str(&dir, name);
-            csql_buf_str(&dir, "=");
-            if (v) hive_value(&dir, v);
-            else csql_buf_str(&dir, "NULL");
-        }
+        copy_partition_dir(&dir, cp->path, cols, ncols, combos.vals + r * ncols);
         rc = dir.p && make_dirs(dir.p) == 0 ? 0 : 603;
         if (rc) snprintf(ctx->error, sizeof(ctx->error), "%scould not make the folder %s", prefix, dir.p ? dir.p : "");
         csql_buf_str(&dir, "/data_0.dta");

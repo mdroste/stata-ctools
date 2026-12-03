@@ -333,3 +333,20 @@ def test_hdfe_failures_native():
             f"PASS batch HDFE: dummy-OLS parity, weighted orthogonality, column order, iteration limits; {cases} fault injections",
             flush=True,
         )
+
+
+def test_hdfe_state_buffers_native():
+    """HDFE state cleanup frees every per-thread buffer slot it allocated.
+
+    Allocates the per-thread solver buffers for four threads, lowers the active thread count
+    as cppmlhdfe's wild-bootstrap evaluators do, and checks that cleanup still frees every
+    slot, with eager and lazy solver vectors, under the column cap, and after every
+    allocation failure.
+    """
+    source = (ROOT / "tests/c/hdfe/state_buffers.c").read_text(encoding="utf-8")
+    source = source.replace(
+        '#include "../support/alloc.h"',
+        '#include "' + (ROOT / "tests/c/support/alloc.h").as_posix() + '"',
+    )
+    with tempfile.TemporaryDirectory(prefix="ctools-hdfe-state-buffers-") as tmp:
+        run_test(Path(tmp), "state_buffers", source)

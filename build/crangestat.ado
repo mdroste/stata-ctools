@@ -1,4 +1,4 @@
-*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
+*! version 1.5.2 20261202 github.com/mdroste/stata-ctools
 *! original: rangestat 1.1.1 (May 9, 2017) by Robert Picard, Nicholas J. Cox, and Roberto Ferrer
 *! original: see help crangestat for details
 
@@ -430,6 +430,32 @@ program define _crangestat_impl
                 local cw_masked `cw_masked' `cw_copy'
             }
             local spec_sources `cw_masked'
+        }
+        else if inlist(`stat_code', 21, 22) & `nspec' > 1 & "`weight'" == "" {
+            * rangestat computes skewness and kurtosis with Mata's mean() over
+            * all the variables of the specification at once, which drops
+            * the observations with a missing value of any of them: casewise
+            * within this statistic, even without the casewise option. The
+            * plugin gets copies that are missing on those observations.
+            * (Weighted calls follow summarize, detail, one variable at a
+            * time; rangestat has no weights.)
+            tempvar sk_complete
+            quietly generate byte `sk_complete' = 1
+            foreach source_var of local spec_sources {
+                capture confirm numeric variable `source_var'
+                if _rc {
+                    di as error "crangestat: source variable `source_var' must be numeric"
+                    exit 109
+                }
+                quietly replace `sk_complete' = 0 if missing(`source_var')
+            }
+            local sk_masked
+            foreach source_var of local spec_sources {
+                tempvar sk_copy
+                quietly generate double `sk_copy' = `source_var' if `sk_complete'
+                local sk_masked `sk_masked' `sk_copy'
+            }
+            local spec_sources `sk_masked'
         }
         forvalues spec_j = 1/`nspec' {
         local source_var : word `spec_j' of `spec_sources'
@@ -1110,6 +1136,9 @@ program define _ctools_load
         di as error "  Then restart Stata, because a plugin stays loaded until Stata exits."
         exit 9
     }
+    * Stata keeps a loaded plugin until it exits: ctools, update checks this
+    * (Windows cannot replace a loaded plugin file)
+    global CTOOLS_PLUGIN_LOADED 1
     c_local __ctools_plugin "`__plugin'"
     c_local __ctools_plugin_version "`ctools_plugin_version'"
     c_local __ctools_plugin_revision "`ctools_plugin_revision'"

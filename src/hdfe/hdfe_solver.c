@@ -1025,7 +1025,10 @@ ST_retcode hdfe_ensure_cg_buffers(HDFE_State *S)
 {
     if (!S->thread_cg_r || !S->thread_cg_u || !S->thread_cg_v) return 0;
     const size_t bytes = (size_t)S->N * sizeof(ST_double);
-    for (ST_int t = 0; t < S->num_threads; t++)
+    /* Never past the allocated slots, should a caller raise num_threads */
+    const ST_int slots = S->buffer_threads > 0 && S->buffer_threads < S->num_threads
+                             ? S->buffer_threads : S->num_threads;
+    for (ST_int t = 0; t < slots; t++)
     {
         if (!S->thread_cg_r[t]) S->thread_cg_r[t] = (ST_double *)malloc(bytes);
         if (!S->thread_cg_u[t]) S->thread_cg_u[t] = (ST_double *)malloc(bytes);
@@ -1111,23 +1114,40 @@ static HDFE_SolveResult partial_out_columns_impl(HDFE_State *S, ST_double *data,
         return (HDFE_SolveResult){0, 1, 1};
     }
 
+    int oom_fallback = 0; /* the coefficient solver ran out of memory */
     if (coefficients && S->maxiter >= HDFE_COEF_MIN_MAXITER)
     {
         /* prepared for this state: it is one the coefficients are solved for */
         if (prepared)
             return hdfe_coef_partial_out_prepared(S, prepared, data, N, K);
+        /* Out of memory in the coefficient solver (its scratch can grow
+         * with the largest level of an effect): the iteration on the rows
+         * below needs far less, when this state has its buffers (a caller
+         * that solves only for the coefficients may not have made them:
+         * then the 920 stands). What the solver may have subtracted from a
+         * column lies in the span of the effects, which the iteration
+         * removes anyway, so the result is the same projection. */
         if (plan)
         {
             int declined = 0;
             const HDFE_SolveResult solved =
                 hdfe_coef_partial_out_plan(S, plan, data, N, K, HDFE_COEF_AUTO, &declined);
-            if (!declined)
+            if (!declined && solved.status != 920)
                 return solved;
+            oom_fallback = !declined;
         }
         else if (hdfe_coef_applies(S))
-            return hdfe_coef_partial_out(S, data, N, K, HDFE_COEF_AUTO);
+        {
+            const HDFE_SolveResult solved = hdfe_coef_partial_out(S, data, N, K, HDFE_COEF_AUTO);
+            if (solved.status != 920)
+                return solved;
+            oom_fallback = 1;
+        }
     }
     if (need_rows && need_rows(need_ctx))
+        return (HDFE_SolveResult){920, 0, 0};
+    if (oom_fallback && (!S->thread_cg_r || !S->thread_cg_u || !S->thread_cg_v ||
+                         !S->thread_fe_means))
         return (HDFE_SolveResult){920, 0, 0};
     if (before_rows)
         before_rows(before_ctx);

@@ -305,6 +305,55 @@ _cf_ok "csql [explain] shows the plan with timings, and goes with no result opti
 csql, noprogress query("SELECT 41 + 1 AS a")
 _cf_ok "csql [noprogress] runs the query without progress lines" `=!(r(a) == 42)' ""
 
+* Value labels with extended-missing entries reach generate and Parquet as .a, .b
+clear
+set obs 4
+generate byte id = _n
+generate byte q = cond(_n == 1, 0, cond(_n == 2, 1, cond(_n == 3, .a, .b)))
+label define cf_yn 0 "no" 1 "yes" .a "refused" .b "skipped"
+label values q cf_yn
+quietly save `"`D'/cf_lab.dta"', replace
+clear
+set obs 4
+generate byte k = _n
+csql, query(`"SELECT s._n, d.q FROM stata_n s JOIN '`D'/cf_lab.dta' d ON s._n = d.id"') generate
+local t1 : label cf_yn .a
+local t2 : label cf_yn .b
+_cf_ok "csql [generate] keeps value-label entries of .a and .b" `=!("`t1'" == "refused" & "`t2'" == "skipped")' "`t1' `t2'"
+
+* A partitioned .dta write without replace checks every partition first
+clear
+set obs 1
+generate str2 s = "CA"
+generate x = 1
+capture shell rm -rf `"`D'/cf_part"'
+quietly csql, query("SELECT * FROM stata") saving(`"`D'/cf_part.dta"', partition(s))
+clear
+set obs 2
+generate str2 s = cond(_n == 1, "AK", "CA")
+generate x = _n
+capture csql, query("SELECT * FROM stata") saving(`"`D'/cf_part.dta"', partition(s))
+local rc = _rc
+local ak : dir `"`D'/cf_part"' dirs "*"
+_cf_ok "csql partitioned saving() refuses before writing any partition" `=!(`rc' == 602 & `: word count `ak'' == 1)' "rc `rc' dirs `ak'"
+
+* Format-117 files with Latin-1 text are read as UTF-8
+clear
+set obs 1
+generate str5 s = "caf" + char(233)
+quietly saveold `"`D'/cf_old13.dta"', version(13) replace
+csql, query(`"SELECT * FROM '`D'/cf_old13.dta'"') clear
+_cf_ok "csql read_dta converts Latin-1 strings of format-117 files to UTF-8" `=!(s[1] == "caf" + uchar(233))' `"`=s[1]'"'
+
+* replace refuses an ENUM column into an existing numeric variable
+clear
+set obs 3
+generate byte r = _n
+label define cf_rl 1 "North" 2 "South" 3 "East"
+label values r cf_rl
+capture csql, query("SELECT _n, CAST(CASE WHEN _n = 1 THEN 'x' ELSE 'z' END AS ENUM('z','y','x')) AS r FROM stata_n") replace
+_cf_ok "csql replace refuses an ENUM column into an existing numeric variable" `=!(_rc == 109)' "rc `=_rc'"
+
 quietly csql, close
 print_summary "csql_features"
 global CTOOLS_TEST_COMPLETE "checks"
