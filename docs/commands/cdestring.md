@@ -137,11 +137,11 @@ The README speedups come from the benchmark profile, which runs
 is a `str16` variable holding numbers with two decimals (see the
 [published results](../benchmarks/readme_profile/results.md) and
 [how the comparison is run](../performance/README.md#run-from-stata)).
-Smallest time of two passes, StataNow 19.5 MP with 4 processors for
-`destring`, 16 threads for ctools, on a machine shared with other work:
+One timed pass after an untimed warm-up of the ctools command, StataNow 19.5 MP
+with 4 processors for `destring`, 12 threads for ctools, on an Apple M4 Pro:
 
 | Observations | `destring` | `cdestring` | Speedup |
 |-------------:|-----------:|------------:|--------:|
-| 1M | 1.127 s | 0.038 s | 29.7× |
-| 10M | 11.805 s | 0.293 s | 40.3× |
-| 25M | 28.728 s | 0.741 s | 38.8× |
+| 1M | 0.475 s | 0.015 s | 31.7× |
+| 10M | 4.513 s | 0.140 s | 32.2× |
+| 25M | 11.211 s | 0.356 s | 31.5× |

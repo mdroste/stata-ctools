@@ -513,7 +513,2177 @@
     }
   },
   "comparisons_not_measured": {},
-  "command_runs": {},
+  "command_runs": {
+    "export": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "export_excel": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000
+      ]
+    },
+    "export_spss": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "export_sasxport8": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "export_dbase": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "export_pq": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "import": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "import_excel": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000
+      ]
+    },
+    "import_spss": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "import_sas": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "import_sasxport8": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "import_dbase": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "import_parquet": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "import_pq": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "sort": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "sort_str": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "merge": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "merge_11": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "join": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "joinby": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "reshape_wide": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "reshape_long": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "greshape_wide": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "greshape_long": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "fastreshape_wide": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "fastreshape_long": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "collapse_mean": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "collapse_stats": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "collapse_str": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "collapse_w": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "gcollapse_mean": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "gcollapse_stats": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "gcollapse_str": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "gcollapse_w": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "fcollapse_mean": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "fcollapse_stats": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "fcollapse_str": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "fcollapse_w": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "egen_mean": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "egen_tag": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "egen_group": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "egen_median": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "gegen_mean": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "gegen_tag": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "gegen_group": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "gegen_median": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "sample": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "bsample": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "encode": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "decode": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "destring": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "replace": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "replace_if": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "replace_float": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "replace_int": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "replace_str": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "distinct": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "gdistinct": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "ineqdeco": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "ineqdec0": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "ipolate": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "cipolate": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "tsfill": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "tsfill_full": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "tsfill_ts": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "split": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "rangejoin": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "rangejoin_wide": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "geonear": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "geodist": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "winsor": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "winsor2": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "rangestat": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "rangestat_stats": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "rangestat_x": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "binscatter": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "binscatter_controls": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "binscatter2": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "binscatter2_controls": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "binscatter2_absorb": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "binscatter2_3fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "binscatter2_4fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "binscatter2_5fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "binsreg": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "binsreg_absorb": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "binsreg_controls": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "binsreg_3fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "binsreg_4fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "binsreg_5fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "reghdfe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "reghdfe_1fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "reghdfe_3fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "reghdfe_4fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "reghdfe_5fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "reghdfe_cluster": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "reghdfe_aw": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "fereg": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "fereg_1fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "fereg_3fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "fereg_4fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "fereg_5fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "fereg_cluster": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "fereg_aw": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "ivreghdfe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "ivreghdfe_3fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "ivreghdfe_4fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "ivreghdfe_5fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "ivreghdfe_cluster": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "ppmlhdfe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "ppmlhdfe_1fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "ppmlhdfe_3fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "ppmlhdfe_4fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "ppmlhdfe_5fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "ppmlhdfe_cluster": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "feppml": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "feppml_1fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "feppml_3fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "feppml_4fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "feppml_5fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "feppml_cluster": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "hdfe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "hdfe_1fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "hdfe_3fe": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "hdfe_many": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "psmatch2": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000,
+        25000000
+      ]
+    },
+    "psmatch2_nn5": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "psmatch2_probit": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "psmatch2_ate": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    },
+    "qreg": {
+      "note": "measured again by `bench.py refresh-profile`; overrides the shared fields for this comparison",
+      "date": "2026-12-03",
+      "repetitions": 1,
+      "git_head_context": "e51525b543ea8bb885e51b1eeb553d15f6568910",
+      "uncommitted_changes": true,
+      "plugin": {
+        "name": "ctools_mac_arm.plugin",
+        "sha256": "eaea8b276def32f62639a56e53fc844e5590283e1e33d441353100be517fffd8"
+      },
+      "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "observations": [
+        1000000,
+        10000000
+      ]
+    }
+  },
   "fuzzy_join": {
     "observations": [
       1000,
@@ -529,19 +2699,19 @@
         "task": "group",
         "observations": 1000,
         "method": "ref",
-        "seconds": 0.068
+        "seconds": 0.067
       },
       {
         "task": "group",
         "observations": 1000,
         "method": "c",
-        "seconds": 0.003
+        "seconds": 0.0
       },
       {
         "task": "match",
         "observations": 1000,
         "method": "ref",
-        "seconds": 9.656
+        "seconds": 9.671
       },
       {
         "task": "match",
@@ -553,7 +2723,7 @@
         "task": "link",
         "observations": 1000,
         "method": "ref",
-        "seconds": 3.042
+        "seconds": 3.04
       },
       {
         "task": "link",
@@ -565,7 +2735,7 @@
         "task": "group",
         "observations": 2000,
         "method": "ref",
-        "seconds": 0.259
+        "seconds": 0.257
       },
       {
         "task": "group",
@@ -577,7 +2747,7 @@
         "task": "match",
         "observations": 2000,
         "method": "ref",
-        "seconds": 36.699
+        "seconds": 36.878
       },
       {
         "task": "match",
@@ -589,82 +2759,77 @@
         "task": "link",
         "observations": 2000,
         "method": "ref",
-        "seconds": 11.762
+        "seconds": 11.87
       },
       {
         "task": "link",
         "observations": 2000,
         "method": "c",
-        "seconds": 0.025
+        "seconds": 0.027
       },
       {
         "task": "group",
         "observations": 5000,
         "method": "ref",
-        "seconds": 1.644
+        "seconds": 1.636
       },
       {
         "task": "group",
         "observations": 5000,
         "method": "c",
-        "seconds": 0.006
+        "seconds": 0.007
       },
       {
         "task": "match",
         "observations": 5000,
         "method": "ref",
-        "seconds": 231.175
+        "seconds": 233.832
       },
       {
         "task": "match",
         "observations": 5000,
         "method": "c",
-        "seconds": 0.019
+        "seconds": 0.02
       },
       {
         "task": "link",
         "observations": 5000,
         "method": "ref",
-        "seconds": 33.359
+        "seconds": 33.814
       },
       {
         "task": "link",
         "observations": 5000,
         "method": "c",
-        "seconds": 0.139
+        "seconds": 0.152
       },
       {
         "task": "group",
         "observations": 50000,
         "method": "c",
-        "seconds": 0.444
+        "seconds": 0.482
       },
       {
         "task": "match",
         "observations": 50000,
         "method": "c",
-        "seconds": 1.793
+        "seconds": 1.901
       },
       {
         "task": "link_required",
         "observations": 50000,
         "method": "c",
-        "seconds": 1.056
+        "seconds": 1.137
       }
-    ]
+    ],
+    "warmup": "each cfuzzyjoin task once on 500 names, untimed"
   },
   "result_files": {
     "timings.csv": {
-      "sha256": "165e6ebf96c58db17cd578c594c3e814314f83bc1328062a68178d38d414e916"
+      "sha256": "23fcb554f909ad48eea4bae1b3145506a1f411e07b308a960d3e42065e02dfe4"
     },
     "results.md": {
-      "sha256": "29b2293ee8aefc64f651a44b7ea55540bfa59d9036a6dda88c482fb49a16d209"
-    },
-    "speedups.svg": {
-      "sha256": "bee586329348cac2e8c42bd204044813c3f31ae0af3efdc28c2a810bfae1e9b5"
-    },
-    "other_workloads.csv": {
-      "sha256": "76791a4aaacfe86fe385a34c40cecc275e2eca33432eb7e8cecb11cc1767d5b3"
+      "sha256": "952a58943d1048b9927add35bb970d7c0459fcfcdf7f37c3a4fee50b8b71ba6c"
     }
   }
 }

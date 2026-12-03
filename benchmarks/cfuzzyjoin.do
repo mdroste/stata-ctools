@@ -92,6 +92,27 @@ program define _fz_time, rclass
     return scalar seconds = `best'
 end
 
+* Warm-up: each cfuzzyjoin task once on 500 names, untimed, so the timed
+* runs find the programs compiled, the plugin loaded and its threads started.
+_fz_names 500 4001
+quietly cfuzzyjoin group name, gen(grp) threshold(0.2)
+keep id name
+tempfile wu
+quietly save `wu'
+rename (id name) (uid uname)
+tempfile wuu
+quietly save `wuu'
+quietly use `wu', clear
+quietly cfuzzyjoin match id name using `wuu', idu(uid) txtu(uname) threshold(0.6)
+_fz_names 500 4002
+tempfile wl
+quietly save `wl'
+rename id uid
+quietly bysort name city zip (uid): keep if _n == 1
+quietly save `wuu', replace
+quietly use `wl', clear
+quietly cfuzzyjoin link name city zip using `wuu', idm(id) idu(uid) gen(score) wmatch(10 2 4) wnomatch(8 1 2)
+
 foreach N of local sizes {
     * ------------------------------------------------------------ strgroup
     _fz_names `N' 4101

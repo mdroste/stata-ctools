@@ -97,14 +97,14 @@ before deleting them.
 ## Performance
 
 Seconds from the README benchmark profile (the profile's 20-variable data;
-StataNow/MP 19.5 on a Ryzen 9 9950X with 16 ctools threads; the smaller time
-of two passes):
+StataNow/MP 19.5 with 4 processors on an Apple M4 Pro, 12 ctools threads; one
+timed pass after an untimed warm-up of the ctools command):
 
 | Observations | `ipolate` | `cinterpolate` | Speedup | `cipolate` | `cinterpolate, cubic` | Speedup |
 |---:|---:|---:|---:|---:|---:|---:|
-| 1,000,000 | 1.425 | 0.025 | 57× | 1.145 | 0.027 | 42× |
-| 10,000,000 | 17.155 | 0.217 | 79× | 14.327 | 0.224 | 64× |
-| 25,000,000 | 48.366 | 0.575 | 84× | 38.848 | 0.659 | 59× |
+| 1,000,000 | 1.202 | 0.017 | 71× | 0.907 | 0.017 | 53× |
+| 10,000,000 | 12.208 | 0.146 | 84× | 9.918 | 0.144 | 69× |
+| 25,000,000 | 32.577 | 0.383 | 85× | 26.530 | 0.380 | 70× |
 
 See the [published results](../benchmarks/readme_profile/results.md) and
 [how the comparison is run](../performance/README.md).

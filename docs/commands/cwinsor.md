@@ -199,17 +199,17 @@ The README speedups come from the benchmark profile, which runs
 where `x1` is a `double` and `x2` and `x3` are `float` (see the
 [published results](../benchmarks/readme_profile/results.md) and
 [how the comparison is run](../performance/README.md#run-from-stata)).
-Smallest time of two passes, StataNow 19.5 MP with 4 processors for the Stata
-commands, 16 threads for ctools, on a machine shared with other work:
+One timed pass after an untimed warm-up of the ctools command, StataNow 19.5 MP
+with 4 processors for the Stata commands, 12 threads for ctools, on an Apple M4 Pro:
 
 | Stata command | Observations | Stata | `cwinsor` | Speedup |
 |---------------|-------------:|------:|----------:|--------:|
-| `winsor2` | 1M | 1.051 s | 0.044 s | 23.9× |
-| `winsor2` | 10M | 17.585 s | 0.393 s | 44.8× |
-| `winsor2` | 25M | 63.382 s | 1.119 s | 56.6× |
-| `gstats winsor` | 1M | 0.178 s | 0.046 s | 3.9× |
-| `gstats winsor` | 10M | 1.361 s | 0.409 s | 3.3× |
-| `gstats winsor` | 25M | 2.424 s | 0.963 s | 2.5× |
+| `winsor2` | 1M | 0.798 s | 0.021 s | 38.0× |
+| `winsor2` | 10M | 11.241 s | 0.121 s | 92.9× |
+| `winsor2` | 25M | 33.499 s | 0.302 s | 110.9× |
+| `gstats winsor` | 1M | 0.190 s | 0.020 s | 9.5× |
+| `gstats winsor` | 10M | 1.133 s | 0.127 s | 8.9× |
+| `gstats winsor` | 25M | 2.297 s | 0.282 s | 8.1× |
 
 ## Explicit reference behavior
 

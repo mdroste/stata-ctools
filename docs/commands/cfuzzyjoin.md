@@ -215,21 +215,23 @@ subcommand on the same generated firm names with typos (two or three words
 from a vocabulary of 25 syllables; 40% with a deleted, doubled or swapped
 byte): `strgroup` with `threshold(0.2)`, `matchit` (two datasets) with
 `threshold(0.6)`, and `reclink` on name, city and ZIP code with
-`wmatch(10 2 4) wnomatch(8 1 2)` and no blocking. Each command ran once on an Apple M4 Pro
-with four Stata/MP processors and 12 ctools threads. Times below 10 ms are close to the 1 ms timer resolution.
+`wmatch(10 2 4) wnomatch(8 1 2)` and no blocking. Each command ran once, cfuzzyjoin after an
+untimed warm-up, on an Apple M4 Pro with four Stata/MP processors and 12 ctools threads. Times
+below 10 ms are close to the 1 ms timer resolution; < 0.001 s is a time the timer could not
+resolve.
 
 | Original | Observations | Original | cfuzzyjoin | Speedup |
 |---|---:|---:|---:|---:|
-| `reclink` | 1,000 | 3.042 s | 0.009 s | 338× |
-| `reclink` | 2,000 | 11.762 s | 0.025 s | 470× |
-| `reclink` | 5,000 | 33.359 s | 0.139 s | 240× |
-| `matchit` | 1,000 | 9.656 s | 0.003 s | 3,219× |
-| `matchit` | 2,000 | 36.699 s | 0.005 s | 7,340× |
-| `matchit` | 5,000 | 231.175 s | 0.019 s | 12,167× |
-| `strgroup` | 1,000 | 0.068 s | 0.003 s | 23× |
-| `strgroup` | 2,000 | 0.259 s | 0.001 s | 259× |
-| `strgroup` | 5,000 | 1.644 s | 0.006 s | 274× |
+| `reclink` | 1,000 | 3.040 s | 0.009 s | 338× |
+| `reclink` | 2,000 | 11.870 s | 0.027 s | 440× |
+| `reclink` | 5,000 | 33.814 s | 0.152 s | 222× |
+| `matchit` | 1,000 | 9.671 s | 0.003 s | 3,224× |
+| `matchit` | 2,000 | 36.878 s | 0.005 s | 7,376× |
+| `matchit` | 5,000 | 233.832 s | 0.020 s | 11,692× |
+| `strgroup` | 1,000 | 0.067 s | < 0.001 s | > 67× |
+| `strgroup` | 2,000 | 0.257 s | 0.001 s | 257× |
+| `strgroup` | 5,000 | 1.636 s | 0.007 s | 234× |
 
 Observations are per dataset. At 50,000 observations per dataset, the benchmark
-times ctools alone. `cfuzzyjoin group` took 0.444 s, `cfuzzyjoin match` took 1.793 s, and
-`cfuzzyjoin link` with `required(city)` took 1.056 s.
+times ctools alone. `cfuzzyjoin group` took 0.482 s, `cfuzzyjoin match` took 1.901 s, and
+`cfuzzyjoin link` with `required(city)` took 1.137 s.

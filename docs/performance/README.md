@@ -80,7 +80,10 @@ extra `psmatch2` cases: 10M), or because an Excel sheet holds at most
 
 Each comparison times only the command. Making the test data, reloading it
 before each command and checking each result are not timed but still take
-time. To show where a run spends its time, the profiler writes the seconds of
+time. Before the timed sizes, every comparison's ctools command runs once on
+10,000 observations, untimed and unrecorded, so the timed ctools calls find
+their programs compiled, the plugin loaded and its threads started, as in a
+session that has used ctools before; nothing unloads them during the run. To show where a run spends its time, the profiler writes the seconds of
 every step to `steps.csv` and prints a `PROFILE_STEP` line after each step.
 The report lists every step and ranks the comparisons by total run time. Press
 Break to stop a run; the report then covers the steps that finished.
