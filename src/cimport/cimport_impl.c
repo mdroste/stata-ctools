@@ -1371,14 +1371,20 @@ static CImportContext *cimport_parse_csv(const char *filename, char delimiter, b
         if (whitespace) source_encoding = "ISO-8859-1";
     }
     const char *reported_encoding = source_encoding;
-#ifdef _WIN32
-    /* Windows Stata preserves the option spelling except for lowercase latin1. */
+    /* Validate user-supplied names against Java's charsets before iconv,
+     * whose accepted names depend on the host operating system. A Java
+     * charset with no identical converter passes on to native import. */
+    const char *java_name =
+        explicit_encoding ? cimport_java_charset(source_encoding) : NULL;
+    if (explicit_encoding && !java_name &&
+        !cimport_charset_native_only(source_encoding))
+      return cimport_fail(ctx, 198);
+#if defined(_WIN32) || defined(__APPLE__)
+    /* Stata preserves the option spelling except for lowercase latin1. */
     if (explicit_encoding && !strcmp(source_encoding, "latin1"))
         reported_encoding = "ISO-8859-1";
 #else
-    /* On macOS and Linux Stata reports the canonical Java charset name. */
-    const char *java_name =
-        explicit_encoding ? cimport_java_charset(source_encoding) : NULL;
+    /* Linux Stata reports the canonical Java charset name. */
     if (java_name)
         reported_encoding = java_name;
 #endif

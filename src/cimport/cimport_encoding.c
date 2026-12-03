@@ -43,6 +43,18 @@ const char *cimport_java_charset(const char *name)
     return k < 0 ? NULL : cimport_java_charsets[k].java;
 }
 
+/* A Java charset that the table leaves out because no converter decodes
+   it identically; import goes to native import delimited instead. */
+bool cimport_charset_native_only(const char *name)
+{
+    static const char iscii[] = "x-iscii91";
+    size_t n = strlen(name);
+    if (n != sizeof(iscii) - 1) return false;
+    for (size_t i = 0; i < n; i++)
+        if ((char)tolower((unsigned char)name[i]) != iscii[i]) return false;
+    return true;
+}
+
 const char *cimport_charset_converter(const char *name)
 {
     long k = cimport_java_lookup(name);
@@ -707,7 +719,7 @@ int cimport_convert_named_to_utf8(const char *data, size_t size, const char *nam
     for (size_t i=0;i<=strlen(name);i++) canonical[i]=(char)tolower((unsigned char)name[i]);
     /* Java's stateful ISCII decoder has no exact converter in our table.
      * It must not be approximated with a single Indian Windows codepage. */
-    if (!strcmp(canonical, "x-iscii91")) return CIMPORT_NATIVE_ENCODING;
+    if (cimport_charset_native_only(canonical)) return CIMPORT_NATIVE_ENCODING;
     /* ICU's UTF aliases have a big-endian default without a BOM. */
     if (!strcmp(canonical,"utf16") || !strcmp(canonical,"utf-16") ||
         !strcmp(canonical,"unicode")) {
@@ -757,12 +769,32 @@ int cimport_convert_named_to_utf8(const char *data, size_t size, const char *nam
     char *out=malloc(capacity),*input=(char*)data,*cursor=out;
     if (!out) { iconv_close(converter);return 920; }
     while (remaining) {
-        if (iconv(converter,&input,&remaining,&cursor,&space)!=(size_t)-1) break;
-        if (errno!=EILSEQ && errno!=EINVAL) {
-            free(out);iconv_close(converter);return 198;
+        size_t chunk = remaining;
+#ifdef __APPLE__
+        /* Apple's EUC-KR converter also accepts some ASCII bytes as the
+         * second byte of a Korean character. Java preserves that ASCII
+         * byte (including CSV quotes and delimiters) and drops the lead. */
+        if (!strcmp(canonical, "euc-kr")) {
+            const unsigned char *p = (const unsigned char *)input;
+            chunk = 0;
+            while (chunk < remaining) {
+                if (p[chunk] < 0x80) { chunk++; continue; }
+                if (p[chunk] < 0xa1 || p[chunk] > 0xfe || chunk + 1 == remaining ||
+                    p[chunk + 1] < 0xa1 || p[chunk + 1] > 0xfe) break;
+                chunk += 2;
+            }
         }
-        /* Native delimited import discards invalid input sequences. */
-        input++;remaining--;
+#endif
+        remaining -= chunk;
+        while (chunk) {
+            if (iconv(converter, &input, &chunk, &cursor, &space) != (size_t)-1) break;
+            if (errno != EILSEQ && errno != EINVAL) {
+                free(out); iconv_close(converter); return 198;
+            }
+            input++;
+            chunk--;
+        }
+        if (remaining) { input++; remaining--; }
     }
     iconv_close(converter);
     size_t used=(size_t)(cursor-out);

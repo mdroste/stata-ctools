@@ -432,6 +432,7 @@ typedef struct
     duckdb_database db;
     duckdb_connection con;
     int threads;           /* DuckDB's threads setting */
+    char default_memory[64]; /* DuckDB prints the limit in rounded units */
     char lib[4096];        /* the library that opened it */
     char tempdir[4096];    /* its temp_directory */
     int tempdir_own;       /* csql's own folder (no tempdir()): close removes it */
@@ -557,6 +558,9 @@ static int session_open(csql_ctx *ctx, const char *lib, const char *tempdir)
     }
     ctx->db = sess.db;
     ctx->con = sess.con;
+    if (scalar_text(ctx, "SELECT current_setting('memory_limit')", sess.default_memory,
+                    sizeof(sess.default_memory)) != 0)
+        sess.default_memory[0] = '\0';
     if (csql_stata_register(ctx) != 0 || csql_dta_register(ctx) != 0 || csql_info_register(ctx) != 0 ||
         csql_stata_fn_register(ctx) != 0) {
         session_close();
@@ -622,8 +626,8 @@ static int memory_set(csql_ctx *ctx, const char *memory, char *saved, size_t cap
 {
     saved[0] = '\0';
     if (!memory[0]) return 0;
-    if (scalar_text(ctx, "SELECT CAST(current_setting('memory_limit') AS VARCHAR)", saved, cap) != 0)
-        saved[0] = '\0';
+    if (scalar_text(ctx, "SELECT current_setting('memory_limit')", saved, cap) != 0)
+        return csql_fail("could not read the session memory limit", 198);
     csql_buf b = {0};
     csql_buf_str(&b, "SET memory_limit = ");
     csql_buf_literal(&b, memory);
@@ -641,6 +645,12 @@ static int memory_set(csql_ctx *ctx, const char *memory, char *saved, size_t cap
 static void memory_restore(csql_ctx *ctx, const char *saved)
 {
     if (!saved[0]) return;
+    /* Setting the displayed default back can progressively lower it. Let
+     * DuckDB restore its original byte count instead. */
+    if (strcmp(saved, sess.default_memory) == 0) {
+        csql_exec_quiet(ctx, "RESET memory_limit");
+        return;
+    }
     csql_buf b = {0};
     csql_buf_str(&b, "SET memory_limit = ");
     csql_buf_literal(&b, saved);

@@ -16,8 +16,8 @@ by the package and validation inventories.
 | `civreghdfe` | `CTOOLS_CMD_CIVREGHDFE` | `civreghdfe_main` | `civreghdfe_cleanup_state` |
 | `cqreg` | `CTOOLS_CMD_CQREG` | `cqreg_main` | `NULL` |
 | `cbinscatter` | `CTOOLS_CMD_CBINSCATTER` | `cbinscatter_main` | `NULL` |
-| `cencode` | `CTOOLS_CMD_CENCODE` | `cencode_main` | `NULL` |
-| `cdecode` | `CTOOLS_CMD_CDECODE` | `cdecode_main` | `NULL` |
+| `cencode` | `CTOOLS_CMD_CENCODE` | `cencode_main` | `cencode_cleanup_state` |
+| `cdecode` | `CTOOLS_CMD_CDECODE` | `cdecode_main` | `cdecode_cleanup_state` |
 | `cwinsor` | `CTOOLS_CMD_CWINSOR` | `cwinsor_main` | `cwinsor_cleanup_state` |
 | `cdestring` | `CTOOLS_CMD_CDESTRING` | `cdestring_main` | `cdestring_cleanup_state` |
 | `creplace` | `CTOOLS_CMD_OTHER` | `creplace_main` | `NULL` |
