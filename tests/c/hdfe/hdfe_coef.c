@@ -471,7 +471,7 @@ static void iteration_limit(void)
     const int base = live;
     memcpy(got, X, (size_t)d.N * 2 * sizeof(double));
     const HDFE_SolveResult r = hdfe_coef_partial_out(&S, got, d.N, 2, HDFE_COEF_AUTO);
-    assert(!r.status && r.converged && r.iterations > HDFE_COEF_PROBE_ITERATIONS && live == base);
+    assert(!r.status && r.converged && r.iterations > HDFE_COEF_PROBE_EARLY && live == base);
     double *want = malloc((size_t)d.N * 2 * sizeof(double));
     assert(want);
     S.tolerance = 1e-13;
@@ -964,6 +964,11 @@ static void thread_counts(void)
         {300000, 3, {20000, 1500, 30, 0}, 0, 1, 5, HDFE_COEF_AUTO},
         {300000, 3, {3000, 300, 30, 0}, 3, 0, 4, HDFE_COEF_AUTO},
         {300000, 4, {20000, 900, 30, 7}, 0, 0, 3, HDFE_COEF_PCG},
+        /* levels of the eliminated effect of some 3,000 rows, more than a
+         * chunk of the sweep keeps between its two loops, so they are read
+         * twice; the kept effects share cell tables */
+        {300000, 3, {100, 60, 30, 0}, 0, 0, 3, HDFE_COEF_PCG},
+        {300000, 4, {100, 60, 30, 7}, 0, 1, 4, HDFE_COEF_PCG},
         /* a kept effect of more than HCM_BIN_LEVELS levels: its sums go
          * through the bins; in the second, weighted, it has rows on 30 of
          * its levels (nested in the effect before it), which converges in a
