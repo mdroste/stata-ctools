@@ -104,6 +104,20 @@ typedef struct
     duckdb_result *res;
 } res_rows;
 
+/* A value label's value as text: .dta's integer codes 2147483621 + k are the
+ * missing values . (k = 0) and .a-.z (k = 1..26), which Stata's own readers
+ * (strtoreal in the plan, parqit's vallabs) take as text */
+static void vlabel_value_text(char *buf, size_t cap, long v)
+{
+    if (v >= 2147483621L && v <= 2147483647L) {
+        const long k = v - 2147483621L;
+        if (k == 0) snprintf(buf, cap, ".");
+        else snprintf(buf, cap, ".%c", (char)('a' + k - 1));
+    } else {
+        snprintf(buf, cap, "%ld", v);
+    }
+}
+
 static col_kind kind_of(duckdb_logical_type lt, res_col *c)
 {
     duckdb_type t = DK(get_type_id)(lt);
@@ -1464,6 +1478,14 @@ static int store_plan(csql_ctx *ctx, duckdb_result *res, const csql_out_opts *op
             if (c->kind == K_NULL) {
                 /* NULL clears a variable of either kind */
                 ttype[t] = et, twidth[t] = ew;
+            } else if (c->kind == K_ENUM && !estr) {
+                /* its codes would land under the variable's own value
+                   label, and the ENUM's texts would be lost */
+                snprintf(ctx->error, sizeof(ctx->error),
+                         "replace cannot store the ENUM column %s in the existing numeric variable; "
+                         "CAST it to VARCHAR, or store it as a new variable", c->name);
+                rc = 109;
+                break;
             } else if (estr != cstr) {
                 snprintf(ctx->error, sizeof(ctx->error), "type mismatch: %s is a %s variable, and its column holds %s",
                          c->name, estr ? "string" : "numeric", cstr ? "text" : "numbers");
@@ -1627,7 +1649,7 @@ static int store_plan(csql_ctx *ctx, duckdb_result *res, const csql_out_opts *op
                 for (size_t k = 0; k < pl.labs[l].n; k++) {
                     fputs("L ", f);
                     plan_field(f, pl.labs[l].name);
-                    snprintf(num, sizeof(num), "%ld", (long)pl.labs[l].values[k]);
+                    vlabel_value_text(num, sizeof(num), (long)pl.labs[l].values[k]);
                     plan_field(f, num);
                     plan_field(f, pl.labs[l].texts[k] ? pl.labs[l].texts[k] : "");
                     fputc('\n', f);
@@ -2316,7 +2338,7 @@ int csql_parquet_kv(csql_ctx *ctx, duckdb_prepared_statement stmt, int labels, c
             rc = rc ? rc : csql_buf_str(&vallabs, ":{\"entries\":[");
             for (size_t k = 0; !rc && k < vl->n; k++) {
                 char num[24];
-                snprintf(num, sizeof(num), "%ld", (long)vl->values[k]);
+                vlabel_value_text(num, sizeof(num), (long)vl->values[k]);
                 rc = csql_buf_str(&vallabs, k ? ",[" : "[");
                 rc = rc ? rc : csql_json_put_string(&vallabs, num, strlen(num));
                 rc = rc ? rc : csql_buf_str(&vallabs, ",");

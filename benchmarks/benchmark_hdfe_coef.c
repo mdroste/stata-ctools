@@ -12,8 +12,15 @@
  *
  * design   one effect: one onefirm onefew (rows grouped by it) onecyc onernd;
  *          two: readme fy panel wy rr sparse akmchain akmrand akmreg akmhard
- *          akmsmall school; three: wfy wfyh wfyc wfym rry fgy pyg trade u3;
- *          four: u4 wfyg wfyhg wfyr; five: u5 u5r u5b wfygg (u: units of ten
+ *          akmsmall school; three: wfy wfyh wfyc wfym rry fgy pyg trade u3
+ *          readme3 binrows occ occr wsy (readme3: the README design with 20
+ *          years in blocks; binrows: units of 64 rows and a random effect
+ *          large enough for the bins; few kept levels: firms that meet three
+ *          of 500 occupations, workers in sectors they rarely leave); four:
+ *          u4 wfyg wfyhg wfyr readme4 rd<rows> (readme4: readme3 with 500
+ *          random industries, rd<rows>: the same with firms of that many
+ *          rows); five: u5 u5r u5b wfygg readme5 (readme4 with 50 random
+ *          states; u: units of ten
  *          periods, N/250 random groups, 1000 and 100 random groups; u5r
  *          with the rows in random order, u5b with N/25 groups; wfyh:
  *          workers who rarely change firm, wfyc: firms linked in a chain,
@@ -419,6 +426,84 @@ static int design_make(design *P, const char *name, int N)
             a[i] = below(firms);
             b[i] = below(firms);
             c[i] = below(20);
+        }
+        P->G = 3;
+    }
+    else if (!strncmp(name, "readme", 6) && name[6] >= '3' && name[6] <= '5' && !name[7])
+    {
+        /* the README benchmark with three to five effects: firms in turn,
+         * 100 random groups, 20 years in blocks of N / 200 rows, 500 random
+         * industries, 50 random states */
+        const int G = name[6] - '0';
+        for (int i = 0; i < N; i++)
+        {
+            a[i] = i % firms;
+            b[i] = below(100);
+            c[i] = (i / firms) % 20;
+            if (G > 3)
+                P->id[3][i] = below(500);
+            if (G > 4)
+                P->id[4][i] = below(50);
+        }
+        P->G = G;
+    }
+    else if (!strncmp(name, "rd", 2) && atoi(name + 2) >= 2)
+    {
+        /* readme4 with firms of rd<rows> rows each (rd5, rd20, ...): where
+         * assembling S stops paying against a few iterations */
+        const int rows = atoi(name + 2);
+        const int nf = N / rows > 2 ? N / rows : 2;
+        for (int i = 0; i < N; i++)
+        {
+            a[i] = i % nf;
+            b[i] = below(100);
+            c[i] = (i / nf) % 20;
+            P->id[3][i] = below(500);
+        }
+        P->G = 4;
+    }
+    else if (!strcmp(name, "occ") || !strcmp(name, "occr"))
+    {
+        /* firms in turn whose rows are spread over three of 500
+         * occupations, neighbours along a chain of occupations (occ) or
+         * three apart (occr), and 20 years in blocks: a firm of many rows
+         * meets few kept levels, and the diagonal iterates slowly */
+        for (int i = 0; i < N; i++)
+        {
+            const int f = i % firms;
+            a[i] = f;
+            if (name[3] == 'r')
+                b[i] = (int)(((unsigned)f * 2654435761u + (unsigned)below(3) * 40503u) % 500u);
+            else
+                b[i] = clamp((int)((long long)f * 498 / firms) + below(3), 0, 499);
+            c[i] = (i / firms) % 20;
+        }
+        P->G = 3;
+    }
+    else if (!strcmp(name, "wsy"))
+    {
+        /* workers of ten rows, 300 sectors in groups of 20 that workers
+         * rarely leave, and years: few kept levels, poorly connected */
+        workers_firms(P, 10, 300, 0.05, 20, 0.01, 0);
+        int s = 0;
+        for (int i = 0; i < N; i++)
+        {
+            if (i % 10 == 0)
+                s = below(11);
+            c[i] = s + i % 10;
+        }
+        P->G = 3;
+    }
+    else if (!strcmp(name, "binrows"))
+    {
+        /* units of 64 rows in turn, a random effect large enough for the
+         * bins (at 16M rows) and 100 random groups */
+        const int units = N / 64 > 2 ? N / 64 : 2;
+        for (int i = 0; i < N; i++)
+        {
+            a[i] = i % units;
+            b[i] = below(units * 4 / 5 > 2 ? units * 4 / 5 : 2);
+            c[i] = below(100);
         }
         P->G = 3;
     }

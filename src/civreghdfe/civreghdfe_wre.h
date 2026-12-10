@@ -60,6 +60,7 @@ typedef struct
     double kclass;               /* est 3 */
     double fuller_adj;           /* est 2: alpha / (N_eff - K_iv), the fit's */
     int vce;                     /* 0 unadjusted, 1 robust, 2 one-way cluster */
+    int fweights;                /* 1: w are frequency weights (a row stands for w copies) */
     const ST_int *vce_id;        /* vce 2: N clusters 0 .. G-1 */
     ST_int G;
     const ST_int *boot_id;       /* N bootstrap clusters 0 .. C-1, or NULL: each row */

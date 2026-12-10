@@ -2081,6 +2081,35 @@ capture program drop compare_binscatter_bins
 capture program drop compare_binsreg_bins
 
 * End of cbinscatter validation
+* weighted quantile bins follow _pctile's tie rule, as binscatter
+capture noisily {
+    clear
+    set obs 10
+    generate x = _n
+    generate y = x^2
+    generate w = cond(_n <= 5, 1, 1 + 2e-7)
+    quietly binscatter y x [aw=w], nq(2) genxq(qb)
+    quietly cbinscatter y x [aw=w], nq(2) genxq(qc) nograph
+    assert qb == qc
+}
+if _rc test_fail "weighted quantile bins follow _pctile's tie rule, as binscatter" "r(`=_rc')"
+else test_pass "weighted quantile bins follow _pctile's tie rule, as binscatter"
+
+* savedata() writes nothing when the graph fails
+capture noisily {
+    sysuse auto, clear
+    tempfile anchor
+    local stem = substr("`anchor'", 1, strrpos("`anchor'", ".") - 1) + "_h03"
+    capture cbinscatter price mpg, savedata("`stem'") replace xtitel("a")
+    assert _rc != 0
+    capture confirm file "`stem'.dta"
+    assert _rc == 601
+    capture confirm file "`stem'.do"
+    assert _rc == 601
+}
+if _rc test_fail "savedata() writes nothing when the graph fails" "r(`=_rc')"
+else test_pass "savedata() writes nothing when the graph fails"
+
 noi print_summary "cbinscatter"
 }
 

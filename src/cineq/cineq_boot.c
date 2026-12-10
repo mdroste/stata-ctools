@@ -139,6 +139,18 @@ static inline double ci_bcount(const ci_brep *rep, size_t i)
     return (double)rep->cnt[grp->cluster ? grp->cluster[i] : i];
 }
 
+/* Row i's share of a replicate's n (its observation count). With
+ * fweights and no clusters the draws are of frequency units, but the point
+ * estimate counts rows (Var = n/(n-1) M2, N = rows; help, Weights): the
+ * replicate, collapsed back to fweighted rows, counts the rows drawn. */
+static inline double ci_bnrow(const ci_brep *rep, size_t i)
+{
+    const ci_bgroup *grp = rep->grp;
+    if (grp->fweights && !grp->cluster)
+        return rep->cnt[i] ? 1.0 : 0.0;
+    return ci_bcount(rep, i);
+}
+
 /* Weighted power of x/m0 for parameter alpha at position i, as summed */
 static inline double ci_bpow(const ci_bgroup *grp, const ci_plan *plan, int k, size_t i)
 {
@@ -177,7 +189,7 @@ static void ci_bpass_a(const ci_brep *rep, size_t lo, size_t hi, ci_bsums *s, do
         has_negative |= xi < 0.0;
         W += wb;
         T += wb * xi;
-        cn += ci_bcount(rep, i);
+        cn += ci_bnrow(rep, i);
         if (plan->need_m2 || plan->need_abs)
         {
             const double d0 = xi - grp->m0;
@@ -705,7 +717,7 @@ static stata_retcode ci_brep_values(const ci_plan *plan, size_t ndecomp, const c
     if (repair_first)
     {
         double nrep = 0.0;
-        for (size_t i = 0; i < n; i++) nrep += ci_bcount(&rep, i);
+        for (size_t i = 0; i < n; i++) nrep += ci_bnrow(&rep, i);
         return ci_brepair(&rep, ndecomp, nrep, vals, team);
     }
     if (subsums)

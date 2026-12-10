@@ -188,6 +188,12 @@ typedef struct {
        (weighted) through resid_out and rss_out */
     ST_double **resid_out;
     ST_double *rss_out;
+    /* The caller translated every column but the constant (column
+       cons_col of X and of Z) by its mean (cons_means: K_total for X, then
+       K_iv for Z; 0 for the constant): e(condzz) and e(condxx) are taken
+       on the untranslated cross products, as ivreg2's. cons_means NULL: none. */
+    ST_int cons_col;
+    const ST_double *cons_means;
 } civreghdfe_extra;
 
 /*

@@ -51,4 +51,27 @@ foreach mode in ordinary cluster strata frequency {
         assert abs(r(se_within_`stat'))<1e-12
     }
 }
+* fweights: the replicates count rows as the point estimate does, so the
+* percentile interval of N is [5, 5] and that of the variance covers it
+clear
+set obs 5
+generate x = _n
+generate f = 1000
+quietly cineq x [fw=f], stats(var sd N) reps(199) seed(1) percentile noprint
+matrix lb = r(lb)
+matrix ub = r(ub)
+assert lb[1, 3] == 5 & ub[1, 3] == 5
+assert lb[1, 1] <= 2.5 & ub[1, 1] >= 2.5
+
+* by(), cluster() and strata() together take at most 64 variables
+sysuse auto, clear
+generate c = mod(_n, 5)
+forvalues k = 1/65 {
+    generate byte s`k' = mod(_n, 2)
+}
+capture cineq price, reps(5) seed(1) cluster(c) strata(s1-s65) noprint
+assert _rc == 103
+capture cineq price, reps(5) seed(1) cluster(c) strata(s1-s63) noprint
+assert _rc == 0
+
 global CTOOLS_TEST_COMPLETE "asserts"

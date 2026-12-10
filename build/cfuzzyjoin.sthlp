@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.0 20261129}{...}
+{* *! version 1.5.3 20261203}{...}
 {viewerjumpto "Syntax" "cfuzzyjoin##syntax"}{...}
 {viewerjumpto "Description" "cfuzzyjoin##description"}{...}
 {viewerjumpto "Options for link" "cfuzzyjoin##options_link"}{...}

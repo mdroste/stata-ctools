@@ -759,6 +759,23 @@ foreach o in "oncollision(foo)" "hashmethod(foo)" {
 
 } /* end quietly */
 
+* compat(winsor2) labels the later variables as winsor2 does
+capture noisily {
+    sysuse auto, clear
+    preserve
+    quietly winsor2 price mpg weight, cuts(0.5 99.5) label
+    local a1 : variable label price_w
+    local a2 : variable label mpg_w
+    local a3 : variable label weight_w
+    restore
+    quietly cwinsor price mpg weight, cuts(0.5 99.5) label compat(winsor2)
+    assert "`: variable label price_w'" == "`a1'"
+    assert "`: variable label mpg_w'" == "`a2'"
+    assert "`: variable label weight_w'" == "`a3'"
+}
+if _rc test_fail "compat(winsor2) labels the later variables as winsor2 does" "r(`=_rc')"
+else test_pass "compat(winsor2) labels the later variables as winsor2 does"
+
 print_summary "cwinsor"
 
 * Reached only after the complete component script.

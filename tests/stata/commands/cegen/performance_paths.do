@@ -131,6 +131,12 @@ quietly {
     foreach q in 2 10 1000 {
         _cegen_perf_cmp "cut(x)" "group(`q')" "if sample" "float"
     }
+    * Large-sample scalar selection must retain the sample between the two
+    * quartiles of iqr() and between the two medians of mad().
+    foreach fn in median iqr mad {
+        _cegen_perf_cmp "`fn'(x)" "" "if sample" "double"
+    }
+    _cegen_perf_cmp "pctile(x)" "p(33.3)" "" "double"
     replace x = mod(_n,3)
     _cegen_perf_cmp "cut(x)" "group(1000)" "" "float"
     replace x = 7

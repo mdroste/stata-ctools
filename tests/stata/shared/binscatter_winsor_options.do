@@ -740,6 +740,8 @@ end
 capture mata: mata drop _s2b_matdiff()
 capture mata: mata drop _s2b_csvdiff()
 capture mata: mata drop _s2b_dodiff()
+capture mata: mata drop _s2b_fneval()
+capture mata: mata drop _s2b_fnclose()
 capture mata: mata drop _s2b_lines()
 mata:
 real scalar _s2b_matdiff(real matrix A, real matrix B)
@@ -788,17 +790,61 @@ string scalar _s2b_csvdiff(string scalar a, string scalar b, real scalar tol)
     }
     return("")
 }
+real scalar _s2b_fneval(string scalar e, real scalar xv)
+{
+    stata("scalar __s2b_fv = " + subinstr(e, "x", "(" + strofreal(xv, "%21.0g") + ")"))
+    return(st_numscalar("__s2b_fv"))
+}
+real scalar _s2b_fnclose(string scalar ea, string scalar eb, real scalar lo, real scalar hi)
+{
+    real scalar k, xv, fa, fb, d, s
+    d = 0
+    s = 0
+    for (k = 0; k <= 10; k++) {
+        xv = lo + (hi - lo) * k / 10
+        fa = _s2b_fneval(ea, xv)
+        fb = _s2b_fneval(eb, xv)
+        if (fa >= . | fb >= .) {
+            stata("capture scalar drop __s2b_fv")
+            return(0)
+        }
+        d = max((d, abs(fa - fb)))
+        s = max((s, abs(fa), abs(fb)))
+    }
+    stata("capture scalar drop __s2b_fv")
+    return(d <= 1e-6 * s)
+}
 string scalar _s2b_dodiff(string scalar a, string scalar b)
 {
     string colvector A, B
     real scalar i
-    string scalar pat
+    string scalar pat, fpat, la, lb, ea, eb
+    real scalar lo, hi
     A = _s2b_lines(a)
     B = _s2b_lines(b)
     if (rows(A) != rows(B)) return("lines " + strofreal(rows(A)) + "/" + strofreal(rows(B)))
     pat = "[0-9]*[.]?[0-9]+(e[-+]?[0-9]+)?"
+    // cbinscatter writes each fitted line centered and scaled, the stable
+    // evaluation commands/cbinscatter/fit_scaling requires, where binscatter
+    // writes the raw polynomial: compare each (function ..., range(lo hi))
+    // by its values over its range, the rest of the line by its structure
+    fpat = "[(]function (.+?), range[(]([^ )]+) ([^ )]+)[)]"
     for (i = 1; i <= rows(A); i++) {
-        if (ustrregexra(A[i], pat, "N") != ustrregexra(B[i], pat, "N")) return("line " + strofreal(i))
+        la = A[i]
+        lb = B[i]
+        while (ustrregexm(la, fpat)) {
+            ea = ustrregexs(1)
+            lo = strtoreal(ustrregexs(2))
+            hi = strtoreal(ustrregexs(3))
+            if (!ustrregexm(lb, fpat)) return("line " + strofreal(i))
+            eb = ustrregexs(1)
+            if (reldif(lo, strtoreal(ustrregexs(2))) > 1e-6 | reldif(hi, strtoreal(ustrregexs(3))) > 1e-6) return("line " + strofreal(i) + " range")
+            if (!_s2b_fnclose(ea, eb, lo, hi)) return("line " + strofreal(i) + " function")
+            la = ustrregexrf(la, fpat, "(fit)")
+            lb = ustrregexrf(lb, fpat, "(fit)")
+        }
+        if (ustrregexm(lb, fpat)) return("line " + strofreal(i))
+        if (ustrregexra(la, pat, "N") != ustrregexra(lb, pat, "N")) return("line " + strofreal(i))
     }
     return("")
 }

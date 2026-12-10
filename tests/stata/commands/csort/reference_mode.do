@@ -34,5 +34,27 @@ assert r(sentinel) == 17 & "`r(text)'" == "kept"
 csort x
 assert r(N) == _N
 test_pass "sort return preservation and default diagnostics"
+* csort at c(maxvar) with e(sample) set
+capture noisily {
+    clear
+    set seed 20261202
+    set obs 100
+    generate double x = runiform()
+    generate double y = x + rnormal()
+    quietly regress y x
+    generate byte es0 = e(sample)
+    * fill every slot but the one e(sample) occupies
+    local free = c(maxvar) - c(k) - 1
+    forvalues k = 1/`free' {
+        quietly generate byte f`k' = 0
+    }
+    csort x
+    assert "`: sortedby'" == "x"
+    assert e(sample) == es0
+    clear
+}
+if _rc test_fail "csort at c(maxvar) with e(sample) set" "r(`=_rc')"
+else test_pass "csort at c(maxvar) with e(sample) set"
+
 print_summary "csort reference mode"
 global CTOOLS_TEST_COMPLETE "checks"

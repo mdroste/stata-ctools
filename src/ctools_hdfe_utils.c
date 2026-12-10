@@ -1195,6 +1195,7 @@ ST_int ctools_hdfe_alloc_buffers_ex(HDFE_State *state, ST_int alloc_proj, ST_int
     state->thread_cg_v = (ST_double **)calloc((size_t)num_threads, sizeof(ST_double *));
     state->thread_proj = alloc_proj ? (ST_double **)calloc((size_t)num_threads, sizeof(ST_double *)) : NULL;
     state->thread_fe_means = (ST_double **)calloc((size_t)num_threads * G, sizeof(ST_double *));
+    state->buffer_threads = num_threads;
 
     if (!state->thread_cg_r || !state->thread_cg_u || !state->thread_cg_v ||
         !state->thread_fe_means || (alloc_proj && !state->thread_proj)) {
@@ -1255,37 +1256,40 @@ void ctools_hdfe_state_cleanup(HDFE_State *state)
         state->factors = NULL;
     }
 
-    /* Free per-thread CG buffers */
+    /* Free per-thread CG buffers: every allocated slot, whatever the active
+     * thread count is now */
+    const ST_int slots = state->buffer_threads > 0 ? state->buffer_threads : state->num_threads;
     if (state->thread_cg_r) {
-        for (ST_int t = 0; t < state->num_threads; t++)
+        for (ST_int t = 0; t < slots; t++)
             if (state->thread_cg_r[t]) free(state->thread_cg_r[t]);
         free(state->thread_cg_r);
         state->thread_cg_r = NULL;
     }
     if (state->thread_cg_u) {
-        for (ST_int t = 0; t < state->num_threads; t++)
+        for (ST_int t = 0; t < slots; t++)
             if (state->thread_cg_u[t]) free(state->thread_cg_u[t]);
         free(state->thread_cg_u);
         state->thread_cg_u = NULL;
     }
     if (state->thread_cg_v) {
-        for (ST_int t = 0; t < state->num_threads; t++)
+        for (ST_int t = 0; t < slots; t++)
             if (state->thread_cg_v[t]) free(state->thread_cg_v[t]);
         free(state->thread_cg_v);
         state->thread_cg_v = NULL;
     }
     if (state->thread_proj) {
-        for (ST_int t = 0; t < state->num_threads; t++)
+        for (ST_int t = 0; t < slots; t++)
             if (state->thread_proj[t]) free(state->thread_proj[t]);
         free(state->thread_proj);
         state->thread_proj = NULL;
     }
     if (state->thread_fe_means) {
-        for (ST_int t = 0; t < state->num_threads * state->G; t++)
+        for (ST_int t = 0; t < slots * state->G; t++)
             if (state->thread_fe_means[t]) free(state->thread_fe_means[t]);
         free(state->thread_fe_means);
         state->thread_fe_means = NULL;
     }
+    state->buffer_threads = 0;
 }
 
 /* Retain the original double partition before producing integer IDs. */

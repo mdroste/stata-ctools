@@ -11,7 +11,7 @@ capture noisily {
     sysuse auto, clear
     * a name without an extension, to which save adds .dta
     tempfile anchor
-    local bins = substr(`"`anchor'"', 1, strlen(`"`anchor'"') - 4) + "_bins"
+    mata: st_local("bins", pathrmsuffix(st_local("anchor")) + "_bins")
     capture erase `"`bins'.dta"'
     quietly cbinscatter mpg price, nograph savedata(`"`bins'"')
     confirm file `"`bins'.dta"'
@@ -30,6 +30,8 @@ capture noisily {
     capture cbinscatter mpg price, nograph savedata(`"`bins'.dta"')
     assert _rc == 602
     erase `"`bins'.dta"'
+    erase `"`bins'.csv"'
+    erase `"`bins'.do"'
 }
 if _rc test_fail "BIN-05 cbinscatter savedata() honors replace" "r(`=_rc')"
 else test_pass "BIN-05 cbinscatter savedata() honors replace"

@@ -713,5 +713,22 @@ capture label list orphan
 if _rc == 0 test_pass "unattached value labels are kept"
 else test_fail "unattached value labels are kept" "label dropped"
 
+* an 80-character UTF-8 data label survives creshape
+capture noisily {
+    clear
+    set obs 2
+    generate id = _n
+    generate x1 = _n
+    generate x2 = 2*_n
+    local lab = 80 * uchar(28450)
+    assert strlen("`lab'") == 240
+    label data "`lab'"
+    creshape long x, i(id) j(j)
+    assert _N == 4
+    assert "`: data label'" == "`lab'"
+}
+if _rc test_fail "an 80-character UTF-8 data label survives creshape" "r(`=_rc')"
+else test_pass "an 80-character UTF-8 data label survives creshape"
+
 print_summary "creshape"
     global CTOOLS_TEST_COMPLETE "checks"

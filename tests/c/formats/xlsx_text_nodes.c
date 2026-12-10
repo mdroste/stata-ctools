@@ -2,6 +2,7 @@
 /* ctools-test: own-includes. The compiler driver does not follow this program's
  * #includes to add companion sources (tests/harness/native.py). */
 #include <assert.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include "stplugin.h"
@@ -39,5 +40,33 @@ int main(void) {
     char escaped[]="_xD83D__xDE00_";
     assert(xlsx_decode_ooxml(escaped,strlen(escaped))==4);
     assert(!strcmp(escaped,"\xf0\x9f\x98\x80"));
+    /* A sheet large enough for the parallel scan whose comment, inside the
+     * last value of row 2, holds a literal <row r="3">: a chunk boundary
+     * found there must not drop B2 (the chunk falls back to the serial scan). */
+    {
+        const size_t pad = 400000;
+        char *xml = malloc(pad + 8192);
+        assert(xml);
+        size_t n = (size_t)sprintf(xml, "<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c>"
+                                        "<c r=\"B1\"><v>2</v></c></row><row r=\"2\"><c r=\"A2\"><v>7</v></c>"
+                                        "<c r=\"B2\"><v>5<!--");
+        memset(xml + n, 'x', pad);
+        n += pad;
+        n += (size_t)sprintf(xml + n, "<row r=\"3\">--></v></c></row>");
+        for (int r = 3; r < 60; r++)
+            n += (size_t)sprintf(xml + n, "<row r=\"%d\"><c r=\"A%d\"><v>%d</v></c><c r=\"B%d\"><v>%d</v></c></row>",
+                                 r, r, r, r, r * 10);
+        n += (size_t)sprintf(xml + n, "</sheetData></worksheet>");
+        /* four workers: the chunk targets fall inside the comment */
+        ctools_destroy_global_pool();
+        ctools_set_max_threads(4);
+        XLSXContext cx;
+        xlsx_context_init(&cx);
+        assert(xlsx_scan_buffer(&cx, xml, n) == 0);
+        assert(cx.cm_types[1][1] == XLSX_CELL_NUMBER && cx.cm_numeric[1][1] == 5.0);
+        assert(cx.cm_types[1][58] == XLSX_CELL_NUMBER && cx.cm_numeric[1][58] == 590.0);
+        xlsx_context_free(&cx);
+        free(xml);
+    }
     ctools_destroy_global_pool();puts("xlsx XML text passed");return 0;
 }

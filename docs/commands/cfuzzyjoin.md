@@ -215,27 +215,23 @@ subcommand on the same generated firm names with typos (two or three words
 from a vocabulary of 25 syllables; 40% with a deleted, doubled or swapped
 byte): `strgroup` with `threshold(0.2)`, `matchit` (two datasets) with
 `threshold(0.6)`, and `reclink` on name, city and ZIP code with
-`wmatch(10 2 4) wnomatch(8 1 2)` and no blocking. The original commands ran
-once and `cfuzzyjoin` best of ten, on a Ryzen 9 9950X (StataNow 19.5 MP,
-16 threads, the machine shared with other work). Times below 10 ms are
-close to the resolution of Stata's timer (1 ms).
+`wmatch(10 2 4) wnomatch(8 1 2)` and no blocking. Each command ran once, cfuzzyjoin after an
+untimed warm-up, on an Apple M4 Pro with four Stata/MP processors and 12 ctools threads. Times
+below 10 ms are close to the 1 ms timer resolution; < 0.001 s is a time the timer could not
+resolve.
 
 | Original | Observations | Original | cfuzzyjoin | Speedup |
 |---|---:|---:|---:|---:|
-| `reclink` | 1,000 | 7.19 s | 0.015 s | 479× |
-| `reclink` | 2,000 | 27.33 s | 0.035 s | 781× |
-| `reclink` | 5,000 | 86.22 s | 0.160 s | 539× |
-| `matchit` | 1,000 | 19.77 s | 0.007 s | 2,825× |
-| `matchit` | 2,000 | 85.12 s | 0.009 s | 9,458× |
-| `matchit` | 5,000 | 469.59 s | 0.029 s | 16,193× |
-| `strgroup` | 1,000 | 0.08 s | 0.001 s | 84× |
-| `strgroup` | 2,000 | 0.40 s | 0.002 s | 200× |
-| `strgroup` | 5,000 | 2.67 s | 0.006 s | 446× |
+| `reclink` | 1,000 | 3.040 s | 0.009 s | 338× |
+| `reclink` | 2,000 | 11.870 s | 0.027 s | 440× |
+| `reclink` | 5,000 | 33.814 s | 0.152 s | 222× |
+| `matchit` | 1,000 | 9.671 s | 0.003 s | 3,224× |
+| `matchit` | 2,000 | 36.878 s | 0.005 s | 7,376× |
+| `matchit` | 5,000 | 233.832 s | 0.020 s | 11,692× |
+| `strgroup` | 1,000 | 0.067 s | < 0.001 s | > 67× |
+| `strgroup` | 2,000 | 0.257 s | 0.001 s | 257× |
+| `strgroup` | 5,000 | 1.636 s | 0.007 s | 234× |
 
-Observations are per dataset (master and using alike). The original commands
-compare every pair in Stata or Mata, so their time grows with the square of
-the data: at 50,000 observations each, `reclink` and `matchit` would take
-hours by these timings, and `strgroup` would need 10 GB for its matrix of all
-pairs. There `cfuzzyjoin group` takes 0.48 s, `cfuzzyjoin match` 2.2 s to
-score 2.1 billion candidate pairs and keep the 11 million at or above 0.6,
-and `cfuzzyjoin link` 1.2 s with `required(city)`.
+Observations are per dataset. At 50,000 observations per dataset, the benchmark
+times ctools alone. `cfuzzyjoin group` took 0.482 s, `cfuzzyjoin match` took 1.901 s, and
+`cfuzzyjoin link` with `required(city)` took 1.137 s.

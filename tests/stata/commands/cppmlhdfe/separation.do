@@ -50,6 +50,63 @@ capture noisily {
 }
 if _rc test_fail "S05/S06 PPML guards and recovery" "r(`=_rc')"
 else test_pass "S05/S06 PPML guards and recovery"
+* slope-only absorbed terms are screened for separation, as ppmlhdfe
+capture noisily {
+    clear
+    set seed 3
+    set obs 400
+    generate id = ceil(_n/8)
+    generate year = mod(_n, 8)
+    generate t = year - 3.5
+    generate x = rnormal()
+    generate y = rpoisson(exp(.3*x))
+    replace y = 0 if id == 5
+    quietly ppmlhdfe y x, absorb(year id#c.t)
+    local rN = e(N)
+    local rb = _b[x]
+    quietly cppmlhdfe y x, absorb(year id#c.t)
+    assert e(N) == `rN'
+    assert reldif(_b[x], `rb') < 1e-7
+}
+if _rc test_fail "slope-only absorbed terms are screened for separation, as ppmlhdfe" "r(`=_rc')"
+else test_pass "slope-only absorbed terms are screened for separation, as ppmlhdfe"
+
+* fweight singletons on the separation refit, as ppmlhdfe
+capture noisily {
+    clear
+    set seed 11
+    set obs 270
+    generate i = ceil(_n/9)
+    generate t = mod(_n-1, 9) + 1
+    generate x = rnormal()
+    generate w = 1 + mod(_n, 3)
+    generate y = rpoisson(exp(0.5 + 0.3*x))
+    generate d = 0
+    replace d = 1 if inlist(_n, 5, 50, 100)
+    replace y = 0 if d == 1
+    set obs 272
+    replace i = 1 in 271
+    replace t = 10 in 271
+    replace x = 0.2 in 271
+    replace d = 1 in 271
+    replace y = 0 in 271
+    replace w = 1 in 271
+    replace i = 2 in 272
+    replace t = 10 in 272
+    replace x = -0.4 in 272
+    replace d = 0 in 272
+    replace y = 4 in 272
+    replace w = 3 in 272
+    quietly ppmlhdfe y x d [fw=w], absorb(i t)
+    local rN = e(N)
+    local rse = _se[x]
+    quietly cppmlhdfe y x d [fw=w], absorb(i t)
+    assert e(N) == `rN' & e(num_singletons) == 0
+    assert reldif(_se[x], `rse') < 1e-7
+}
+if _rc test_fail "fweight singletons on the separation refit, as ppmlhdfe" "r(`=_rc')"
+else test_pass "fweight singletons on the separation refit, as ppmlhdfe"
+
 print_summary "separation"
 if $TESTS_FAILED > 0 exit 9
 

@@ -1425,14 +1425,18 @@ static void *xlsx_format_compressed_chunk(void *arg)
 }
 
 /* Generate worksheet XML as segments (preamble + chunks + footer).
+ * allow_packed: large worksheets may come back as DEFLATE-packed segments
+ * (segs->packed), which only the new-file ZIP writer can use; editing an
+ * existing workbook needs the raw XML and passes false.
  * Returns true on success, false on failure.
  * Caller must call xlsx_segments_free(segs) when done. */
 static bool xlsx_gen_worksheet_segments(XLSXExportContext *ctx,
                                          ctools_filtered_data *filtered,
-                                         xlsx_worksheet_segments *segs) {
+                                         xlsx_worksheet_segments *segs,
+                                         bool allow_packed) {
     memset(segs, 0, sizeof(*segs));
     size_t nobs_filtered = filtered->data.nobs;
-    bool packed = nobs_filtered && (size_t)ctx->nvars >=
+    bool packed = allow_packed && nobs_filtered && (size_t)ctx->nvars >=
                   (XLSX_PIPELINE_THRESHOLD + nobs_filtered - 1) / nobs_filtered;
 
     /* Pre-compute column letters for all variables */
@@ -1808,7 +1812,7 @@ static ST_retcode xlsx_write_file(XLSXExportContext *ctx, ctools_filtered_data *
      * in row order; only compressed data remains until the ZIP write. Small
      * worksheets keep the simpler separate formatting/compression path. */
     xlsx_worksheet_segments segs;
-    if (!xlsx_gen_worksheet_segments(ctx, filtered, &segs)) {
+    if (!xlsx_gen_worksheet_segments(ctx, filtered, &segs, true)) {
         mz_zip_writer_end(&zip);
         snprintf(ctx->error_message, sizeof(ctx->error_message),
                  "Memory allocation failed for worksheet\n");

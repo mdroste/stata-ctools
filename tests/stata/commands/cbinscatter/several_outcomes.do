@@ -9,7 +9,8 @@ set seed 20261105
 * -------------------------------------------------------------------------
 local fails
 tempfile anchor
-local bsbase = substr(`"`anchor'"', 1, strlen(`"`anchor'"') - 4) + "_bs"
+mata: st_local("stem", pathrmsuffix(st_local("anchor")))
+local bsbase "`stem'_bs"
 foreach o in "" "controls(length)" "absorb(rep78)" "linetype(qfit)" {
     capture noisily {
         sysuse auto, clear
@@ -50,7 +51,7 @@ capture noisily {
     assert strpos(`"`e(graphcmd)'"', "label(1 price: foreign=Domestic)")
     assert strpos(`"`e(graphcmd)'"', "label(4 weight: foreign=Foreign)")
     assert strpos(`"`e(graphcmd)'"', "ytitle(price and weight)")
-    local cbbase = substr(`"`anchor'"', 1, strlen(`"`anchor'"') - 4) + "_cb"
+    local cbbase "`stem'_cb"
     capture erase `"`cbbase'.dta"'
     quietly cbinscatter price weight mpg, nograph nquantiles(5) savedata(`"`cbbase'"')
     capture cbinscatter price weight mpg, nograph nquantiles(5) savedata(`"`cbbase'"')
@@ -61,6 +62,8 @@ capture noisily {
     confirm variable y_index depvar by_group bin_id x_mean y_mean n_obs
     restore
     erase `"`cbbase'.dta"'
+    erase `"`cbbase'.csv"'
+    erase `"`cbbase'.do"'
 }
 if _rc local fails `"`fails' [graph/savedata r(`=_rc')]"'
 if `"`fails'"' != "" test_fail "BIN-01 cbinscatter several y" `"`fails'"'

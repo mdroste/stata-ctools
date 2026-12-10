@@ -25,6 +25,28 @@ quietly {
             drop s1 s2
         }
     }
+    * Compare unordered mixed-key runs with the independent sorted-run path.
+    * Preserve the initial order within each group, including for seq() and tag().
+    gen long row = _n
+    gen str6 key = cond(mod(g, 13), string(g), "")
+    gen double w = cond(mod(row, 7), .125 + mod(row, 9), 0)
+    gen byte keep = mod(row, 8) != 0
+    foreach layout in unordered sorted {
+        if "`layout'" == "sorted" sort key cat row
+        local i = 0
+        foreach fn in mean(y) sd(y) median(y) mad(y) seq() rank(y) xtile(y) "tag(key cat)" {
+            local ++i
+            local opts by(key cat)
+            if "`fn'" == "xtile(y)" local opts `opts' nq(10) weights(w)
+            if "`fn'" == "tag(key cat)" local opts missing
+            cegen double `layout'`i' = `fn' if keep, `opts'
+            if "`layout'" == "sorted" {
+                assert sorted`i' == unordered`i'
+                test_pass "cegen mixed-key runs `fn' with sample"
+            }
+        }
+    }
+
 }
 print_summary "cegen_runs"
     global CTOOLS_TEST_COMPLETE "checks"

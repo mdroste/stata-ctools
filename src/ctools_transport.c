@@ -224,21 +224,23 @@ stata_retcode ctools_io_init_data_structure(stata_data *data, size_t nvars, size
     if (flags & CTOOLS_LOAD_NO_SORT_ORDER)
         return STATA_OK;
 
-    /* Allocate sort order array (cache-line aligned, overflow-safe) */
-    data->sort_order = (perm_idx_t *)ctools_safe_cacheline_alloc2(nobs, sizeof(perm_idx_t));
-    if (data->sort_order == NULL)
-    {
+    stata_retcode rc = ctools_data_ensure_sort_order(data);
+    if (rc != STATA_OK)
         stata_data_free(data);
-        return STATA_ERR_MEMORY;
-    }
+    return rc;
+}
 
-/* Initialize sort order to identity permutation (parallel for large datasets) */
+stata_retcode ctools_data_ensure_sort_order(stata_data *data)
+{
+    if (data->sort_order)
+        return STATA_OK;
+    const size_t nobs = data->nobs;
+    data->sort_order = ctools_safe_cacheline_alloc2(nobs, sizeof(*data->sort_order));
+    if (!data->sort_order)
+        return STATA_ERR_MEMORY;
 #pragma omp parallel for schedule(static) if (nobs >= MIN_OBS_PER_THREAD * 2)
     for (size_t i = 0; i < nobs; i++)
-    {
         data->sort_order[i] = (perm_idx_t)i;
-    }
-
     return STATA_OK;
 }
 

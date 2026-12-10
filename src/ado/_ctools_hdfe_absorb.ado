@@ -1,4 +1,4 @@
-*! version 1.5.0 20261129 github.com/mdroste/stata-ctools
+*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
 *! Absorbed effects of creghdfe and civreghdfe.
 * _ctools_hdfe_absorb terms, touse(varname) cmd(name) [slopes]
 *

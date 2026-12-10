@@ -606,14 +606,49 @@ static ST_retcode hc2_kept_values(hc2_kept *T, const HDFE_State *S)
  * Dense S
  * ======================================================================== */
 
+/* B += lower triangle of c c' / n for the n rows of B held[] (at most
+ * HDFE_COEF_ROW_BATCH, in ascending order) whose cells are written out
+ * densely in rows (nS each, one after the other), which are zeroed again.
+ * Every entry of B gets the rows' terms one by one in their order; a row
+ * that does not meet a level adds zeros to that level's entries. */
+HDFE_COEF_KERNEL void hc2_dense_rows(const hc2_system *M, const ST_int *held, int n,
+                                     ST_double *RESTRICT B, ST_double *RESTRICT rows)
+{
+    const ST_int nS = M->nS;
+    const ST_int *rowptr = M->C.rowptr, *col = M->C.col;
+    ST_double ib[HDFE_COEF_ROW_BATCH], l[HDFE_COEF_ROW_BATCH];
+    for (int x = 0; x < n; x++)
+        ib[x] = M->invB[held[x]];
+    for (ST_int j1 = 0; j1 < nS; j1++)
+    {
+        int any = 0;
+        for (int x = 0; x < n; x++)
+        {
+            l[x] = rows[(size_t)x * nS + j1] * ib[x];
+            any |= l[x] != 0.0;
+        }
+        if (any)
+            hdfe_coef_rows_add(B + (size_t)j1 * nS, rows, nS, l, n, j1 + 1, nS);
+    }
+    for (int x = 0; x < n; x++)
+    {
+        ST_double *RESTRICT row = rows + (size_t)x * nS;
+        for (ST_int e = rowptr[held[x]]; e < rowptr[held[x] + 1]; e++)
+            row[col[e] - 1] = 0.0;
+    }
+}
+
 /* B (nS x nS, zeroed here) += lower triangle of c c' / n over the active
- * rows a0..a1-1. row: nS zeros, left zero. */
+ * rows a0..a1-1. rows: HDFE_COEF_ROW_BATCH * nS zeros, left zero. */
 HDFE_COEF_KERNEL void hc2_dense_chunk_body(const hc2_system *M, ST_int a0, ST_int a1,
-                                           ST_double *RESTRICT B, ST_double *RESTRICT row)
+                                           ST_double *RESTRICT B, ST_double *RESTRICT rows)
 {
     const ST_int nS = M->nS;
     const ST_int *rowptr = M->C.rowptr, *col = M->C.col;
     const ST_double *val = M->C.val;
+    /* rows of B that meet most levels, written out densely and not yet added */
+    ST_int held[HDFE_COEF_ROW_BATCH];
+    int nheld = 0;
     memset(B, 0, (size_t)nS * (size_t)nS * sizeof(ST_double));
     for (ST_int a = a0; a < a1; a++)
     {
@@ -623,21 +658,25 @@ HDFE_COEF_KERNEL void hc2_dense_chunk_body(const hc2_system *M, ST_int a0, ST_in
         if (2 * cells > nS)
         {
             /* a row that meets most levels: rank-one update on the row
-             * written out densely */
+             * written out densely, HDFE_COEF_ROW_BATCH of them at once */
+            ST_double *RESTRICT row = rows + (size_t)nheld * nS;
             for (ST_int e = e0; e < e1; e++)
                 row[col[e] - 1] = val ? val[e] : 1.0;
-            for (ST_int j1 = 0; j1 < nS; j1++)
+            held[nheld++] = f;
+            if (nheld == HDFE_COEF_ROW_BATCH)
             {
-                const ST_double v1 = row[j1] * ib;
-                if (v1 == 0.0)
-                    continue;
-                hdfe_coef_row_add(B + (size_t)j1 * nS, row, v1, j1 + 1, nS);
+                hc2_dense_rows(M, held, nheld, B, rows);
+                nheld = 0;
             }
-            for (ST_int e = e0; e < e1; e++)
-                row[col[e] - 1] = 0.0;
         }
         else
         {
+            /* the rows before this one first: an entry's terms in row order */
+            if (nheld)
+            {
+                hc2_dense_rows(M, held, nheld, B, rows);
+                nheld = 0;
+            }
             for (ST_int x = e0; x < e1; x++)
             {
                 const ST_int j1 = col[x] - 1;
@@ -652,6 +691,8 @@ HDFE_COEF_KERNEL void hc2_dense_chunk_body(const hc2_system *M, ST_int a0, ST_in
             }
         }
     }
+    if (nheld)
+        hc2_dense_rows(M, held, nheld, B, rows);
 }
 
 static void hc2_dense_chunk_base(const hc2_system *M, ST_int a0, ST_int a1, ST_double *B,
@@ -698,7 +739,8 @@ static ST_retcode hc2_dense_sum(const hc2_system *M, ST_double *Sd, hdfe_coef_bu
      * each chunk's lie HDFE_COEF_PAD entries from the next one's, or the
      * threads would share the lines where they meet (a row of twenty
      * levels is two and a half lines) */
-    const size_t bstride = n2 + HDFE_COEF_PAD, rstride = (size_t)nS + HDFE_COEF_PAD;
+    const size_t bstride = n2 + HDFE_COEF_PAD;
+    const size_t rstride = (size_t)HDFE_COEF_ROW_BATCH * (size_t)nS + HDFE_COEF_PAD;
     ST_double *buf = (ST_double *)hdfe_coef_buf_get(&work[HC2_BUF_SUMS],
                                                    bstride * (size_t)nch * sizeof(ST_double));
     ST_double *dense = (ST_double *)hdfe_coef_buf_get(&work[HC2_BUF_ROWS],
@@ -795,8 +837,10 @@ static ST_retcode hc2_dense_factor(const hc2_system *M, ST_double *Sd, unsigned 
  * links all pairs of its cells; stars of up to four cells are eliminated
  * exactly and larger ones by the factorization's own sampling. NULL when
  * memory runs out, or with *oversize set when the graph has more edges than
- * the factorization can index (the plain iteration then carries on). */
-static hdfe_lap *hc2_laplacian(const hc2_system *M, int *oversize)
+ * the factorization can index, or (most > 0) when its merged graph has more
+ * than most / 2 edges or its factor would hold more than most entries (the
+ * plain iteration then carries on). */
+static hdfe_lap *hc2_laplacian(const hc2_system *M, size_t most, int *oversize)
 {
     const ST_int *rowptr = M->C.rowptr, *col = M->C.col;
     const ST_double *val = M->C.val;
@@ -852,7 +896,7 @@ static hdfe_lap *hc2_laplacian(const hc2_system *M, int *oversize)
             }
             ne += hdfe_lap_sample_star(cs, cum, cells, &state, eu + ne, ev + ne, ew + ne);
         }
-        L = hdfe_lap_factor(M->nS, ne, eu, ev, ew);
+        L = hdfe_lap_factor_limited(M->nS, ne, eu, ev, ew, most, oversize);
     }
     free(eu);
     free(ev);
@@ -897,6 +941,42 @@ static void hc2_eliminated(const hc2_system *M, int K, ST_double *a0, const ST_d
 /* ========================================================================
  * Driver
  * ======================================================================== */
+
+/* The automatic method judges the plain iteration after
+ * HDFE_COEF_PROBE_EARLY iterations, again at HDFE_COEF_PROBE_ITERATIONS
+ * (hdfe_coef.h) and then every time the iterations since have doubled, each
+ * time from every column's rate over its last steps
+ * (hdfe_coef_pcg_problem.predict). A column expected to need more than
+ * HDFE_COEF_PROBE_NEED further iterations sends the run to the Laplacian
+ * preconditioner, when a factor fits what those iterations would cost;
+ * otherwise the plain iteration goes on (the same arithmetic as without a
+ * probe, so the same result). Poorly connected worker-firm graphs are
+ * predicted to need 100 to 1,200 more after 20 iterations and regional,
+ * school and sparse random graphs 15 to 40 (benchmarks/benchmark_hdfe_coef.c,
+ * 1M and 10M rows, with and without weights); the rate overstates what is
+ * left of a run that converges by up to 1.6 times and understates what is
+ * left of one that does not. */
+#define HDFE_COEF_PROBE_NEED 60
+/* The budget of the factor. With it a design takes about
+ * HDFE_COEF_LAP_ITERATIONS more iterations (18 to 38), each of them a sweep
+ * of the cells and a solve with the factor. An entry of the factor costs 60
+ * to 240 ns to make on one thread and 3 to 6 ns per solve of three columns,
+ * against 1.5 to 2.3 ns per cell of a sweep with 12 threads: a factor pays
+ * while it holds at most HDFE_COEF_LAP_ENTRY_RATE entries per cell of the
+ * sweep and iteration saved (and it never holds more than
+ * HDFE_COEF_LAP_ENTRIES_PER_ROW per row of the data). The merged graph must
+ * have half as many edges at most, and a factor that grows past the budget
+ * is given up. The graphs of firms that workers rarely leave end with 1.2
+ * to 1.7 entries per edge and fit; a sparse graph crossed at random has
+ * about as many edges as the sweep has cells, fills in to five entries per
+ * edge and costs more to factor than the hundreds of plain iterations it
+ * needs: it is declined, and iterates on. A graph declined for a prediction
+ * that was too low is taken at a later judgement, when more iterations are
+ * expected (firms of twenty workers each at 10M rows: declined at 20
+ * iterations, taken at 60). */
+#define HDFE_COEF_LAP_ITERATIONS 20
+#define HDFE_COEF_LAP_ENTRY_RATE 0.008
+#define HDFE_COEF_LAP_ENTRIES_PER_ROW 4.0
 
 static hdfe_coef_method hc2_choose(const hc2_system *M, ST_int K, hdfe_coef_method method)
 {
@@ -952,6 +1032,43 @@ static void hc2_context_free(hc2_context *X)
             hdfe_coef_buf_free(&X->buf_once[i]);
         hc2_system_free(&X->M);
     }
+}
+
+/* hdfe_coef_pcg_problem.escalate of the probe: the Laplacian factor, within
+ * the budget that the iterations the plain run is expected to need pay for;
+ * stops the run when there is one (or memory ran out, in rc). declined: the
+ * largest budget the graph did not fit so far (it fits no smaller one). */
+typedef struct
+{
+    hc2_context *X;
+    ST_retcode rc;
+    double declined;
+} hc2_probe;
+
+static int hc2_probe_escalate(void *ctx, ST_double need)
+{
+    hc2_probe *E = (hc2_probe *)ctx;
+    const hc2_system *M = &E->X->M;
+    double most = HDFE_COEF_LAP_ENTRIES_PER_ROW * (double)M->N;
+    if (need < 1e9)
+    {
+        const double pays =
+            HDFE_COEF_LAP_ENTRY_RATE * (need - HDFE_COEF_LAP_ITERATIONS) * (double)M->nnz_act;
+        if (pays < most)
+            most = pays;
+    }
+    if (!(most >= 2.0) || most <= E->declined)
+        return 0;
+    int oversize = 0;
+    E->X->lap = hc2_laplacian(M, (size_t)most, &oversize);
+    if (!E->X->lap && !oversize)
+    {
+        E->rc = 920;
+        return 1;
+    }
+    if (!E->X->lap)
+        E->declined = most;
+    return E->X->lap != NULL;
 }
 
 /* plan: NULL (nothing is kept: the system is built for this context and
@@ -1077,7 +1194,7 @@ static ST_retcode hc2_setup(hc2_context *X, const HDFE_State *S, hdfe_coef_plan 
         if (chosen == HDFE_COEF_PCG_LAP)
         {
             int oversize = 0;
-            X->lap = hc2_laplacian(M, &oversize);
+            X->lap = hc2_laplacian(M, 0, &oversize);
             if (!X->lap)
                 return oversize ? 198 : 920;
         }
@@ -1131,36 +1248,42 @@ static HDFE_SolveResult hc2_solve(hc2_context *X, const HDFE_State *S, ST_double
             {
                 hc2_lap_ctx lap_ctx = {X->lap, nS, kb};
                 hdfe_coef_pcg_problem P = {nS,   kb,           hc2_apply,  W, NULL, NULL,
-                                           minv, S->tolerance, S->maxiter, 0, 0, 0, NULL, NULL};
+                                           minv, S->tolerance, S->maxiter, 0, 0, 0, NULL, NULL,
+                                           0};
                 ST_retcode solve = 430;
                 ST_int used = 0;
                 int resume = X->lap != NULL;
                 if (!X->lap)
                 {
-                    /* automatic: a short plain run settles well connected data */
+                    /* automatic: a short plain run settles well connected
+                     * data, and is left for the factor when it is expected
+                     * to take long and the factor fits its budget */
                     const int probe =
                         method == HDFE_COEF_AUTO && S->maxiter > HDFE_COEF_PROBE_ITERATIONS;
+                    hc2_probe E = {X, 0, 0.0};
                     if (probe)
                     {
-                        /* half as many again when it is about to finish:
-                         * the factor costs about that much */
-                        P.maxiter = HDFE_COEF_PROBE_ITERATIONS;
-                        P.extend = HDFE_COEF_PROBE_ITERATIONS / 2;
-                        if (P.extend > S->maxiter - P.maxiter)
-                            P.extend = S->maxiter - P.maxiter;
+                        P.maxiter = HDFE_COEF_PROBE_EARLY;
+                        P.review = HDFE_COEF_PROBE_ITERATIONS - HDFE_COEF_PROBE_EARLY;
+                        P.extend = S->maxiter - HDFE_COEF_PROBE_EARLY;
+                        P.predict = HDFE_COEF_PROBE_NEED;
+                        P.escalate = hc2_probe_escalate;
+                        P.escalate_ctx = &E;
                     }
                     solve = hdfe_coef_pcg(&P, g, b, f0, scale, pcg, state, &used);
                     iterations = used;
                     P.extend = 0;
-                    if (solve == 430 && probe)
+                    P.review = 0;
+                    P.predict = 0;
+                    P.escalate = NULL;
+                    if (E.rc)
                     {
-                        int oversize = 0;
-                        X->lap = hc2_laplacian(M, &oversize);
-                        if (!X->lap && !oversize)
-                        {
-                            rc = 920;
-                            goto done;
-                        }
+                        rc = E.rc;
+                        goto done;
+                    }
+                    /* stopped at a judgement of the probe for the factor */
+                    if (solve == 430 && X->lap)
+                    {
                         lap_ctx.L = X->lap;
                         P.warm = 1;
                         resume = 1;
@@ -1168,15 +1291,11 @@ static HDFE_SolveResult hc2_solve(hc2_context *X, const HDFE_State *S, ST_double
                 }
                 if (resume && solve == 430)
                 {
-                    /* from where the plain run stopped, with the factor when
-                     * there is one; what that run used counts against the
-                     * limit */
-                    if (X->lap)
-                    {
-                        P.precond = hc2_lap_apply;
-                        P.precond_ctx = &lap_ctx;
-                        P.minv = NULL;
-                    }
+                    /* from where the plain run stopped, with the factor;
+                     * what that run used counts against the limit */
+                    P.precond = hc2_lap_apply;
+                    P.precond_ctx = &lap_ctx;
+                    P.minv = NULL;
                     P.maxiter = S->maxiter - iterations > 0 ? S->maxiter - iterations : 1;
                     solve = hdfe_coef_pcg(&P, g, b, f0, scale, pcg, state, &used);
                     iterations += used;

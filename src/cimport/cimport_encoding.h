@@ -95,6 +95,7 @@ int cimport_convert_to_utf8(const char *data, size_t size, CImportEncoding encod
    NULL if none; and the converter (iconv) name for it, else the name. */
 const char *cimport_java_charset(const char *name);
 const char *cimport_charset_converter(const char *name);
+bool cimport_charset_native_only(const char *name);
 
 int cimport_convert_named_to_utf8(const char *data, size_t size, const char *name,
                                  char **out_data, size_t *out_size);

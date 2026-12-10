@@ -40,5 +40,16 @@ foreach invalid in "y (d=z) (x1=x2)" "y (d=) x1" "y (d=z=z) x1" "y (d=z" "y d=z"
     assert _rc == 198
     test_pass "reject malformed IV equation `invalid'"
 }
+* At most ten absorbed effects, with or without slopes: eleven plain
+* intercepts used to overrun fixed per-factor arrays and crash Stata.
+forvalues k = 1/11 {
+    generate byte fe`k' = mod(_n * `k', 7 + `k')
+}
+capture civreghdfe y (d=z) x1, absorb(fe1-fe11)
+assert _rc == 198
+test_pass "eleven absorbed intercepts are refused"
+capture civreghdfe y (d=z) x1, absorb(fe1-fe10)
+assert _rc == 0 & e(N) == _N
+test_pass "ten absorbed intercepts still estimate"
 print_summary "civreghdfe grouped syntax"
 global CTOOLS_TEST_COMPLETE "checks"

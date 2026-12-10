@@ -43,7 +43,7 @@ foreach degree in 1 2 3 {
 gen double y=1+2*x+3*x*x-.4*x*x*x
 gen double y2=2*y
 tempfile anchor
-local path=substr(`"`anchor'"',1,strlen(`"`anchor'"')-4)+"_fit"
+mata: st_local("path", pathrmsuffix(st_local("anchor")) + "_fit")
 quietly cbinscatter y y2 xx, linetype(cubic) method(classic) by(group) savedata(`"`path'"') nograph
 file open input using `"`path'.do"', read text
 file read input line

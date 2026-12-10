@@ -1535,12 +1535,27 @@ static ST_double civ_cond_sym(const ST_double *A, ST_int n)
     return (lo > 0.0 && isfinite(hi / lo)) ? hi / lo : SV_missval;
 }
 
+/* A (n x n, symmetric) of columns translated by -m (all but column c)
+   back to the untranslated columns: A_ij + m_i A_cj + m_j A_ic + m_i m_j A_cc */
+static ST_double *civ_untranslate(const ST_double *A, ST_int n, ST_int c, const ST_double *m)
+{
+    ST_double *R = (ST_double *)malloc((size_t)n * n * sizeof(ST_double));
+    if (!R) return NULL;
+    const ST_double acc = A[(size_t)c * n + c];
+    for (ST_int j = 0; j < n; j++)
+        for (ST_int i = 0; i < n; i++)
+            R[(size_t)j * n + i] = A[(size_t)j * n + i] + m[i] * A[(size_t)j * n + c] +
+                                   m[j] * A[(size_t)c * n + i] + m[i] * m[j] * acc;
+    return R;
+}
+
 static ST_retcode civ_store_sw(const ST_double *S_main, const ST_double *ZtZ, const ST_double *ZtZ_inv,
                                const ST_double *X_all, const ST_double *XtX_pre,
                                const ST_double *weights, ST_int weight_type,
                                ST_int N, ST_double N_eff, ST_int K_iv, ST_int K_total,
                                ST_int est_method, const ST_double *W0, ST_int iv_w,
-                               ST_double rss, ST_int dofminus)
+                               ST_double rss, ST_int dofminus, ST_int cons_col,
+                               const ST_double *cons_means)
 {
     ST_retcode rc = 0;
     if (!S_main || K_iv <= 0) return 0;
@@ -1565,14 +1580,22 @@ static ST_retcode civ_store_sw(const ST_double *S_main, const ST_double *ZtZ, co
                 rc = ctools_mat_store("__civreghdfe_W", i + 1, j + 1, W[(size_t)j * K_iv + i]);
         free(W);
     }
-    if (!rc && ZtZ) rc = ctools_scal_save("__civreghdfe_condzz", civ_cond_sym(ZtZ, K_iv));
+    if (!rc && ZtZ) {
+        ST_double *raw = cons_means ? civ_untranslate(ZtZ, K_iv, cons_col, cons_means + K_total) : NULL;
+        if (cons_means && !raw) return 920;
+        rc = ctools_scal_save("__civreghdfe_condzz", civ_cond_sym(raw ? raw : ZtZ, K_iv));
+        free(raw);
+    }
     if (!rc && X_all && K_total > 0) {
         ST_double *XX = (ST_double *)calloc((size_t)K_total * K_total, sizeof(ST_double));
         if (!XX) return 920;
         if (XtX_pre) memcpy(XX, XtX_pre, (size_t)K_total * K_total * sizeof(ST_double));
         else if (weights && weight_type != 0) ctools_matmul_atdb(X_all, X_all, weights, N, K_total, K_total, XX);
         else ctools_matmul_ata(X_all, N, K_total, XX);
-        rc = ctools_scal_save("__civreghdfe_condxx", civ_cond_sym(XX, K_total));
+        ST_double *raw = cons_means ? civ_untranslate(XX, K_total, cons_col, cons_means) : NULL;
+        if (cons_means && !raw) { free(XX); return 920; }
+        rc = ctools_scal_save("__civreghdfe_condxx", civ_cond_sym(raw ? raw : XX, K_total));
+        free(raw);
         free(XX);
     }
     return rc;
@@ -2353,7 +2376,9 @@ ST_retcode ivest_compute_2sls(
     if (extra && extra->store_sw) {
         est_rc = civ_store_sw(S_main, ZtZ, ZtZ_inv, Xa, extra->XtX, weights, weight_type, N, N_eff,
                               K_iv, K_total, est_method, (W0 && !b0) ? W0 : NULL,
-                              (est_method == 0 && !S0 && !W0 && !b0), rss, dofminus);
+                              (est_method == 0 && !S0 && !W0 && !b0), rss, dofminus,
+                              extra->cons_col,
+                              extra->cons_col >= 0 && extra->cons_col < K_total ? extra->cons_means : NULL);
         if (est_rc) goto est_cleanup;
     }
 

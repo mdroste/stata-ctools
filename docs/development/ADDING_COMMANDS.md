@@ -231,16 +231,41 @@ count. It has two solvers behind it:
   two to eight categorical effects without slopes, when `S->maxiter` is at
   least `HDFE_COEF_MIN_MAXITER` (1,000). The effect with the most levels is
   eliminated from its level means; the coefficients of the others solve
-  `S b = Dk' W M_B x` by dense Cholesky (about 1,000 kept levels or fewer), or
-  by conjugate gradients on the distinct cells for up to 16 columns at once.
-  The diagonal of `S` is the preconditioner; two effects switch to an
-  approximate Cholesky factor of the graph Laplacian when 60 iterations were
-  not enough, three or more to such a factor of each large kept effect's
+  `S b = Dk' W M_B x` by dense Cholesky (1,000 kept levels or fewer, when
+  assembling and factoring `S` costs less than the iteration is expected to),
+  or by conjugate gradients on the distinct cells for up to 16 columns at
+  once. For three or more effects that cost is counted from the distinct kept
+  levels that each level of the eliminated effect meets (`hcm_choose()`):
+  about 3.5 sweeps' worth is the budget, so firms of 200 rows and 120 kept
+  levels are solved directly, and firms of 5 to 200 rows and 620 kept levels
+  iterate.
+  The diagonal of `S` is the preconditioner (for three or more effects, with
+  the constant that the eliminated effect absorbs filled in for each kept
+  effect of at most 4,096 levels). Two effects are judged after 20
+  iterations, again at 60 and then every time the iterations since have
+  doubled: when the rate over the last steps says a column needs more than 60
+  more, they go on with an approximate Cholesky factor of the graph
+  Laplacian, provided the factor fits what those iterations would cost (at
+  most 0.008 entries per cell and iteration saved, and 4 per row). Workers
+  who rarely change firm fit and need half the iterations; a sparse graph
+  crossed at random fills in to five entries per edge, is declined and
+  iterates on (with weights, 6.7 s against 14.7 s with the factor at 10M
+  rows). Three or more switch to such a factor of each large kept effect's
   block of `S` (block Jacobi) when the rate over the last of 20 iterations
   says more than 60 are left and a factor fits in what those iterations would
   cost (an effect crossed at random fills in, so it keeps the diagonal);
   otherwise they go on as the diagonal alone would, to the same result.
-  Three or more sweep the rows grouped by the eliminated effect: a kept
+  With 1,000 kept levels or fewer the same 20 iterations decide whether the
+  dense factor of `S` costs less than what is left of the iteration, and it
+  is then made after all (firms that meet 3 of 500 occupations took 313
+  iterations on the diagonal).
+  Three or more sweep the rows grouped by the eliminated effect. When no
+  kept effect is binned and the cell tables have at most 65,536 cells in
+  all, a row's kept levels are 16-bit cells kept side by side: a table is
+  one effect's levels, or the combinations of the levels of several small
+  effects (at most 4,096 cells: group by year), so a row reads and adds to
+  one entry for all the effects of a table while the unknowns stay the
+  effects' coefficients. A kept
   effect with 2^17 levels or more (and the largest others once the rest pass
   2^18 levels) adds its terms through bins by block of levels rather than
   through private copies per chunk, so the additions stay within the cache

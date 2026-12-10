@@ -27,7 +27,7 @@ typedef struct creghdfe_boot_source_s
     const ST_double *b_hat;         /* K_keep + 1 coefficients, _cons last */
     ST_int K_keep;
     ST_int maxiter, drop_singletons, use_quad;
-    ST_double tolerance, collinear_tol;
+    ST_double tolerance, collinear_tol, fe_recover_tol;
     const ST_int *mask;             /* N_orig loaded rows, 1 for a compact row */
     const perm_idx_t *obs_map;      /* N_orig 1-based Stata observations */
     ST_int N_orig;

@@ -558,7 +558,10 @@ ST_retcode ppml_irls_loop(ppml_irls_io *io)
      * Start at 1e-4 (fast early iterations), tighten toward 1e-9
      * (precise final iterations) based on relative deviance change. */
     ST_double target_inner_tol = fmax(1e-12, fmin(1e-9, 0.1 * tolerance));
-    if (io->inner_tol_override > 0) target_inner_tol = io->inner_tol_override;
+    /* itolerance(): ppmlhdfe's highest_inner_tol = max(1e-12, min(itol,
+     * 0.1 * tolerance)) bounds the target on both sides */
+    if (io->inner_tol_override > 0)
+        target_inner_tol = fmax(1e-12, fmin(io->inner_tol_override, 0.1 * tolerance));
     ST_double start_inner_tol = options->start_tol;
     g_ppml_state->tolerance = options->heuristic ? fmax(start_inner_tol,target_inner_tol) : target_inner_tol;
     /* The reference may only stop after an iteration solved exactly, and it
@@ -1264,7 +1267,11 @@ ST_retcode ppml_final_solve(ppml_irls_io *io)
 
             /* Solve with iterative refinement for maximum beta precision. */
             memcpy(inv_xx_final, xtx_keep, K_keep * K_keep * sizeof(ST_double));
-            if (ctools_cholesky(inv_xx_final, K_keep) != 0) { SF_error("cppmlhdfe: final normal equations are singular; rescale or remove collinear regressors\n"); output_rc = 498; goto ppml_cleanup; }
+            if (ctools_cholesky(inv_xx_final, K_keep) != 0) {
+                /* bootstrap replicates (report 0) run on worker threads,
+                   where the SPI must not be called */
+                if (report) SF_error("cppmlhdfe: final normal equations are singular; rescale or remove collinear regressors\n");
+                output_rc = 498; goto ppml_cleanup; }
             {
                 output_rc = ctools_stata_rc(ctools_invert_from_cholesky(inv_xx_final, K_keep, inv_xx_final));
                 if (output_rc) goto ppml_cleanup;
@@ -1837,9 +1844,15 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
             } else {
                 #pragma omp parallel for schedule(static) if (N_orig > 200000)
                 for (i = 0; i < N_orig; i++) mask[i] = 1;
-                selection_rc = ppml_select_fe_sample_counted(data, selection_levels,
+                /* A refit after a separation drop (no FE check) counts
+                 * singletons in fweights, as ppmlhdfe's reload of the
+                 * HDFE does; the first pass counts rows, as its screen */
+                const ST_double *single_fw =
+                    (has_weights && weight_type == 2 && !check_fe) ? weights : NULL;
+                selection_rc = ppml_select_fe_sample_counted_fw(data, selection_levels,
                     selection_nlevels, G, N_orig, mask, &num_singletons, &num_separated,
-                    slope_only, keep_singletons, check_fe && !keep_singletons, &selection_left);
+                    slope_only, keep_singletons, check_fe && !keep_singletons, single_fw,
+                    &selection_left);
                 N = 0;
                 #pragma omp parallel for schedule(static) reduction(+ : N) if (N_orig > 200000)
                 for (i = 0; i < N_orig; i++) N += mask[i] != 0;
@@ -2239,6 +2252,12 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
     ST_int relu_separated = check_relu ? ppml_relu_ex3(options, g_ppml_state, y, X, N, K_x, sep_m, num_threads,separation_certificate, &relu_iterations, kept.plan, aug_copy) : 0;
     t_relu = get_time_sec();
     if (relu_separated < 0) { SF_error("cppmlhdfe: ReLU separation detection failed\n"); output_rc = -relu_separated; goto ppml_cleanup; }
+    /* the limit stopped the check (non-strict): ppmlhdfe's message, which it
+     * prints whatever verbose() is */
+    if (relu_iterations < 0) {
+        SF_error("(ReLU separation check: maximum number of iterations reached; aborting)\n");
+        relu_iterations = -relu_iterations;
+    }
     if (relu_separated > 0 && verbose > -1) {
         char msg[160];
         snprintf(msg, sizeof(msg), "(ReLU method dropped %d separated observation%s in %d iterations)\n",

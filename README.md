@@ -9,7 +9,7 @@
 ```
 
 [![Build](https://github.com/mdroste/stata-ctools/actions/workflows/build.yml/badge.svg)](https://github.com/mdroste/stata-ctools/actions/workflows/build.yml)
-![Version](https://img.shields.io/badge/version-1.5.0-blue)
+![Version](https://img.shields.io/badge/version-1.5.3-blue)
 
 **Please report problems and suggestions on [Issues](https://github.com/mdroste/stata-ctools/issues).**
 
@@ -95,7 +95,7 @@ Each ctools command reimplements the commands next to it, except where marked â€
 
 <p align="center"><img src="docs/benchmarks/readme_profile/speedups.svg" alt="Speedup of each ctools command over the commands it replaces" width="760"></p>
 
-<sub>Speedups depend on the data, options, and hardware. See [benchmark details and results](docs/performance/README.md).</sub>
+<sub>One timed pass, after an untimed warm-up of each ctools command, on an Apple M4 Pro with four Stata/MP processors and 12 ctools threads. See [benchmark details and results](docs/performance/README.md).</sub>
 
 
 ## Documentation

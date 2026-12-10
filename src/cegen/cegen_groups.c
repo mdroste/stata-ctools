@@ -3,8 +3,8 @@
     By-groups of the loaded sample
 
     The groups are Stata's by-groups: runs of equal key values, each missing
-    code its own group, strings compared by their bytes. Three ways to find
-    them, cheapest first:
+    code its own group, strings compared by their bytes. Their representation
+    depends on the keys and the requested result:
 
     - data already in key order (the usual panel layout): one parallel pass
       over neighbouring rows, no permutation at all;
@@ -12,8 +12,9 @@
       commands numbers the groups without sorting (dense integer codes by a
       direct table, anything else by hash partitions), and one stable
       counting pass turns the numbers into runs when a function needs them;
-    - string keys, or groups that must come in key order: the stable sorts
-      csort uses.
+    - repeated string or mixed keys can use ordered ranks directly or form
+      stable runs with the same counting pass;
+    - the remaining unordered keys use the stable sorts of csort.
 
     In every case the rows of a group come in observation order, so sums
     accumulate in the same order on every run and for any thread count.
@@ -31,6 +32,7 @@
 #include "ctools_alloc.h"
 #include "ctools_config.h"
 #include "ctools_order.h"
+#include "ctools_group.h"
 #include "hdfe/hdfe_remap.h"
 #include "cegen_internal.h"
 
@@ -88,6 +90,8 @@ void cegen_groups_free(cegen_groups *groups)
     free(groups->starts);
     free(groups->owned_order);
     free(groups->ids);
+    free(groups->rank);
+    free(groups->first);
     memset(groups, 0, sizeof(*groups));
 }
 
@@ -155,6 +159,13 @@ static stata_retcode groups_number(const stata_data *data, size_t first_key, siz
     return STATA_OK;
 }
 
+/* Numeric remapping returns one-based IDs. The string grouper returns
+ * zero-based lexicographic ranks. Both can feed the same stable scatter. */
+static inline size_t row_group(const cegen_groups *groups, size_t row)
+{
+    return groups->rank ? (size_t)groups->rank[row] : (size_t)groups->ids[row] - 1;
+}
+
 /*
     The same stable counting sort with threads: each takes a contiguous range
     of rows, counts its rows of every group, and writes them after the rows
@@ -163,11 +174,11 @@ static stata_retcode groups_number(const stata_data *data, size_t first_key, siz
     used only when those counts are small next to the rows. Returns 0 when
     it did not run (the caller sorts serially).
 */
-static int groups_runs_parallel(const ST_int *ids, size_t n, size_t ngroups, size_t *starts,
+static int groups_runs_parallel(const cegen_groups *groups, size_t n, size_t ngroups, size_t *starts,
                                 perm_idx_t *order, size_t *max_count_out)
 {
 #ifndef _OPENMP
-    (void)ids;
+    (void)groups;
     (void)n;
     (void)ngroups;
     (void)starts;
@@ -191,7 +202,7 @@ static int groups_runs_parallel(const ST_int *ids, size_t n, size_t ngroups, siz
         const size_t hi = lo + base + (t < extra);
         size_t *mine = count + t * ngroups;
         for (size_t i = lo; i < hi; i++)
-            mine[ids[i] - 1]++;
+            mine[row_group(groups, i)]++;
 #pragma omp barrier
 #pragma omp single
         {
@@ -215,7 +226,7 @@ static int groups_runs_parallel(const ST_int *ids, size_t n, size_t ngroups, siz
             *max_count_out = max_count;
         }
         for (size_t i = lo; i < hi; i++)
-            order[mine[ids[i] - 1]++] = (perm_idx_t)i;
+            order[mine[row_group(groups, i)]++] = (perm_idx_t)i;
     }
     free(count);
     return 1;
@@ -223,9 +234,9 @@ static int groups_runs_parallel(const ST_int *ids, size_t n, size_t ngroups, siz
 }
 
 /* Runs from group numbers: a stable counting sort of the rows */
-static stata_retcode groups_runs_from_ids(const ST_int *ids, size_t n, size_t ngroups,
-                                          cegen_groups *groups)
+static stata_retcode groups_runs_from_ids(size_t n, cegen_groups *groups)
 {
+    const size_t ngroups = groups->ngroups;
     size_t *starts = (size_t *)ctools_safe_calloc2(ngroups + 1, sizeof(size_t));
     perm_idx_t *order = (perm_idx_t *)ctools_safe_malloc2(n ? n : 1, sizeof(perm_idx_t));
     if (!starts || !order)
@@ -235,7 +246,7 @@ static stata_retcode groups_runs_from_ids(const ST_int *ids, size_t n, size_t ng
         return STATA_ERR_MEMORY;
     }
     size_t parallel_max = 0;
-    if (groups_runs_parallel(ids, n, ngroups, starts, order, &parallel_max))
+    if (groups_runs_parallel(groups, n, ngroups, starts, order, &parallel_max))
     {
         groups->starts = starts;
         groups->owned_order = order;
@@ -251,7 +262,7 @@ static stata_retcode groups_runs_from_ids(const ST_int *ids, size_t n, size_t ng
         return STATA_ERR_MEMORY;
     }
     for (size_t i = 0; i < n; i++)
-        starts[ids[i]]++;
+        starts[row_group(groups, i) + 1]++;
     size_t max_count = 0;
     for (size_t g = 0; g < ngroups; g++)
     {
@@ -262,7 +273,7 @@ static stata_retcode groups_runs_from_ids(const ST_int *ids, size_t n, size_t ng
     }
     /* rows in ascending order within each group */
     for (size_t i = 0; i < n; i++)
-        order[cursor[ids[i] - 1]++] = (perm_idx_t)i;
+        order[cursor[row_group(groups, i)]++] = (perm_idx_t)i;
     free(cursor);
     groups->starts = starts;
     groups->owned_order = order;
@@ -290,20 +301,10 @@ stata_retcode cegen_groups_build(stata_data *data, size_t first_key, size_t nkey
     }
 
     int *keys = (int *)malloc(nkeys * sizeof(int));
-    int *sort_vars = (int *)malloc(nkeys * sizeof(int));
-    size_t *starts = (size_t *)ctools_safe_malloc2(n + 1, sizeof(size_t));
-    if (!keys || !sort_vars || !starts)
-    {
-        free(keys);
-        free(sort_vars);
-        free(starts);
+    if (!keys)
         return STATA_ERR_MEMORY;
-    }
     for (size_t k = 0; k < nkeys; k++)
-    {
-        keys[k] = (int)(first_key + k);          /* zero-based column */
-        sort_vars[k] = (int)(first_key + k) + 1; /* one-based sort key */
-    }
+        keys[k] = (int)(first_key + k);
 
     stata_retcode rc = STATA_OK;
     const perm_idx_t *order = NULL;
@@ -318,48 +319,83 @@ stata_retcode cegen_groups_build(stata_data *data, size_t first_key, size_t nkey
         {
             rc = groups_number(data, first_key, nkeys, &groups->ids, &groups->ngroups);
             if (rc == STATA_OK && (flags & CEGEN_GROUPS_RUNS))
-                rc = groups_runs_from_ids(groups->ids, n, groups->ngroups, groups);
+                rc = groups_runs_from_ids(n, groups);
             if (rc != STATA_ERR_UNSUPPORTED_TYPE)
             {
                 free(keys);
-                free(sort_vars);
-                free(starts);
                 if (rc != STATA_OK)
                     cegen_groups_free(groups);
                 return rc;
             }
             rc = STATA_OK; /* too many key combinations to number: sort */
         }
+        else
+        {
+            /* benchmarks/profiles.do has 1,000 string pairs at 25M rows.
+             * Ranking the pairs takes about 0.07 s versus 1.59 s to group
+             * by sorting all rows on Apple Silicon. */
+            stata_data view = *data;
+            view.vars += first_key;
+            view.nvars = nkeys;
+            rc = ctools_group_try_rank(&view, nkeys, cegen_threads_for(n), &groups->rank,
+                                       &groups->first, &groups->ngroups);
+            if (rc != STATA_OK || groups->rank)
+            {
+                /* Statistics on string by-groups formerly consumed runs in
+                 * stable key order. Keep their accumulation and tie order. */
+                if (rc == STATA_OK && ((flags & CEGEN_GROUPS_RUNS) || !(flags & CEGEN_GROUPS_RANKS)))
+                {
+                    rc = groups_runs_from_ids(n, groups);
+                    free(groups->rank);
+                    free(groups->first);
+                    groups->rank = NULL;
+                    groups->first = NULL;
+                }
+                free(keys);
+                return rc;
+            }
+        }
     }
     if (!sorted)
     {
-        if (!data->sort_order)
-            rc = STATA_ERR_INVALID_INPUT;
-        else
-            rc = ctools_sort_dispatch(data, sort_vars, nkeys, SORT_ALG_AUTO);
+        rc = ctools_data_ensure_sort_order(data);
+        if (rc == STATA_OK)
+        {
+            /* The sorter takes one-based columns, the run detector zero-based. */
+            for (size_t k = 0; k < nkeys; k++)
+                keys[k]++;
+            rc = ctools_sort_dispatch(data, keys, nkeys, SORT_ALG_AUTO);
+            for (size_t k = 0; k < nkeys; k++)
+                keys[k]--;
+        }
+        if (rc != STATA_OK)
+        {
+            free(keys);
+            return rc;
+        }
         order = data->sort_order;
     }
-    if (rc == STATA_OK)
+    size_t *starts = ctools_safe_malloc2(n + 1, sizeof(*starts));
+    if (!starts)
     {
-        size_t ngroups = ctools_group_starts_parallel(data, order, keys, nkeys, starts);
-        size_t max_count = 0;
-        for (size_t g = 0; g < ngroups; g++)
-        {
-            size_t count = starts[g + 1] - starts[g];
-            if (count > max_count)
-                max_count = count;
-        }
-        size_t *trimmed = (size_t *)realloc(starts, (ngroups + 1) * sizeof(size_t));
-        groups->starts = trimmed ? trimmed : starts;
-        starts = NULL;
-        groups->ngroups = ngroups;
-        groups->order = order;
-        groups->max_count = max_count;
+        free(keys);
+        return STATA_ERR_MEMORY;
     }
+    size_t ngroups = ctools_group_starts_parallel(data, order, keys, nkeys, starts);
+    size_t max_count = 0;
+    for (size_t g = 0; g < ngroups; g++)
+    {
+        size_t count = starts[g + 1] - starts[g];
+        if (count > max_count)
+            max_count = count;
+    }
+    size_t *trimmed = (size_t *)realloc(starts, (ngroups + 1) * sizeof(size_t));
+    groups->starts = trimmed ? trimmed : starts;
+    groups->ngroups = ngroups;
+    groups->order = order;
+    groups->max_count = max_count;
     free(keys);
-    free(sort_vars);
-    free(starts);
-    return rc;
+    return STATA_OK;
 }
 
 size_t cegen_groups_chunks(const cegen_groups *groups, size_t max_chunks, size_t *cuts)

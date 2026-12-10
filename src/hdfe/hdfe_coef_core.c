@@ -44,13 +44,14 @@
 /* The checks of hdfe_coef_group_rows(): 198 when a level (or a level of
  * second) is out of range; otherwise *unsorted tells whether some level is
  * below the one before it and *repeats whether, among rows in ascending
- * order, a level of second fails to increase within a level. */
+ * order, a level of second fails to increase within a level. Blocks of rows
+ * are taken in turn, so that a slow core holds up few of them. */
 static ST_retcode hcc_group_check(ST_int N, const ST_int *levels, ST_int nlev,
                                   const ST_int *second, ST_int nsecond, int *unsorted_out,
                                   int *repeats_out)
 {
     int bad = 0, unsorted = 0, repeats = 0;
-#pragma omp parallel for schedule(static)                                                          \
+#pragma omp parallel for schedule(dynamic, 65536)                                                  \
     reduction(| : bad, unsorted, repeats) if (N > HDFE_COEF_PARALLEL_MIN)
     for (ST_int i = 0; i < N; i++)
     {
@@ -234,6 +235,11 @@ ST_retcode hdfe_coef_group_rows(ST_int N, const ST_int *levels, ST_int nlev, con
  * at 2 million already). */
 #define HDFE_COEF_MOVE_MIN_ROWS ((ST_int)1 << 21)
 
+/* Chunks of rows per thread while the rows are dealt */
+#ifndef HDFE_COEF_MOVE_CHUNKS
+#define HDFE_COEF_MOVE_CHUNKS 4
+#endif
+
 /* The fields of row i to position at */
 HDFE_COEF_KERNEL void hcc_move_row(const hdfe_coef_fields *F, ST_int i, ST_int at)
 {
@@ -243,6 +249,28 @@ HDFE_COEF_KERNEL void hcc_move_row(const hdfe_coef_fields *F, ST_int i, ST_int a
         F->order[at] = i;
     if (F->dsrc)
         F->ddst[at] = F->dsrc[i];
+}
+
+/* Rows in a row that go to the same range are dealt as one run: one after
+ * another, each would wait for the range's place to come back from the row
+ * before (rows sorted by period with the units in turn, or partly sorted,
+ * come in runs of hundreds). A run of at least this many is copied field by
+ * field. */
+#define HDFE_COEF_MOVE_RUN 8
+
+/* The fields of the n rows from i on to the positions from at on */
+HDFE_COEF_KERNEL void hcc_move_run(const hdfe_coef_fields *F, ST_int i, ST_int at, ST_int n)
+{
+    for (int a = 0; a < F->nint; a++)
+        memcpy(F->idst[a] + at, F->isrc[a] + i, (size_t)n * sizeof(ST_int));
+    if (F->want_order)
+    {
+        ST_int *RESTRICT order = F->order + at;
+        for (ST_int j = 0; j < n; j++)
+            order[j] = i + j;
+    }
+    if (F->dsrc)
+        memcpy(F->ddst + at, F->dsrc + i, (size_t)n * sizeof(ST_double));
 }
 
 /*
@@ -375,9 +403,12 @@ ST_retcode hdfe_coef_group_move(ST_int N, const ST_int *levels, ST_int nlev, con
         return 0;
     }
 
-    int nc = hdfe_coef_threads();
-    if (nc > 64)
-        nc = 64;
+    /* Chunks of rows that count and deal: several per thread, taken in turn,
+     * so that a thread on a slower core holds the others up for a fraction
+     * of its share only. The rows' places do not depend on their number. */
+    int nc = HDFE_COEF_MOVE_CHUNKS * hdfe_coef_threads();
+    if (nc > 256)
+        nc = 256;
 
     /* The ranges: the levels l with the same (l - 1) >> shift */
     ST_int want = N / HDFE_COEF_MOVE_PART_ROWS;
@@ -422,14 +453,22 @@ ST_retcode hdfe_coef_group_move(ST_int N, const ST_int *levels, ST_int nlev, con
     hcc_first_touch(L.order, (size_t)N * sizeof(ST_int));
     hcc_first_touch(L.ddst, (size_t)N * sizeof(ST_double));
     hcc_first_touch(tlev, (size_t)N * sizeof(ST_int));
-#pragma omp parallel for schedule(static, 1)
+#pragma omp parallel for schedule(dynamic, 1)
     for (int c = 0; c < nc; c++)
     {
         ST_int *RESTRICT h = cnt + (size_t)c * stride;
         const ST_int i0 = (ST_int)((long long)N * c / nc);
         const ST_int i1 = (ST_int)((long long)N * (c + 1) / nc);
-        for (ST_int i = i0; i < i1; i++)
-            h[(levels[i] - 1) >> shift]++;
+        for (ST_int i = i0; i < i1;)
+        {
+            /* the rows from i on that go to the range of row i */
+            const ST_int p = (levels[i] - 1) >> shift;
+            ST_int j = i + 1;
+            while (j < i1 && ((levels[j] - 1) >> shift) == p)
+                j++;
+            h[p] += j - i;
+            i = j;
+        }
     }
     /* A range's rows lie together, chunk after chunk: in row order, and
      * where they will stay, since the ranges follow one another by level */
@@ -448,26 +487,36 @@ ST_retcode hdfe_coef_group_move(ST_int N, const ST_int *levels, ST_int nlev, con
         }
         tstart[P] = N;
     }
-#pragma omp parallel for schedule(static, 1)
+#pragma omp parallel for schedule(dynamic, 1)
     for (int c = 0; c < nc; c++)
     {
         ST_int *RESTRICT cur = cnt + (size_t)c * stride;
         const ST_int i0 = (ST_int)((long long)N * c / nc);
         const ST_int i1 = (ST_int)((long long)N * (c + 1) / nc);
-        if (tlev)
+        for (ST_int i = i0; i < i1;)
         {
-            for (ST_int i = i0; i < i1; i++)
+            const ST_int p = (levels[i] - 1) >> shift;
+            ST_int j = i + 1;
+            while (j < i1 && ((levels[j] - 1) >> shift) == p)
+                j++;
+            const ST_int n = j - i, at = cur[p];
+            cur[p] = at + n;
+            if (n >= HDFE_COEF_MOVE_RUN)
             {
-                const ST_int l = levels[i];
-                const ST_int at = cur[(l - 1) >> shift]++;
-                tlev[at] = l;
-                hcc_move_row(&L, i, at);
+                if (tlev)
+                    memcpy(tlev + at, levels + i, (size_t)n * sizeof(ST_int));
+                hcc_move_run(&L, i, at, n);
             }
-        }
-        else
-        {
-            for (ST_int i = i0; i < i1; i++)
-                hcc_move_row(&L, i, cur[levels[i] - 1]++);
+            else
+            {
+                for (ST_int r = 0; r < n; r++)
+                {
+                    if (tlev)
+                        tlev[at + r] = levels[i + r];
+                    hcc_move_row(&L, i + r, at + r);
+                }
+            }
+            i = j;
         }
     }
     /* Every range by itself: the rows of each of its levels counted, then
@@ -583,6 +632,78 @@ static int hcc_stamp_threads(ST_int ncol, int arrays)
     return t;
 }
 
+/*
+ * The cells of one level r of the row effect, whose rows e0..e1-1 (grouped)
+ * have the column levels col[]. A column level met for the first time is
+ * told by its stamp, which is then r (the stamps start at -1); the loops
+ * take no branch on it: whether a level repeats is not to be predicted (a
+ * few hundred rows spread over a hundred levels), and a branch that fails
+ * every other row costs several times the row's work.
+ */
+
+/* The number of distinct column levels */
+HDFE_COEF_KERNEL ST_int hcc_row_distinct(const ST_int *RESTRICT col, ST_int e0, ST_int e1,
+                                         ST_int *RESTRICT stamp, const ST_int r)
+{
+    ST_int distinct = 0;
+    for (ST_int e = e0; e < e1; e++)
+    {
+        const ST_int j = col[e] - 1;
+        distinct += stamp[j] != r;
+        stamp[j] = r;
+    }
+    return distinct;
+}
+
+/* A column level's stamp (the low half) and, while the stamp is the current
+ * row level's, the position of its cell (the high half): one word, so that
+ * both come with one load whether or not the position is used */
+typedef uint64_t hcc_mark;
+#define HCC_MARK(stamp, slot) (((uint64_t)(uint32_t)(slot) << 32) | (uint64_t)(uint32_t)(stamp))
+
+/* The level's cells, out..end-1, in the order their first rows appear: mcol
+ * their column levels and mval the sum of their rows' weights val (ones when
+ * !weighted), added in row order. The sums start from -0.0, to which any
+ * first weight adds up to itself, bit for bit; a row of a cell already met
+ * writes that cell's column level again. */
+HDFE_COEF_KERNEL void hcc_row_merge(const ST_int *RESTRICT col, const ST_double *RESTRICT val,
+                                    ST_int e0, ST_int e1, hcc_mark *RESTRICT mark, const ST_int r,
+                                    ST_int out, const ST_int end, ST_int *RESTRICT mcol,
+                                    ST_double *RESTRICT mval, const int weighted)
+{
+    for (ST_int x = out; x < end; x++)
+        mval[x] = -0.0;
+    for (ST_int e = e0; e < e1; e++)
+    {
+        const ST_int j = col[e] - 1;
+        const hcc_mark was = mark[j];
+        const int fresh = (ST_int)(uint32_t)was != r;
+        const ST_int at = fresh ? out : (ST_int)(uint32_t)(was >> 32);
+        mark[j] = HCC_MARK(r, at);
+        mcol[at] = j + 1;
+        mval[at] += weighted ? val[e] : 1.0;
+        out += fresh;
+    }
+}
+
+/* The same cells without their weights: cell[e] is the position of row e's */
+HDFE_COEF_KERNEL void hcc_row_cells(const ST_int *RESTRICT col, ST_int e0, ST_int e1,
+                                    hcc_mark *RESTRICT mark, const ST_int r, ST_int out,
+                                    ST_int *RESTRICT mcol, ST_int *RESTRICT cell)
+{
+    for (ST_int e = e0; e < e1; e++)
+    {
+        const ST_int j = col[e] - 1;
+        const hcc_mark was = mark[j];
+        const int fresh = (ST_int)(uint32_t)was != r;
+        const ST_int at = fresh ? out : (ST_int)(uint32_t)(was >> 32);
+        mark[j] = HCC_MARK(r, at);
+        mcol[at] = j + 1;
+        cell[e] = at;
+        out += fresh;
+    }
+}
+
 ST_retcode hdfe_crosstab_build(hdfe_crosstab *C, ST_int N, const ST_int *row_levels, ST_int nrow,
                                const ST_int *col_levels, ST_int ncol, const ST_double *w)
 {
@@ -647,16 +768,7 @@ ST_retcode hdfe_crosstab_build(hdfe_crosstab *C, ST_int N, const ST_int *row_lev
             {
                 if (!stamp)
                     continue;
-                ST_int distinct = 0;
-                for (ST_int e = rowptr[r]; e < rowptr[r + 1]; e++)
-                {
-                    const ST_int j = src_col[e] - 1;
-                    if (stamp[j] != r)
-                    {
-                        stamp[j] = r;
-                        distinct++;
-                    }
-                }
+                const ST_int distinct = hcc_row_distinct(src_col, rowptr[r], rowptr[r + 1], stamp, r);
                 len[r] = distinct;
                 total += distinct;
             }
@@ -691,36 +803,24 @@ ST_retcode hdfe_crosstab_build(hdfe_crosstab *C, ST_int N, const ST_int *row_lev
         const int tuse = hcc_stamp_threads(ncol, 2);
 #pragma omp parallel num_threads(tuse) reduction(| : failed) if (par)
         {
-            ST_int *stamp = (ST_int *)malloc((size_t)ncol * sizeof(ST_int));
-            ST_int *slot = (ST_int *)malloc((size_t)ncol * sizeof(ST_int));
-            if (!stamp || !slot)
+            hcc_mark *mark = (hcc_mark *)malloc((size_t)ncol * sizeof(hcc_mark));
+            if (!mark)
                 failed |= 1;
             else
-                memset(stamp, 0xFF, (size_t)ncol * sizeof(ST_int));
+                memset(mark, 0xFF, (size_t)ncol * sizeof(hcc_mark));
 #pragma omp for schedule(dynamic, 1024)
             for (ST_int r = 0; r < nrow; r++)
             {
-                if (!stamp || !slot)
+                if (!mark)
                     continue;
-                ST_int out = newptr[r];
-                for (ST_int e = rowptr[r]; e < rowptr[r + 1]; e++)
-                {
-                    const ST_int j = src_col[e] - 1;
-                    const ST_double v = src_val ? src_val[e] : 1.0;
-                    if (stamp[j] == r)
-                        mval[slot[j]] += v;
-                    else
-                    {
-                        stamp[j] = r;
-                        slot[j] = out;
-                        mcol[out] = j + 1;
-                        mval[out] = v;
-                        out++;
-                    }
-                }
+                if (src_val)
+                    hcc_row_merge(src_col, src_val, rowptr[r], rowptr[r + 1], mark, r, newptr[r],
+                                  newptr[r + 1], mcol, mval, 1);
+                else
+                    hcc_row_merge(src_col, src_val, rowptr[r], rowptr[r + 1], mark, r, newptr[r],
+                                  newptr[r + 1], mcol, mval, 0);
             }
-            free(stamp);
-            free(slot);
+            free(mark);
         }
     }
     if (failed)
@@ -877,16 +977,7 @@ ST_retcode hdfe_crossplan_build(hdfe_crossplan *P, ST_int N, const ST_int *row_l
             {
                 if (!stamp)
                     continue;
-                ST_int distinct = 0;
-                for (ST_int e = rowptr[r]; e < rowptr[r + 1]; e++)
-                {
-                    const ST_int j = src_col[e] - 1;
-                    if (stamp[j] != r)
-                    {
-                        stamp[j] = r;
-                        distinct++;
-                    }
-                }
+                const ST_int distinct = hcc_row_distinct(src_col, rowptr[r], rowptr[r + 1], stamp, r);
                 len[r] = distinct;
                 total += distinct;
             }
@@ -935,35 +1026,19 @@ ST_retcode hdfe_crossplan_build(hdfe_crossplan *P, ST_int N, const ST_int *row_l
         const int tuse = hcc_stamp_threads(ncol, 2);
 #pragma omp parallel num_threads(tuse) reduction(| : failed) if (par)
         {
-            ST_int *stamp = (ST_int *)malloc((size_t)ncol * sizeof(ST_int));
-            ST_int *slot = (ST_int *)malloc((size_t)ncol * sizeof(ST_int));
-            if (!stamp || !slot)
+            hcc_mark *mark = (hcc_mark *)malloc((size_t)ncol * sizeof(hcc_mark));
+            if (!mark)
                 failed |= 1;
             else
-                memset(stamp, 0xFF, (size_t)ncol * sizeof(ST_int));
+                memset(mark, 0xFF, (size_t)ncol * sizeof(hcc_mark));
 #pragma omp for schedule(dynamic, 1024)
             for (ST_int r = 0; r < nrow; r++)
             {
-                if (!stamp || !slot)
+                if (!mark)
                     continue;
-                ST_int out = newptr[r];
-                for (ST_int e = rowptr[r]; e < rowptr[r + 1]; e++)
-                {
-                    const ST_int j = src_col[e] - 1;
-                    if (stamp[j] == r)
-                        cell[e] = slot[j];
-                    else
-                    {
-                        stamp[j] = r;
-                        slot[j] = out;
-                        mcol[out] = j + 1;
-                        cell[e] = out;
-                        out++;
-                    }
-                }
+                hcc_row_cells(src_col, rowptr[r], rowptr[r + 1], mark, r, newptr[r], mcol, cell);
             }
-            free(stamp);
-            free(slot);
+            free(mark);
         }
         if (failed)
         {
@@ -1257,13 +1332,24 @@ ST_retcode hdfe_coef_pcg(const hdfe_coef_pcg_problem *P, const ST_double *g, ST_
 
     ST_int it = 0;
     int closing = 0;
+    /* review: the next iteration at which the columns are judged again, and
+     * how far the last one lay behind it */
+    ST_int review_at = (P->predict && P->review > 0) ? P->maxiter + P->review : 0;
+    ST_int review_gap = P->review;
     while (active > 0 && (it < P->maxiter || (closing && it - P->maxiter < P->extend)))
     {
         if (ctools_cancel_requested())
             return 1;
         it++;
-        /* with predict, the columns are judged once, at maxiter */
-        const int judge = !P->predict || it <= P->maxiter;
+        /* with predict, the columns are judged at maxiter, and with review
+         * again after review, 3 review, 7 review, ... more iterations */
+        const int again = review_at > 0 && it == review_at;
+        if (again)
+        {
+            review_gap = review_gap < 1073741823 / 2 ? 2 * review_gap : 1073741823;
+            review_at = review_at < 2147483647 - review_gap ? review_at + review_gap : 0;
+        }
+        const int judge = !P->predict || it <= P->maxiter || again;
         ST_double worst = 0.0;
         if (judge)
             closing = 1;
@@ -1339,7 +1425,7 @@ ST_retcode hdfe_coef_pcg(const hdfe_coef_pcg_problem *P, const ST_double *g, ST_
         }
         /* the end of the probe: a column will not finish in time; the caller
          * may rather let it go on than have it stop */
-        if (P->predict && it == P->maxiter && !closing && active > 0 && P->escalate &&
+        if (P->predict && (it == P->maxiter || again) && !closing && active > 0 && P->escalate &&
             !P->escalate(P->escalate_ctx, worst))
             closing = 1;
 
@@ -1368,6 +1454,34 @@ ST_retcode hdfe_coef_pcg(const hdfe_coef_pcg_problem *P, const ST_double *g, ST_
  * Dense Cholesky of a positive semidefinite matrix
  * ======================================================================== */
 
+/* Columns of the factor that are finished together: the rows below them are
+ * then shared out once per block instead of once per column */
+#define HDFE_COEF_CHOL_BLOCK 32
+
+/* Row i's entries in the columns j0..j1-1 (j1 <= i): each is one dot product
+ * of two row prefixes. The rows j0..j1-1 are final up to their diagonals,
+ * and so is row i left of j0. */
+static void hcc_chol_row(ST_double *A, ST_int n, ST_int i, ST_int j0, ST_int j1,
+                         const unsigned char *dead)
+{
+    ST_double *RESTRICT Ai = A + (size_t)i * n;
+    for (ST_int j = j0; j < j1; j++)
+    {
+        const ST_double *RESTRICT Aj = A + (size_t)j * n;
+        if (dead[j])
+        {
+            Ai[j] = 0.0;
+            continue;
+        }
+        const ST_double inv = 1.0 / Aj[j];
+        ST_double s = 0.0;
+#pragma omp simd reduction(+ : s)
+        for (ST_int k = 0; k < j; k++)
+            s += Ai[k] * Aj[k];
+        Ai[j] = (Ai[j] - s) * inv;
+    }
+}
+
 ST_retcode hdfe_coef_chol_factor(ST_double *A, ST_int n, const unsigned char *pin,
                                  unsigned char *dead, ST_double *weakest)
 {
@@ -1378,51 +1492,39 @@ ST_retcode hdfe_coef_chol_factor(ST_double *A, ST_int n, const unsigned char *pi
         d0[j] = A[(size_t)j * n + j];
     ST_double low = 1.0;
 
-    /* Column by column: the pivot on one thread, then the column below it
-     * shared out. Every entry is one dot product of two row prefixes. */
-#pragma omp parallel if (n >= 256)
+    /* A block of columns at a time: its own rows one after the other (a
+     * row's entries left of its diagonal, then its pivot), then every row
+     * below it by itself. Every entry is one dot product of two row
+     * prefixes whichever thread forms it. */
+    for (ST_int j0 = 0; j0 < n; j0 += HDFE_COEF_CHOL_BLOCK)
     {
-        for (ST_int j = 0; j < n; j++)
+        const ST_int j1 = n - j0 > HDFE_COEF_CHOL_BLOCK ? j0 + HDFE_COEF_CHOL_BLOCK : n;
+        for (ST_int j = j0; j < j1; j++)
         {
-            ST_double *RESTRICT Aj = A + (size_t)j * n;
-#pragma omp single
-            {
-                ST_double acc = 0.0;
+            hcc_chol_row(A, n, j, j0, j, dead);
+            ST_double *Aj = A + (size_t)j * n;
+            ST_double acc = 0.0;
 #pragma omp simd reduction(+ : acc)
-                for (ST_int k = 0; k < j; k++)
-                    acc += Aj[k] * Aj[k];
-                const ST_double d = Aj[j] - acc;
-                if ((pin && pin[j]) || !(d0[j] > 0.0) || !(d > HDFE_COEF_PIVOT_TOL * d0[j]))
-                {
-                    dead[j] = 1;
-                    Aj[j] = 1.0;
-                }
-                else
-                {
-                    dead[j] = 0;
-                    Aj[j] = sqrt(d);
-                    if (d < low * d0[j])
-                        low = d / d0[j];
-                }
-            }
-            const int skip = dead[j];
-            const ST_double inv = 1.0 / Aj[j];
-#pragma omp for schedule(static)
-            for (ST_int i = j + 1; i < n; i++)
+            for (ST_int k = 0; k < j; k++)
+                acc += Aj[k] * Aj[k];
+            const ST_double d = Aj[j] - acc;
+            if ((pin && pin[j]) || !(d0[j] > 0.0) || !(d > HDFE_COEF_PIVOT_TOL * d0[j]))
             {
-                ST_double *RESTRICT Ai = A + (size_t)i * n;
-                if (skip)
-                {
-                    Ai[j] = 0.0;
-                    continue;
-                }
-                ST_double s = 0.0;
-#pragma omp simd reduction(+ : s)
-                for (ST_int k = 0; k < j; k++)
-                    s += Ai[k] * Aj[k];
-                Ai[j] = (Ai[j] - s) * inv;
+                dead[j] = 1;
+                Aj[j] = 1.0;
+            }
+            else
+            {
+                dead[j] = 0;
+                Aj[j] = sqrt(d);
+                if (d < low * d0[j])
+                    low = d / d0[j];
             }
         }
+        const size_t below = (size_t)(n - j1) * (size_t)(j1 - j0) * (size_t)j1;
+#pragma omp parallel for schedule(static) if (below > 4 * (size_t)HDFE_COEF_PARALLEL_MIN)
+        for (ST_int i = j1; i < n; i++)
+            hcc_chol_row(A, n, i, j0, j1, dead);
     }
     free(d0);
     *weakest = low;
@@ -1547,6 +1649,43 @@ HDFE_COEF_KERNEL void hcc_rows_sum(const hdfe_coef_rows *D, const ST_double *RES
     }
 }
 
+/* hcc_rows_sum() for rows that mostly stay in the level of the row before
+ * (rows grouped by B): the level's sums are carried in registers while the
+ * rows are of it, and are written when the level changes. A sum in memory
+ * makes every row wait for the one before it to be stored. The same values
+ * are added in the same order. */
+HDFE_COEF_KERNEL void hcc_rows_sum_runs(const hdfe_coef_rows *D, const ST_double *RESTRICT X,
+                                        ST_int i0, ST_int i1, ST_double *RESTRICT t, const int K)
+{
+    const ST_int *RESTRICT lvB = D->lvB;
+    const ST_double *RESTRICT w = D->w;
+    const size_t N = (size_t)D->N;
+    ST_double acc[HDFE_COEF_KMAX];
+    if (i0 >= i1)
+        return;
+    ST_int l = lvB[i0];
+    ST_double *tf = t + (size_t)(l - 1) * K;
+    for (int k = 0; k < K; k++)
+        acc[k] = tf[k];
+    for (ST_int i = i0; i < i1; i++)
+    {
+        if (lvB[i] != l)
+        {
+            for (int k = 0; k < K; k++)
+                tf[k] = acc[k];
+            l = lvB[i];
+            tf = t + (size_t)(l - 1) * K;
+            for (int k = 0; k < K; k++)
+                acc[k] = tf[k];
+        }
+        const ST_double wi = w ? w[i] : 1.0;
+        for (int k = 0; k < K; k++)
+            acc[k] += wi * X[(size_t)k * N + i];
+    }
+    for (int k = 0; k < K; k++)
+        tf[k] = acc[k];
+}
+
 /* With v = x - a0[level of B]: g[level of each kept effect] += w v,
  * ss[k] += w v^2 and ss[K + k] += w x^2, over the rows i0..i1-1 */
 HDFE_COEF_KERNEL void hcc_rows_rhs(const hdfe_coef_rows *D, const ST_double *RESTRICT X, ST_int i0,
@@ -1578,6 +1717,121 @@ HDFE_COEF_KERNEL void hcc_rows_rhs(const hdfe_coef_rows *D, const ST_double *RES
     }
 }
 
+/* Rows of one stretch of hcc_rows_rhs_runs() */
+#define HDFE_COEF_RHS_ROWS 64
+
+/*
+ * hcc_rows_rhs() for rows that tend to stay in the level of some kept effect
+ * that the row before was in (years that come in blocks): such a level's
+ * sums are carried in registers while the rows are of it, as in
+ * hcc_rows_sum_runs(). The rows are taken a stretch at a time: their
+ * weighted values are kept (they stay in the first-level cache) and the kept
+ * effects taken one after the other, each in the way that suits its levels
+ * in the stretch (two of four pairs of rows looked at tell). Every sum adds
+ * the same values in row order as in hcc_rows_rhs().
+ */
+HDFE_COEF_KERNEL void hcc_rows_rhs_runs(const hdfe_coef_rows *D, const ST_double *RESTRICT X,
+                                        ST_int i0, ST_int i1, const ST_double *RESTRICT a0,
+                                        ST_double *RESTRICT g, ST_double *RESTRICT ss,
+                                        const int nk, const int K)
+{
+    const ST_int *RESTRICT lvB = D->lvB;
+    const ST_double *RESTRICT w = D->w;
+    const size_t N = (size_t)D->N;
+    ST_double wv[HDFE_COEF_RHS_ROWS * HDFE_COEF_KMAX];
+    ST_double sv[HDFE_COEF_KMAX], sx[HDFE_COEF_KMAX], acc[HDFE_COEF_KMAX];
+    for (int k = 0; k < K; k++)
+    {
+        sv[k] = ss[k];
+        sx[k] = ss[K + k];
+    }
+    for (ST_int s = i0; s < i1; s += HDFE_COEF_RHS_ROWS)
+    {
+        const ST_int n = i1 - s < HDFE_COEF_RHS_ROWS ? i1 - s : HDFE_COEF_RHS_ROWS;
+        const ST_int q = n / 4;
+        for (ST_int r = 0; r < n; r++)
+        {
+            const ST_int i = s + r;
+            const ST_double *af = a0 + (size_t)(lvB[i] - 1) * K;
+            const ST_double wi = w ? w[i] : 1.0;
+            for (int k = 0; k < K; k++)
+            {
+                const ST_double x = X[(size_t)k * N + i];
+                const ST_double v = x - af[k];
+                const ST_double p = wi * v;
+                wv[(size_t)r * K + k] = p;
+                sv[k] += p * v;
+                sx[k] += wi * x * x;
+            }
+        }
+        for (int h = 0; h < nk; h++)
+        {
+            const ST_int *RESTRICT lv = D->lvk[h] + s;
+            ST_double *gh = g + (size_t)D->off[h] * K;
+            if (q < 2 || (lv[1] == lv[0]) + (lv[q + 1] == lv[q]) + (lv[2 * q + 1] == lv[2 * q]) +
+                                 (lv[3 * q + 1] == lv[3 * q]) <
+                             2)
+            {
+                for (ST_int r = 0; r < n; r++)
+                {
+                    ST_double *gj = gh + (size_t)(lv[r] - 1) * K;
+                    for (int k = 0; k < K; k++)
+                        gj[k] += wv[(size_t)r * K + k];
+                }
+                continue;
+            }
+            ST_int l = lv[0];
+            ST_double *gj = gh + (size_t)(l - 1) * K;
+            for (int k = 0; k < K; k++)
+                acc[k] = gj[k];
+            for (ST_int r = 0; r < n; r++)
+            {
+                if (lv[r] != l)
+                {
+                    for (int k = 0; k < K; k++)
+                        gj[k] = acc[k];
+                    l = lv[r];
+                    gj = gh + (size_t)(l - 1) * K;
+                    for (int k = 0; k < K; k++)
+                        acc[k] = gj[k];
+                }
+                for (int k = 0; k < K; k++)
+                    acc[k] += wv[(size_t)r * K + k];
+            }
+            for (int k = 0; k < K; k++)
+                gj[k] = acc[k];
+        }
+    }
+    for (int k = 0; k < K; k++)
+    {
+        ss[k] = sv[k];
+        ss[K + k] = sx[k];
+    }
+}
+
+/* Whether the rows i0..i1-1 tend to stay in the level of some kept effect
+ * that the row before was in: a quarter of 64 pairs of rows spread over them
+ * do. It decides how their sums are formed, not what they are. */
+static int hcc_rows_stay(const hdfe_coef_rows *D, ST_int i0, ST_int i1)
+{
+    const ST_int n = i1 - i0;
+    if (n < 2)
+        return 0;
+    for (int h = 0; h < D->nk; h++)
+    {
+        const ST_int *lv = D->lvk[h];
+        int stay = 0;
+        for (int x = 0; x < 64; x++)
+        {
+            const ST_int i = i0 + (ST_int)((long long)(n - 1) * x / 64);
+            stay += lv[i + 1] == lv[i];
+        }
+        if (stay >= 16)
+            return 1;
+    }
+    return 0;
+}
+
 /* Values of the K columns in one stretch of rows of the fused pass below: a
  * stretch stays in the second-level cache between its two readings. */
 #define HDFE_COEF_FUSED_VALUES 16384
@@ -1593,11 +1847,12 @@ HDFE_COEF_KERNEL void hcc_rows_rhs(const hdfe_coef_rows *D, const ST_double *RES
  *
  * a0 is set here for every level from the one after row i0-1's through row
  * i1-1's (through the last one when i1 is N); levels without rows get zero.
+ * stay: hcc_rows_stay() of the rows.
  */
 HDFE_COEF_KERNEL void hcc_rows_rhs_grouped(const hdfe_coef_rows *D, const ST_double *RESTRICT X,
                                            ST_int i0, ST_int i1, ST_double *RESTRICT a0,
                                            ST_double *RESTRICT g, ST_double *RESTRICT ss,
-                                           const int nk, const int K)
+                                           const int stay, const int nk, const int K)
 {
     const ST_int *RESTRICT lvB = D->lvB;
     const ST_double *RESTRICT invB = D->invB;
@@ -1612,14 +1867,20 @@ HDFE_COEF_KERNEL void hcc_rows_rhs_grouped(const hdfe_coef_rows *D, const ST_dou
             e++;
         const ST_int hi = lvB[e - 1];
         memset(a0 + (size_t)lo * K, 0, (size_t)(hi - lo) * K * sizeof(ST_double));
-        hcc_rows_sum(D, X, s, e, a0, K);
+        if (e - s >= 2 * (hi - lo))
+            hcc_rows_sum_runs(D, X, s, e, a0, K);
+        else
+            hcc_rows_sum(D, X, s, e, a0, K);
         for (ST_int f = lo; f < hi; f++)
         {
             const ST_double ib = invB[f];
             for (int k = 0; k < K; k++)
                 a0[(size_t)f * K + k] *= ib;
         }
-        hcc_rows_rhs(D, X, s, e, a0, g, ss, nk, K);
+        if (stay)
+            hcc_rows_rhs_runs(D, X, s, e, a0, g, ss, nk, K);
+        else
+            hcc_rows_rhs(D, X, s, e, a0, g, ss, nk, K);
         lo = hi;
         s = e;
     }
@@ -1737,6 +1998,7 @@ void hdfe_coef_rows_rhs(const hdfe_coef_rows *D, const hdfe_coef_rowplan *R, con
     if (R->nrc == 0)
     {
         ST_double *ca = R->gbuf, *cg = R->gbuf + (size_t)nB * (size_t)K;
+        const int stay = hcc_rows_stay(D, 0, N);
 #pragma omp parallel for schedule(dynamic, 1) if (par)
         for (int k = 0; k < K; k++)
         {
@@ -1745,14 +2007,17 @@ void hdfe_coef_rows_rhs(const hdfe_coef_rows *D, const hdfe_coef_rowplan *R, con
             ST_double ss[2] = {0.0, 0.0};
             memset(gk, 0, (size_t)m * sizeof(ST_double));
             if (D->sorted)
-                hcc_rows_rhs_grouped(D, x, 0, N, ak, gk, ss, nk, 1);
+                hcc_rows_rhs_grouped(D, x, 0, N, ak, gk, ss, stay, nk, 1);
             else
             {
                 memset(ak, 0, (size_t)nB * sizeof(ST_double));
                 hcc_rows_sum(D, x, 0, N, ak, 1);
                 for (ST_int f = 0; f < nB; f++)
                     ak[f] *= invB[f];
-                hcc_rows_rhs(D, x, 0, N, ak, gk, ss, nk, 1);
+                if (stay)
+                    hcc_rows_rhs_runs(D, x, 0, N, ak, gk, ss, nk, 1);
+                else
+                    hcc_rows_rhs(D, x, 0, N, ak, gk, ss, nk, 1);
             }
             f0[k] = ss[0];
             scale[k] = ss[1];
@@ -1823,15 +2088,21 @@ void hdfe_coef_rows_rhs(const hdfe_coef_rows *D, const hdfe_coef_rowplan *R, con
         memset(gc, 0, stride_k * sizeof(ST_double));
         for (int k = 0; k < 2 * K; k++)
             ssc[k] = 0.0;
+        const int stay = hcc_rows_stay(D, R->bound[c], R->bound[c + 1]);
         if (fused && nk == 1)
         {
-            HDFE_COEF_K_DISPATCH(
-                K, hcc_rows_rhs_grouped(D, X, R->bound[c], R->bound[c + 1], a0, gc, ssc, 1, KK))
+            HDFE_COEF_K_DISPATCH(K, hcc_rows_rhs_grouped(D, X, R->bound[c], R->bound[c + 1], a0, gc,
+                                                         ssc, stay, 1, KK))
         }
         else if (fused)
         {
+            HDFE_COEF_K_DISPATCH(K, hcc_rows_rhs_grouped(D, X, R->bound[c], R->bound[c + 1], a0, gc,
+                                                         ssc, stay, nk, KK))
+        }
+        else if (stay)
+        {
             HDFE_COEF_K_DISPATCH(
-                K, hcc_rows_rhs_grouped(D, X, R->bound[c], R->bound[c + 1], a0, gc, ssc, nk, KK))
+                K, hcc_rows_rhs_runs(D, X, R->bound[c], R->bound[c + 1], a0, gc, ssc, nk, KK))
         }
         else if (nk == 1)
         {

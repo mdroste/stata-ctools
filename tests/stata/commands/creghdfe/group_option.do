@@ -25,6 +25,22 @@ capture noisily {
 }
 if _rc test_fail "HDFE-10 creghdfe group() is not groupvar()" "r(`=_rc')"
 else test_pass "HDFE-10 creghdfe group() is not groupvar()"
+* group(): base levels after rows with a missing group id, as reghdfe
+capture noisily {
+    sysuse auto, clear
+    generate gid = _n
+    replace gid = . if rep78 == 1
+    quietly reghdfe price i.rep78 weight, absorb(foreign) group(gid)
+    matrix rb = e(b)
+    local rn : colfullnames rb
+    quietly creghdfe price i.rep78 weight, absorb(foreign) group(gid)
+    local cn : colfullnames e(b)
+    assert "`rn'" == "`cn'"
+    assert mreldif(e(b), rb) < 1e-7
+}
+if _rc test_fail "group(): base levels after rows with a missing group id, as reghdfe" "r(`=_rc')"
+else test_pass "group(): base levels after rows with a missing group id, as reghdfe"
+
 print_summary "group_option"
 if $TESTS_FAILED > 0 exit 9
     global CTOOLS_TEST_COMPLETE "checks"

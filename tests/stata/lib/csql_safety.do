@@ -66,7 +66,8 @@ if _rc test_fail "SQL-04 data and arguments are literal" "r(`=_rc')"
 else test_pass "SQL-04 data and arguments are literal"
 
 capture noisily {
-    tempfile partition
+    tempfile anchor
+    local partition "`anchor'_partition"
     csql, query("SELECT 1 AS a, 2 AS b, 3 AS c, 4 AS d, 5 AS e, 6 AS f, 7 AS g, 8 AS h, 9 AS i, 99 AS x") saving(`partition'.dta, partition(a b c d e f g h i))
     assert r(N) == 1
     local path `"`partition'/a=1/b=2/c=3/d=4/e=5/f=6/g=7/h=8/i=9/data_0.dta"'
@@ -79,6 +80,22 @@ capture noisily {
 }
 if _rc test_fail "SQL-05/06 partition width and collision-free paths" "r(`=_rc')"
 else test_pass "SQL-05/06 partition width and collision-free paths"
+capture erase `"`path'"'
+local directories
+local directory "`partition'"
+foreach part in a=1 b=2 c=3 d=4 e=5 f=6 g=7 h=8 i=9 {
+    local directory "`directory'/`part'"
+    local directories `""`directory'" `directories'"'
+}
+foreach directory of local directories {
+    capture rmdir "`directory'"
+}
+capture rmdir "`partition'"
+foreach part in %41 a %4E%55%4C%4C NULL a%20 {
+    capture erase "`partition'_case/g=`part'/data_0.dta"
+    capture rmdir "`partition'_case/g=`part'"
+}
+capture rmdir "`partition'_case"
 
 capture noisily {
     tempfile out

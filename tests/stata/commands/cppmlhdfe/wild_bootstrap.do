@@ -181,6 +181,34 @@ forvalues e = 1/6 {
     else test_fail "refuses: `e`e''" "rc=`=_rc'"
 }
 
+* fweights under vce(robust) with bootcluster(): each row stands for its
+* weight's copies, each a vce() group of its own, so the wild bootstrap must
+* equal the same model on the expanded data (it used to square the weights).
+clear
+set seed 12345
+set obs 400
+gen g = ceil(_n/10)
+gen id = ceil(_n/20)
+gen f = 1 + mod(_n, 3)
+gen z = rnormal()
+gen z2 = rnormal()
+gen u = rnormal()
+gen x = z + 0.5*z2 + u + rnormal()
+gen x2 = rnormal()
+gen y = 1 + 0.5*x + x2 + u + rnormal()*(1 + abs(z))
+gen cnt = rpoisson(exp(0.1*x + 0.3*x2))
+preserve
+quietly cppmlhdfe cnt x x2 [fw=f], absorb(id) vce(robust) wildbootstrap(bootcluster(g) reps(999) seed(7) ci)
+matrix fw_p = e(wb_p)
+matrix fw_ci = e(wb_ci)
+expand f
+quietly cppmlhdfe cnt x x2, absorb(id) vce(robust) wildbootstrap(bootcluster(g) reps(999) seed(7) ci)
+matrix ex_p = e(wb_p)
+matrix ex_ci = e(wb_ci)
+restore
+if mreldif(fw_p, ex_p) < 1e-7 & mreldif(fw_ci, ex_ci) < 1e-6 test_pass "robust wild bootstrap with fweights equals expanded data"
+else test_fail "robust wild bootstrap with fweights equals expanded data" "p `=mreldif(fw_p, ex_p)' ci `=mreldif(fw_ci, ex_ci)'"
+
 noi print_summary "cppmlhdfe_wild"
 }
 

@@ -95,16 +95,28 @@ static double order_pair_mean(double *work, size_t n, size_t i)
     return (lower + upper) / 2.0;
 }
 
-double cegen_median(double *work, size_t n)
+/* Keep work a permutation of its input: iqr() selects again from it and
+ * mad() forms every absolute deviation from it. */
+static double select_value(double *work, size_t n, size_t rank, int pair, int threads)
+{
+    if (threads > 1)
+    {
+        const size_t ranks[] = {rank, rank + 1};
+        double values[2];
+        if (cegen_select_parallel(work, n, ranks, pair ? 2 : 1, values, threads))
+            return pair ? (values[0] + values[1]) / 2.0 : values[0];
+    }
+    return pair ? order_pair_mean(work, n, rank + 1) : ctools_quickselect_double(work, n, rank);
+}
+
+static double median(double *work, size_t n, int threads)
 {
     if (n == 0)
         return SV_missval;
-    if (n & 1)
-        return ctools_quickselect_double(work, n, (n - 1) / 2);
-    return order_pair_mean(work, n, n / 2);
+    return select_value(work, n, (n - 1) / 2, !(n & 1), threads);
 }
 
-double cegen_percentile(double *work, size_t n, double p, int by_formula)
+static double percentile(double *work, size_t n, double p, int by_formula, int threads)
 {
     if (n == 0)
         return SV_missval;
@@ -121,12 +133,12 @@ double cegen_percentile(double *work, size_t n, double p, int by_formula)
         {
             if (k < 1.0 || k >= (double)n)
                 return SV_missval;
-            return order_pair_mean(work, n, (size_t)k);
+            return select_value(work, n, (size_t)k - 1, 1, threads);
         }
         const double j = floor(hb);
         if (j >= (double)n)
             return SV_missval;
-        return ctools_quickselect_double(work, n, (size_t)j);
+        return select_value(work, n, (size_t)j, 0, threads);
     }
     /* _pctile: with h = (n*p)/100, x[floor(h) + 1] unless h is an integer,
      * when it is the mean of x[h] and x[h+1] */
@@ -136,10 +148,10 @@ double cegen_percentile(double *work, size_t n, double p, int by_formula)
     if (nearest >= 1.0 && fabs(np - 100.0 * nearest) < 1e-15 * np) h = nearest;
     const size_t j = (size_t)floor(h);
     if (j >= n)
-        return ctools_quickselect_double(work, n, n - 1);
+        return select_value(work, n, n - 1, 0, threads);
     if (h - (double)j > 0.0 || j == 0)
-        return ctools_quickselect_double(work, n, j);
-    return order_pair_mean(work, n, j);
+        return select_value(work, n, j, 0, threads);
+    return select_value(work, n, j - 1, 1, threads);
 }
 
 /* Copy the nonmissing values of v[0..count) to work; returns how many */
@@ -157,29 +169,29 @@ static size_t compact_nonmissing(const double *v, size_t count, double *work, do
 /* median, pctile, iqr or mad of the nonmissing values of v; work holds
  * count values and may be v itself when v can be reordered */
 static double order_statistic(const cegen_job *job, const double *v, size_t count, double *work,
-                              double miss, int by_formula)
+                              double miss, int by_formula, int threads)
 {
     size_t n = compact_nonmissing(v, count, work, miss);
     switch (job->fn)
     {
     case CEGEN_FN_MEDIAN:
-        return cegen_median(work, n);
+        return median(work, n, threads);
     case CEGEN_FN_PCTILE:
-        return cegen_percentile(work, n, job->p, by_formula);
+        return percentile(work, n, job->p, by_formula, threads);
     case CEGEN_FN_IQR:
     {
-        double q1 = cegen_percentile(work, n, 25.0, by_formula);
-        double q3 = cegen_percentile(work, n, 75.0, by_formula);
+        double q1 = percentile(work, n, 25.0, by_formula, threads);
+        double q3 = percentile(work, n, 75.0, by_formula, threads);
         return (q1 < miss && q3 < miss) ? q3 - q1 : miss;
     }
     default: /* CEGEN_FN_MAD */
     {
-        double center = cegen_median(work, n);
+        double center = median(work, n, threads);
         if (!(center < miss))
             return miss;
         for (size_t i = 0; i < n; i++)
             work[i] = fabs(work[i] - center);
-        return cegen_median(work, n);
+        return median(work, n, threads);
     }
     }
 }
@@ -415,12 +427,8 @@ static stata_retcode stats_single(const cegen_job *job, const stata_data *data, 
     case CEGEN_FN_IQR:
     case CEGEN_FN_MAD:
     {
-        double *work = (double *)ctools_safe_malloc2(n ? n : 1, sizeof(double));
-        if (!work)
-            return STATA_ERR_MEMORY;
-        /* mad() uses the sorted-value formula with and without by */
-        value = order_statistic(job, x, n, work, miss, 0);
-        free(work);
+        /* Use the result buffer as scratch until the common value is known. */
+        value = order_statistic(job, x, n, out, miss, 0, threads);
         fill_all(out, n, value);
         return STATA_OK;
     }
@@ -754,7 +762,7 @@ static int group_eval(const cegen_job *job, const seq_rule *rule, const stata_va
     {
         if (!scratch_reserve(s, count))
             return 0;
-        value = order_statistic(job, v, count, s->work, miss, 1);
+        value = order_statistic(job, v, count, s->work, miss, 1, 1);
     }
     else
         value = group_scalar(job, v, count, miss);

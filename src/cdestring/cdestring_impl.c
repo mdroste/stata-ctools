@@ -5,10 +5,10 @@
  * Part of the ctools suite
  *
  * Algorithm (3-phase parallel pipeline):
- * 1. Bulk load (parallel across variables): Use ctools_data_load()
- *    to load all source string variables from Stata into C memory.
- * 2. Parse (parallel across observations): OpenMP parallel loop converts
- *    strings to doubles in pure C memory with no SPI calls.
+ * 1. Select the input rows. For fixed strings the staged path reads each
+ *    cell into worker-local scratch as it parses it. Bulk-load strL inputs
+ *    through the shared loader, which checks length and binary content.
+ * 2. Parse strings to doubles in parallel across observations.
  * 3. Bulk store (parallel across variables): Write numeric results back to
  *    Stata via ctools_store_filtered, one variable at a time.
  *
@@ -243,7 +243,7 @@ static int convert_value(const char *src, const cdestring_options *opts,
                 if (seen && ignore_first[c] >= 0) seen[ignore_first[c]] = 1;
                 continue;
             }
-            if (opts->asbytes) {
+            if (c < 128 || opts->asbytes) {
                 buf[n++] = src[i];
                 continue;
             }
@@ -312,6 +312,30 @@ static int convert_value(const char *src, const cdestring_options *opts,
         if (comma >= 0 && len > 1 && !before_letter) buf[(s - buf) + comma] = '.';
     }
 
+    /* Any 15-digit integer fits exactly in a double. Plain signed
+     * integers and fixed-point decimals then need only one rounding, the
+     * division by an exactly representable power of ten. */
+    if (len <= 15) {
+        int i = s[0] == '-' || s[0] == '+';
+        int start = i;
+        uint64_t digits = 0;
+        while (i < len && s[i] >= '0' && s[i] <= '9')
+            digits = 10 * digits + (unsigned)(s[i++] - '0');
+        int whole = i - start;
+        int fraction = 0;
+        if (i < len && s[i] == '.') {
+            int point = i++;
+            while (i < len && s[i] >= '0' && s[i] <= '9')
+                digits = 10 * digits + (unsigned)(s[i++] - '0');
+            fraction = i - point - 1;
+        }
+        if (i == len && (whole || fraction)) {
+            double val = (double)digits;
+            if (fraction) val /= ctools_pow10_table[fraction];
+            *out = s[0] == '-' ? -val : val;
+            return 1;
+        }
+    }
     /* The parser returns infinite results, numbers at or above maxdouble and
      * "NA"/"NaN" as missing, which destring counts as nonnumeric. Finite
      * values below -maxdouble stay numbers, as real() keeps them. */
@@ -876,15 +900,15 @@ static ST_retcode cdestring_convert(const char *args, int staged)
     int *var_failed = var_counts + nvars;
     int *var_percent = var_counts + 2 * (size_t)nvars;
 
-    /* ====================================================================
-     * Phase 1: Bulk load source string variables with if/in filtering
-     * Uses ctools_data_load() to load only filtered observations.
-     * ==================================================================== */
-
     ctools_filtered_data filtered;
     ctools_filtered_data_init(&filtered);
-    stata_retcode load_rc = ctools_data_load(&filtered, opts.src_indices, (size_t)nvars, 0, 0,
-                                              opts.selection | CTOOLS_LOAD_NO_SORT_ORDER);
+    int stream_fixed = staged;
+    for (int v = 0; stream_fixed && v < nvars; v++)
+        stream_fixed = SF_var_is_string(opts.src_indices[v]) && !SF_var_is_strl(opts.src_indices[v]);
+    int flags = opts.selection | CTOOLS_LOAD_NO_SORT_ORDER;
+    stata_retcode load_rc = stream_fixed
+        ? ctools_data_select(&filtered, 0, 0, flags)
+        : ctools_data_load(&filtered, opts.src_indices, (size_t)nvars, 0, 0, flags);
     if (load_rc != STATA_OK) {
         ctools_filtered_data_free(&filtered);
         free_options(&opts);
@@ -958,72 +982,63 @@ static ST_retcode cdestring_convert(const char *args, int staged)
         return 920;
     }
 
-    /* Transposed loop: single OMP region with outer loop over observations,
-     * inner loop over variables. This gives one fork/join barrier instead of
-     * nvars barriers, and keeps per-observation data cache-hot across variables. */
-    int tl_alloc_failed = 0;
-    #pragma omp parallel
+    /* Each worker parses a contiguous slice of each column. Keep the
+     * counters in registers until the slice is complete. */
+    int tl_alloc_failed = 0, read_error = STATA_OK;
+    #pragma omp parallel reduction(|:tl_alloc_failed) reduction(max:read_error)
     {
-        /* Thread-local per-variable counters */
-        int *tl_counts = (int *)calloc((size_t)nvars * 3, sizeof(int));
-        unsigned char *tl_seen = seen_width ? (unsigned char *)calloc((size_t)nvars, seen_width) : NULL;
-        if (seen_width && !tl_seen) {
-            free(tl_counts);
-            tl_counts = NULL;
-        }
-        int tl_ok = tl_counts != NULL;
-        int *tl_converted = tl_counts;
-        int *tl_failed = tl_ok ? tl_counts + nvars : NULL;
-        int *tl_percent = tl_ok ? tl_counts + 2 * (size_t)nvars : NULL;
-        if (!tl_ok) {
-            #pragma omp atomic write
-            tl_alloc_failed = 1;
-        }
-
-        #pragma omp for schedule(static)
-        for (size_t i = 0; i < nobs; i++) {
-            if (!tl_ok) continue;
-            for (int v = 0; v < nvars; v++) {
-                const char *src = filtered.data.vars[v].data.str[i];
-                if (src == NULL) src = "";
-
-                if (opts.percent && strchr(src, '%')) tl_percent[v]++;
-                int converted = convert_value(src, &opts, missval, &results[v][i],
-                                              tl_seen ? tl_seen + (size_t)v * seen_width : NULL);
-                if (converted < 0) {
-                    #pragma omp atomic write
-                    tl_alloc_failed = 1;
-                } else if (converted) {
-                    tl_converted[v]++;
+        char cell[CDESTRING_STR_BUF_SIZE + 1];
+        unsigned char *seen = seen_width ? malloc(seen_width) : NULL;
+        ST_IIIS read_string = (_stata_)->sdata;
+        if (seen_width && !seen) tl_alloc_failed = 1;
+        for (int v = 0; v < nvars; v++) {
+            int good = 0, bad = 0, has_percent = 0;
+            int index = opts.src_indices[v];
+            char **strings = stream_fixed ? NULL : filtered.data.vars[v].data.str;
+            double *out = results[v];
+            if (seen) memset(seen, 0, seen_width);
+            #pragma omp for schedule(static) nowait
+            for (size_t i = 0; i < nobs; i++) {
+                if (tl_alloc_failed || read_error > 0) continue;
+                const char *src;
+                if (stream_fixed) {
+                    int rc = read_string(index, obs_map[i], cell);
+                    if (rc) {
+                        read_error = ctools_spi_status(rc, STATA_ERR_STATA_READ);
+                        continue;
+                    }
+                    src = cell;
                 } else {
-                    tl_failed[v]++;
+                    src = strings[i] ? strings[i] : "";
                 }
+                if (opts.percent && strchr(src, '%')) has_percent = 1;
+                int converted = convert_value(src, &opts, missval, out + i, seen);
+                if (converted < 0) tl_alloc_failed = 1;
+                else if (converted) good++;
+                else bad++;
             }
-        }
-
-        /* Aggregate thread-local counters */
-        if (tl_ok) {
             #pragma omp critical
             {
-                for (int v = 0; v < nvars; v++) {
-                    var_converted[v] += tl_converted[v];
-                    var_failed[v] += tl_failed[v];
-                    var_percent[v] += tl_percent[v];
-                }
-                for (size_t k = 0; tl_seen && k < (size_t)nvars * seen_width; k++)
-                    var_seen[k] |= tl_seen[k];
+                var_converted[v] += good;
+                var_failed[v] += bad;
+                var_percent[v] |= has_percent;
+                for (size_t k = 0; seen && k < seen_width; k++)
+                    var_seen[(size_t)v * seen_width + k] |= seen[k];
             }
         }
-        free(tl_counts);
-        free(tl_seen);
+        free(seen);
     }
-    if (tl_alloc_failed) {
+    if (tl_alloc_failed || read_error) {
         ctools_filtered_data_free(&filtered);
         free(results_block);
         free(results);
         free(var_seen);
         free(var_counts);
         free_options(&opts);
+        if (read_error) {
+            SF_error("cdestring: failed to read string data\n");
+            return ctools_stata_rc(read_error);
+        }
         SF_error("cdestring: memory allocation failed\n");
         return 920;
     }

@@ -80,6 +80,8 @@ void xlsx_context_init(XLSXContext *ctx)
     ctx->min_row = INT32_MAX;
     ctx->min_col = INT32_MAX;
     ctx->area_max_col = -1;
+    ctx->area_min_col = INT32_MAX;
+    ctx->area_min_row = INT32_MAX;
     snprintf(ctx->workbook_path, sizeof(ctx->workbook_path), "%s", XLSX_PATH_WORKBOOK);
     snprintf(ctx->shared_strings_path, sizeof(ctx->shared_strings_path), "%s",
              XLSX_PATH_SHARED_STRINGS);
@@ -1115,6 +1117,8 @@ static void xlsx_cm_clear(XLSXContext *ctx)
     ctx->min_col = INT32_MAX;
     ctx->area_max_col = -1;
     ctx->area_max_row = 0;
+    ctx->area_min_col = INT32_MAX;
+    ctx->area_min_row = INT32_MAX;
 }
 
 /* Mutable scan state. Each parallel worker owns one; the serial scan sets
@@ -1125,6 +1129,7 @@ typedef struct {
     ctools_arena _arena_storage;
     int max_col, min_row, max_row, min_col;  /* used range */
     int area_max_col, area_max_row; /* whole worksheet, cellrange() ignored */
+    int area_min_col, area_min_row;
     int cell_rows, cell_cols;       /* storage that the cells require */
     size_t seen, stored;
     int own_first, own_last;    /* parallel workers: rows this chunk may store
@@ -1143,6 +1148,8 @@ static void xlsx_scan_local_init(xlsx_scan_local *loc)
     loc->min_row = INT32_MAX;
     loc->min_col = INT32_MAX;
     loc->area_max_col = -1;
+    loc->area_min_col = INT32_MAX;
+    loc->area_min_row = INT32_MAX;
 }
 
 /* Fold a finished scan into the used range of ctx and the totals. */
@@ -1155,6 +1162,8 @@ static void xlsx_scan_merge(XLSXContext *ctx, xlsx_scan_local *total,
     if (loc->min_col < ctx->min_col) ctx->min_col = loc->min_col;
     if (loc->area_max_col > ctx->area_max_col) ctx->area_max_col = loc->area_max_col;
     if (loc->area_max_row > ctx->area_max_row) ctx->area_max_row = loc->area_max_row;
+    if (loc->area_min_col < ctx->area_min_col) ctx->area_min_col = loc->area_min_col;
+    if (loc->area_min_row < ctx->area_min_row) ctx->area_min_row = loc->area_min_row;
     if (loc->cell_rows > total->cell_rows) total->cell_rows = loc->cell_rows;
     if (loc->cell_cols > total->cell_cols) total->cell_cols = loc->cell_cols;
     total->seen += loc->seen;
@@ -1342,6 +1351,8 @@ cell_value:
     if (row >= 1 && row <= XLSX_MAX_ROWS && col < XLSX_MAX_COLUMNS) {
         if (col > loc->area_max_col) loc->area_max_col = col;
         if (row > loc->area_max_row) loc->area_max_row = row;
+        if (col < loc->area_min_col) loc->area_min_col = col;
+        if (row < loc->area_min_row) loc->area_min_row = row;
     }
     if (skip || outside) return p;
 
@@ -1435,13 +1446,22 @@ static void xlsx_scan_rows(const XLSXContext *ctx, xlsx_scan_local *loc,
         const char *attrs;
         const char *name = xlsx_tag_name(lt, end, &closing, &len, &attrs);
         const char *gt = xlsx_markup_end(lt, end);
-        if (!gt) return;
+        /* Markup that runs past a parallel chunk's end (a chunk boundary
+         * found inside a comment or CDATA that holds "<row") would drop the
+         * cell unseen: the sheet then takes the serial rescan. */
+        if (!gt) {
+            if (!loc->grow) loc->disorder = true;
+            return;
+        }
         p = gt + 1;
         if (closing) {
             if (XLSX_TAG_IS(name, len, "sheetData")) return;
         } else if (XLSX_TAG_IS(name, len, "c")) {
             p = xlsx_scan_cell(ctx, loc, attrs, gt, end, row, implicit_row, &prev_col, skip);
-            if (!p) return;
+            if (!p) {
+                if (!loc->grow) loc->disorder = true;
+                return;
+            }
         } else if (XLSX_TAG_IS(name, len, "row")) {
             xlsx_span r;
             xlsx_attrs(attrs, gt, names, &r, 1);
@@ -1458,6 +1478,7 @@ static void xlsx_scan_rows(const XLSXContext *ctx, xlsx_scan_local *loc,
             }
             prev_col = -1;
             if (row > loc->area_max_row) loc->area_max_row = row;
+            if (row >= 1 && row < loc->area_min_row) loc->area_min_row = row;
             /* Rows after the range are still read for the data area's
              * columns, which cellrange() is checked against. */
             skip = (range->start_row > 0 && row < range->start_row) ||

@@ -517,8 +517,11 @@ stata_retcode ctools_sort_dispatch(stata_data *data, int *sort_vars, size_t nsor
             break;
         case SORT_ALG_COUNTING:
             rc = ctools_sort_counting_order_only(data, sort_vars, nsort);
-            /* If counting sort not suitable, fall back to LSD radix */
-            if (rc == STATA_ERR_UNSUPPORTED_TYPE) {
+            /* If counting sort is not suitable, or its per-thread histograms
+             * (range x threads) do not fit, fall back to LSD radix, which
+             * needs about 24 bytes a row. Counting passes are stable, so a
+             * partly refined order is a valid start for LSD's stable passes. */
+            if (rc == STATA_ERR_UNSUPPORTED_TYPE || rc == STATA_ERR_MEMORY) {
                 rc = ctools_sort_radix_lsd_order_only(data, sort_vars, nsort);
             }
             break;

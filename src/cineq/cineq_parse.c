@@ -104,6 +104,29 @@ static int ci_paren_number(const char *s, int allow_sign, double *out)
     return ci_number(s + 1, len - 2, allow_sign, out);
 }
 
+/* "(k/n)" with whole k and n, 1 <= n <= 100000: 0 and *k, *n, else -1 */
+static int ci_paren_fraction(const char *s, double *k, double *n)
+{
+    size_t len = strlen(s);
+    const char *slash = strchr(s, '/');
+    if (len < 5 || s[0] != '(' || s[len - 1] != ')' || !slash ||
+        ci_number(s + 1, (size_t)(slash - s - 1), 0, k) ||
+        ci_number(slash + 1, (size_t)(s + len - 1 - (slash + 1)), 0, n))
+        return -1;
+    if (*k != floor(*k) || *n != floor(*n) || !(*n >= 1 && *n <= 100000))
+        return -1;
+    return 0;
+}
+
+/* the value Stata's %9.0g shows of a percent (7 significant digits), which
+ * names and labels a column computed at the exact value */
+static double ci_shown(double a)
+{
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%.7g", a);
+    return strtod(buf, NULL);
+}
+
 static void ci_set(ci_column *c, ci_kind kind, double a, double b, const char *name,
                    const char *label, int level)
 {
@@ -238,6 +261,25 @@ static int ci_token(const char *tok, ci_column *c, const char **why)
             ci_set(c, fam[k].kind, a, b, name, label, fam[k].level);
             return 0;
         }
+    }
+    /* share(j/n): the j-th of n equal groups, at the exact percents
+       100 (j-1)/n and 100 j/n, named as share(#-#) of the shown values */
+    if (ci_starts(t, "share(", &r) && strchr(r, '/'))
+    {
+        double j, n;
+        /* r follows "share(": the fraction with its parentheses starts at r - 1 */
+        if (ci_paren_fraction(r - 1, &j, &n) || !(j >= 1 && j <= n))
+            return 198;
+        a = 100.0 * (j - 1.0) / n;
+        b = 100.0 * j / n;
+        ci_numname(ci_shown(a), na, sizeof(na));
+        ci_numname(ci_shown(b), nb, sizeof(nb));
+        ci_numtext(ci_shown(a), ta, sizeof(ta));
+        ci_numtext(ci_shown(b), tb, sizeof(tb));
+        snprintf(name, sizeof(name), "share%s_%s", na, nb);
+        snprintf(label, sizeof(label), "Share %s-%s", ta, tb);
+        ci_set(c, CI_SHARE, a, b, name, label, 0);
+        return 0;
     }
     /* share(#-#), share(#,#) */
     if (ci_starts(t, "share(", &r))
@@ -400,7 +442,27 @@ static int ci_token(const char *tok, ci_column *c, const char **why)
         };
         for (size_t k = 0; k < sizeof(fam) / sizeof(fam[0]); k++)
         {
-            if (!ci_starts(t, fam[k].prefix, &r) || ci_number(r, strlen(r), 0, &a))
+            if (!ci_starts(t, fam[k].prefix, &r))
+                continue;
+            /* lorenz(k/n), glorenz(k/n), ...: the exact percent 100 k/n,
+               named and labelled as the %9.0g value lorenz(#) would be */
+            double kf, nf;
+            if (r[0] == '(' && !ci_paren_fraction(r, &kf, &nf))
+            {
+                a = 100.0 * kf / nf;
+                if (!(a > 0 && a < 100))
+                {
+                    *why = "the percent must lie strictly between 0 and 100";
+                    return 198;
+                }
+                ci_numname(ci_shown(a), na, sizeof(na));
+                ci_numtext(ci_shown(a), ta, sizeof(ta));
+                snprintf(name, sizeof(name), "%s%s", fam[k].stem, na);
+                snprintf(label, sizeof(label), "%s%s%s", fam[k].lab1, ta, fam[k].lab2);
+                ci_set(c, fam[k].kind, a, 0, name, label, fam[k].level);
+                return 0;
+            }
+            if (ci_number(r, strlen(r), 0, &a))
                 continue;
             if (!(a > 0 && a < 100))
             {

@@ -45,9 +45,17 @@ void hdfe_wild_free(hdfe_wild_model *m)
     free(m->u);
     free(m->rho);
     free(m->r);
+    free(m->gdiv);
     free(m->five);
     free(m->obs);
     memset(m, 0, sizeof(*m));
+}
+
+static inline ST_double group_div(const ST_double *gdiv, ST_int g, ST_double sq)
+{
+    if (!gdiv)
+        return sq;
+    return gdiv[g] > 0.0 ? sq / gdiv[g] : 0.0;
 }
 
 static ST_retcode observed(hdfe_wild_model *m, hdfe_wild_project_fn project, void *ctx);
@@ -111,6 +119,13 @@ ST_retcode hdfe_wild_setup(const hdfe_wild_input *in, ST_int B, hdfe_wild_model 
     if (!row_g || !row_c || !order || !row_h || !pos || !stamp || !slot || !w || !rho || !tmp ||
         !m->g_start || !m->h_boot || !m->a || !m->b_hat || !m->se)
         goto done;
+    if (in->fweights && in->w && !in->vce_id)
+    {
+        /* robust: group g is row g */
+        if (!(m->gdiv = malloc((size_t)N * sizeof(ST_double))))
+            goto done;
+        memcpy(m->gdiv, in->w, (size_t)N * sizeof(ST_double));
+    }
 
     for (ST_int i = 0; i < N; i++)
     {
@@ -252,7 +267,7 @@ ST_retcode hdfe_wild_setup(const hdfe_wild_input *in, ST_int B, hdfe_wild_model 
             ST_double s = 0;
             for (ST_int h = m->g_start[g]; h < m->g_start[g + 1]; h++)
                 s += m->q_u[(size_t)j * H + h];
-            ss += s * s;
+            ss += group_div(m->gdiv, g, s * s);
         }
         m->se[j] = sqrt(ss);
     }
@@ -405,9 +420,9 @@ static void replicate(const hdfe_wild_model *m, ST_double *out, size_t stride,
                 e0 -= dg[l] * zu[l];
                 e1 -= dg[l] * zr[l];
             }
-            D00 += e0 * e0;
-            D01 += e0 * e1;
-            D11 += e1 * e1;
+            D00 += group_div(m->gdiv, g, e0 * e0);
+            D01 += group_div(m->gdiv, g, e0 * e1);
+            D11 += group_div(m->gdiv, g, e1 * e1);
         }
         ST_double *f = out + (size_t)j * stride;
         f[0] = n0;
@@ -1031,6 +1046,7 @@ void hdfe_wild_score_free(hdfe_wild_score_model *m)
     free(m->row_h);
     free(m->share);
     free(m->v);
+    free(m->gdiv);
     memset(m, 0, sizeof(*m));
 }
 
@@ -1119,6 +1135,17 @@ ST_retcode hdfe_wild_score_setup(ST_int N, const ST_int *vce_id, ST_int G, const
     return rc;
 }
 
+ST_retcode hdfe_wild_score_fweights(hdfe_wild_score_model *m, const ST_double *fw)
+{
+    if (!m || !fw || m->G != m->N)
+        return 198;
+    free(m->gdiv);
+    if (!(m->gdiv = malloc((size_t)m->N * sizeof(ST_double))))
+        return 920;
+    memcpy(m->gdiv, fw, (size_t)m->N * sizeof(ST_double));
+    return 0;
+}
+
 ST_retcode hdfe_wild_score_weights(hdfe_wild_score_model *m, const ST_double *v, ST_int first,
                                    ST_int count)
 {
@@ -1146,7 +1173,7 @@ static double score_stat(const hdfe_wild_score_model *m, const ST_double *E,
         for (ST_int h = m->g_start[g]; h < m->g_start[g + 1]; h++)
             s += vE[h];
         s -= m->share[g] * num;
-        den += s * s;
+        den += group_div(m->gdiv, g, s * s);
     }
     if (!(den > 0) || !isfinite(den) || !isfinite(num))
         return NAN;

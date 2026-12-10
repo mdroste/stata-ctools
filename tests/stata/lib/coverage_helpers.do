@@ -583,12 +583,16 @@ program define coverage_graph
     capture graph drop _all
     capture quietly {
         `reference'
+        quietly graph dir
+        if trim("`r(list)'") == "" error 111
         graph export "`native_svg'.svg", as(svg) replace
     }
     local nr=_rc
     capture graph drop _all
     capture quietly {
         `candidate'
+        quietly graph dir
+        if trim("`r(list)'") == "" error 111
         graph export "`candidate_svg'.svg", as(svg) replace
     }
     local cr=_rc

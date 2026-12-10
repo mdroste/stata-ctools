@@ -10,10 +10,32 @@ set seed 20261105
 capture noisily {
     ctools_fixture nlswork, clear
     quietly ivreghdfe ln_wage (tenure = age) i.race#i.union, absorb(idcode)
-    local ref : colnames e(b)
-    tempname rb
+    tempname rb shift
     matrix `rb' = e(b)
     quietly civreghdfe ln_wage (tenure = age) i.race#i.union, absorb(idcode)
+    * Within person, the two union cells of a race sum to an absorbed
+    * indicator. Either can be omitted. Express the reference coefficients
+    * relative to the same omitted cell before comparing the full vector.
+    assert colsof(e(b)) == 7 & colsof(`rb') == 7
+    local names : colnames e(b)
+    local refnames : colnames `rb'
+    assert word("`names'", 1) == "tenure" & word("`refnames'", 1) == "tenure"
+    forvalues race = 1/3 {
+        local first = 2 * `race'
+        local second = `first' + 1
+        foreach union in 0 1 {
+            local col = `first' + `union'
+            local term "^`race'[bo]*[.]race#`union'[bo]*[.]union$"
+            assert regexm(word("`names'", `col'), "`term'")
+            assert regexm(word("`refnames'", `col'), "`term'")
+        }
+        assert el(e(b), 1, `first') == 0 | el(e(b), 1, `second') == 0
+        assert el(`rb', 1, `first') == 0 | el(`rb', 1, `second') == 0
+        local base = cond(el(e(b), 1, `first') == 0, `first', `second')
+        scalar `shift' = `rb'[1, `base']
+        matrix `rb'[1, `first'] = `rb'[1, `first'] - `shift'
+        matrix `rb'[1, `second'] = `rb'[1, `second'] - `shift'
+    }
     assert mreldif(e(b), `rb') < 1e-7
     assert "`: colnames e(b)'" != ""
 }

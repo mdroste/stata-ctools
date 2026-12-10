@@ -1003,6 +1003,39 @@ foreach v in "" "robust" "partial(w)" "partial(_cons)" "noconstant partial(w)" {
 }
 if _rc test_fail "s2_iv aborted" "r(`=_rc')"
 
+* A partial() regressor dropped as collinear leaves partial() before ivreg2
+* counts it: e(partial_ct), the small-sample df, the SEs, rmse and r2_a.
+capture noisily {
+    sysuse auto, clear
+    generate double w2 = 2 * weight
+    quietly ivreg2 price (mpg = length turn) weight w2, partial(weight w2) small
+    foreach s in partial_ct df_r rmse r2_a {
+        local r_`s' = e(`s')
+    }
+    matrix r_b = e(b)
+    matrix r_V = e(V)
+    quietly civreghdfe price (mpg = length turn) weight w2, partial(weight w2) small
+    assert e(partial_ct) == `r_partial_ct' & e(df_r) == `r_df_r'
+    assert reldif(e(rmse), `r_rmse') < 1e-7 & reldif(e(r2_a), `r_r2_a') < 1e-7
+    assert mreldif(e(b), r_b) < 1e-7 & mreldif(e(V), r_V) < 1e-7
+    assert "`e(partial)'" == "weight"
+}
+if _rc test_fail "collinear partial() regressor leaves the dof as in ivreg2" "r(`=_rc')"
+else test_pass "collinear partial() regressor leaves the dof as in ivreg2"
+
+* condition numbers with a year-like regressor match ivreg2
+capture noisily {
+    sysuse auto, clear
+    generate yr = 2000 + mod(_n, 10)
+    quietly ivreg2 price (mpg = length) yr
+    local cx = e(condxx)
+    local cz = e(condzz)
+    quietly civreghdfe price (mpg = length) yr
+    assert reldif(e(condxx), `cx') < 1e-7 & reldif(e(condzz), `cz') < 1e-7
+}
+if _rc test_fail "condition numbers with a year-like regressor match ivreg2" "r(`=_rc')"
+else test_pass "condition numbers with a year-like regressor match ivreg2"
+
 print_summary s2_iv
 if $TESTS_FAILED > 0 exit 9
     global CTOOLS_TEST_COMPLETE "checks"

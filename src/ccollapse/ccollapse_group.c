@@ -33,6 +33,7 @@
 #include "ccollapse_internal.h"
 #include "ctools_alloc.h"
 #include "ctools_config.h"
+#include "ctools_group.h"
 #include "ctools_order.h"
 
 /* Rows per block of a parallel pass, and the least rows worth a team */
@@ -410,6 +411,59 @@ static stata_retcode cc_lowest_rows(const uint32_t *code, size_t n, size_t ncode
     return STATA_OK;
 }
 
+/* Compact occupied cells in lexicographic order and retain their earliest
+ * rows. Takes ownership of code, including on failure. */
+static stata_retcode cc_groups_from_cells(uint32_t *code, size_t n, size_t cells, int threads,
+                                          cc_groups *out)
+{
+    perm_idx_t *lowest = malloc(cells * sizeof(*lowest));
+    if (!lowest)
+    {
+        free(code);
+        return STATA_ERR_MEMORY;
+    }
+    stata_retcode rc = cc_lowest_rows(code, n, cells, lowest, threads);
+    if (rc != STATA_OK)
+    {
+        free(code);
+        free(lowest);
+        return rc;
+    }
+
+    /* Occupied cells in order are the groups in sort order; lowest[] turns
+     * from a row into the cell's group number */
+    size_t ngroups = 0;
+    for (size_t c = 0; c < cells; c++)
+        ngroups += lowest[c] != CC_NONE;
+    out->first = malloc((ngroups ? ngroups : 1) * sizeof(*out->first));
+    if (!out->first)
+    {
+        free(code);
+        free(lowest);
+        return STATA_ERR_MEMORY;
+    }
+    size_t g = 0;
+    for (size_t c = 0; c < cells; c++)
+    {
+        if (lowest[c] == CC_NONE)
+            continue;
+        out->first[g] = lowest[c];
+        lowest[c] = (perm_idx_t)g++;
+    }
+    int team = cc_team(threads, n);
+    #pragma omp parallel for schedule(static) num_threads(team) if (team > 1)
+    for (size_t i = 0; i < n; i++)
+        code[i] = lowest[code[i]];
+
+    free(lowest);
+    out->gid = code;
+    out->ngroups = ngroups;
+    out->contiguous = 0;
+    out->method = "dense";
+    out->method_code = 3;
+    return STATA_OK;
+}
+
 /*
     Groups of whole-number keys in a small box. Returns STATA_OK with
     out->ngroups == 0 when the keys do not qualify.
@@ -450,15 +504,9 @@ static stata_retcode cc_group_dense(const stata_data *d, size_t nby, int threads
         cells *= width[k];
     }
 
-    stata_retcode rc = STATA_OK;
     uint32_t *code = malloc(n * sizeof(*code));
-    perm_idx_t *lowest = malloc(cells * sizeof(*lowest));
-    if (!code || !lowest)
-    {
-        free(code);
-        free(lowest);
+    if (!code)
         return STATA_ERR_MEMORY;
-    }
 
     int team = cc_team(threads, n);
     /* The first key is the most significant digit, as in a sort */
@@ -483,45 +531,7 @@ static stata_retcode cc_group_dense(const stata_data *d, size_t nby, int threads
         code[i] = (uint32_t)c;
     }
 
-    rc = cc_lowest_rows(code, n, cells, lowest, threads);
-    if (rc != STATA_OK)
-    {
-        free(code);
-        free(lowest);
-        return rc;
-    }
-
-    /* Occupied cells in order are the groups in sort order; lowest[] turns
-     * from a row into the cell's group number */
-    size_t ngroups = 0;
-    for (size_t c = 0; c < cells; c++)
-        ngroups += lowest[c] != CC_NONE;
-    out->first = malloc((ngroups ? ngroups : 1) * sizeof(*out->first));
-    if (!out->first)
-    {
-        free(code);
-        free(lowest);
-        return STATA_ERR_MEMORY;
-    }
-    size_t g = 0;
-    for (size_t c = 0; c < cells; c++)
-    {
-        if (lowest[c] == CC_NONE)
-            continue;
-        out->first[g] = lowest[c];
-        lowest[c] = (perm_idx_t)g++;
-    }
-    #pragma omp parallel for schedule(static) num_threads(team) if (team > 1)
-    for (size_t i = 0; i < n; i++)
-        code[i] = lowest[code[i]];
-
-    free(lowest);
-    out->gid = code;
-    out->ngroups = ngroups;
-    out->contiguous = 0;
-    out->method = "dense";
-    out->method_code = 3;
-    return STATA_OK;
+    return cc_groups_from_cells(code, n, cells, threads, out);
 }
 
 /* ===========================================================================
@@ -888,6 +898,58 @@ done:
         free(out->first);
         out->first = NULL;
     }
+    return rc;
+}
+
+/* A crowded tuple table can still have only a few distinct values in each
+ * column. Combine their ordered ranks as digits, provided the entire cell
+ * table fits in one entry per observation. */
+static stata_retcode cc_group_factored(const stata_data *d, size_t nkeys, int threads,
+                                       cc_groups *out)
+{
+    const size_t n = d->nobs;
+    const int team = cc_team(threads, n);
+    uint32_t *code = NULL;
+    size_t cells = 1;
+    stata_data column = *d;
+    column.nvars = 1;
+    for (size_t k = 0; k < nkeys; k++)
+    {
+        column.vars = &d->vars[k];
+        cc_groups levels = {0};
+        stata_retcode rc = cc_group_hash(&column, 1, threads, &levels);
+        size_t width = levels.ngroups;
+        free(levels.first);
+        if (rc != STATA_OK || !width || cells > n / width)
+        {
+            free(levels.gid);
+            free(code);
+            return rc;
+        }
+        cells *= width;
+        if (!code)
+            code = levels.gid;
+        else
+        {
+            #pragma omp parallel for schedule(static) num_threads(team) if (team > 1)
+            for (size_t i = 0; i < n; i++)
+                code[i] = code[i] * (uint32_t)width + levels.gid[i];
+            free(levels.gid);
+        }
+    }
+    return cc_groups_from_cells(code, n, cells, threads, out);
+}
+
+stata_retcode ctools_group_try_rank(const stata_data *data, size_t nkeys, int threads,
+                                    uint32_t **rank, perm_idx_t **first, size_t *ngroups)
+{
+    cc_groups groups = {0};
+    stata_retcode rc = cc_group_hash(data, nkeys, threads, &groups);
+    if (rc == STATA_OK && !groups.gid && nkeys > 1)
+        rc = cc_group_factored(data, nkeys, threads, &groups);
+    *rank = groups.gid;
+    *first = groups.first;
+    *ngroups = groups.ngroups;
     return rc;
 }
 

@@ -29,6 +29,9 @@ stata_retcode ctools_data_store_ex(stata_data *data, int *var_indices, size_t nv
 stata_retcode ctools_stream_var_permuted(int var_idx, int64_t *source_rows, size_t output_nobs,
                                          size_t obs1);
 
+/* Allocate an identity permutation when data->sort_order is NULL. */
+stata_retcode ctools_data_ensure_sort_order(stata_data *data);
+
 /* ---------------------------------------------------------------------------
    Filtered Data Loading
 
@@ -80,7 +83,7 @@ void ctools_filtered_data_release(ctools_filtered_data *fd);
 */
 #define CTOOLS_LOAD_CHECK_IF 0x00      /* Default: check SF_ifobs for each observation */
 #define CTOOLS_LOAD_SKIP_IF 0x01       /* Skip SF_ifobs checks, assume all observations pass */
-#define CTOOLS_LOAD_NO_SORT_ORDER 0x02 /* Omit identity sort_order; caller will not sort */
+#define CTOOLS_LOAD_NO_SORT_ORDER 0x02 /* Omit the initial identity permutation */
 #define CTOOLS_LOAD_MARKER 0x04        /* Select by a sample marker, the last plugin variable */
 #define CTOOLS_LOAD_ROW_TILES 0x08     /* Read every variable of a tile of rows together (one pass over the
                                           Stata observations) whenever the columns can be tiled. Loads of
@@ -112,7 +115,7 @@ void ctools_filtered_data_release(ctools_filtered_data *fd);
       The marker is read in parallel, where SF_ifobs() costs one serial SPI
       call per observation. Load-all mode leaves the marker out.
     - If CTOOLS_LOAD_NO_SORT_ORDER is set: leaves data.sort_order NULL.
-      Use only when no subsequent operation requires a sort/permutation order.
+      Call ctools_data_ensure_sort_order before sorting if an order is needed later.
       Without this flag the identity sort_order is always populated.
 
     @param result       [out] Filtered data structure to populate (caller frees)

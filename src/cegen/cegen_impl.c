@@ -543,12 +543,6 @@ static ST_retcode report_save(const cegen_job *job, const cegen_report *report,
    compute
    --------------------------------------------------------------------------- */
 
-static int fn_sorts(cegen_fn fn)
-{
-    return fn == CEGEN_FN_RANK || fn == CEGEN_FN_MODE || fn == CEGEN_FN_GROUP ||
-           fn == CEGEN_FN_TAG;
-}
-
 static stata_retcode run_kernel(const cegen_job *job, ctools_filtered_data *fd,
                                 cegen_result *result, cegen_report *report)
 {
@@ -615,8 +609,8 @@ static ST_retcode cegen_compute(const char *args)
     if (cutvar)
         job.cutvar = (int)nload + 1;
     int flags = skipif ? CTOOLS_LOAD_SKIP_IF : touse ? CTOOLS_LOAD_MARKER : CTOOLS_LOAD_CHECK_IF;
-    if (!job.nby && !fn_sorts(job.fn))
-        flags |= CTOOLS_LOAD_NO_SORT_ORDER;
+    /* The grouping and ordering kernels allocate a permutation only if they sort. */
+    flags |= CTOOLS_LOAD_NO_SORT_ORDER;
 
     stata_retcode status;
     if (nload)

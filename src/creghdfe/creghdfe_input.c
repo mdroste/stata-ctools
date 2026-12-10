@@ -105,9 +105,10 @@ ST_retcode creghdfe_read_input(creghdfe_input *input)
      * the user gave, so it is taken before the savefe override below. */
     input->collinear_tol = (tolerance / 10.0 < 1e-6) ? tolerance / 10.0 : 1e-6;
 
-    /* Individual FE estimates require a more precise projection than slopes. */
-    if (savefe && tolerance > 1e-12)
-        tolerance = 1e-12;
+    /* Individual FE estimates require a more precise recovery than slopes:
+     * only the recovery of the effects is tightened, never the projection
+     * (which would change e(b) and refuse fits reghdfe makes). */
+    input->fe_recover_tol = (savefe && tolerance > 1e-12) ? 1e-12 : tolerance;
 
     /* Read groupvar flag */
     ST_int compute_groupvar = 0;

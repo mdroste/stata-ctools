@@ -1040,6 +1040,47 @@ capture noisily {
 if _rc test_fail "HDFE-26 predict labels without absorb()" "r(`=_rc')"
 else test_pass "HDFE-26 predict labels without absorb()"
 
+* 1000 regressors estimate as reghdfe
+capture noisily {
+    clear
+    set seed 4
+    set obs 6000
+    generate g = mod(_n, 1001)
+    generate firm = mod(_n, 7)
+    generate double y = rnormal() + g / 1000
+    quietly reghdfe y i.g, absorb(firm)
+    matrix rb = e(b)
+    local rdf = e(df_m)
+    quietly creghdfe y i.g, absorb(firm)
+    assert e(df_m) == `rdf'
+    assert mreldif(e(b), rb) < 1e-7
+}
+if _rc test_fail "1000 regressors estimate as reghdfe" "r(`=_rc')"
+else test_pass "1000 regressors estimate as reghdfe"
+
+* savefe keeps the user's tolerance() for the projection
+capture noisily {
+    ctools_fixture nlswork, clear
+    quietly creghdfe ln_wage tenure, absorb(idcode year occ_code) tolerance(1e-6)
+    local ic = e(ic)
+    matrix b0 = e(b)
+    quietly creghdfe ln_wage tenure, absorb(idcode year occ_code, savefe) tolerance(1e-6)
+    assert e(ic) == `ic'
+    assert mreldif(e(b), b0) < 1e-12
+    drop __hdfe*
+}
+if _rc test_fail "savefe keeps the user's tolerance() for the projection" "r(`=_rc')"
+else test_pass "savefe keeps the user's tolerance() for the projection"
+
+* empty estimation sample gives reghdfe's r(2001)
+capture noisily {
+    sysuse auto, clear
+    capture creghdfe price weight if price < 0, absorb(rep78)
+    assert _rc == 2001
+}
+if _rc test_fail "empty estimation sample gives reghdfe's r(2001)" "r(`=_rc')"
+else test_pass "empty estimation sample gives reghdfe's r(2001)"
+
 print_summary s2_hdfe
 if $TESTS_FAILED > 0 exit 9
     global CTOOLS_TEST_COMPLETE "checks"

@@ -36,6 +36,13 @@ ST_retcode civreghdfe_read_input(civreghdfe_input *input)
     if ((rc = read_required("__civreghdfe_G", &dval)))
         return rc;
     G = (ST_int)dval;
+    /* The fit keeps per-factor state in fixed [10] arrays (fe_order,
+       fe_loaded, slope_c, slope_flag, fe_absvar), so the limit holds
+       for plain intercepts as well as slopes. */
+    if (G < 0 || G > 10) {
+        SF_error("civreghdfe: at most ten absorbed intercepts and slopes are supported\n");
+        return 198;
+    }
     if ((rc = read_required("__civreghdfe_has_cluster", &dval)))
         return rc;
     has_cluster = (ST_int)dval;
@@ -147,7 +154,7 @@ ST_retcode civreghdfe_read_input(civreghdfe_input *input)
     input->fuller_alpha = fuller_alpha;
     input->tdelta = tdelta;
 
-    /* Heterogeneous slopes (at most ten factors then, checked by the ado) */
+    /* Heterogeneous slopes (G <= 10 is checked above) */
     input->num_slopes = 0;
     input->dof_continuous = 1;
     if (SF_scal_use("__civreghdfe_dof_continuous", &dval) == 0)
@@ -169,10 +176,6 @@ ST_retcode civreghdfe_read_input(civreghdfe_input *input)
     }
     if (SF_scal_use("__civreghdfe_num_slopes", &dval) == 0 && dval > 0) {
         char name[48];
-        if (G > 10) {
-            SF_error("civreghdfe: at most ten absorbed intercepts and slopes are supported with heterogeneous slopes\n");
-            return 198;
-        }
         for (ST_int g = 0; g < G; g++) {
             snprintf(name, sizeof(name), "__civreghdfe_slope_%d", (int)(g + 1));
             if ((rc = read_required(name, &dval)))

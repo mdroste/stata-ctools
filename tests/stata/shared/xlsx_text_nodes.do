@@ -20,16 +20,20 @@ set obs 4
 gen str80 text=cond(_n==1,"a"+char(1)+"b", cond(_n==2,"a"+char(13)+"b",cond(_n==3,"_x0041_","_x005F_x0041_")))
 tempfile exported native original expected
 save `original'
-* Native Excel I/O on Windows normalizes a cell's CR to LF.
-if c(os) == "Windows" quietly replace text = subinstr(text, char(13), char(10), .)
+* Native Excel I/O may normalize a cell's carriage return to a line feed.
+* Determine its convention here and preserve the literal expected cells.
+export excel using "`native'.xlsx", replace
+import excel using "`native'.xlsx", clear
+assert inlist(A[2], "a"+char(13)+"b", "a"+char(10)+"b")
+local normalize = A[2] == "a"+char(10)+"b"
+use `original', clear
+if `normalize' quietly replace text = subinstr(text, char(13), char(10), .)
 save `expected'
 use `original', clear
 cexport excel using "`exported'.xlsx", replace
 import excel using "`exported'.xlsx", clear
 rename A text
 cf _all using `expected'
-use `original', clear
-export excel using "`native'.xlsx", replace
 cimport excel using "`native'.xlsx", clear
 rename A text
 cf _all using `expected'

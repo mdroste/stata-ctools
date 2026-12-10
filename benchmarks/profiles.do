@@ -183,7 +183,17 @@ program define profile_readme
     file open `steps' using "`outdir'/steps.csv", write text replace
     file write `steps' "observations,command,method,step,seconds" _n
     local total 0
-    foreach N of local sizes {
+    * Warm-up: before the timed sizes, every pair's ctools command runs once
+    * on 10,000 observations, untimed and unrecorded, so that each timed
+    * ctools call finds its ado programs compiled, the plugin loaded and its
+    * worker threads started, as in a session that has used ctools before.
+    * Nothing unloads them afterwards: data are reloaded with use, clear, and
+    * adosize (above) keeps every program. The Stata commands are not warmed.
+    local pass 0
+    foreach N in 10000 `sizes' {
+        local ++pass
+        local warm = `pass' == 1
+        local methods = cond(`warm', "c", "ref c")
         if `N' < 1000 | mod(`N',200) != 0 error 198
         timer clear 98
         timer on 98
@@ -224,6 +234,11 @@ program define profile_readme
         * Input files for the import pairs, written before timing. Only ctools
         * writes SAS7BDAT, and Stata has no Parquet writer, so ctools (or pq)
         * writes the inputs; each import then reads the same file.
+        * The delimited import reads what the export pair's Stata command
+        * wrote, which the warm-up does not run.
+        if `warm' & strpos(" `pairs' ", " import ") {
+            quietly cexport delimited using "`inputcsv'", replace nolabel
+        }
         if strpos(" `pairs' ", " import_excel ") & `N' <= `limit_import_excel' {
             quietly cexport excel using "`inputcsv'.xlsx", firstrow(variables) replace
         }
@@ -581,9 +596,10 @@ program define profile_readme
         quietly timer list 98
         local setup = r(t98)
         local total = `total' + `setup'
-        file write `steps' "`N',setup,,setup,`setup'" _n
+        if !`warm' file write `steps' "`N',setup,,setup,`setup'" _n
         di "PROFILE_STEP N=`N' step=setup seconds=" strtrim(string(`setup', "%15.3f")) ///
-            " total=" strtrim(string(`total', "%15.3f")) " clock=`c(current_time)'"
+            " total=" strtrim(string(`total', "%15.3f")) " clock=`c(current_time)'" ///
+            cond(`warm', " warmup", "")
 
         foreach cmd of local pairs {
             if "`limit_`cmd''" != "" {
@@ -592,7 +608,7 @@ program define profile_readme
                     continue
                 }
             }
-            foreach method in ref c {
+            foreach method of local methods {
                 timer clear 98
                 timer on 98
                 quietly use `base', clear
@@ -652,6 +668,11 @@ program define profile_readme
                 }
                 quietly timer list 99
                 local elapsed = r(t99)
+                if `warm' {
+                    di "PROFILE_WARMUP `cmd' rc=`rc' seconds=" strtrim(string(`elapsed', "%15.3f"))
+                    if `rc' == 1 exit 1
+                    continue
+                }
                 timer clear 98
                 timer on 98
                 local checkrc = 0

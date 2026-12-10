@@ -413,7 +413,7 @@ static ST_int screen(const ppml_boot_model *m, const ST_int *rows, const ST_int 
             {
                 ST_int l = m->levels[g][rows[r]] - 1;
                 drop = (!m->keep_singletons && count[g][l] == 1) ||
-                       (check && !(m->slope && m->slope[g]) && !positive[g][l]);
+                       (check && !positive[g][l]); /* slope-only terms too, as the fit */
             }
             if (drop)
             {
@@ -893,7 +893,9 @@ static ST_retcode fit_rows(const ppml_boot_model *m, const ST_int *rows, const S
             aug[k] = 0.0;
         memcpy(aug + N2, X, (size_t)N2 * (size_t)K_x * sizeof(ST_double));
         HDFE_SolveResult projection = ppml_partial(&options, &S, aug, N2, K_aug, S.num_threads);
-        if (projection.status == 430)
+        /* nonconvergence (430) or a numerical breakdown (498) fails this
+         * replicate, as the bootstrap prefix records a failed replicate */
+        if (projection.status == 430 || projection.status == 498)
         {
             out->status = HDFE_BOOT_NOCONV;
             goto done;
@@ -980,7 +982,7 @@ static ST_retcode fit_rows(const ppml_boot_model *m, const ST_int *rows, const S
     io.sep_m = sep_m;
     memset(sep_m, 0, (size_t)N2 * sizeof(ST_int));
     rc = ppml_irls_loop(&io);
-    if (rc == 430 || (!rc && !io.converged))
+    if (rc == 430 || rc == 498 || (!rc && !io.converged))
     {
         rc = 0;
         out->status = HDFE_BOOT_NOCONV;
@@ -1010,7 +1012,7 @@ static ST_retcode fit_rows(const ppml_boot_model *m, const ST_int *rows, const S
     }
 
     rc = ppml_final_collinear(&io);
-    if (rc == 430)
+    if (rc == 430 || rc == 498)
     {
         rc = 0;
         out->status = HDFE_BOOT_NOCONV;
@@ -1850,7 +1852,7 @@ static ST_retcode restricted_fit(const ppml_boot_model *m, ppml_reval *ev, ST_in
     io.fe_work = ev->fe_work;
     io.sep_m = ev->sep_m;
     rc = ppml_irls_loop(&io);
-    if (rc == 430 || (!rc && !io.converged))
+    if (rc == 430 || rc == 498 || (!rc && !io.converged))
     {
         rc = 0;
         goto done;
@@ -1871,7 +1873,7 @@ static ST_retcode restricted_fit(const ppml_boot_model *m, ppml_reval *ev, ST_in
     memcpy(aug, m->X + (size_t)col * N, (size_t)N * sizeof(ST_double));
     memcpy(aug + N, Xr, (size_t)N * (size_t)Kr * sizeof(ST_double));
     HDFE_SolveResult pr = ppml_partial(&options, S, aug, N, K_aug, S->num_threads);
-    if (pr.status == 430)
+    if (pr.status == 430 || pr.status == 498) /* this trial point fails */
         goto done;
     if (pr.status)
     {
@@ -2008,6 +2010,10 @@ ST_retcode cppmlhdfe_wild_chunk(const char *args)
         hdfe_wild_score_free(&m->wb_score);
         if ((rc = hdfe_wild_score_setup(m->N, m->wb_vce, m->wb_G, m->wb_boot, m->wb_C,
                                         m->w_user, total, enumerate, &m->wb_score)))
+            return rc;
+        /* robust: each row is a vce() group standing for its fweight's copies */
+        if (m->w_user && m->weight_type == 2 && !m->wb_vce &&
+            (rc = hdfe_wild_score_fweights(&m->wb_score, m->w_user)))
             return rc;
     }
     if (m->wb_score.B != total)

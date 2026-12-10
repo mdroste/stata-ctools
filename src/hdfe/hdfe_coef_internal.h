@@ -120,6 +120,59 @@ HDFE_COEF_KERNEL void hdfe_coef_row_add(ST_double *RESTRICT y, const ST_double *
         y[j] += v * u[j];
 }
 
+/* Vectors that hdfe_coef_rows_add() adds at once */
+#define HDFE_COEF_ROW_BATCH 32
+
+/* The entries j..j+KK-1 of hdfe_coef_rows_add() */
+#define HDFE_COEF_ROWS_ADD_BLOCK(KK)                                                               \
+    {                                                                                              \
+        ST_double acc[KK];                                                                         \
+        const ST_double *RESTRICT uj = U + j;                                                      \
+        for (int c = 0; c < KK; c++)                                                               \
+            acc[c] = y[j + c];                                                                     \
+        for (int x = 0; x < F; x++)                                                                \
+        {                                                                                          \
+            const ST_double lx = l[x];                                                             \
+            for (int c = 0; c < KK; c++)                                                           \
+                acc[c] += lx * uj[(size_t)x * w + c];                                              \
+        }                                                                                          \
+        for (int c = 0; c < KK; c++)                                                               \
+            y[j + c] = acc[c];                                                                     \
+        j += KK;                                                                                   \
+    }
+
+/*
+ * y[j] += sum over x < F of l[x] * U[x * w + j] for j < n, every entry's
+ * terms added in the order of x: to the bit what hdfe_coef_row_add(y,
+ * U + x * w, l[x], n, cap) gives for x = 0..F-1 in turn. There every vector
+ * reads and writes y; here the sums of sixteen entries (or eight) are carried
+ * in registers across the vectors, and y is read and written once. As
+ * there, entries past n, though none at or past cap, may get the same
+ * update.
+ */
+HDFE_COEF_KERNEL void hdfe_coef_rows_add(ST_double *RESTRICT y, const ST_double *RESTRICT U,
+                                         const ST_int w, const ST_double *RESTRICT l, const int F,
+                                         const ST_int n, const ST_int cap)
+{
+    ST_int j = 0;
+    while (j < n)
+    {
+        if (n - j > 8 && cap - j >= 16)
+            HDFE_COEF_ROWS_ADD_BLOCK(16)
+        else if (cap - j >= 8)
+            HDFE_COEF_ROWS_ADD_BLOCK(8)
+        else
+        {
+            /* the last columns of a matrix whose order is no multiple of eight */
+            ST_double acc = y[j];
+            for (int x = 0; x < F; x++)
+                acc += l[x] * U[(size_t)x * w + j];
+            y[j++] = acc;
+        }
+    }
+}
+#undef HDFE_COEF_ROWS_ADD_BLOCK
+
 /* A kernel compiled once more for AVX2 (no fused multiply-add: every lane's
  * products and sums are the baseline's, and so are the results) and chosen
  * at run time by HDFE_COEF_HAS_AVX2() */
@@ -387,8 +440,9 @@ typedef struct
     /* Nonzero: the run goes on past maxiter (to maxiter + extend) when every
      * unfinished column's rate over its last HDFE_COEF_RATE_STEPS decreases
      * says it reaches its stopping rule within this many more iterations.
-     * Judged once, at maxiter: a column's decreases stall now and then, and
-     * a stall later on would stop a run that was going to finish. */
+     * Judged at maxiter (and again with review), not at every iteration:
+     * a column's decreases stall now and then, and a stall later on would
+     * stop a run that was going to finish. */
     int predict;
     /* With predict, when some column is not expected to finish in time:
      * called at maxiter with the most iterations expected for one (HUGE_VAL
@@ -397,6 +451,14 @@ typedef struct
      * NULL: the run stops. */
     int (*escalate)(void *ctx, ST_double need);
     void *escalate_ctx;
+    /* With predict, nonzero: the columns are judged again the same way this
+     * many iterations after maxiter, and then after twice as many more each
+     * time (review, 3 review, 7 review, ... after maxiter); escalate is
+     * called again whenever some column is not expected to finish in time.
+     * A run that looked like finishing and then slowed down, or for which an
+     * earlier call found nothing better within its means, gets further
+     * chances, at a cost that stays a fraction of the iterations done. */
+    ST_int review;
 } hdfe_coef_pcg_problem;
 
 /* Steps over which predict measures a column's rate of convergence */

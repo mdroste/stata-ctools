@@ -388,12 +388,9 @@ static stata_retcode order_by_sort(const cegen_job *job, stata_data *data, cegen
     const perm_idx_t *order = NULL;
     if (!cegen_rows_sorted(data, keys, nkeys))
     {
-        if (!data->sort_order)
-        {
-            rc = STATA_ERR_INVALID_INPUT;
-            goto done;
-        }
-        rc = ctools_sort_dispatch(data, sort_vars, nkeys, SORT_ALG_AUTO);
+        rc = ctools_data_ensure_sort_order(data);
+        if (rc == STATA_OK)
+            rc = ctools_sort_dispatch(data, sort_vars, nkeys, SORT_ALG_AUTO);
         if (rc != STATA_OK)
             goto done;
         order = data->sort_order;

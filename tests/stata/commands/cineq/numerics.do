@@ -39,4 +39,23 @@ gen float income=a+b
 quietly cineq income, sources(a b) noprint
 matrix s=r(sources)
 assert abs(s[1,2]+s[2,2]-1)<1e-6
+* lorenz(3) and shares(3) are evaluated at exactly 1/3 and 2/3 (they were
+* rounded to 7 digits): L(1/3) by hand, interpolating the sorted incomes
+sysuse auto, clear
+quietly cineq price, lorenz(3) shares(3) noprint
+local l13 = r(lorenz33_33333)
+local s1 = r(share0_33_33333)
+preserve
+keep price
+sort price
+quietly summarize price
+local total = r(sum)
+generate double cum = sum(price) / `total'
+local pos = _N / 3
+local lo = floor(`pos')
+local hand = cum[`lo'] + (`pos' - `lo') * price[`lo' + 1] / `total'
+restore
+assert reldif(`l13', `hand') < 1e-12
+assert reldif(`s1', `hand') < 1e-12
+
 global CTOOLS_TEST_COMPLETE "asserts"

@@ -201,7 +201,9 @@ test_pass "ctools version and environment identity"
    points at an empty folder so no installed package record is touched. The
    stub "installs" by writing a ctools.ado of the release's version into a
    folder at the front of the adopath, where ctools looks after installing. */
-tempfile update_copy release_reply update_plus installed
+tempfile update_copy release_reply anchor
+local update_plus "`anchor'_plus"
+local installed "`anchor'_installed"
 tempname source_file target_file
 local release_api "https://api.github.com/repos/mdroste/stata-ctools/releases/latest"
 file open `source_file' using "build/ctools.ado", read text
@@ -321,6 +323,8 @@ local update_rc = _rc
 capture adopath - "`installed'"
 capture erase "`installed'/ctools.ado"
 sysdir set PLUS "`plus_saved'"
+capture rmdir "`installed'"
+capture rmdir "`update_plus'"
 program drop coverage_net coverage_ctools coverage_release
 macro drop COVERAGE_NET_PROBED COVERAGE_NET_CALLED COVERAGE_NET_RC COVERAGE_NET_TAG COVERAGE_NET_DIR COVERAGE_RELEASE_REPLY
 if `update_rc' exit `update_rc'

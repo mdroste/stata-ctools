@@ -22,8 +22,10 @@ foreach invalid in negative empty exposure {
         local expected_rc=2000
     }
     if "`invalid'"=="exposure" {
+        * as ppmlhdfe: exposure() must be greater than zero, r(459)
         replace exposure=-1 in 1
         local opts "exposure(exposure)"
+        local expected_rc=459
     }
     quietly datasignature
     local signature `"`r(datasignature)'"'

@@ -201,6 +201,9 @@ def test_io_performance_native():
                     str(binary),
                 ],
                 check=True,
+                # The pipeline program includes excel_address.c itself; without
+                # this the driver adds it again as a companion of xlsx_xml.c.
+                provided=("formats/excel_address.c",) if name == "pipeline" else (),
             )
             subprocess.run(
                 [str(binary)], check=True, env={**os.environ, "UBSAN_OPTIONS": "halt_on_error=1"}
@@ -473,6 +476,10 @@ def test_xlsx_edit_native():
                 str(ROOT / "src/formats/xlsx_xml.c"),
                 str(ROOT / "src/ctools_types.c"),
                 str(ROOT / "src/ctools_hash.c"),
+                # cexport_xlsx.c compresses with miniz and checksums with
+                # libdeflate; the macOS link hides their absence.
+                *map(str, sorted((ROOT / "src/vendor/miniz").glob("*.c"))),
+                *map(str, sorted((ROOT / "src/vendor/libdeflate").rglob("*.c"))),
                 "-o",
                 str(binary),
             ],

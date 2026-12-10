@@ -975,7 +975,8 @@ static ST_retcode xlsx_edit_file(XLSXExportContext *ctx,
     goto done;
   }
   xlsx_worksheet_segments segs;
-  if (!xlsx_gen_worksheet_segments(ctx, filtered, &segs)) {
+  /* raw XML: the edit splices the rows into the existing sheet */
+  if (!xlsx_gen_worksheet_segments(ctx, filtered, &segs, false)) {
     snprintf(ctx->error_message, sizeof(ctx->error_message),
              "Memory allocation failed for worksheet\n");
     rc = 920;

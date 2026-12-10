@@ -6,7 +6,7 @@
     Sorted data are runs of equal keys, found and filled in parallel. For
     unsorted numeric keys the groups are numbered without a sort; tag() is
     then done, and group() sorts only one row per distinct value to put the
-    numbers in key order. String keys sort the sample.
+    numbers in key order. Repeated string tuples use the shared hash grouper.
     cut() bins a variable at given cut points or at quantiles it selects
     itself; fill() extends a pattern and ma() is a centered moving average.
 
@@ -133,22 +133,30 @@ static stata_retcode keys_from_ids(const cegen_job *job, const stata_data *data,
     const ST_int *ids = groups->ids;
     const int tag = job->fn == CEGEN_FN_TAG;
     const int threads = cegen_threads_for(n);
-    if (!tag && total > n / 4)
+    const uint32_t *rank = groups->rank;
+    if (!tag && !rank && total > n / 4)
         return STATA_ERR_UNSUPPORTED_TYPE;
 
     /* The earliest row of each group: descending, so the lowest row wins */
-    perm_idx_t *first = (perm_idx_t *)ctools_safe_malloc2(total ? total : 1, sizeof(perm_idx_t));
-    double *number = (double *)ctools_safe_malloc2(total ? total : 1, sizeof(double));
+    perm_idx_t *owned_first = NULL;
+    const perm_idx_t *first = groups->first;
+    if (!first)
+    {
+        owned_first = ctools_safe_malloc2(total, sizeof(*owned_first));
+        if (!owned_first)
+            return STATA_ERR_MEMORY;
+        for (size_t i = n; i-- > 0;)
+            owned_first[ids[i] - 1] = (perm_idx_t)i;
+        first = owned_first;
+    }
+    double *number = tag ? NULL : ctools_safe_malloc2(total ? total : 1, sizeof(*number));
     perm_idx_t *key_order = NULL;
     stata_retcode rc = STATA_OK;
-    if (!first || !number)
+    if (!tag && !number)
     {
-        free(first);
-        free(number);
+        free(owned_first);
         return STATA_ERR_MEMORY;
     }
-    for (size_t i = n; i-- > 0;)
-        first[ids[i] - 1] = (perm_idx_t)i;
 
     size_t ngroups = 0;
     if (tag)
@@ -166,10 +174,11 @@ static stata_retcode keys_from_ids(const cegen_job *job, const stata_data *data,
     }
     else
     {
-        rc = ids_key_order(data, nkeys, first, total, &key_order);
+        if (!rank)
+            rc = ids_key_order(data, nkeys, first, total, &key_order);
         for (size_t pos = 0; pos < total && rc == STATA_OK; pos++)
         {
-            const size_t g = key_order[pos];
+            const size_t g = key_order ? key_order[pos] : pos;
             if (!job->missing && key_missing(data, nkeys, first[g], miss))
             {
                 number[g] = miss;
@@ -183,12 +192,12 @@ static stata_retcode keys_from_ids(const cegen_job *job, const stata_data *data,
         {
 #pragma omp parallel for schedule(static) num_threads(threads)
             for (size_t i = 0; i < n; i++)
-                out[i] = number[ids[i] - 1];
+                out[i] = number[rank ? rank[i] : (size_t)(ids[i] - 1)];
         }
     }
     report->ngroups = ngroups;
     ctools_aligned_free(key_order);
-    free(first);
+    free(owned_first);
     free(number);
     return rc;
 }
@@ -209,9 +218,9 @@ static stata_retcode keys_group_tag(const cegen_job *job, stata_data *data,
         return STATA_OK;
     }
 
-    /* Runs when the data are sorted (or the keys are strings), else numbers */
+    /* Ranks provide both the key order for group() and the first row for tag(). */
     cegen_groups runs;
-    stata_retcode rc = cegen_groups_build(data, 0, nkeys, 0, &runs);
+    stata_retcode rc = cegen_groups_build(data, 0, nkeys, CEGEN_GROUPS_RANKS, &runs);
     if (rc == STATA_OK && !runs.starts)
     {
         rc = keys_from_ids(job, data, obs_map, &runs, out, report);

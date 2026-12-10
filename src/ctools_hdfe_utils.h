@@ -65,7 +65,12 @@ typedef struct {
     ST_double **thread_cg_v;
     ST_double **thread_proj;      /* Per-thread N-buffers, only when alloc_proj=1 (no current caller) */
     ST_double **thread_fe_means;  /* Per-thread means buffers for each FE */
-    ST_int num_threads;
+    ST_int num_threads;           /* Active thread count; callers may lower it */
+    /* Thread slots the per-thread arrays above were allocated with. Cleanup
+     * frees by this count, not by num_threads, which a caller may lower after
+     * allocation (cppmlhdfe's wild-bootstrap evaluators do). 0: unknown, use
+     * num_threads. */
+    ST_int buffer_threads;
     /* Cached data from HDFE init for reuse in partial_out */
     ST_int factors_initialized;  /* Flag indicating factors are ready */
     ST_int df_a;                 /* Degrees of freedom absorbed */

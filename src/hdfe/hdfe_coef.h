@@ -56,11 +56,14 @@
 
 typedef enum
 {
-    /* Dense when the kept effects are few; otherwise iterate, and switch to
-     * the Laplacian preconditioner when the plain iteration has not
-     * converged after HDFE_COEF_PROBE_ITERATIONS (two effects), or, for three
-     * or more, when after 20 it is expected to need more than 60 more and a
-     * factor fits in what they would cost (hdfe_coef_multi.c). */
+    /* Dense when the kept effects are few and S is cheap to assemble;
+     * otherwise iterate, and leave the plain iteration when it is expected
+     * to take long and something better fits in what the iterations left
+     * would cost: for two effects the Laplacian preconditioner, judged at
+     * HDFE_COEF_PROBE_EARLY, at HDFE_COEF_PROBE_ITERATIONS and at ever longer
+     * intervals from then on (hdfe_coef.c); for three or more, judged after
+     * 20, the factor of S when the kept effects are few, or else the blocks
+     * (hdfe_coef_multi.c). */
     HDFE_COEF_AUTO = 0,
     HDFE_COEF_DENSE,  /* dense Cholesky of S */
     HDFE_COEF_PCG,    /* conjugate gradients preconditioned by the diagonal of S */
@@ -79,11 +82,17 @@ typedef enum
  * thousands) stay above it. */
 #define HDFE_COEF_MIN_MAXITER 1000
 
-/* Plain iterations tried before the Laplacian preconditioner is built. Well
- * connected data converge in 3 to 50 (benchmarks/
- * benchmark_hdfe_coef.c: random, panel and regional worker-firm graphs at
- * 10M rows need 3 to 41); data that need more gain a factor of 10 or more
- * from the preconditioner, which costs about as much as these iterations. */
+/* Plain iterations after which a run of two effects is judged for the first
+ * time (HDFE_COEF_PROBE_EARLY) and for the second (HDFE_COEF_PROBE_ITERATIONS;
+ * more follow every time the iterations since have doubled, hdfe_coef.c):
+ * one that is not expected to finish soon goes on with the Laplacian
+ * preconditioner when its factor fits the budget. Well connected data
+ * converge in 3 to 50 (benchmarks/benchmark_hdfe_coef.c: random, panel and
+ * regional worker-firm graphs at 10M rows need 3 to 41); data that need more
+ * gain a factor of 10 or more from the preconditioner where the graph is
+ * poorly connected, and its factor then costs about as much as
+ * HDFE_COEF_PROBE_ITERATIONS iterations. */
+#define HDFE_COEF_PROBE_EARLY 20
 #define HDFE_COEF_PROBE_ITERATIONS 60
 
 /* 1 when S can be projected here: two to HDFE_COEF_MAX_EFFECTS factors, all

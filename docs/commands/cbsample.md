@@ -124,11 +124,11 @@ The README speedups come from the benchmark profile, which runs `cbsample`
 without options on its 20-variable datasets (see the
 [published results](../benchmarks/readme_profile/results.md) and
 [how the comparison is run](../performance/README.md#run-from-stata)).
-Smallest time of two passes, StataNow 19.5 MP with 4 processors for
-`bsample`, 16 threads for ctools, on a machine shared with other work:
+One timed pass after an untimed warm-up of the ctools command, StataNow 19.5 MP
+with 4 processors for `bsample`, 12 threads for ctools, on an Apple M4 Pro:
 
 | Observations | `bsample` | `cbsample` | Speedup |
 |-------------:|----------:|-----------:|--------:|
-| 1M | 0.397 s | 0.107 s | 3.7× |
-| 10M | 4.503 s | 0.901 s | 5.0× |
-| 25M | 12.236 s | 2.277 s | 5.4× |
+| 1M | 0.192 s | 0.055 s | 3.5× |
+| 10M | 3.010 s | 0.569 s | 5.3× |
+| 25M | 8.387 s | 1.463 s | 5.7× |

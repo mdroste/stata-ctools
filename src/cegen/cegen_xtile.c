@@ -183,10 +183,8 @@ static void multiselect(double *a, size_t lo, size_t hi, const size_t *ranks, si
 }
 
 /* ---------------------------------------------------------------------------
-   Stable LSD radix sort of 64-bit keys with a 32-bit payload: 11-bit
-   digits, passes whose digit is the same for every key skipped. Equal keys
-   keep their order, so sorting (value key, position) gives the order of a
-   comparison sort on (value, position).
+   Stable LSD radix sort of (value, weight) pairs with 11-bit digits.
+   Equal values keep their data order for the cumulative weight sums.
    --------------------------------------------------------------------------- */
 
 #define XT_RADIX_BITS 11
@@ -194,21 +192,21 @@ static void multiselect(double *a, size_t lo, size_t hi, const size_t *ranks, si
 #define XT_RADIX_PASSES 6
 #define XT_RADIX_PAR_MIN ((size_t)1 << 16)
 
-static void key_insertion(uint64_t *k, uint32_t *ix, size_t n)
+static void weighted_insertion(double *values, double *weights, size_t n)
 {
     for (size_t i = 1; i < n; i++)
     {
-        const uint64_t kv = k[i];
-        const uint32_t iv = ix[i];
+        const double value = values[i];
+        const double weight = weights[i];
         size_t j = i;
-        while (j > 0 && k[j - 1] > kv)
+        while (j > 0 && values[j - 1] > value)
         {
-            k[j] = k[j - 1];
-            ix[j] = ix[j - 1];
+            values[j] = values[j - 1];
+            weights[j] = weights[j - 1];
             j--;
         }
-        k[j] = kv;
-        ix[j] = iv;
+        values[j] = value;
+        weights[j] = weight;
     }
 }
 
@@ -217,28 +215,28 @@ static inline unsigned digit_of(uint64_t key, int pass)
     return (unsigned)((key >> (pass * XT_RADIX_BITS)) & (XT_RADIX_SIZE - 1));
 }
 
-/* Serial sort of k/ix (n entries) with buffers tk/tix of the same size */
-static void radix_sort_serial(uint64_t *k, uint32_t *ix, size_t n, uint64_t *tk, uint32_t *tix,
-                              size_t *count /* XT_RADIX_PASSES * XT_RADIX_SIZE */)
+/* Serial sort with one spare buffer per column. */
+static void radix_sort_serial(double *values, double *weights, size_t n,
+                              double *tmp_values, double *tmp_weights, size_t *count /* XT_RADIX_PASSES * XT_RADIX_SIZE */)
 {
     if (n <= 48)
     {
-        key_insertion(k, ix, n);
+        weighted_insertion(values, weights, n);
         return;
     }
     memset(count, 0, (size_t)XT_RADIX_PASSES * XT_RADIX_SIZE * sizeof(size_t));
     for (size_t i = 0; i < n; i++)
     {
-        const uint64_t key = k[i];
+        const uint64_t key = ctools_double_to_sortable(values[i]);
         for (int p = 0; p < XT_RADIX_PASSES; p++)
             count[(size_t)p * XT_RADIX_SIZE + digit_of(key, p)]++;
     }
-    uint64_t *sk = k, *dk = tk;
-    uint32_t *si = ix, *di = tix;
+    double *src_values = values, *dst_values = tmp_values;
+    double *src_weights = weights, *dst_weights = tmp_weights;
     for (int p = 0; p < XT_RADIX_PASSES; p++)
     {
         size_t *c = count + (size_t)p * XT_RADIX_SIZE;
-        if (c[digit_of(sk[0], p)] == n)
+        if (c[digit_of(ctools_double_to_sortable(src_values[0]), p)] == n)
             continue;
         size_t sum = 0;
         for (unsigned b = 0; b < XT_RADIX_SIZE; b++)
@@ -249,69 +247,45 @@ static void radix_sort_serial(uint64_t *k, uint32_t *ix, size_t n, uint64_t *tk,
         }
         for (size_t i = 0; i < n; i++)
         {
-            const size_t at = c[digit_of(sk[i], p)]++;
-            dk[at] = sk[i];
-            di[at] = si[i];
+            const size_t at = c[digit_of(ctools_double_to_sortable(src_values[i]), p)]++;
+            dst_values[at] = src_values[i];
+            dst_weights[at] = src_weights[i];
         }
-        uint64_t *swk = sk;
-        sk = dk;
-        dk = swk;
-        uint32_t *swi = si;
-        si = di;
-        di = swi;
+        double *tmp = src_values;
+        src_values = dst_values;
+        dst_values = tmp;
+        tmp = src_weights;
+        src_weights = dst_weights;
+        dst_weights = tmp;
     }
-    if (sk != k)
+    if (src_values != values)
     {
-        memcpy(k, sk, n * sizeof(uint64_t));
-        memcpy(ix, si, n * sizeof(uint32_t));
+        memcpy(values, src_values, n * sizeof(double));
+        memcpy(weights, src_weights, n * sizeof(double));
     }
 }
 
 /* Parallel sort: per pass, thread t counts its slice and scatters it after
  * the slices of the threads before it, which keeps the sort stable */
-static int radix_sort_parallel(uint64_t *k, uint32_t *ix, size_t n, uint64_t *tk, uint32_t *tix,
-                               int threads)
+static int radix_sort_parallel(double *values, double *weights, size_t n,
+                               double *tmp_values, double *tmp_weights, int threads)
 {
     size_t *count = (size_t *)calloc((size_t)threads * XT_RADIX_SIZE, sizeof(size_t));
-    size_t *global = (size_t *)calloc((size_t)XT_RADIX_PASSES * XT_RADIX_SIZE, sizeof(size_t));
-    if (!count || !global)
-    {
-        free(count);
-        free(global);
+    if (!count)
         return 0;
-    }
     const size_t chunk = (n + (size_t)threads - 1) / (size_t)threads;
+    /* A digit is constant if none of its bits differ from the first key. */
+    const uint64_t first = ctools_double_to_sortable(values[0]);
+    uint64_t varying = 0;
+#pragma omp parallel for schedule(static) num_threads(threads) reduction(| : varying)
+    for (size_t i = 0; i < n; i++)
+        varying |= first ^ ctools_double_to_sortable(values[i]);
 
-    /* every digit's global histogram in one pass, to skip constant digits */
-    size_t *all = (size_t *)calloc((size_t)threads * XT_RADIX_PASSES * XT_RADIX_SIZE, sizeof(size_t));
-    if (!all)
-    {
-        free(count);
-        free(global);
-        return 0;
-    }
-#pragma omp parallel for schedule(static, 1) num_threads(threads)
-    for (int t = 0; t < threads; t++)
-    {
-        size_t *c = all + (size_t)t * XT_RADIX_PASSES * XT_RADIX_SIZE;
-        const size_t lo = (size_t)t * chunk, hi = lo + chunk < n ? lo + chunk : n;
-        for (size_t i = lo; i < hi; i++)
-        {
-            const uint64_t key = k[i];
-            for (int p = 0; p < XT_RADIX_PASSES; p++)
-                c[(size_t)p * XT_RADIX_SIZE + digit_of(key, p)]++;
-        }
-    }
-    for (int t = 0; t < threads; t++)
-        for (size_t b = 0; b < (size_t)XT_RADIX_PASSES * XT_RADIX_SIZE; b++)
-            global[b] += all[(size_t)t * XT_RADIX_PASSES * XT_RADIX_SIZE + b];
-    free(all);
-
-    uint64_t *sk = k, *dk = tk;
-    uint32_t *si = ix, *di = tix;
+    double *src_values = values, *dst_values = tmp_values;
+    double *src_weights = weights, *dst_weights = tmp_weights;
     for (int p = 0; p < XT_RADIX_PASSES; p++)
     {
-        if (global[(size_t)p * XT_RADIX_SIZE + digit_of(sk[0], p)] == n)
+        if (!digit_of(varying, p))
             continue;
 #pragma omp parallel for schedule(static, 1) num_threads(threads)
         for (int t = 0; t < threads; t++)
@@ -320,7 +294,7 @@ static int radix_sort_parallel(uint64_t *k, uint32_t *ix, size_t n, uint64_t *tk
             memset(c, 0, XT_RADIX_SIZE * sizeof(size_t));
             const size_t lo = (size_t)t * chunk, hi = lo + chunk < n ? lo + chunk : n;
             for (size_t i = lo; i < hi; i++)
-                c[digit_of(sk[i], p)]++;
+                c[digit_of(ctools_double_to_sortable(src_values[i]), p)]++;
         }
         size_t sum = 0;
         for (unsigned b = 0; b < XT_RADIX_SIZE; b++)
@@ -338,25 +312,24 @@ static int radix_sort_parallel(uint64_t *k, uint32_t *ix, size_t n, uint64_t *tk
             const size_t lo = (size_t)t * chunk, hi = lo + chunk < n ? lo + chunk : n;
             for (size_t i = lo; i < hi; i++)
             {
-                const size_t at = c[digit_of(sk[i], p)]++;
-                dk[at] = sk[i];
-                di[at] = si[i];
+                const size_t at = c[digit_of(ctools_double_to_sortable(src_values[i]), p)]++;
+                dst_values[at] = src_values[i];
+                dst_weights[at] = src_weights[i];
             }
         }
-        uint64_t *swk = sk;
-        sk = dk;
-        dk = swk;
-        uint32_t *swi = si;
-        si = di;
-        di = swi;
+        double *tmp = src_values;
+        src_values = dst_values;
+        dst_values = tmp;
+        tmp = src_weights;
+        src_weights = dst_weights;
+        dst_weights = tmp;
     }
-    if (sk != k)
+    if (src_values != values)
     {
-        memcpy(k, sk, n * sizeof(uint64_t));
-        memcpy(ix, si, n * sizeof(uint32_t));
+        memcpy(values, src_values, n * sizeof(double));
+        memcpy(weights, src_weights, n * sizeof(double));
     }
     free(count);
-    free(global);
     return 1;
 }
 
@@ -368,8 +341,7 @@ typedef struct
 {
     double *values; /* the group's nonmissing values (then reordered) */
     double *wvals;  /* weighted: the weights of values[] */
-    uint64_t *keys, *tkeys;
-    uint32_t *ix, *tix;
+    double *tmp_values, *tmp_weights;
     size_t *radix_count;
     size_t *ranks;
     pick *picks;
@@ -402,22 +374,14 @@ static int scratch_values(xt_scratch *s, size_t count, int weighted)
         if (!w)
             return 0;
         s->wvals = w;
-        uint64_t *k1 = (uint64_t *)realloc(s->keys, cap * sizeof(uint64_t));
-        if (!k1)
+        double *tv = realloc(s->tmp_values, cap * sizeof(*tv));
+        if (!tv)
             return 0;
-        s->keys = k1;
-        uint64_t *k2 = (uint64_t *)realloc(s->tkeys, cap * sizeof(uint64_t));
-        if (!k2)
+        s->tmp_values = tv;
+        double *tw = realloc(s->tmp_weights, cap * sizeof(*tw));
+        if (!tw)
             return 0;
-        s->tkeys = k2;
-        uint32_t *i1 = (uint32_t *)realloc(s->ix, cap * sizeof(uint32_t));
-        if (!i1)
-            return 0;
-        s->ix = i1;
-        uint32_t *i2 = (uint32_t *)realloc(s->tix, cap * sizeof(uint32_t));
-        if (!i2)
-            return 0;
-        s->tix = i2;
+        s->tmp_weights = tw;
     }
     s->cap = cap;
     return 1;
@@ -449,10 +413,8 @@ static void scratch_free(xt_scratch *s)
 {
     free(s->values);
     free(s->wvals);
-    free(s->keys);
-    free(s->tkeys);
-    free(s->ix);
-    free(s->tix);
+    free(s->tmp_values);
+    free(s->tmp_weights);
     free(s->radix_count);
     free(s->ranks);
     free(s->picks);
@@ -469,33 +431,46 @@ static void scratch_free(xt_scratch *s)
 #define SELECT_BITS 14
 #define SELECT_SIZE ((size_t)1 << SELECT_BITS)
 
-/* The values of the order statistics ranks[0..nr) (ascending, distinct) of
- * a[0..n) into out[0..nr), in parallel: one histogram of the leading bits
- * of the values' sort keys finds the bucket of each rank, the buckets
- * holding a rank are copied out and selected within. The order statistics
- * are values, so this gives what multiselect gives. 0 when it does not
- * apply (memory, or one bucket holding most values); a is then unchanged. */
-static int select_parallel(const double *a, size_t n, const size_t *ranks, size_t nr,
-                           double *out, int threads)
+/* Monotone value-space bins give both signs of a continuous variable useful
+ * resolution. Clamp before converting to an index, including at the endpoints. */
+static inline size_t select_bin(double v, double lo, double scale)
+{
+    double bin = (v - lo) * scale;
+    if (bin <= 0.0)
+        return 0;
+    if (bin >= (double)(SELECT_SIZE - 1))
+        return SELECT_SIZE - 1;
+    return (size_t)bin;
+}
+
+/* A read-only parallel selection. Each requested rank is resolved from
+ * actual values in its histogram bucket. A return of zero requests the
+ * caller's serial selection, including when the range cannot be scaled. */
+int cegen_select_parallel(const double *a, size_t n, const size_t *ranks, size_t nr,
+                          double *out, int threads)
 {
     if (n < SELECT_PAR_MIN || threads < 2 || !nr)
         return 0;
     const size_t chunk = (n + (size_t)threads - 1) / (size_t)threads;
-    uint64_t kmin = UINT64_MAX, kmax = 0;
-#pragma omp parallel for schedule(static) num_threads(threads) reduction(min : kmin) \
-    reduction(max : kmax)
+    double vmin = INFINITY, vmax = -INFINITY;
+#pragma omp parallel for schedule(static) num_threads(threads) reduction(min : vmin) \
+    reduction(max : vmax)
     for (size_t i = 0; i < n; i++)
     {
-        const uint64_t key = ctools_double_to_sortable(a[i]);
-        if (key < kmin)
-            kmin = key;
-        if (key > kmax)
-            kmax = key;
+        if (a[i] < vmin)
+            vmin = a[i];
+        if (a[i] > vmax)
+            vmax = a[i];
     }
-    const uint64_t span = kmax - kmin;
-    int shift = 0;
-    while (shift < 64 && (span >> shift) >= SELECT_SIZE)
-        shift++;
+    if (vmin == vmax)
+    {
+        for (size_t q = 0; q < nr; q++)
+            out[q] = vmin;
+        return 1;
+    }
+    const double scale = (double)(SELECT_SIZE - 1) / (vmax - vmin);
+    if (!(scale > 0.0) || !isfinite(scale))
+        return 0;
 
     size_t *count = (size_t *)calloc((size_t)threads * SELECT_SIZE, sizeof(size_t));
     int *target = (int *)malloc(SELECT_SIZE * sizeof(int));
@@ -511,7 +486,7 @@ static int select_parallel(const double *a, size_t n, const size_t *ranks, size_
         size_t *c = count + (size_t)t * SELECT_SIZE;
         const size_t lo = (size_t)t * chunk, hi = lo + chunk < n ? lo + chunk : n;
         for (size_t i = lo; i < hi; i++)
-            c[(ctools_double_to_sortable(a[i]) - kmin) >> shift]++;
+            c[select_bin(a[i], vmin, scale)]++;
     }
     /* the target buckets (those holding a rank): where they go in buf, the
      * values below them, and their first rank */
@@ -554,6 +529,24 @@ static int select_parallel(const double *a, size_t n, const size_t *ranks, size_
     tfirst[ntarget] = r;
     double *buf = NULL;
     size_t *offs = NULL;
+    int atom = 0;
+    if (largest > n / 2)
+    {
+        const double v = a[n / 2];
+        size_t below = 0, equal = 0;
+#pragma omp parallel for schedule(static) num_threads(threads) reduction(+ : below, equal)
+        for (size_t i = 0; i < n; i++)
+        {
+            below += a[i] < v;
+            equal += a[i] == v;
+        }
+        if (ranks[0] >= below && ranks[nr - 1] < below + equal)
+        {
+            for (size_t q = 0; q < nr; q++)
+                out[q] = v;
+            atom = 1;
+        }
+    }
     int ok = r == nr && largest <= n / 2;
     if (ok)
     {
@@ -585,7 +578,7 @@ static int select_parallel(const double *a, size_t n, const size_t *ranks, size_
             const size_t lo = (size_t)t * chunk, hi = lo + chunk < n ? lo + chunk : n;
             for (size_t i = lo; i < hi; i++)
             {
-                const int g = target[(ctools_double_to_sortable(a[i]) - kmin) >> shift];
+                const int g = target[select_bin(a[i], vmin, scale)];
                 if (g >= 0)
                     buf[o[g]++] = a[i];
             }
@@ -623,7 +616,7 @@ static int select_parallel(const double *a, size_t n, const size_t *ranks, size_
     free(tfirst);
     free(tstart);
     free(tbelow);
-    return ok;
+    return ok || atom;
 }
 
 /* Shared by xtile's unweighted percentiles and cut's own quantile formula.
@@ -635,7 +628,7 @@ void cegen_select_ranks(double *work, size_t n, const size_t *ranks, size_t nr, 
         return;
     double *sel = threads > 1 && n >= SELECT_PAR_MIN
                       ? (double *)ctools_safe_malloc2(nr, sizeof(double)) : NULL;
-    if (sel && select_parallel(work, n, ranks, nr, sel, threads))
+    if (sel && cegen_select_parallel(work, n, ranks, nr, sel, threads))
     {
         for (size_t q = 0; q < nr; q++)
             work[ranks[q]] = sel[q];
@@ -733,19 +726,9 @@ static size_t runs_build(const cegen_job *job, double *work, size_t n, size_t K,
    Weighted cut points
    --------------------------------------------------------------------------- */
 
-static int triple_cmp(const void *pa, const void *pb)
-{
-    const double *a = (const double *)pa, *b = (const double *)pb;
-    if (a[0] < b[0])
-        return -1;
-    if (a[0] > b[0])
-        return 1;
-    return (a[2] > b[2]) - (a[2] < b[2]);
-}
-
 /* The K weighted cut points of the n values/weights (positive weights
  * only, in data order); sorted here by value, ties in data order */
-static int cuts_weighted(const cegen_job *job, xt_scratch *s, size_t n, size_t K, int threads)
+static void cuts_weighted(const cegen_job *job, xt_scratch *s, size_t n, size_t K, int threads)
 {
     const double miss = SV_missval;
     double *cuts = s->cuts;
@@ -753,45 +736,19 @@ static int cuts_weighted(const cegen_job *job, xt_scratch *s, size_t n, size_t K
     {
         for (size_t k = 0; k < K; k++)
             cuts[k] = miss;
-        return 1;
+        return;
     }
-    const double *xv = s->values, *wv = s->wvals;
-    const uint32_t *ord = NULL;
-    double *triples = NULL;
-    if (n <= (size_t)UINT32_MAX)
-    {
-        for (size_t i = 0; i < n; i++)
-        {
-            s->keys[i] = ctools_double_to_sortable(xv[i]);
-            s->ix[i] = (uint32_t)i;
-        }
-        if (!(threads > 1 && n >= XT_RADIX_PAR_MIN &&
-              radix_sort_parallel(s->keys, s->ix, n, s->tkeys, s->tix, threads)))
-            radix_sort_serial(s->keys, s->ix, n, s->tkeys, s->tix, s->radix_count);
-        ord = s->ix;
-    }
-    else
-    {
-        /* beyond 32-bit positions: a comparison sort on (value, position) */
-        triples = (double *)ctools_safe_malloc2(n, 3 * sizeof(double));
-        if (!triples)
-            return 0;
-        for (size_t i = 0; i < n; i++)
-        {
-            triples[3 * i] = xv[i];
-            triples[3 * i + 1] = wv[i];
-            triples[3 * i + 2] = (double)i;
-        }
-        qsort(triples, n, 3 * sizeof(double), triple_cmp);
-    }
-#define XAT(r) (ord ? xv[ord[r]] : triples[3 * (r)])
-#define WAT(r) (ord ? wv[ord[r]] : triples[3 * (r) + 1])
+    double *xv = s->values, *wv = s->wvals;
+    if (!(threads > 1 && n >= XT_RADIX_PAR_MIN &&
+          radix_sort_parallel(xv, wv, n, s->tmp_values, s->tmp_weights, threads)))
+        radix_sort_serial(xv, wv, n, s->tmp_values, s->tmp_weights, s->radix_count);
+
     double W = 0.0;
     for (size_t i = 0; i < n; i++)
-        W += WAT(i);
+        W += wv[i];
     const double tol = 1e-7 * W;
     size_t j = 0;
-    double C = WAT(0), Cprev = 0.0;
+    double C = wv[0], Cprev = 0.0;
     for (size_t k = 0; k < K; k++)
     {
         const double P = job->nlist ? (W * job->list[k]) / 100.0
@@ -800,21 +757,17 @@ static int cuts_weighted(const cegen_job *job, xt_scratch *s, size_t n, size_t K
         {
             Cprev = C;
             j++;
-            C += WAT(j);
+            C += wv[j];
         }
-        const double xj = XAT(j);
+        const double xj = xv[j];
         const int near_j = C - P < tol, near_prev = P - Cprev < tol;
         if (j + 1 < n && (C == P || (near_j && !near_prev)))
-            cuts[k] = (xj + XAT(j + 1)) / 2.0;
+            cuts[k] = (xj + xv[j + 1]) / 2.0;
         else if (j > 0 && near_prev && !near_j)
-            cuts[k] = (XAT(j - 1) + xj) / 2.0;
+            cuts[k] = (xv[j - 1] + xj) / 2.0;
         else
             cuts[k] = xj;
     }
-#undef XAT
-#undef WAT
-    free(triples);
-    return 1;
 }
 
 /* 1 when c[0..K) never decreases (missing values sort last) */
@@ -832,6 +785,14 @@ static inline double category(double x, const double *c, size_t K, int ascend)
 {
     if (ascend)
     {
+        /* For short cut lists the independent comparisons can run in SIMD. */
+        if (K <= 16)
+        {
+            unsigned below = 0;
+            for (size_t k = 0; k < K; k++)
+                below += c[k] < x;
+            return (double)(1 + below);
+        }
         size_t lo = 0, hi = K;
         while (lo < hi)
         {
@@ -992,10 +953,7 @@ static int group_cuts(xt_plan *plan, const perm_idx_t *order, size_t first, size
     if (!scratch_cuts(s, K))
         return 0;
     if (plan->w)
-    {
-        if (!cuts_weighted(plan->job, s, n, K, threads))
-            return 0;
-    }
+        cuts_weighted(plan->job, s, n, K, threads);
     else if (n)
         cuts_unweighted(plan->job, s->values, n, K, s, threads);
     else
@@ -1170,7 +1128,7 @@ stata_retcode cegen_xtile_run(const cegen_job *job, stata_data *data, cegen_resu
         {
             /* the number of groups, for the timing breakdown only */
             cegen_groups groups;
-            rc = cegen_groups_build(data, job->nsrc, job->nby, 0, &groups);
+            rc = cegen_groups_build(data, job->nsrc, job->nby, CEGEN_GROUPS_RANKS, &groups);
             report->ngroups = groups.ngroups;
             cegen_groups_free(&groups);
             return rc;

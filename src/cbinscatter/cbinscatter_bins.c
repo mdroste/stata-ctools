@@ -459,6 +459,7 @@ static int cutpoints_by_selection(const ST_double *x, const ST_double *w, ST_int
     /* The interval of each cutpoint. A value interval (odd r) is the
      * cutpoint itself; an open interval must be searched. */
     ST_double total_weight = w ? cum_w[nr] : 0.0;
+    int ambiguous = 0;
     ST_int r = 0;
     for (ST_int q = 1; q < nq; q++) {
         region_of[q] = -1;
@@ -466,12 +467,17 @@ static int cutpoints_by_selection(const ST_double *x, const ST_double *w, ST_int
             /* First value whose cumulative weight reaches W * q / nq */
             ST_double target = total_weight * q / nq;
             targets_w[q] = target;
-            while (r < nr && !(tot[r] > 0 && cum_w[r + 1] >= target - 1e-12 * total_weight)) r++;
+            while (r < nr && !(tot[r] > 0 && cum_w[r + 1] >= target)) r++;
             if (r == nr) {
                 cut[q] = xmax;
                 r = nr - 1;
                 continue;
             }
+            /* _pctile may average across a boundary within 1e-7 W of the
+             * target, which needs the neighbouring values: the caller sorts */
+            if (cum_w[r + 1] - target < 1e-7 * total_weight ||
+                target - cum_w[r] < 1e-7 * total_weight)
+                ambiguous = 1;
         } else {
             /* Rank ceil(q * n / nq), 1-based, as in compute_quantile_cutpoints */
             int64_t idx = ((int64_t)q * n + nq - 1) / nq;
@@ -554,21 +560,27 @@ static int cutpoints_by_selection(const ST_double *x, const ST_double *w, ST_int
                 int64_t added = 0;
                 for (ST_int q = 1; q < nq; q++) {
                     if (region_of[q] != rr) continue;
-                    while (added < len && (added == 0 || kahan_sum < targets_w[q] - 1e-12 * total_weight)) {
+                    ST_double before = kahan_sum;
+                    while (added < len && (added == 0 || kahan_sum < targets_w[q])) {
                         ST_double y_val = ws[added] - kahan_c;
                         ST_double t = kahan_sum + y_val;
                         kahan_c = (t - kahan_sum) - y_val;
+                        before = kahan_sum;
                         kahan_sum = t;
                         added++;
                     }
                     cut[q] = xs[added - 1];
+                    /* near a boundary: _pctile may average with a neighbour */
+                    if (kahan_sum - targets_w[q] < 1e-7 * total_weight ||
+                        targets_w[q] - before < 1e-7 * total_weight)
+                        failed |= 2;
                 }
             }
             free(xs);
             free(ws);
         }
     }
-    status = failed ? -1 : 0;
+    status = (failed & 1) ? -1 : ((failed & 2) || ambiguous) ? 1 : 0;
 
 done:
     free(sample); free(sample_w); free(sorted); free(sorted_w);
@@ -610,8 +622,11 @@ static ST_retcode quantile_cutpoints(const ST_double *x, const ST_double *weight
     *nq_out = nq;
 
     if (n > CBS_SORT_MAX_N) {
-        return cutpoints_by_selection(x, weights, N, n, xmin, xmax, nq, cut) == 0
-                   ? CBINSCATTER_OK : CBINSCATTER_ERR_MEMORY;
+        /* 1: a weighted cutpoint lies within _pctile's tie tolerance of an
+         * observation boundary; the full sort below resolves it */
+        int sel = cutpoints_by_selection(x, weights, N, n, xmin, xmax, nq, cut);
+        if (sel < 0) return CBINSCATTER_ERR_MEMORY;
+        if (sel == 0) return CBINSCATTER_OK;
     }
 
     ST_double *x_sorted = (ST_double *)malloc((size_t)n * sizeof(ST_double));
@@ -1085,22 +1100,29 @@ ST_retcode compute_quantile_cutpoints(
                 cum_w[idx] = kahan_sum;
             }
 
+            /* binscatter's fastxtile takes weighted cutpoints from _pctile:
+             * pctile_sorted()'s rule on the Kahan cumulative weights */
+            const ST_double W = cum_w[N - 1], tol = 1e-7 * W;
             for (q = 1; q < nquantiles; q++) {
-                /* W*q/nq is exact whenever it is an integer (e.g. fweights), so
-                 * a cumulative weight equal to it is found as a tie, as in the
-                 * unweighted rule; (q/nq)*W rounds and can move a cutpoint */
-                ST_double target = total_weight * q / nquantiles;
-                /* Binary search for target weight */
+                /* W*q/nq is exact whenever it is an integer (e.g. fweights) */
+                const ST_double target = W * (ST_double)q / (ST_double)nquantiles;
+                /* first cumulative weight reaching the target */
                 ST_int lo = 0, hi = N - 1;
                 while (lo < hi) {
                     ST_int mid = lo + (hi - lo) / 2;
-                    if (cum_w[mid] < target - 1e-12 * total_weight) {
-                        lo = mid + 1;
-                    } else {
-                        hi = mid;
-                    }
+                    if (cum_w[mid] < target) lo = mid + 1;
+                    else hi = mid;
                 }
-                cutpoints[q] = x_sorted[lo];
+                const ST_double cj = cum_w[lo], cp = lo > 0 ? cum_w[lo - 1] : 0.0;
+                const int near = cj - target < tol, near_prev = target - cp < tol;
+                if (cj == target && lo < N - 1)
+                    cutpoints[q] = (x_sorted[lo] + x_sorted[lo + 1]) / 2;
+                else if (near && !near_prev && lo < N - 1)
+                    cutpoints[q] = (x_sorted[lo] + x_sorted[lo + 1]) / 2;
+                else if (near_prev && !near && lo > 0)
+                    cutpoints[q] = (x_sorted[lo - 1] + x_sorted[lo]) / 2;
+                else
+                    cutpoints[q] = x_sorted[lo];
             }
             free(cum_w);
         } else {

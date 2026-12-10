@@ -40,5 +40,22 @@ foreach options in ", noheader" ", notable" ", nofootnote" ", noheader notable n
     if `rc' == 0 & mreldif(e(b), replay_b) == 0 & "`e(cmd)'" == "creghdfe" test_pass "replay option`options'"
     else test_fail "replay option`options'" "rc=`rc'"
 }
+* a syntax error leaves the previous estimation results, as reghdfe
+capture noisily {
+    sysuse auto, clear
+    foreach cmd in creghdfe cppmlhdfe civreghdfe {
+        local m price weight
+        if "`cmd'" == "civreghdfe" local m price (weight = length)
+        foreach bad in "absorb(nosuchvar)" "absorb(rep78) badopt" {
+            quietly regress price mpg
+            capture `cmd' `m', `bad'
+            assert _rc != 0
+            assert "`e(cmd)'" == "regress"
+        }
+    }
+}
+if _rc test_fail "a syntax error leaves the previous estimation results, as reghdfe" "r(`=_rc')"
+else test_pass "a syntax error leaves the previous estimation results, as reghdfe"
+
 print_summary "creghdfe replay"
 global CTOOLS_TEST_COMPLETE "checks"

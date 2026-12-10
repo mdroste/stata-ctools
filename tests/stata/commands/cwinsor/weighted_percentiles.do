@@ -33,4 +33,15 @@ gstats winsor x [aw=w] in 1/2, cuts(25 50) suffix(_ref)
 cwinsor y [aw=w] in 1/2, cuts(25 50) replace
 assert y==x_ref in 1/2
 assert y==x in 3/4
+
+* A column used as a weight can also be an input. Replacing a generated
+* target named for that column must still use its original weights.
+generate double weight_copy = w
+cwinsor w [aw=weight_copy], gen(expected)
+cwinsor w [aw=w], gen(got)
+assert expected == got
+drop expected got
+cwinsor x [aw=weight_copy], gen(expected) cuts(50 50)
+cwinsor x [aw=w], gen(w) replace cuts(50 50)
+assert w == expected
 global CTOOLS_TEST_COMPLETE "asserts"

@@ -5,10 +5,18 @@
 #include <windows.h>
 #endif
 
+/* On Apple Silicon the combined sincos routine can round differently from
+ * the separate calls Stata makes. Keep Clang from combining them under LTO. */
+#if defined(__APPLE__) && defined(__clang__)
+__attribute__((no_builtin("sin")))
+#endif
 static double cgeo_libm_sin(double x)
 {
     return sin(x);
 }
+#if defined(__APPLE__) && defined(__clang__)
+__attribute__((no_builtin("cos")))
+#endif
 static double cgeo_libm_cos(double x)
 {
     return cos(x);

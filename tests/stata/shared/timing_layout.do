@@ -19,7 +19,8 @@ timer off 99
 quietly timer list 99
 assert r(nt99) == 1
 assert r(t99) > 0
-local prior = r(t99)
+tempname prior
+scalar `prior' = r(t99)
 csort y, verbose
 quietly timer list 99
 assert r(nt99) == 1

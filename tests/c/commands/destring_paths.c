@@ -34,6 +34,23 @@ static ST_retcode read_macro(char *name,char *value,ST_int size)
     assert(strlen(raw_ignore)<(size_t)size);strcpy(value,raw_ignore);return 0;
 }
 static ST_retcode error_message(char *message){(void)message;return 0;}
+static int read_failure;
+static ST_retcode get_string(ST_int var, ST_int row, char *buffer)
+{
+    if (row == 2 && read_failure) return read_failure;
+    strcpy(buffer, string_cell(var - 1, row - 1));
+    return 0;
+}
+stata_retcode ctools_data_select(ctools_filtered_data *fd, size_t first, size_t last, int flags)
+{
+    (void)first; (void)last;
+    fd->obs_map = malloc((size_t)nr * sizeof(*fd->obs_map));
+    if (!fd->obs_map) return STATA_ERR_MEMORY;
+    for (int r = 0; r < nr; r++)
+        if ((flags & CTOOLS_LOAD_SKIP_IF) || selected[r])
+            fd->obs_map[fd->data.nobs++] = r + 1;
+    return STATA_OK;
+}
 stata_retcode ctools_store_filtered_rowpar(double *x,size_t n,int col,perm_idx_t *map)
 { return ctools_store_filtered(x,n,col,map); }
 #include "ctools_types.c"
@@ -75,6 +92,11 @@ static void value_case(const char *text,const char *option,int valid,double expe
 static void values(void)
 {
     value_case("  +12.5\t","",1,12.5);
+    value_case("999999999999999","",1,999999999999999.0);
+    value_case("0.1234567890123","",1,0.1234567890123);
+    value_case("0.12345678901234","",1,0.12345678901234);
+    value_case("+.125","",1,.125);
+    value_case("-.","",0,0);
     value_case("-1.25d+2","",1,-125);
     value_case(".5D-2","",1,.005);
     value_case("+1.8000000000000X+001","",1,3);
@@ -256,9 +278,15 @@ int main(void)
 {
     mock.nobs=nobs;mock.nvars=nvars;mock.nvar=nvars;mock.isstr=isstr;mock.isstrl=isstrl;
     mock.store=putnum;mock.safestore=putnum;mock.scalsave=save_scalar;mock.macresave=save_macro;
-    mock.macuse=read_macro;
+    mock.macuse=read_macro;mock.sdata=get_string;
     mock.spouterr=error_message;mock.missval=8.98846567431158e307;
     values();
+    init(3,1);
+    read_failure = 1;
+    assert(run("parse nvars=1 skipif") == 1 && !stores);
+    read_failure = 459;
+    assert(run("parse nvars=1 skipif") == 459 && !stores);
+    read_failure = 0;
     for(threads=1;threads<=4;threads*=4) {
         release_regressions();
         staged();

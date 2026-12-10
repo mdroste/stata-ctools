@@ -2083,6 +2083,31 @@ if !_rc {
     _crs_cmp RSTAT-06 range in (reg): (reg) a b - c, interval(id -30 0)
 }
 
+* Skewness and kurtosis of several variables in one specification: rangestat
+* computes them with Mata's mean() over all the variables at once, so a window
+* uses only the rows where none of them is missing, even without casewise.
+print_section "Multi-variable skewness and kurtosis"
+sysuse auto, clear
+gen t = _n
+capture which rangestat
+if _rc test_fail "multi-variable skewness and kurtosis" "rangestat reference is not installed"
+else {
+    foreach xs in "" excludeself {
+        preserve
+        rangestat (skewness) price rep78 (kurtosis) price rep78, interval(t -10 10) `xs'
+        rename (price_skewness rep78_skewness price_kurtosis rep78_kurtosis) (r_ps r_rs r_pk r_rk)
+        crangestat (skewness) price rep78 (kurtosis) price rep78, interval(t -10 10) `xs'
+        crangestat (skewness) a=price b=rep78, interval(t -10 10) `xs'
+        foreach pair in "price_skewness r_ps" "rep78_skewness r_rs" "price_kurtosis r_pk" "rep78_kurtosis r_rk" "a r_ps" "b r_rs" {
+            gettoken c r : pair
+            quietly count if missing(`c') != missing(`r')
+            if r(N) test_fail "multi-variable skewness/kurtosis `c' `xs'" "`r(N)' rows with mismatched missing patterns"
+            else assert_var_equal `c' `r' $DEFAULT_SIGFIGS "multi-variable skewness/kurtosis `c' `xs'"
+        }
+        restore
+    }
+}
+
 * End of crangestat validation
 do "tests/stata/lib/command_edge_cases.do" crangestat
 noi print_summary "crangestat"

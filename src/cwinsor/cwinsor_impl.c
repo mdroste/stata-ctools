@@ -41,7 +41,8 @@
 /* Apply permutation to reorder an array */
 static void apply_permutation(double *data, const perm_idx_t *perm, size_t n, double *temp)
 {
-    /* Copy to temp in new order */
+    /* Each worker gathers a contiguous slice of the destination. */
+    #pragma omp parallel for schedule(static) if(n >= MIN_OBS_PER_THREAD * 2)
     for (size_t i = 0; i < n; i++) {
         temp[i] = data[perm[i]];
     }
@@ -75,103 +76,97 @@ static double percentile_position(size_t n, double pctl, int by_formula)
     return nearest >= 1.0 && fabs(np - 100.0 * nearest) < 1e-15 * np ? nearest : h;
 }
 
-static double compute_percentile(double *work, size_t n, double pctl, int by_formula)
+typedef struct {
+    size_t first, last;
+} cwinsor_ranks;
+
+static cwinsor_ranks percentile_ranks(size_t n, double p, int by_formula)
 {
-    double h = percentile_position(n, pctl, by_formula);
-    size_t j = (size_t)floor(h);
-    double g = h - (double)j;
-
-    if (j >= n)
-        return ctools_quickselect_double(work, n, n - 1);
-
-    if (g > 0.0)
-        return ctools_quickselect_double(work, n, j);
-
-    if (j == 0)
-        return ctools_quickselect_double(work, n, 0);
-
-    /* Exact integer position: average sorted[j-1] and sorted[j] */
-    double v1 = ctools_quickselect_double(work, n, j - 1);
-    /* After quickselect for j-1, work[j..n-1] >= v1; min of that range is sorted[j] */
-    double v2 = work[j];
-    for (size_t i = j + 1; i < n; i++) {
-        if (work[i] < v2) v2 = work[i];
-    }
-    return (v1 + v2) / 2.0;
+    double h = percentile_position(n, p, by_formula);
+    size_t j = (size_t)h;
+    if (j >= n) return (cwinsor_ranks){n - 1, n - 1};
+    return (cwinsor_ranks){j > 0 && h == (double)j ? j - 1 : j, j};
 }
 
-/* Compute two percentiles from a work array of non-missing values.
- * Leverages partial ordering: after computing lo, the array is partitioned
- * around position k_lo, so hi only searches work[split..n-1]. */
-static void compute_two_percentiles(double *work, size_t n,
-                                    double pctl_lo, double pctl_hi,
-                                    double *result_lo, double *result_hi, int by_formula)
+/* Select the inner rank of a tail. For an exact midpoint, the adjacent
+ * order statistic is the extreme of the smaller, outer partition. */
+static double select_bound(double *work, size_t n, cwinsor_ranks ranks, int lower)
 {
-    if (n == 0) {
-        *result_lo = SV_missval;
-        *result_hi = SV_missval;
-        return;
-    }
-    if (n == 1) {
-        *result_lo = work[0];
-        *result_hi = work[0];
-        return;
-    }
-
-    /* Compute lo — partially sorts array around position k_lo */
-    *result_lo = compute_percentile(work, n, pctl_lo, by_formula);
-
-    /* Determine the partition point from the lo computation.
-     * After quickselect at position p: work[0..p] <= work[p+1..n-1].
-     * For g>0 or j==0: quickselect at j, partition at j.
-     * For g==0 && j>0: quickselect at j-1, partition at j-1. */
-    double h_lo = percentile_position(n, pctl_lo, by_formula);
-    size_t k_lo = (size_t)floor(h_lo);
-    if (k_lo >= n) k_lo = n - 1;
-    double g_lo = h_lo - (double)k_lo;
-    size_t split = (g_lo == 0.0 && k_lo > 0) ? k_lo : (k_lo + 1 < n ? k_lo + 1 : n);
-
-    /* Compute hi percentile position */
-    double h_hi = percentile_position(n, pctl_hi, by_formula);
-    size_t j_hi = (size_t)floor(h_hi);
-    double g_hi = h_hi - (double)j_hi;
-
-    /* If hi position is beyond the partition, search only work[split..n-1] */
-    if (j_hi >= split && split < n) {
-        size_t off = split;
-        size_t len = n - off;
-
-        if (j_hi >= n) {
-            /* Maximum of subarray */
-            double mx = work[off];
-            for (size_t i = off + 1; i < n; i++) {
-                if (work[i] > mx) mx = work[i];
-            }
-            *result_hi = mx;
-        } else if (g_hi > 0.0 || j_hi == 0) {
-            *result_hi = ctools_quickselect_double(work + off, len, j_hi - off);
-        } else {
-            /* Exact integer: average sorted[j_hi-1] and sorted[j_hi] */
-            double v1;
-            if (j_hi - 1 >= off) {
-                v1 = ctools_quickselect_double(work + off, len, j_hi - 1 - off);
-            } else {
-                /* sorted[j_hi-1] is max of work[0..j_hi-1] (left partition) */
-                v1 = work[0];
-                for (size_t i = 1; i < j_hi; i++) {
-                    if (work[i] > v1) v1 = work[i];
-                }
-            }
-            double v2 = work[j_hi];
-            for (size_t i = j_hi + 1; i < n; i++) {
-                if (work[i] < v2) v2 = work[i];
-            }
-            *result_hi = (v1 + v2) / 2.0;
-        }
+    size_t k = lower ? ranks.last : ranks.first;
+    double value = ctools_quickselect_double(work, n, k);
+    if (ranks.first == ranks.last) return value;
+    double adjacent;
+    if (lower) {
+        adjacent = work[0];
+        for (size_t i = 1; i < k; i++)
+            if (work[i] > adjacent) adjacent = work[i];
     } else {
-        /* Rare: hi position within partition, use full computation */
-        *result_hi = compute_percentile(work, n, pctl_hi, by_formula);
+        adjacent = work[k + 1];
+        for (size_t i = k + 2; i < n; i++)
+            if (work[i] < adjacent) adjacent = work[i];
     }
+    return (value + adjacent) / 2.0;
+}
+
+/* After selecting the lower cutoff, only the right partition can contain
+ * a disjoint upper rank. Overlapping ranks can use the whole array. */
+static void compute_two_percentiles(double *work, size_t n, double p, double q,
+                                    double *lower, double *upper, int by_formula)
+{
+    cwinsor_ranks lo = percentile_ranks(n, p, by_formula);
+    cwinsor_ranks hi = percentile_ranks(n, q, by_formula);
+    *lower = select_bound(work, n, lo, 1);
+    if (lo.first == hi.first && lo.last == hi.last) {
+        *upper = *lower;
+        return;
+    }
+    size_t off = hi.first > lo.last ? lo.last + 1 : 0;
+    hi.first -= off;
+    hi.last -= off;
+    *upper = select_bound(work + off, n - off, hi, 0);
+}
+
+/* A sample proposes cutoffs for retaining the two tails in scratch. Count
+ * every nonmissing value and certify both ranks against the retained counts
+ * before selecting them. An unrepresentative sample only costs a scan.
+ * benchmarks/numeric_paths.py --only winsor_unweighted measures the full
+ * large-group path (one million rows, 12 threads: 23 ms to 9 ms). */
+static int select_from_tails(const double *data, size_t count, double *work,
+                             double p, double q, int by_formula, double *lower, double *upper)
+{
+    enum { sample_size = 256 };
+    double sample[sample_size];
+    size_t used = 0;
+    const double miss = SV_missval;
+    for (size_t i = 0; i < sample_size; i++) {
+        double x = data[(count / sample_size) * i + (count % sample_size) * i / sample_size];
+        if (x < miss) sample[used++] = x;
+    }
+    size_t margin = (size_t)sqrt((double)used);
+    size_t left = (size_t)(used * (p / 100.0)) + margin;
+    size_t right = (size_t)(used * (q / 100.0));
+    if (right <= left + margin) return 0;
+    double a = ctools_quickselect_double(sample, used, left);
+    double b = ctools_quickselect_double(sample, used, right - margin);
+    if (a >= b) return 0;
+
+    size_t n = 0, nlo = 0, start_hi = count;
+    for (size_t i = 0; i < count; i++) {
+        double x = data[i];
+        if (x >= miss) continue;
+        n++;
+        if (x <= a) work[nlo++] = x;
+        else if (x >= b) work[--start_hi] = x;
+    }
+    cwinsor_ranks lo = percentile_ranks(n, p, by_formula);
+    cwinsor_ranks hi = percentile_ranks(n, q, by_formula);
+    size_t nhi = count - start_hi, off = n - nhi;
+    if (lo.last >= nlo || hi.first < off) return 0;
+    hi.first -= off;
+    hi.last -= off;
+    *lower = select_bound(work, nlo, lo, 1);
+    *upper = select_bound(work + start_hi, nhi, hi, 0);
+    return 1;
 }
 
 /* ===========================================================================
@@ -387,6 +382,28 @@ static void apply_trim_bounds(double *data, size_t nobs, double lower, double up
     ctools_simd_replace_oob(data, nobs, lower, upper, SV_missval);
 }
 
+/* Split large samples into row slices so a short varlist can use the
+ * available threads. In smaller samples distribute whole columns. */
+static int cwinsor_store(const stata_variable *vars, size_t nvars, const int *indices,
+                         size_t nobs, perm_idx_t *map)
+{
+    if (nvars == 1)
+        return ctools_store_filtered_rowpar(vars[0].data.dbl, nobs, indices[0], map);
+
+    size_t slices = nobs >= MIN_OBS_PER_THREAD ? (size_t)ctools_get_max_threads() : 1;
+    int rc = STATA_OK;
+    #pragma omp parallel for collapse(2) schedule(static) reduction(max:rc)
+    for (size_t slice = 0; slice < slices; slice++) {
+        for (size_t v = 0; v < nvars; v++) {
+            size_t start = nobs * slice / slices, stop = nobs * (slice + 1) / slices;
+            int err = ctools_store_filtered_quiet(vars[v].data.dbl + start, stop - start,
+                                                  indices[v], map + start);
+            if (err > rc) rc = err;
+        }
+    }
+    return ctools_store_filtered_report(rc);
+}
+
 /* The ado has expanded each cutoff through the same numeric local macros as
  * winsor2. Keep the original contiguous columns across that scalar-only step:
  * no second load, output initialization, or full-dataset replace is needed. */
@@ -414,18 +431,8 @@ static ST_retcode cwinsor_apply_pending(void)
     }
     double computed = ctools_timer_seconds();
     size_t nstore = pending.fault_store ? nobs/2 : nobs;
-    if (nvars == 1) {
-        rc = ctools_store_filtered_rowpar(pending.data.data.vars[0].data.dbl,
-                                         nstore, pending.store_indices[0], pending.data.obs_map);
-    } else {
-        #pragma omp parallel for schedule(static) reduction(max:rc)
-        for (size_t v = 0; v < nvars; v++) {
-            int err = ctools_store_filtered_quiet(pending.data.data.vars[v].data.dbl,
-                                                 nstore, pending.store_indices[v], pending.data.obs_map);
-            if (err > rc) rc = err;
-        }
-        rc = ctools_store_filtered_report(rc);
-    }
+    rc = cwinsor_store(pending.data.data.vars, nvars, pending.store_indices,
+                       nstore, pending.data.obs_map);
     if (!rc && pending.fault_store) rc = STATA_ERR_MEMORY;
     double stored = ctools_timer_seconds();
     SF_scal_save("_cwinsor_time_winsor", pending.time_winsor + computed-start);
@@ -441,15 +448,6 @@ static ST_retcode cwinsor_apply_pending(void)
 }
 
 /* ===========================================================================
-   Group Detection
-   =========================================================================== */
-
-typedef struct {
-    size_t start;
-    size_t count;
-} group_info;
-
-/* ===========================================================================
    Main Entry Point
    =========================================================================== */
 
@@ -460,7 +458,6 @@ ST_retcode cwinsor_main(const char *args)
     int *load_indices = NULL;    /* Sequential plugin-local indices for SF_vdata */
     double **var_data = NULL;
     double **work_arrays = NULL;
-    group_info *groups = NULL;
     const perm_idx_t *sort_indices = NULL; /* Borrowed from loaded data */
     double *temp_buffer = NULL;
     perm_idx_t *obs_map = NULL;  /* Maps filtered index to 1-based Stata obs */
@@ -715,15 +712,13 @@ ST_retcode cwinsor_main(const char *args)
 
     /* Groups are Stata by-groups: exact by-values in sorted order, with
      * strings compared byte-wise and each missing code its own group. */
-    size_t ngroups;
-    groups = (group_info *)malloc(nobs * sizeof(group_info));
-    size_t *group_starts = (size_t *)malloc((nobs + 1) * sizeof(size_t));
-    int *group_keys = (int *)malloc((nby > 0 ? nby : 1) * sizeof(int));
-    if (!groups || !group_starts || !group_keys) {
-        free(groups);
+    size_t ngroups = 1;
+    size_t *group_starts = nby ? malloc((nobs + 1) * sizeof(size_t)) : NULL;
+    int *group_keys = nby ? malloc(nby * sizeof(int)) : NULL;
+    if (nby && (!group_starts || !group_keys)) {
         free(group_starts);
         free(group_keys);
-        if (temp_buffer) free(temp_buffer);
+        free(temp_buffer);
         free(var_data);
         ctools_filtered_data_free(&target_filtered);
         free(store_indices);
@@ -745,21 +740,7 @@ ST_retcode cwinsor_main(const char *args)
                                            group_keys, nby, group_starts)
             : ctools_group_starts(&target_filtered.data, target_filtered.data.sort_order,
                                   group_keys, nby, group_starts);
-        for (size_t g = 0; g < ngroups; g++) {
-            groups[g].start = group_starts[g];
-            groups[g].count = group_starts[g + 1] - group_starts[g];
-        }
-        /* Trim to actual size */
-        if (ngroups < nobs) {
-            group_info *trimmed = (group_info *)realloc(groups, ngroups * sizeof(group_info));
-            if (trimmed) groups = trimmed;
-        }
-    } else {
-        groups[0].start = 0;
-        groups[0].count = nobs;
-        ngroups = 1;
     }
-    free(group_starts);
     free(group_keys);
 
     t_groups = ctools_timer_seconds() - groups_start;
@@ -767,12 +748,11 @@ ST_retcode cwinsor_main(const char *args)
     /* === Winsorization Phase === */
     double winsor_start = ctools_timer_seconds();
 
-    size_t max_group_size = 0, min_group_size = (size_t)-1;
-    for (size_t g = 0; g < ngroups; g++) {
-        if (groups[g].count > max_group_size)
-            max_group_size = groups[g].count;
-        if (groups[g].count < min_group_size)
-            min_group_size = groups[g].count;
+    size_t max_group_size = nby ? 0 : nobs, min_group_size = nobs;
+    for (size_t g = 0; group_starts && g < ngroups; g++) {
+        size_t count = group_starts[g + 1] - group_starts[g];
+        if (count > max_group_size) max_group_size = count;
+        if (count < min_group_size) min_group_size = count;
     }
 
     /* One work buffer per thread that can get a task: without by() there is
@@ -784,7 +764,7 @@ ST_retcode cwinsor_main(const char *args)
 
     work_arrays = (double **)malloc((size_t)nwork * sizeof(double *));
     if (!work_arrays) {
-        free(groups);
+        free(group_starts);
         if (temp_buffer) free(temp_buffer);
         free(var_data);
         ctools_filtered_data_free(&target_filtered);
@@ -800,7 +780,7 @@ ST_retcode cwinsor_main(const char *args)
         if (!work_arrays[t]) {
             for (int j = 0; j < t; j++) free(work_arrays[j]);
             free(work_arrays);
-            free(groups);
+            free(group_starts);
             if (temp_buffer) free(temp_buffer);
             free(var_data);
             ctools_filtered_data_free(&target_filtered);
@@ -853,7 +833,7 @@ ST_retcode cwinsor_main(const char *args)
 
             double *data = var_data[v];
             double *work = work_arrays[tid];
-            size_t count = groups[0].count;
+            size_t count = nobs;
 
             if (count < MIN_OBS_WINSOR) continue;
 
@@ -862,7 +842,9 @@ ST_retcode cwinsor_main(const char *args)
                 if (weighted_two_percentiles(data, wt_data, count, (cwinsor_pair *)work,
                                              config.lower_pctl, config.upper_pctl,
                                              &lower, &upper) < MIN_OBS_WINSOR) continue;
-            } else {
+            } else if (count < MIN_OBS_PER_THREAD ||
+                       !select_from_tails(data, count, work, config.lower_pctl, config.upper_pctl,
+                                          by_formula, &lower, &upper)) {
                 size_t n = extract_nonmissing(data, count, work);
                 if (n < MIN_OBS_WINSOR) continue;
                 compute_two_percentiles(work, n, config.lower_pctl, config.upper_pctl,
@@ -891,7 +873,7 @@ ST_retcode cwinsor_main(const char *args)
         }
     } else {
         #ifdef _OPENMP
-        #pragma omp parallel for schedule(dynamic, 1) num_threads(nwork)
+        #pragma omp parallel for schedule(guided) num_threads(nwork)
         #endif
         for (size_t task = 0; task < total_tasks; task++) {
             size_t v = task / ngroups;
@@ -905,8 +887,8 @@ ST_retcode cwinsor_main(const char *args)
 
             double *data = var_data[v];
             double *work = work_arrays[tid];
-            size_t start = groups[g].start;
-            size_t count = groups[g].count;
+            size_t start = group_starts[g];
+            size_t count = group_starts[g + 1] - start;
 
             if (count < MIN_OBS_WINSOR) continue;
 
@@ -966,16 +948,7 @@ ST_retcode cwinsor_main(const char *args)
     if (!store_rc && !config.return_bounds) {
         /* fault_store writes half the rows and then fails as memory would */
         size_t n_store = config.fault_store ? nobs / 2 : nobs;
-        if (nvars == 1) {
-            store_rc = ctools_store_filtered_rowpar(var_data[0], n_store, store_indices[0], write_map);
-        } else {
-            #pragma omp parallel for schedule(static) reduction(max:store_rc)
-            for (size_t v = 0; v < nvars; v++) {
-                int rc = ctools_store_filtered_quiet(var_data[v], n_store, store_indices[v], write_map);
-                if (rc > store_rc) store_rc = rc;
-            }
-            store_rc = ctools_store_filtered_report(store_rc);
-        }
+        store_rc = cwinsor_store(target_filtered.data.vars, nvars, store_indices, n_store, write_map);
         if (!store_rc && config.fault_store) store_rc = STATA_ERR_MEMORY;
         /* A store that failed part way is undone before returning: the
          * runtime frees the copy after any failed call. */
@@ -1013,7 +986,7 @@ cleanup:
         free(work_arrays[t]);
     }
     free(work_arrays);
-    free(groups);
+    free(group_starts);
     if (temp_buffer) free(temp_buffer);
     /* Free pointer arrays (not the data - owned by stata_data structs) */
     free(var_data);

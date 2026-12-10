@@ -182,8 +182,11 @@ int ctools_dta_schema_read(const char *path, ctools_dta_schema *s, char *msg, si
     unsigned char *meta = NULL, *lbl = NULL;
     int rc = 0;
 
-    /* The header up to the map says where the sections are. */
-    unsigned char head[512];
+    /* The header up to the map says where the sections are. The largest
+       valid one is about 950 bytes: the tags, a 4-byte K, a 320-byte data
+       label (80 UTF-8 characters), a 255-byte timestamp and the 14-entry map
+       (512 refused labels of more than about 237 bytes). */
+    unsigned char head[1280];
     size_t got = fread(head, 1, sizeof(head), fp);
     schema_cursor c = {head, got, 0, 0};
     schema_tag(&c, "<stata_dta><header><release>");

@@ -68,6 +68,10 @@ typedef struct
     const ST_int *test;  /* their columns, 0 .. K-1 */
     int null_imposed;    /* 1: WCR; 0: WCU */
     int projected;       /* 1: project the perturbed residuals (fedgp(full)) */
+    /* 1: w are frequency weights. With vce_id NULL (robust) each row then
+     * stands for w copies that are vce() groups of their own, so a row's
+     * squared score is divided by its weight: (w s)^2 / w = w s^2. */
+    int fweights;
 } hdfe_wild_input;
 
 /*
@@ -103,6 +107,8 @@ typedef struct
     ST_double *rho;   /* n_test x N */
     ST_double *r;     /* n_test x N (WCR only) */
 
+    ST_double *gdiv;  /* G divisors of each vce() group's squared score
+                         (robust with frequency weights), or NULL: 1 */
     ST_double *five;  /* n_test x B x 5: n0, n1, D00, D01, D11 */
     ST_double *obs;   /* n_test x 5: the same for v = 1, the observed statistic */
     int obs_ready;    /* on the projected path, set by the first run */
@@ -203,12 +209,17 @@ typedef struct
     ST_double *share; /* G */
     ST_double *v;    /* B x C weights, or NULL for enumeration */
     ST_int got;      /* weight rows received so far (B when enumerating) */
+    ST_double *gdiv; /* G divisors of each group's squared term, or NULL: 1 */
 } hdfe_wild_score_model;
 
 /* Returns 0, 198 (ids out of range; enumerate without B = 2^C) or 920. */
 ST_retcode hdfe_wild_score_setup(ST_int N, const ST_int *vce_id, ST_int G, const ST_int *boot_id,
                                  ST_int C, const ST_double *share_w, ST_int B, int enumerate,
                                  hdfe_wild_score_model *m);
+/* Robust vce() (vce_id NULL at setup) with frequency weights fw (N): each
+ * row stands for fw copies that are groups of their own, so its squared term
+ * is divided by its weight. Call after setup. Returns 0, 198 or 920. */
+ST_retcode hdfe_wild_score_fweights(hdfe_wild_score_model *m, const ST_double *fw);
 /* Rows first .. first + count - 1 of the weights (count x C, replicate-major),
  * in order: first must equal the rows received so far. Returns 0 or 198. */
 ST_retcode hdfe_wild_score_weights(hdfe_wild_score_model *m, const ST_double *v, ST_int first,

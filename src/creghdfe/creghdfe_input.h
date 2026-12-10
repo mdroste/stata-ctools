@@ -11,6 +11,9 @@ typedef struct
     /* reghdfe's collinear-with-FE tolerance, min(1e-6, tolerance()/10) of the
      * user's tolerance (before the savefe override of tolerance) */
     ST_double collinear_tol;
+    /* savefe's recovery of the effects runs to min(tolerance, 1e-12), the
+     * projection itself to the user's tolerance() as in reghdfe */
+    ST_double fe_recover_tol;
     /* vce(bootstrap): keep the model for replicates (full_regression retain)
      * and the plugin variable indices of the resampling units and strata
      * (0: observations, one stratum) */

@@ -111,11 +111,11 @@ The README speedups come from the benchmark profile, which runs `csample 10`
 on its 20-variable datasets (see the
 [published results](../benchmarks/readme_profile/results.md) and
 [how the comparison is run](../performance/README.md#run-from-stata)).
-Smallest time of two passes, StataNow 19.5 MP with 4 processors for `sample`,
-16 threads for ctools, on a machine shared with other work:
+One timed pass after an untimed warm-up of the ctools command, StataNow 19.5 MP
+with 4 processors for `sample`, 12 threads for ctools, on an Apple M4 Pro:
 
 | Observations | `sample` | `csample` | Speedup |
 |-------------:|---------:|----------:|--------:|
-| 1M | 0.318 s | 0.054 s | 5.9× |
-| 10M | 4.017 s | 0.464 s | 8.7× |
-| 25M | 13.193 s | 1.327 s | 9.9× |
+| 1M | 0.192 s | 0.024 s | 8.0× |
+| 10M | 3.147 s | 0.278 s | 11.3× |
+| 25M | 8.535 s | 0.746 s | 11.4× |
