@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! ctools: e(b) and e(V) from a plugin's compact results
 * _ctools_ebv <b> <V>, names() vmatrix() [base() stub() kkeep() bmatrix()
 *     collinear() cons() kept() colnames()]

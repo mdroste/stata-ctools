@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "cjoinby##syntax"}{...}
 {viewerjumpto "Description" "cjoinby##description"}{...}
 {viewerjumpto "Options" "cjoinby##options"}{...}
@@ -41,6 +41,7 @@
 {synopt:{opt snap:shot}}use {help preserve} to restore data after an error or interruption{p_end}
 {synopt:{opt fast}}skip data recovery after an error or interruption{p_end}
 {syntab:Reporting}
+{synopt:{opt compat(joinby)}}use the original key, ordering and result rules{p_end}
 {synopt:{opt verbose}}display detailed timing information{p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads to use{p_end}
 {synoptline}
@@ -141,6 +142,9 @@ elapsed time in {cmd:r(time)}.
 {title:Remarks}
 
 {pstd}
+{opt compat(joinby)} runs Stata's {cmd:joinby} with its own key discovery, empty-file errors, order, estimation sample and results. Omit {opt fast} and {opt snapshot}.
+
+{pstd}
 {bf:Order of the observations.} The pairings of each master observation appear
 together, in the order of the observations in {it:filename}, and the master
 observations keep their order. Using-only observations come last, in the order
@@ -180,12 +184,16 @@ of each master observation; {cmd:joinby} keeps it on one of the pairings.
 By default, an error or interruption restores the master data. Recovery uses
 an in-memory copy of the observations the join moves on Stata 16 or later,
 and {help preserve} on earlier versions. {opt snapshot} selects
-{cmd:preserve} on every version. {opt fast} disables recovery. The inputs and
-the result are limited to 2,147,483,647 observations.
+{cmd:preserve} on every version. {opt fast} disables recovery. The plugin
+accepts at most 2,147,483,647 observations in each input and in the
+result. {opt compat(joinby)} uses Stata's own limits.
 
 
 {marker examples}{...}
 {title:Examples}
+
+{pstd}The first two examples download the child and parent datasets
+from Stata Press and replace the data in memory.{p_end}
 
 {pstd}Children and their parents, one observation per pairing:{p_end}
 {phang2}{cmd:. webuse child, clear}{p_end}
@@ -196,25 +204,28 @@ the result are limited to 2,147,483,647 observations.
 {phang2}{cmd:. cjoinby family_id using https://www.stata-press.com/data/r19/parent, unmatched(both)}{p_end}
 {phang2}{cmd:. tabulate _merge}{p_end}
 
-{pstd}Join on two keys, filling in missing values of the other variables both
-datasets have from the using data:{p_end}
+{pstd}Run the remaining examples together in a do-file. They use a
+temporary dataset of group means.{p_end}
+
+{pstd}Join on two keys and fill in missing prices with group means.{p_end}
+{phang2}{cmd:. tempfile means}{p_end}
 {phang2}{cmd:. sysuse auto, clear}{p_end}
 {phang2}{cmd:. collapse (mean) price weight, by(foreign rep78)}{p_end}
-{phang2}{cmd:. save means}{p_end}
+{phang2}{cmd:. save "`means'"}{p_end}
 {phang2}{cmd:. sysuse auto, clear}{p_end}
 {phang2}{cmd:. keep make foreign rep78 price}{p_end}
 {phang2}{cmd:. replace price = . if mod(_n, 4) == 0}{p_end}
-{phang2}{cmd:. cjoinby foreign rep78 using means, update}{p_end}
+{phang2}{cmd:. cjoinby foreign rep78 using "`means'", update}{p_end}
 
 {pstd}Join on every variable the datasets have in common (here {cmd:foreign} and {cmd:rep78}):{p_end}
 {phang2}{cmd:. sysuse auto, clear}{p_end}
 {phang2}{cmd:. keep make foreign rep78 mpg}{p_end}
-{phang2}{cmd:. cjoinby using means}{p_end}
+{phang2}{cmd:. cjoinby using "`means'"}{p_end}
 
 {pstd}Report where the time goes, using at most four threads:{p_end}
 {phang2}{cmd:. sysuse auto, clear}{p_end}
 {phang2}{cmd:. keep make foreign rep78}{p_end}
-{phang2}{cmd:. cjoinby foreign using means, verbose threads(4)}{p_end}
+{phang2}{cmd:. cjoinby foreign using "`means'", verbose threads(4)}{p_end}
 
 
 {marker results}{...}
@@ -264,10 +275,9 @@ the syntax and results of {cmd:joinby}.
 {p2colreset}{...}
 
 {pstd}
-{cmd:cjoinby} follows {cmd:joinby} as it behaves in this Stata release.
-{cmd:which joinby} shows the version of {cmd:joinby.ado} in your Stata.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+{cmd:which joinby} shows the version installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:cjoinby} at

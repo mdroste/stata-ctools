@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! original: rangestat 1.1.1 (May 9, 2017) by Robert Picard, Nicholas J. Cox, and Roberto Ferrer
 *! original: see help crangestat for details
 
@@ -47,7 +47,7 @@ program define _crangestat_impl
     syntax anything(name=stat_part id="statistics" equalok) [if] [in] ///
         [aweight fweight iweight pweight], ///
         Interval(string) [BY(varlist) EXCLudeself EXCLUDEBy(varlist) CASEwise Describe ///
-        local(name) noCHeck Verbose THReads(integer 0) SNAPshot FAST]
+        local(name) noCHeck Verbose THReads(integer 0) SNAPshot FAST COMPAT(string)]
 
     * Weights follow collapse: a row with a missing or zero weight joins no
     * window, as if its values were missing, but gets results of its own.
@@ -78,8 +78,7 @@ program define _crangestat_impl
         di as error "threads() must be between 0 and 256"
         exit 198
     }
-    * nocheck skips rangestat's shortcut for observations with the same
-    * interval bounds, which only saves time there: it changes no result.
+    if !inlist("`compat'", "", "rangestat") error 198
 
     * Parse interval specification: keyvar low high, separated by spaces or
     * commas as in rangestat, which refuses anything more
@@ -267,7 +266,7 @@ program define _crangestat_impl
         else if "`stat_name'" == "missing" local stat_code = 24
 
         * rangestat's flexible statistics: (cov), (corr), (reg) and a
-        * user-written Mata function, computed in Mata over each window
+        * user-written Mata function
         local is_flex = 0
         if `stat_code' == -1 {
             if inlist("`stat_name'", "cov", "corr", "reg") local is_flex = 1
@@ -590,10 +589,9 @@ program define _crangestat_impl
     capture confirm number 0
 
     * strL by() values the plugin cannot read (binary, or over 2,045 bytes)
-    * are grouped through stand-in ranks. The Mata statistics below group by
-    * the variables themselves.
+    * are grouped through stand-in ranks, including for multivariate statistics.
     local plugin_by `by'
-    if "`by'" != "" & `nstats' > 0 {
+    if "`by'" != "" & (`nstats' > 0 | "`flex_results'" != "") {
         local stubs
         foreach v of local by {
             tempvar stub
@@ -603,7 +601,7 @@ program define _crangestat_impl
         local plugin_by `__ctools_keys'
     }
     local plugin_excl `excludeby'
-    if "`excludeby'" != "" & `nstats' > 0 {
+    if "`excludeby'" != "" & (`nstats' > 0 | "`flex_results'" != "") {
         local stubs
         foreach v of local excludeby {
             tempvar stub
@@ -655,6 +653,7 @@ program define _crangestat_impl
     local opts "`opts' low=`int_low_val' high=`int_high_val'"
     if `low_is_missing' local opts "`opts' low_miss"
     if `high_is_missing' local opts "`opts' high_miss"
+    local base_opts `opts'
     if `var_bounds' local opts "`opts' varbounds lowsrc=`lowsrc' highsrc=`highsrc'"
     if `wcode' local opts "`opts' wtype=`wcode' wsrc=`wsrc'"
     if `nexcl' local opts "`opts' nexcl=`nexcl'"
@@ -700,34 +699,84 @@ program define _crangestat_impl
         if `cw_code' == 24 quietly replace `cw_r' = 0 if !missing(`cw_r')
     }
 
-    * Flexible statistics, in Mata over the same windows: the bounds as
-    * rangestat forms them (a number is added to the key; a variable is the
-    * bound; a missing bound is unbounded) and its by() groups
+    * Each built-in multivariate statistic has its own source and result
+    * list. Bounds follow its inputs, independently of the ordinary stats.
+    local timed_plugin = `nstats' > 0
     if `nflex' > 0 {
-        tempvar flex_low flex_high flex_group flex_touse
-        foreach __b in low high {
-            if `var_bounds' quietly generate double `flex_`__b'' = `bound_`__b''
-            else if ``__b'_is_missing' quietly generate double `flex_`__b'' = .
-            else quietly generate double `flex_`__b'' = `keyvar' + `int_`__b'_val'
-        }
-        if "`by'" != "" quietly egen long `flex_group' = group(`by'), missing
-        else quietly generate byte `flex_group' = 1
-        quietly generate byte `flex_touse' = !missing(`keyvar')
-        * excludeby() classes, numbered
-        local flex_classes
-        if "`excludeby'" != "" {
-            tempvar flex_classes
-            quietly egen long `flex_classes' = group(`excludeby'), missing
-        }
+        local nv : word count `all_vars'
+        local mata_ready 0
         forvalues f = 1/`nflex' {
             local fname `flex_name_`f''
             local fvars `flex_vars_`f''
             local builtin = inlist("`fname'", "cov", "corr", "reg")
             local cw = `builtin' | "`casewise'" != ""
             local xs = "`excludeself'" != ""
-            mata: _crangestat_flex("`keyvar'", "`flex_low'", "`flex_high'", "`flex_group'", ///
-                "`flex_touse'", "`fvars'", "`fname'", `builtin', `cw', `xs', "`flex_classes'", ///
-                "flex_tmp")
+            local flex_tmp
+            local repair 0
+            if `builtin' {
+                local multi_opts `base_opts'
+                local multi_vars `fvars'
+                if `var_bounds' {
+                    local k : word count `fvars'
+                    local multi_vars `multi_vars' `bound_low' `bound_high'
+                    local multi_opts "`multi_opts' varbounds lowsrc=`k' highsrc=`=`k'+1'"
+                }
+                if `nexcl' local multi_opts "`multi_opts' nexcl=`nexcl'"
+                if `nstats' > 0 | `nflex' > 1 local multi_opts : subinstr local multi_opts "verbose" ""
+                _crangestat_varpos multi_src : `multi_vars'
+                local nin : word count `multi_vars'
+                local nout : word count `flex_out_`f''
+                local multi_out
+                local multi_idx
+                forvalues j = 1/`nout' {
+                    tempvar col
+                    local multi_out `multi_out' `col'
+                    local multi_idx `multi_idx' `=`nv'+`j''
+                }
+                mata: (void) st_addvar("double", tokens(st_local("multi_out")), 1)
+                local multi_args "`fname' `nout' `nin' `nby' `key_idx' `multi_src' `multi_idx' `by_indices' `excl_indices'"
+                local crs_pair_state
+                * Older plugins reject unsupported prefixes or layouts with r(198).
+                capture plugin call ctools_plugin `all_vars' `multi_out', ///
+                    "crangestat `threads_opt' `multi_args' `multi_opts'"
+                local multi_rc = _rc
+                if !inlist(`multi_rc', 0, 198) exit `multi_rc'
+                if inlist("`crs_pair_state'", "ok", "repair") {
+                    local flex_tmp `multi_out'
+                    local repair = "`crs_pair_state'" == "repair"
+                }
+                else {
+                    drop `multi_out'
+                    if "`crs_pair_state'" == "empty" {
+                        di as error "no result for all obs: `fname' `fvars'"
+                        if `nflex' == 1 local timed_plugin 1
+                        continue
+                    }
+                }
+                if "`flex_tmp'" != "" & `nflex' == 1 local timed_plugin 1
+            }
+            if "`flex_tmp'" == "" | `repair' {
+                if !`mata_ready' {
+                    tempvar flex_low flex_high flex_group flex_touse
+                    foreach __b in low high {
+                        if `var_bounds' quietly generate double `flex_`__b'' = `bound_`__b''
+                        else if ``__b'_is_missing' quietly generate double `flex_`__b'' = .
+                        else quietly generate double `flex_`__b'' = `keyvar' + `int_`__b'_val'
+                    }
+                    if "`by'" != "" quietly egen long `flex_group' = group(`by'), missing
+                    else quietly generate byte `flex_group' = 1
+                    quietly generate byte `flex_touse' = !missing(`keyvar')
+                    local flex_classes
+                    if "`excludeby'" != "" {
+                        tempvar flex_classes
+                        quietly egen long `flex_classes' = group(`excludeby'), missing
+                    }
+                    local mata_ready 1
+                }
+                mata: _crangestat_flex("`keyvar'", "`flex_low'", "`flex_high'", "`flex_group'", ///
+                    "`flex_touse'", "`fvars'", "`fname'", `builtin', `cw', `xs', "`flex_classes'", ///
+                    "flex_tmp", `repair', `=!`builtin' & "`compat'" == "rangestat" & "`check'`excludeself'`excludeby'" == ""')
+            }
             local ntmp : word count `flex_tmp'
             if `builtin' {
                 local want : word count `flex_out_`f''
@@ -809,14 +858,14 @@ program define _crangestat_impl
 
         * Calculate plugin call overhead
         local __plugin_time_total = 0
-        if `nstats' > 0 local __plugin_time_total = scalar(_crangestat_time_total)
+        if `timed_plugin' local __plugin_time_total = scalar(_crangestat_time_total)
         local __plugin_call_overhead = `__time_plugin' - `__plugin_time_total'
 
         di as text ""
         di as text "{hline 55}"
         di as text "crangestat timing breakdown:"
         di as text "{hline 55}"
-        if `nstats' > 0 {
+        if `timed_plugin' {
         di as text "  C plugin internals:"
         di as text "    Data load:              " as result %8.4f scalar(_crangestat_time_load) " sec"
         di as text "    Sort:                   " as result %8.4f scalar(_crangestat_time_sort) " sec"
@@ -839,7 +888,7 @@ program define _crangestat_impl
 
         * Display thread diagnostics
         local __threads_max = .
-        if `nstats' > 0 local __threads_max = scalar(_crangestat_threads_max)
+        if `timed_plugin' local __threads_max = scalar(_crangestat_threads_max)
         if !missing(`__threads_max') {
             capture local __openmp_enabled = scalar(_crangestat_openmp_enabled)
             if _rc != 0 local __openmp_enabled = 0
@@ -958,12 +1007,12 @@ real scalar _crangestat_last(real colvector K, real scalar a, real scalar b, rea
 void _crangestat_flex(string scalar keyvar, string scalar lowvar, string scalar highvar,
     string scalar groupvar, string scalar touse, string scalar xvars, string scalar fname,
     real scalar builtin, real scalar casewise, real scalar exself, string scalar classvar,
-    string scalar outlocal)
+    string scalar outlocal, real scalar repair, real scalar reuse)
 {
-    real colvector K, L, H, G, ord, Ks, C, sel
+    real colvector K, L, H, G, ord, Ks, C, sel, reps, rank
     real matrix X, R, Xsub, info
     real rowvector res
-    real scalar n, g, i, a, b, ws, we, lo, hi, row
+    real scalar n, g, i, a, b, ws, we, lo, hi, row, prevws, prevwe, prevrow, full
     string rowvector names
     pointer(real rowvector function) scalar f
 
@@ -984,17 +1033,57 @@ void _crangestat_flex(string scalar keyvar, string scalar lowvar, string scalar 
     ord = order((G, K, (1::n)), (1, 2, 3))
     Ks = K[ord]
     info = panelsetup(G[ord], 1)
-    R = J(n, 1, .)
+    if (reuse) {
+        // rangestat chooses the last eligible row in (key, original order)
+        // within (group, low, high). Only those representatives call the
+        // function, in ordinary key order. Compare bounds, not membership.
+        L = editmissing(L, mindouble())
+        H = editmissing(H, .)
+        rank = order((G, L, H, K, (1::n)), (1, 2, 3, 4, 5))
+        reps = (1::n)
+        for (i = n-1; i >= 1; i--) {
+            a = rank[i]
+            b = rank[i + 1]
+            if (G[a] == G[b] & L[a] == L[b] & H[a] == H[b]) reps[a] = reps[b]
+        }
+    }
+    full = 0
+    if (repair) {
+        names = tokens(st_local(outlocal))
+        R = st_data(., names, touse)
+        // A valid fit can have missing R-squared. Check the intercept.
+        if (fname == "reg") full = any(R[., 3 + cols(X)] :< .)
+        prevws = prevwe = prevrow = 0
+    }
+    else R = J(n, 1, .)
     for (g = 1; g <= rows(info); g++) {
         a = info[g, 1]
         b = info[g, 2]
         for (i = a; i <= b; i++) {
             row = ord[i]
+            if (reuse) {
+                if (reps[row] != row) continue
+            }
+            if (repair) {
+                // The plugin flags only sensitive windows with a negative count.
+                if (R[row,1] != -1) continue
+                R[row,.] = J(1, cols(R), .)
+            }
             lo = L[row]
             hi = H[row]
             ws = (lo >= .) ? a : _crangestat_first(Ks, a, b, lo)
             we = (hi >= .) ? b : _crangestat_last(Ks, a, b, hi)
             if (we < ws) continue
+            if (repair) {
+                // Tied keys and unbounded intervals can repeat an expensive repair.
+                if (!exself & classvar == "" & ws == prevws & we == prevwe) {
+                    R[row,.] = R[prevrow,.]
+                    continue
+                }
+                prevws = ws
+                prevwe = we
+                prevrow = row
+            }
             Xsub = X[ord[ws..we], .]
             if (classvar != "") {
                 sel = selectindex(C[ord[ws..we]] :== C[row])
@@ -1004,12 +1093,23 @@ void _crangestat_flex(string scalar keyvar, string scalar lowvar, string scalar 
             if (casewise) Xsub = select(Xsub, rowmissing(Xsub) :== 0)
             if (!rows(Xsub)) continue
             res = (*f)(Xsub)
+            if (repair & cols(res) > 1) full = 1
             if (cols(res) > cols(R)) R = (R, J(n, cols(res) - cols(R), .))
             if (cols(res)) R[row, 1..cols(res)] = res
         }
     }
-    names = st_tempname(cols(R))
-    (void) st_addvar("double", names)
+    if (!repair) {
+        names = st_tempname(cols(R))
+        (void) st_addvar("double", names)
+    }
+    if (reuse) R = R[reps, .]
+    // If even the repaired windows are singular or too small, the
+    // reference loop would have returned only the count column.
+    if (repair & fname == "reg" & !full) {
+        st_dropvar(names[2..cols(names)])
+        names = names[1]
+        R = R[., 1]
+    }
     st_store(., names, touse, R)
     st_local(outlocal, invtokens(names))
 }

@@ -355,6 +355,22 @@ foreach prefix in 0 1 {
     else test_pass "a terminal unmatched quote (after rows `prefix') matches import delimited"
 }
 
+foreach encoding in UTF-32LE UTF-32BE {
+    capture noisily {
+        local source "`fixtures'/`encoding'.csv"
+        local opts clear encoding(`encoding') delimiters(",") varnames(1) stringcols(_all)
+        import delimited using "`source'", `opts'
+        local enc "`r(encoding)'"
+        save `expected', replace
+        cimport delimited using "`source'", `opts'
+        assert "`r(encoding)'" == "`enc'" & c(k)==2 & _N==2
+        cf _all using `expected', all
+        assert a[1]==uchar(65533) & b[1]=="bar" & a[2]=="baz?" & b[2]=="42"
+    }
+    if _rc test_fail "`encoding' malformed units and partial tail preserve delimiters" "r(`=_rc')"
+    else test_pass "`encoding' malformed units and partial tail preserve delimiters"
+}
+
 * A malformed UTF-16 surrogate is rejected before it can merge records.
 clear
 set obs 2

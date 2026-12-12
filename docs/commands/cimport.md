@@ -7,28 +7,60 @@ and Haver imports run Stata's own commands. See
 
 ## Data recovery
 
-Delimited, Excel, and Parquet imports restore the original
-data after an error or Break unless you specify `fast`. Recovery uses frames
-where available and `preserve` otherwise. SAS, SPSS, XPORT, dBase, and shapefile
-imports clear the data before reading; specify `snapshot` to protect the
-original dataset. `snapshot` uses `preserve` and cannot be combined with `fast`.
+`clear` permits replacement of the data in memory. The compiled readers
+apply the following rules when loading data. Where supported, `describe`
+leaves the current data in place.
+
+| Format | When `clear` is required | Recovery after a failed load |
+| --- | --- | --- |
+| Delimited text, Excel | Any observations or variables, even if saved | Automatic by default |
+| Parquet | `c(changed)` is 1 | Automatic by default |
+| dBase, SAS, SPSS, XPORT8, shapefile | Any observations or variables, even if saved | Specify `snapshot` |
+| XPORT5 | `c(changed)` is 1 | Specify `snapshot` even if `clear` is unnecessary |
+
+The last two groups clear the data before parsing. A malformed file can
+leave an empty dataset. If the XPORT8 companion file in `vlabfile()`
+contains data, error 4 can leave those data in memory. Use `snapshot`
+to restore the original on error or interruption in either case.
+
+Automatic recovery usually uses a frame on Stata 16 or later and
+`preserve` on earlier releases. `snapshot` always uses `preserve`.
+`fast` skips recovery and cannot be combined with `snapshot`. If you will
+need the original data after a successful import, save them before you start.
+
+Stata's own recovery rules apply to FRED and Haver, delimited text with
+`compat(import)` and Excel with both `locale()` and `compat(import)`.
+Use only native options in these cases. If a required encoding converter
+is unavailable, `cimport` drops `snapshot` and `fast` and calls
+`import delimited`, which also handles its own recovery.
+
+For SAS and SPSS strings over 2,045 bytes, `cimport` reports the full width
+and uses `strL` with `%9s`. SPSS numeric Z formats remain numeric with
+`%10.0g`. The note identifies the affected column.
 
 ## Format examples
 
-These templates use your own files and variables.
+The first examples are independent templates for your own files.
+With `clear`, the imported data replace the current dataset.
 
 ```stata
 cimport excel using "data.xls", firstrow clear
 cimport excel identifier=A note=C using "data.xlsx", clear
 cimport excel using "data.xlsx", describe
-cimport sas using "data.sas7bdat", bcat("labels.sas7bcat") clear
-cimport spss id amount if amount>0 using "data.sav", clear
-cimport spss using "data.zsav", zsav clear
-cimport sasxport5 using "data.xpt", member(TABLE) clear
-cimport sasxport8 using "data.v8xpt", clear
-cimport dbase using "data.dbf", clear
-cimport shp using "boundaries.shp", clear
+cimport sas using "data.sas7bdat", bcat("labels.sas7bcat") clear snapshot
+cimport spss id amount if amount>0 using "data.sav", clear snapshot
+cimport spss using "data.zsav", zsav clear snapshot
+cimport sasxport5 using "data.xpt", member(TABLE) clear snapshot
+cimport sasxport8 using "data.v8xpt", clear snapshot
+cimport dbase using "data.dbf", clear snapshot
+cimport shp using "boundaries.shp", clear snapshot
 cimport parquet using "data.parquet", describe
+```
+
+This example creates its own input. Run it in an empty directory because
+it overwrites `auto.parquet` and replaces the data in memory.
+
+```stata
 sysuse auto, clear
 cexport parquet using "auto.parquet", replace
 cimport parquet make price using "auto.parquet", rowrange(64:74) clear
@@ -39,7 +71,7 @@ cimport parquet make price using "auto.parquet", rowrange(64:74) clear
 `cimport parquet` has the syntax of StataNow's `import parquet`:
 
 ```stata
-cimport parquet [using] filename [, clear rowrange([start][:end]) favormemory snapshot fast]
+cimport parquet [using] filename [, clear rowrange([start][:end]) favormemory compat(import) snapshot fast]
 cimport parquet columnlist using filename [, options]
 cimport parquet [using] filename, describe
 ```
@@ -48,11 +80,16 @@ It gives the same variables, notes and errors as `import parquet` and stores
 `r(N)` and `r(k)` (`r(N_rows)` and `r(n_columns)` with `describe`). It reads
 every Parquet type, row groups, data pages v1 and v2, every encoding, and
 Snappy, Gzip, Brotli, Zstandard, LZ4 and LZ4_RAW compression; nested columns
-are skipped with a note, as in Stata. `favormemory` has no effect. Dictionary (categorical)
+are skipped with a note, as in Stata. Dictionary (categorical)
 columns written by pandas or pyarrow become labeled numeric variables, as in
 Stata. See [Parquet](../IO_PARITY.md#parquet) for the type mapping.
 Stata labels and formats stored by `cexport parquet` are ignored; use `csql`
 to restore those metadata. Extended missing codes return as ordinary missing.
+
+Use `favormemory compat(import)` together to limit decoding to one selected
+column at a time. This can reduce peak memory on wide inputs and take longer
+than parallel decoding. The Stata dataset and one column of selected rows
+must still fit in memory. `favormemory` alone keeps the parallel reader.
 
 ## FRED and Haver
 
@@ -74,6 +111,13 @@ format, `allstring(format)`), and the workbook type (.xlsx or binary .xls) is
 determined from the file's content, so files named `.xlsm`, `.xltx` or anything
 else can be read. `describe` cannot be combined with options that load data.
 
+If the workbook starts with a chart or another non-data tab, the default
+reader reports which worksheet it selected. Use `compat(import)` to follow
+Stata's first-tab rule, which can give an empty dataset. An explicit
+`sheet()` overrides both defaults.
+
+The compiled reader uses Unicode and the workbook code page for legacy XLS strings. It reports that choice if you supply `locale()`. With `locale() compat(import)` together, Stata's own `import excel` handles the conversion and any missing-locale diagnostic.
+
 ### Excel dates
 
 Excel import supports the 1900 and 1904 date systems. As in `import excel`,
@@ -92,7 +136,8 @@ separates names (`a-b` is `a` and `b`), and names not in the file are ignored;
 if no name matches, the command exits with error 111 ("no matching names found
 in data"). Variables and the `in` range are selected while the file is read, so
 only the selection is held in memory; `if` is applied afterwards to the
-selected variables. SAS supports catalogs and an explicit encoding. XPORT5
+selected variables. For example, `if _n==1 in 5/l` selects observation 5 of
+the file. SAS supports catalogs and an explicit encoding. XPORT5
 reads `formats.xpf` from the transport file's directory unless `novallabels` is
 specified.
 
@@ -115,9 +160,15 @@ As in `import delimited`, an `extvarlist` renames the first variables in order a
 When delimiter or header detection is ambiguous, specify `delimiters()` and
 `varnames()` explicitly. Automatic detection uses sampled text and can choose a
 different interpretation than Stata for files mixing several potential separators
-or containing only reserved words in the first row. Malformed UTF-16 surrogate
-sequences are rejected with r(459), before the data in memory change; native Stata
-may consume the following delimiter in those files.
+or containing only reserved words in the first row. To use Stata's own
+detection and rounding, specify `compat(import)`. This invokes
+`import delimited` with its own options, speed, recovery behavior and stored results.
+
+The C reader rejects malformed UTF-16 surrogate sequences with r(459)
+before the data in memory change. Native Stata may consume the following
+delimiter in those files. For UTF-32, the reader discards out-of-range
+words and partial tails and maps isolated surrogates to `?`. An actual
+replacement character U+FFFD survives the conversion.
 
 ### Options
 
@@ -125,7 +176,7 @@ may consume the following delimiter in those files.
 
 | Option | Description |
 |--------|-------------|
-| `clear` | Clear data in memory before loading |
+| `clear` | Required by the compiled reader if any observations or variables exist, even if saved |
 | `delimiters(chars)` | Delimiters; by default detected as `import delimited` detects them (the most frequent of tab, comma, semicolon, colon and pipe outside quotes in the first 50 nonempty lines, including the header). `asstring` treats the characters as one delimiter; `collapse` treats consecutive delimiters as one |
 
 #### Variable name options
@@ -143,12 +194,13 @@ may consume the following delimiter in those files.
 | `stripquotes(default\|yes\|no)` | Control quote removal; `no` retains literal quotes |
 | `encoding(encoding)` | Automatic detection, or a Java charset name or alias as `import delimited` takes them (`latin1`, `cyrillic`, `KOI8-U`, `x-MacCyrillic`, `IBM037`, `windows-31j`...) |
 | `rowrange([start][:end])` / `colrange([start][:end])` | Select rows and columns before determining variable types. Row numbers count file lines, including headers, blank lines, and line breaks within quoted fields |
-| `maxquotedrows(#)` | Strict quoted-row limit; accepts `unlimited` |
+| `maxquotedrows(#)` | Maximum lines per quoted field under `bindquotes(strict)`. The default is 20. Accepts `unlimited`. |
 | `parselocale(locale)` | Locale for reading numbers, as in `import delimited`; Java is not required |
 | `favorstrfixed` | Prefer fixed strings up to Stata's 2,045-byte limit |
 | `stringcols(numlist \| _all)` | Force selected columns to string |
 | `numericcols(numlist \| _all)` | Force selected columns to numeric |
-| `asdouble`, `asfloat` | Select numeric storage precision |
+| `asdouble`, `asfloat` | Select numeric storage precision. Large integers mixed with fractions can require double even with `asfloat`. See [numeric storage](../IO_PARITY.md#delimited-text) |
+| `compat(import)` | Run Stata's `import delimited` using native options |
 
 #### Reporting options
 
@@ -239,7 +291,7 @@ of the imported data, which is faster but may be written to disk.
 - `encoding()` takes the names and aliases of the Java charsets that `import delimited` uses (StataNow 19's Java 21 runtime), in any case. The 104 single-byte charsets (ISO-8859-x, windows-125x, KOI8-R/U, the Mac and IBM PC code pages, EBCDIC pages, TIS-620...) decode as in `import delimited` on every platform; bytes the charset does not map are dropped. Multi-byte charsets (Shift_JIS, windows-31j, GBK, GB18030, Big5, EUC-JP/KR, x-windows-949, the UTF encodings...) are decoded by the system converter (iconv, or Windows code pages on Windows). Recognized encodings without an exact platform converter use `import delimited` before data mutation, including Windows `Big5-HKSCS`, `x-EUC-TW`, `x-ISCII91` and `ISO-2022-JP-2`. Unknown names and malformed-input errors are not retried. Some compiled platform converters replace invalid multi-byte sequences where native import drops them; that behavior is separate from converter availability.
 - Fields exceeding 2,045 UTF-8 bytes use strL. For shorter text, storage type follows `import delimited`'s rules based on maximum and average text length, unless `favorstrfixed` is specified.
 - Empty cells are imported as missing (`.` for numeric, `""` for string)
-- Quoted fields may contain delimiters, and with `bindquotes(strict)`, line breaks
+- For multiline fields, [export with `quote`](cexport.md#quoting-behavior) and import with `bindquotes(strict)`. Without enclosing quotes, a line break can split a single observation into two.
 - Variable names are sanitized to be valid Stata names
 
 ## See also

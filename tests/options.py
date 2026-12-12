@@ -1305,8 +1305,11 @@ def inventory(root=ROOT):
             # cgeonear parses its distance form (geodist's) in a program of its own
             elif path.stem == "cgeonear" and program == "_cgeonear_dist":
                 pass
-            elif program not in (path.stem, path.stem + "_excel", "_" + path.stem + "_impl",
-                                 "_cimport_dispatch" if path.stem == "cimport" else ""):
+            elif path.stem == "cmerge" and program == "_cmerge_mode":
+                pass
+            elif path.stem == "cimport" and program in ("_cimport_dispatch", "_cimport_parquet"):
+                pass
+            elif program not in (path.stem, path.stem + "_excel", "_" + path.stem + "_impl"):
                 continue
             m = re.match(r"\s*(?:capture noisily |capture )?syntax\b(.*)", line)
             if not m or "," not in m[1]:
@@ -1416,6 +1419,10 @@ def records():
                 ]
             evidence = legacy.get(cmd, {}).get(option)
             if evidence:
+                if "route" in evidence:
+                    if (evidence["route"] not in {"plugin", "Stata", "Mata", "mixed", "validation", "internal"}
+                            or not evidence.get("target") or not evidence.get("invocation")):
+                        raise ValueError(f"invalid comparison path: {cmd}.{option}")
                 if (
                     evidence["kind"] not in ("differential", "contract", "rejection", "unsupported")
                     or not evidence["reason"]
@@ -1451,24 +1458,23 @@ def report(rows):
     lines = [
         "# Check command options",
         "",
-        "Complete the [test setup](../tests/README.md#before-you-start), then run:",
+        "Complete the [test setup](../tests/README.md#before-you-start) and run",
         "",
         "```sh",
         "pytest tests/test_options.py",
         "```",
         "",
-        "To check one command and its options, replace `cencode` below:",
+        "To check one command and its options, replace `cencode` in this command",
         "",
         "```sh",
         "pytest tests -k cencode",
         "```",
         "",
-        "Most options are tested by comparing the results with those of the original",
-        "command; they are listed under **Compared**. **Other checks** lists the rest",
-        "and how each is tested: *behavior* (the test checks what the option does),",
-        "*error* (the test checks the error the option gives) or *unsupported* (the",
-        "test checks that ctools exits with an error for an option it does not",
-        "implement).",
+        "**Compared** means a test compares a particular call against a reference.",
+        "The test may exercise only one combination of options or compare results",
+        "after delegation. **Other checks** cover behavior, errors or unsupported",
+        "requests. See [execution paths](#execution-paths) for the distinction",
+        "between accepting an option, executing it in ctools and calling Stata.",
         "",
         "| Command | Compared | Other checks |",
         "|---|---|---|",
@@ -1490,6 +1496,30 @@ def report(rows):
         compared = ", ".join(compared) or "—"
         other = ", ".join(other) or "—"
         lines.append(f"| `{command}` | {compared} | {other} |")
+    lines += [
+        "",
+        "## Execution paths",
+        "",
+        "The rows below identify cases where the comparison depends on the path.",
+        "The [reference manifest](ATTRIBUTION.md) gives the versions targeted.",
+        "Stata routes call the installed command. Mata routes use ctools' own Mata code.",
+        "Mixed routes depend on the request.",
+        "Internal options carry state between calls and are outside the public syntax.",
+        "Follow a test link to see the data, paired commands and assertions.",
+        "",
+        "| Command and options | Reference | Path | What the test checks |",
+        "|---|---|---|---|",
+    ]
+    for row in rows:
+        ev = row["evidence"]
+        if not ev or "route" not in ev:
+            continue
+        files = dict.fromkeys(e["path"] for e in ev["evidence"])
+        tests = " ".join(f"[{Path(path).stem}](../{path})" for path in files)
+        lines.append(
+            f"| `{row['command']}` {ev['invocation']} | {ev['target']} | {ev['route']} "
+            f"| {ev['reason']} {tests} |"
+        )
     return "\n".join(lines) + "\n"
 
 

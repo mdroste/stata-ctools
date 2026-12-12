@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! original: Stata's encode (built in)
 *! original: see help cencode for details
 
@@ -49,11 +49,22 @@ end
 program define _cencode_impl, rclass
     version 14.1
 
-    * Check observation limit (Stata plugin API limitation)
+    * Above the SPI index range only the original one-variable syntax
+    * runs. Never send an out-of-range row to a plugin sample or group call.
     if _N > 2147483647 {
-        di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
-        di as error "This is a limitation of Stata's plugin API"
-        exit 920
+        syntax varname(string) [if] [in], Generate(name) [Label(name) NOExtend Verbose THReads(integer 0)]
+        if !inrange(`threads', 0, 256) error 198
+        if "`label'" != "" local label label(`label')
+        encode `varlist' `if' `in', generate(`generate') `label' `noextend'
+        capture noisily _cencode_large_count `generate'
+        if _rc {
+            local rc = _rc
+            drop `generate'
+            exit `rc'
+        }
+        return scalar N_unique = r(N_unique)
+        return scalar N_vars = 1
+        exit
     }
 
     syntax varlist [if] [in], [Generate(string) replace Label(name) NOExtend Verbose THReads(integer 0)]
@@ -464,6 +475,13 @@ end
 
 * Encode one variable with encode itself into destvar; r(N_unique) counts the
 * distinct nonmissing codes (in C). No encoding phases run in C for it.
+program define _cencode_large_count, rclass sortpreserve
+    tempvar first
+    quietly bysort `1': gen byte `first' = _n == 1 & !missing(`1')
+    quietly count if `first'
+    return scalar N_unique = r(N)
+end
+
 program define _cencode_native, rclass
     args srcvar destvar label qualifiers noextend
     quietly encode `srcvar' `qualifiers', generate(`destvar') label(`label') `noextend'

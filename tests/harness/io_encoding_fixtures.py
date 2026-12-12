@@ -50,4 +50,11 @@ def make(directory):
         "717565745f777269746572007500000050415231"))
     (directory / "surrogate.csv").write_bytes(
         b"\xff\xfe" + "a,b\n1,J".encode("utf-16le") + b"\x00\xd8" + "\n2,ok\n".encode("utf-16le"))
+    for order, encoding in (("<", "UTF-32LE"), (">", "UTF-32BE")):
+        # A literal replacement character, an invalid scalar before a
+        # delimiter, one isolated surrogate, and a truncated final word.
+        text = "a,b\n\uFFFD".encode(encoding)
+        text += struct.pack(order + "I", 0x110000)
+        text += ",bar\nbaz\ud800,42\n".encode(encoding, "surrogatepass")
+        (directory / f"{encoding}.csv").write_bytes(text + b"\xff")
     return directory

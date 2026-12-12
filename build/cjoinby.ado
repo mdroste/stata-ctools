@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! C-accelerated joinby: all pairwise combinations within groups (ctools)
 *! original: Stata's joinby (joinby.ado 2.1.0, December 22, 2022)
 *! original: see help cjoinby for details
@@ -533,7 +533,15 @@ end
 program define cjoinby, rclass
     version 14.1
     syntax [varlist(default=none)] using/ [, UNMatched(string) noLabel UPDATE REPLACE ///
-        _merge(string) Verbose THReads(integer 0) SNAPshot FAST]
+        _merge(string) Verbose THReads(integer 0) SNAPshot FAST COMPAT(string)]
+    if "`compat'" != "" {
+        if "`compat'" != "joinby" | "`snapshot'`fast'" != "" | !inrange(`threads',0,256) error 198
+        * Keep implicit keys implicit, even for an empty using dataset.
+        syntax anything(everything), COMPAT(string) [THReads(integer 0) Verbose *]
+        version `=_caller()': joinby `macval(anything)', `macval(options)'
+        return add
+        exit
+    }
     if "`snapshot'" != "" & "`fast'" != "" {
         di as error "options snapshot and fast may not be combined"
         exit 198

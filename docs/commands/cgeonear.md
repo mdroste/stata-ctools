@@ -41,7 +41,7 @@ distance form the WGS 1984 ellipsoid.
 cgeonear baseid baselat baselon using nborfile, neighbors(nborid nborlat nborlon) ///
     [wide long nearcount(#) ignoreself genstub(str) within(#) limit(#) ///
     miles radius(#) ellipsoid a(#) f(#) ops(#) report(#) maxbases(str) ///
-    threads(#) verbose]
+    compat(geonear) threads(#) verbose]
 
 * distances (geodist)
 cgeonear lat1 lon1 lat2 lon2 [if] [in], generate(newvar) [miles sphere radius(#) ///
@@ -58,6 +58,7 @@ number; with no variable, `cgeonear` displays the distance and returns
 
 | Option | Description |
 |--------|-------------|
+| `compat(geonear)` | Run the installed `geonear` for its identifier support, ordering and progress reports |
 | `wide` | One pair of variables per neighbor, added to the data in memory (the default) |
 | `long` | Replace the data with one observation per base and neighbor |
 | `nearcount(#)` | The `#` nearest neighbors (default 1; `0` in long form with `within()`) |
@@ -72,6 +73,13 @@ number; with no variable, `cgeonear` displays the distance and returns
 | `ops(#)`, `report(#)`, `maxbases()` | `geonear`'s region size and progress reports; accepted, no effect |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown after the summary |
+
+For `strL` neighbor identifiers use `compat(geonear)` in either form,
+including IDs longer than 2,045 bytes. For `strL` base identifiers use
+`long compat(geonear)`. Wide output requires a numeric or fixed-string
+base key. This explicit mode uses the installed command's speed, tie rules,
+and metadata handling. Supply only `geonear` options and omit `threads()`
+and `verbose`. Other calls use the compiled engine.
 
 ## Distance options
 
@@ -141,7 +149,8 @@ leaves the data as they were.
 ## Differences from geonear and geodist
 
 - Wide form: existing master result columns retain their values and metadata,
-  as in `geonear`; only absent result columns are added.
+  as in `geonear`. Only absent result columns are added. A note and
+  `r(skipped)` list existing columns that have no fresh results.
 - Wide form: observations of one `baseid` keep their order. Data already
   sorted by `baseid` are left in order; other data are sorted by `baseid`, and
   the sort marker is set. `geonear` leaves ties in no particular order and
@@ -155,11 +164,15 @@ leaves the data as they were.
 - A neighbor whose Vincenty distance does not converge (nearly antipodal
   points) ranks after every other; `geonear` can then return one neighbor
   twice in wide form.
-- `strL` identifiers are not allowed (error 106 for a wide-form base identifier, as in `geonear`; error 109 otherwise), and `f()` must be greater than 1.
+- The compiled path rejects `strL` identifiers (error 106 for a wide-form base identifier, as in `geonear`; error 109 otherwise), and `f()` must be greater than 1.
 - `cgeonear` shows the threads used where `geonear` shows its number of
   regions, and no progress lines.
-- `r()` is cleared after the nearest-neighbor form; `geonear` leaves the
-  results of the last command it ran internally.
+- `verbose` inspects an extra candidate where needed. `r(tied_bases)`
+  counts distinct bases with a distance tie across the last retained rank.
+  `r(failed_pairs)` counts retained base-neighbor pairs for which Vincenty's
+  calculation failed. Repeated observations of one base count once. These
+  diagnostics concern the compiled search. Use `compat(geonear)` for the
+  original region ordering and its convergence behavior.
 - Distance form: none known. The undocumented `maxiter()` behaves as in
   `geodist`, including its scalar-mode report of a failure when the iteration
   converges on its last pass.

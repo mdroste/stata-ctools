@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "cmerge##syntax"}{...}
 {viewerjumpto "Description" "cmerge##description"}{...}
 {viewerjumpto "Options" "cmerge##options"}{...}
@@ -61,6 +61,7 @@ As with {cmd:merge}, {opt n} may be written for {opt m} ({opt 1:n}, {opt n:1}, {
 {syntab:Reporting}
 {synopt:{opt norep:ort}}do not display result summary{p_end}
 {synopt:{opt verbose}}display a timing breakdown{p_end}
+{synopt:{opt compat(merge)}}pass the modern merge syntax to merge{p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads to use{p_end}
 {synopt:{opt debug}}show the command that performs the merge (as {cmd:merge}'s undocumented option){p_end}
 {synoptline}
@@ -178,6 +179,14 @@ keeps them in their existing order.
 {opt noreport} suppresses the table of merge results.
 
 {phang}
+{opt compat(merge)} uses {cmd:merge} with its own options and stored results. On tied keys,
+an {cmd:m:m} merge can pair different records depending on the order of ties.
+Use a unique key or an explicit within-key sequence number when the pairing
+matters. To reproduce an earlier merge, also restore its input order and
+{help set sortseed:sort seed}. Use this option to merge on frame aliases
+linked to the same source. Stata checks the two links for compatibility.
+
+{phang}
 {opt verbose} displays a timing breakdown after the merge table.
 
 {phang}
@@ -217,6 +226,12 @@ order {opt preserve_order()} asks for; {opt verbose} reports when this
 happens. With
 {opt tempdta}, the plugin merges such data itself, with the same result.
 
+{pstd}
+The plugin allows at most 2,147,483,647 observations in each input and in
+the full merge result before {opt keep()}. {cmd:cmerge} checks the master
+size before checking for {cmd:strL} variables. With {opt compat(merge)}
+or pre-11 syntax, Stata's {cmd:merge} handles the command from the start.
+
 {marker failure}{...}
 {pstd}
 By default, errors and interruptions restore the master data, except that a
@@ -229,39 +244,44 @@ recovery.
 {marker examples}{...}
 {title:Examples}
 
-{pstd}Create example datasets for merging:{p_end}
+{pstd}Save any data you want to keep. Run the following examples in order
+in one do-file so the temporary datasets remain available.{p_end}
+
+{pstd}Split the auto data into two files keyed by {cmd:make}.{p_end}
+{phang2}{cmd:. tempfile auto_master auto_using}{p_end}
 {phang2}{cmd:. sysuse auto, clear}{p_end}
 {phang2}{cmd:. keep make price mpg}{p_end}
-{phang2}{cmd:. save auto_master, replace}{p_end}
+{phang2}{cmd:. save "`auto_master'"}{p_end}
 {phang2}{cmd:. sysuse auto, clear}{p_end}
 {phang2}{cmd:. keep make weight length foreign}{p_end}
-{phang2}{cmd:. save auto_using, replace}{p_end}
+{phang2}{cmd:. save "`auto_using'"}{p_end}
 
-{pstd}Simple one-to-one merge on make:{p_end}
-{phang2}{cmd:. use auto_master, clear}{p_end}
-{phang2}{cmd:. cmerge 1:1 make using auto_using}{p_end}
+{pstd}Merge one to one on {cmd:make}.{p_end}
+{phang2}{cmd:. use "`auto_master'", clear}{p_end}
+{phang2}{cmd:. cmerge 1:1 make using "`auto_using'"}{p_end}
 
-{pstd}Keep only matched observations:{p_end}
-{phang2}{cmd:. use auto_master, clear}{p_end}
-{phang2}{cmd:. cmerge 1:1 make using auto_using, keep(match)}{p_end}
+{pstd}Keep only matched observations.{p_end}
+{phang2}{cmd:. use "`auto_master'", clear}{p_end}
+{phang2}{cmd:. cmerge 1:1 make using "`auto_using'", keep(match)}{p_end}
 
-{pstd}Merge with verbose output and no merge variable:{p_end}
-{phang2}{cmd:. use auto_master, clear}{p_end}
-{phang2}{cmd:. cmerge 1:1 make using auto_using, nogenerate verbose}{p_end}
+{pstd}Display timings and omit the merge variable.{p_end}
+{phang2}{cmd:. use "`auto_master'", clear}{p_end}
+{phang2}{cmd:. cmerge 1:1 make using "`auto_using'", nogenerate verbose}{p_end}
 
-{pstd}Keep only selected variables from using dataset:{p_end}
-{phang2}{cmd:. use auto_master, clear}{p_end}
-{phang2}{cmd:. cmerge 1:1 make using auto_using, keepusing(weight foreign)}{p_end}
+{pstd}Bring in only {cmd:weight} and {cmd:foreign} from the using file.{p_end}
+{phang2}{cmd:. use "`auto_master'", clear}{p_end}
+{phang2}{cmd:. cmerge 1:1 make using "`auto_using'", keepusing(weight foreign)}{p_end}
 
-{pstd}Many-to-one merge example with panel data:{p_end}
+{pstd}This separate many-to-one example uses {help webuse} to download
+{cmd:nlswork}. Merge one record per person into a panel of wages.{p_end}
+{phang2}{cmd:. tempfile person}{p_end}
 {phang2}{cmd:. webuse nlswork, clear}{p_end}
-{phang2}{cmd:. keep idcode year ln_wage}{p_end}
-{phang2}{cmd:. save nlswork_wages, replace}{p_end}
-{phang2}{cmd:. webuse nlswork, clear}{p_end}
+{phang2}{cmd:. preserve}{p_end}
 {phang2}{cmd:. collapse (first) race, by(idcode)}{p_end}
-{phang2}{cmd:. save nlswork_person, replace}{p_end}
-{phang2}{cmd:. use nlswork_wages, clear}{p_end}
-{phang2}{cmd:. cmerge m:1 idcode using nlswork_person}{p_end}
+{phang2}{cmd:. save "`person'"}{p_end}
+{phang2}{cmd:. restore}{p_end}
+{phang2}{cmd:. keep idcode year ln_wage}{p_end}
+{phang2}{cmd:. cmerge m:1 idcode using "`person'"}{p_end}
 
 
 {marker results}{...}
@@ -313,10 +333,9 @@ the syntax and results of {cmd:merge}.
 {p2colreset}{...}
 
 {pstd}
-{cmd:cmerge} follows {cmd:merge} as it behaves in this Stata release.
-{cmd:which merge} shows the version of {cmd:merge.ado} in your Stata.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+{cmd:which merge} shows the version installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:cmerge} at

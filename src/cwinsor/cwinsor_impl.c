@@ -16,6 +16,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
+#include <float.h>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -24,6 +25,7 @@
 #include "stplugin.h"
 #include "ctools_types.h"
 #include "ctools_config.h"
+#include "ctools_convert.h"
 #include "ctools_runtime.h"
 #include "ctools_select.h"
 #include "ctools_parse.h"
@@ -183,11 +185,49 @@ static int cwinsor_pair_cmp(const void *a, const void *b)
     return (va > vb) - (va < vb);
 }
 
+/* Each column/group is already a separate parallel task. Count all bytes
+ * together, then distribute whole pairs, skipping constant bytes (common
+ * for float and integer inputs). Return whichever buffer holds the result. */
+#define CWINSOR_PASSES (64 / RADIX_BITS)
+static cwinsor_pair *cwinsor_radix_pairs(cwinsor_pair *src, cwinsor_pair *dst, size_t n)
+{
+    /* The scratch budget bounds n well below UINT32_MAX. */
+    uint32_t hist[CWINSOR_PASSES][RADIX_SIZE] = {{0}};
+    for (size_t i = 0; i < n; i++) {
+        uint64_t key = ctools_double_to_sortable(src[i].v);
+        for (int p = 0; p < CWINSOR_PASSES; p++) {
+            hist[p][key & RADIX_MASK]++;
+            key >>= RADIX_BITS;
+        }
+    }
+    for (int p = 0; p < CWINSOR_PASSES; p++) {
+        const int shift = p * RADIX_BITS;
+        uint32_t *pos = hist[p];
+        if (pos[(ctools_double_to_sortable(src[0].v) >> shift) & RADIX_MASK] == n)
+            continue;
+        uint32_t sum = 0;
+        for (int b = 0; b < RADIX_SIZE; b++) {
+            uint32_t count = pos[b];
+            pos[b] = sum;
+            sum += count;
+        }
+        for (size_t i = 0; i < n; i++) {
+            uint64_t key = ctools_double_to_sortable(src[i].v);
+            dst[pos[(key >> shift) & RADIX_MASK]++] = src[i];
+        }
+        cwinsor_pair *swap = src;
+        src = dst;
+        dst = swap;
+    }
+    return src;
+}
+
 /* gstats winsor normalizes positive weights to sum to n, then crosses
  * n*pctl/100 by at least 1e-6. If the PREVIOUS cumulative total is within
  * 1e-6 of the target, average that value and the crossing value. This differs
  * from _pctile's W-relative tolerance and collapse's unscaled one. */
-static double weighted_percentile(const cwinsor_pair *s, size_t n, double total, double pctl)
+static double weighted_percentile_checked(const cwinsor_pair *s, size_t n, double total,
+                                          double pctl, int *ambiguous)
 {
     if (n == 0) return SV_missval;
     if (pctl <= 0.0) return s[0].v;
@@ -201,6 +241,17 @@ static double weighted_percentile(const cwinsor_pair *s, size_t n, double total,
         cum += term;
         if (cum - target >= 1e-6 || i + 1 == n) {
             const double previous = cum - term;
+            /* qsort may permute equal values with unequal weights. At a
+             * value boundary such a permutation only affects roundoff.
+             * For n positive terms normalized to sum to n, allow O(n)
+             * rounding errors of size epsilon*n, including normalization.
+             * Inside a tie any crossing gives the same value unless the
+             * preceding distinct value could be averaged into the result. */
+            if (ambiguous) {
+                const double guard = 1e-6 + 32.0 * DBL_EPSILON * (double)n * (double)n;
+                if (target - previous <= guard || cum - target <= guard)
+                    *ambiguous = 1;
+            }
             return i && target - previous <= 1e-6
                        ? (s[i - 1].v + s[i].v) / 2.0 : s[i].v;
         }
@@ -208,11 +259,13 @@ static double weighted_percentile(const cwinsor_pair *s, size_t n, double total,
     return s[n - 1].v;
 }
 
-/* The lower and upper weighted percentiles of the non-missing values of
- * data[0..count) with weights w (pairs: scratch space for count pairs) */
-static size_t weighted_two_percentiles(const double *data, const double *w, size_t count,
-                                       cwinsor_pair *pairs, double pctl_lo, double pctl_hi,
-                                       double *lo, double *hi)
+static double weighted_percentile(const cwinsor_pair *s, size_t n, double total, double pctl)
+{
+    return weighted_percentile_checked(s, n, total, pctl, NULL);
+}
+
+static size_t cwinsor_collect_pairs(const double *data, const double *w, size_t count,
+                                    cwinsor_pair *pairs)
 {
     const double miss = SV_missval;
     size_t n = 0;
@@ -223,12 +276,12 @@ static size_t weighted_two_percentiles(const double *data, const double *w, size
             n++;
         }
     }
-    if (n == 0) return 0;
-    qsort(pairs, n, sizeof(cwinsor_pair), cwinsor_pair_cmp);
-    /* A common scale preserves quantiles while bounding the sum by n. */
-    double scale = 0.0;
-    for (size_t i = 0; i < n; i++) if (pairs[i].w > scale) scale = pairs[i].w;
-    if (!(scale > 0.0)) return 0;
+    return n;
+}
+
+/* A common scale preserves quantiles while bounding the sum by n. */
+static double cwinsor_normalize(cwinsor_pair *pairs, size_t n, double scale)
+{
     double total = 0.0, c = 0.0;
     for (size_t i = 0; i < n; i++) {
         pairs[i].w /= scale;
@@ -236,6 +289,45 @@ static size_t weighted_two_percentiles(const double *data, const double *w, size
         c = (t - total) - y;
         total = t;
     }
+    return total;
+}
+
+/* The lower and upper weighted percentiles of the non-missing values of
+ * data[0..count) with weights w (pairs: scratch space for count pairs) */
+static size_t weighted_two_percentiles(const double *data, const double *w, size_t count,
+                                       cwinsor_pair *pairs, size_t radix_limit,
+                                       double pctl_lo, double pctl_hi, double *lo, double *hi)
+{
+    size_t n = cwinsor_collect_pairs(data, w, count, pairs);
+    double scale = 0.0;
+    for (size_t i = 0; i < n; i++) if (pairs[i].w > scale) scale = pairs[i].w;
+    if (!(scale > 0.0)) return 0;
+
+    /* Amortize histogram setup over at least as many pairs as bins.
+     * Sorted inputs need neither the histogram nor the extra buffer. */
+    size_t ordered = 1;
+    while (ordered < n && pairs[ordered - 1].v <= pairs[ordered].v) ordered++;
+    cwinsor_pair *tmp = ordered < n && n >= CWINSOR_PASSES * RADIX_SIZE && n <= radix_limit
+                        ? malloc(n * sizeof(*tmp)) : NULL;
+    if (ordered == n || tmp) {
+        cwinsor_pair *s = tmp ? cwinsor_radix_pairs(pairs, tmp, n) : pairs;
+        int tied = 0, ambiguous = 0;
+        for (size_t i = 1; i < n; i++) {
+            if (s[i].v == s[i - 1].v) {
+                tied |= s[i].w != s[i - 1].w;
+                ambiguous |= signbit(s[i].v) != signbit(s[i - 1].v);
+            }
+        }
+        double total = cwinsor_normalize(s, n, scale);
+        *lo = weighted_percentile_checked(s, n, total, pctl_lo, tied ? &ambiguous : NULL);
+        *hi = weighted_percentile_checked(s, n, total, pctl_hi, tied ? &ambiguous : NULL);
+        free(tmp);
+        if (!ambiguous) return n;
+        /* Reproduce the platform qsort's tie order from the original input. */
+        cwinsor_collect_pairs(data, w, count, pairs);
+    }
+    qsort(pairs, n, sizeof(cwinsor_pair), cwinsor_pair_cmp);
+    double total = cwinsor_normalize(pairs, n, scale);
     *lo = weighted_percentile(pairs, n, total, pctl_lo);
     *hi = weighted_percentile(pairs, n, total, pctl_hi);
     return n;
@@ -761,6 +853,9 @@ ST_retcode cwinsor_main(const char *args)
     size_t total_tasks = ngroups == 1 ? nvars : nvars * ngroups;
     int nwork = (int)(total_tasks < (size_t)num_threads ? total_tasks : (size_t)num_threads);
     if (nwork < 1) nwork = 1;
+    /* Reserve space for the existing per-worker buffers first. */
+    size_t radix_limit = CTOOLS_WORKSPACE_BUDGET / (size_t)nwork / sizeof(cwinsor_pair);
+    radix_limit = radix_limit > max_group_size + 1 ? radix_limit - (max_group_size + 1) : 0;
 
     work_arrays = (double **)malloc((size_t)nwork * sizeof(double *));
     if (!work_arrays) {
@@ -839,7 +934,7 @@ ST_retcode cwinsor_main(const char *args)
 
             double lower, upper;
             if (wt_data) {
-                if (weighted_two_percentiles(data, wt_data, count, (cwinsor_pair *)work,
+                if (weighted_two_percentiles(data, wt_data, count, (cwinsor_pair *)work, radix_limit,
                                              config.lower_pctl, config.upper_pctl,
                                              &lower, &upper) < MIN_OBS_WINSOR) continue;
             } else if (count < MIN_OBS_PER_THREAD ||
@@ -895,7 +990,7 @@ ST_retcode cwinsor_main(const char *args)
             double lower, upper;
             if (wt_data) {
                 if (weighted_two_percentiles(&data[start], &wt_data[start], count,
-                                             (cwinsor_pair *)work, config.lower_pctl,
+                                             (cwinsor_pair *)work, radix_limit, config.lower_pctl,
                                              config.upper_pctl, &lower, &upper) < MIN_OBS_WINSOR) continue;
             } else {
                 size_t n = extract_nonmissing(&data[start], count, work);

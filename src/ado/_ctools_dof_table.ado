@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 * ctools: reghdfe's table of absorbed degrees of freedom (its footnote)
 * _ctools_dof_table <matrix>, names(<effects>) width(#)
 *

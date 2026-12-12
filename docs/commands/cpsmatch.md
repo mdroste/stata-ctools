@@ -15,7 +15,12 @@ on a propensity score, and nearest-neighbor, kernel and local linear
 regression matching on the Mahalanobis metric of covariates. With
 `outcome()`, it reports the average treatment effect on the treated (ATT), and
 with `ate` also on the untreated (ATU) and overall (ATE). It creates the
-variables `psmatch2` creates. Observation weights are not supported.
+variables listed [below](#what-the-result-looks-like). Observation weights
+are not supported.
+
+**Before matching**, save any variables with matching output names and any
+value labels named `_treated` or `_support` that you need to keep. The command
+can overwrite both, even when you restrict the sample.
 
 ## Syntax
 
@@ -25,7 +30,7 @@ cpsmatch treatvar [varlist] [if] [in] [, options]
 
 Give covariates for the score model (factor variables allowed) or an existing
 score in `pscore()`, not both. Observations with `treatvar` equal to 1 are
-matched to those equal to 0. Observations with any other value stay in the
+matched to those equal to 0. Without `strict`, other treatment codes stay in the
 sample, on support, with `_weight` equal to `_treated`, and are not used in
 matching.
 
@@ -48,8 +53,8 @@ matching.
 | Option | Description |
 |--------|-------------|
 | `neighbor(#)` | Number of nearest neighbors (default 1) |
-| `caliper(#)` | Maximum distance for a match: on the score the distance must be less than #, on the Mahalanobis metric the squared distance at most #. Kernel and `llr` matching ignore it |
-| `radius` | Every control within `caliper()` is a match, with equal weights; without `caliper()` (or with 0), every control is a match |
+| `caliper(#)` | For nearest neighbors, require a score difference strictly below # or a computed squared Mahalanobis distance at most #. Omitting it or specifying 0 leaves distances unrestricted. Rounding can affect comparisons at the boundary. |
+| `radius` | Match every eligible control at a score distance at most `caliper()`, with equal weights. Omitting the caliper or setting it to 0 includes every eligible control. |
 | `kernel` | Kernel matching; each control within the bandwidth gets a kernel weight, normalized to sum to one |
 | `llr` | Local linear regression matching. Needs `outcome()` with the Epanechnikov kernel on the score; not allowed with `kernel` |
 | `kerneltype(string)` | `epan` (default), `normal`, `biweight`, `uniform` or `tricube` |
@@ -59,14 +64,22 @@ matching.
 | `mahalanobis(varlist)` | Match on the Mahalanobis distance of `varlist` (factor variables allowed) instead of the score |
 | `w(matrix)` | Weighting matrix of the quadratic metric, in place of the inverse covariance matrix |
 
+With `llr` on the score and the default Epanechnikov kernel, `bwidth()`
+controls the initial smoothing of the outcomes. Then `caliper()` restricts
+which nearest neighbors can supply their smoothed outcomes. The same
+distance restriction applies after `spline`. Kernel matching and the other
+forms of `llr` ignore `caliper()`.
+
 **Matching options**
 
 | Option | Description |
 |--------|-------------|
+| `strict` | Reject treatment codes other than 0 and 1 (error 459) before score estimation or changes to variables or labels, including with `compat(psmatch2)`. The check respects `if` and `in` and precedes exclusions for missing outcomes or supplied scores. |
 | `common` | Impose common support: treated observations with scores outside the range of the controls' scores are off support (with `ate`, also the reverse) |
 | `trim(#)` | Impose common support by dropping treated observations where the controls' score density is zero or among its lowest # percent |
 | `noreplacement` | Match without replacement; only with one-to-one nearest-neighbor matching on the score |
 | `ties` | Include every match tied at the boundary distance |
+| `compat(psmatch2)` | Run the installed `psmatch2` to replicate donor selection and multiplicity, including same-arm matches for `ai()` |
 | `descending` | Match in descending score order; requires `noreplacement` |
 
 **Outcomes**
@@ -120,6 +133,23 @@ cpsmatch mbsmoke, pscore(pscore) outcome(bweight)
 cpsmatch mbsmoke mage medu, noreplacement outcome(bweight) verbose
 ```
 
+The next example uses artificial data. Adjacent scores differ by 1/101,
+so a caliper of 0.001 leaves every treated observation without a match.
+
+```stata
+preserve
+clear
+set obs 100
+generate double p = _n/101
+generate byte t = mod(_n,2)
+generate double y = p^2
+cpsmatch t, pscore(p) llr outcome(y)
+assert r(n_matched) == 50
+cpsmatch t, pscore(p) llr outcome(y) caliper(.001)
+assert r(n_matched) == 0 & missing(r(att))
+restore
+```
+
 ## What the result looks like
 
 **Sample.** The matching sample excludes observations with missing
@@ -127,8 +157,17 @@ treatment, covariates, scores, Mahalanobis variables and, when given,
 outcomes. An estimated score also restricts matching to the score model's
 estimation sample. Observation order is preserved. Failed matching calls restore the previous dataset, including existing matching outputs and their labels, and the incoming estimation results.
 
-**Variables.** Each run replaces these variables. Their labels are those of
-`psmatch2`, beginning with `cpsmatch:`.
+**Variables and value labels.** By default, `cpsmatch` drops existing
+`_pscore`, `_weight`, `_id`, `_pdif`, `_support`, `_treated`, `_nn`,
+`_n1` through `_n`*k* for `neighbor(k)`, and `_`*outcome* for each outcome.
+Some methods recreate only a subset. The command also replaces
+`_s_`*outcome* when smoothing and `_self_`*outcome* with `ai()`. Other
+outputs may survive. For instance, after `neighbor(2)` followed by
+`neighbor(1)`, `_n2` can still contain the first run's matches.
+
+The command redefines the value labels `_treated` and `_support`. Other
+variables using those labels display the new text. The variables created
+depend on the method and their variable labels begin with `cpsmatch:`.
 
 | Variable | Contents |
 |----------|----------|
@@ -141,7 +180,7 @@ estimation sample. Observation order is preserved. Failed matching calls restore
 | `_n1` … `_n`*k* | `_id` of the *k* nearest neighbors |
 | `_nn` | Number of matches |
 | `_pdif` | Absolute score difference to the nearest neighbor |
-| `_s_`*outcome* | Smoothed outcome (`llr` with the Epanechnikov kernel, `spline`) |
+| `_s_`*outcome* | Smoothed outcome (`llr` on the score with the Epanechnikov kernel, `spline`) |
 | `_self_`*outcome* | Mean same-arm matched outcome, or the conditional variance with `altvariance` (`ai()`) |
 
 `_id` and `_n`*k* are positions in the matching order, not observation
@@ -186,6 +225,9 @@ Matches, weights, generated variables and point estimates are the same in both v
 | `r(N)` | Number of observations |
 | `r(n_treated)`, `r(n_controls)` | Treated and control observations |
 | `r(n_matched)`, `r(n_off_support)` | Treated observations on and off support |
+| `r(n_undefined_odds)` | Observations excluded for undefined log odds |
+| `r(n_missing_score)` | Observations excluded for a missing score (`verbose`) |
+| `r(n_negative_treatment)`, `r(n_other_treatment)` | Negative treatment values and positive values other than 1 in the matching sample (`verbose`) |
 | `r(common_min)`, `r(common_max)` | Smallest and largest control score |
 | `r(att)`, `r(att_se)`, `r(att_t)` | ATT, its standard error and t statistic (with `outcome()`) |
 | `r(seatt)` | Same as `r(att_se)`, as in `psmatch2` |
@@ -210,7 +252,7 @@ With `debug`, the parts of the correction are also returned; see
 - With `ties` and more than one neighbor, matching with replacement,
   `cpsmatch` matches every donor at most as far away as the *k*-th nearest
   one, each once; `psmatch2` can match a donor twice and leave out donors tied
-  at the *k*-th distance. With tied scores, weights, effects and standard
+  at the *k*-th distance. With tied distances, weights, effects and standard
   errors then differ. See
   [matching details](#matching-details).
 - Observations with negative treatment values are not used in matching;
@@ -228,9 +270,17 @@ With `debug`, the parts of the correction are also returned; see
 
 ## Matching details
 
-With `ties` and k > 1 neighbors, matching with replacement, `cpsmatch` matches every donor that is at most as far away as the k-th nearest one, each once. `psmatch2` matches the donors tied with the nearest one and then the k − 1 next positions around the nearest. A donor tied with the nearest is therefore matched twice and weighs twice, and donors tied at the k-th distance are left out. `cpsmatch` corrects both, so with tied scores its `_weight`, `_nn`, matched outcomes, effects and standard errors differ from `psmatch2`'s. The first k entries of a row's matches (`_n1` to `_nk`) are the ones `psmatch2` lists without `ties`.
+Distinct propensity scores can produce tied distances. A treated score of
+0.5 is equally far from donors at 0.25 and 0.75. For replication use, for
+example, `cpsmatch treated, pscore(ps) outcome(y) neighbor(2) ties compat(psmatch2)`.
+After input and output-name checks this runs the installed `psmatch2`.
+It uses that version's speed, donor ordering, generated variables and
+returned results. For the reference standard errors install 4.1.0.
+`threads()` and `verbose` apply only to the compiled engine.
 
-The rule covers `neighbor(k)` and the same-arm matches of `ai(k)` (`_self_<outcome>`, and through them the `ai()` standard errors). With one neighbor (`neighbor(1)`, `ai(1)`) or a score without ties, both commands match the same donors. Without replacement `cpsmatch` follows `psmatch2`, including for `ai()`: a row's first same-arm match is taken without replacement and its other `ai()` matches are the rows around that one, used or not.
+With `ties` and k > 1 neighbors, matching with replacement, `cpsmatch` matches every donor that is at most as far away as the k-th nearest one, each once. `psmatch2` matches the donors tied with the nearest one and then the k − 1 next positions around the nearest. This can count a donor twice or omit a donor at the k-th distance. With tied distances, the compiled command's `_weight`, `_nn`, matched outcomes, effects and standard errors differ from `psmatch2`'s. The first k entries of a row's matches (`_n1` to `_nk`) are the ones `psmatch2` lists without `ties`.
+
+The rule covers `neighbor(k)` and the same-arm matches of `ai(k)` (`_self_<outcome>`, and through them the `ai()` standard errors). This difference requires more than one neighbor and a tie in distances. Without replacement `cpsmatch` follows `psmatch2`, including for `ai()`: a row's first same-arm match is taken without replacement and its other `ai()` matches are the rows around that one, used or not.
 
 With `ai()`, an arm with a single observation on support has no same-arm match. Matching on the score, `psmatch2` then takes the observation that follows it in its sort order as the match, if that one has a score within the caliper: the first observation of the other arm, one with another treatment code, one off support, or one outside the sample. `cpsmatch` does the same, so the two agree. When no observation follows (a single treated observation that is last in that order), and with `mahalanobis()` and `w()`, `psmatch2` stops with a Mata error, r(3301); `cpsmatch` exits with error 2001 and a message.
 

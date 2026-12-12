@@ -8,6 +8,8 @@ through [DuckDB](https://duckdb.org), without Python, R or a database server.
 ## Quick start
 
 Install DuckDB once with `csql, install` before running this example.
+Save any data you need first. Both commands with `clear` replace the
+data in memory.
 
 ```stata
 sysuse auto, clear
@@ -31,9 +33,9 @@ list
 
 DuckDB is an analytical SQL engine that runs inside the Stata process. It
 reads only the columns (and, in Parquet files, the row groups) a query needs,
-uses every core, and moves joins, aggregations and sorts that outgrow memory to
-disk. Files much larger than memory can be filtered, joined and aggregated;
-only the result is loaded into Stata.
+can use multiple threads up to the ctools limit, and moves joins,
+aggregations and sorts that outgrow memory to disk. DuckDB can process
+files much larger than memory and load only the result into Stata.
 
 ## Syntax
 
@@ -58,6 +60,16 @@ memory with `generate` or `replace`, or saved with `saving()`; `scalar()`,
 its columns in `r()`. A varlist, `if` and `in` select what the table `stata`
 has. See `help csql` for every option.
 
+**Save a copy before using `clear`, `replace` or `frame(name, replace)`.**
+An error can occur after a write. For a nonempty result, `csql` checks the
+number of names in `scalar()` and `local()` and the types requested by
+`scalar()` after it loads, saves or stores the rows. For example,
+`SELECT 9 AS x, 'abc' AS y` with `clear scalar(a b)` returns error 109
+because `y` is text. The result stays in memory and scalar `a` already
+holds 9. Extract the first row in a separate query before replacing data
+or overwriting files. Use `scalar(a)` for the first column alone or
+`local(a b)` for both values as text.
+
 ## Tables
 
 | In SQL | Reads |
@@ -76,21 +88,26 @@ Anything else DuckDB reads works too: tables of a `database()` file,
 `read_xlsx()`, files on the web or in S3 (DuckDB installs the extensions it
 needs the first time).
 
+If the dataset in memory exceeds 2,147,483,647 observations before
+`if` or `in`, the tables `stata` and `stata_n` are unavailable.
+You can still query files. Writing into that dataset with `generate` or
+`replace`, or reading another frame above the limit, gives error 198.
+
 ## Examples
 
+These are independent templates. For a complete example using Stata's
+auto data, see [Quick start](#quick-start). Make sure [DuckDB is available](#installing-duckdb)
+before starting. Load the variables named in each query against `stata`
+or `stata_n`, and supply the files or frames it references. Save any
+data you need first. The examples with `clear` replace the current data,
+and the file-writing examples can overwrite existing output.
+
 ```stata
-csql, install                       // once: downloads DuckDB 2.0.1 (about 20 MB)
-
 * Aggregate a Parquet file larger than memory
-csql using "transactions.parquet", query( ///
-    "SELECT firm_id, year, SUM(sales) AS sales ///
-     FROM data GROUP BY firm_id, year") clear
+csql using "transactions.parquet", query("SELECT firm_id, year, SUM(sales) AS sales FROM data GROUP BY firm_id, year") clear
 
-* Join Parquet files
-csql, query("SELECT a.*, b.industry ///
-    FROM read_parquet('sales.parquet') a ///
-    JOIN read_parquet('firms.parquet') b ///
-    ON a.firm_id = b.firm_id") clear
+* Join on firm_id, taking industry from firms.parquet
+csql, query("SELECT a.*, b.industry FROM read_parquet('sales.parquet') a JOIN read_parquet('firms.parquet') b ON a.firm_id = b.firm_id") clear
 
 * Join the data in memory with a Stata file, without loading the file
 csql, query("SELECT s.*, f.industry FROM stata s LEFT JOIN 'firms.dta' f USING (firm_id)") clear
@@ -113,7 +130,7 @@ csql, query("SELECT s._n, p.price FROM stata_n s ASOF JOIN 'prices.parquet' p ON
 * Replace values in some observations
 csql, query("SELECT _n, wage * 1.03 AS wage FROM stata_n WHERE year = 2020") replace
 
-* Join another frame; put the result in a third
+* In Stata 16 or later, join to firms and create the frame merged
 csql, query("SELECT s.*, f.industry FROM stata s JOIN frames.firms f USING (firm_id)") frame(merged)
 
 * Values bound to parameters, results into Stata objects
@@ -128,7 +145,7 @@ csql, query("COPY (SELECT * FROM stata WHERE year > 2010) TO 'recent.dta'; SELEC
 csql, query("SELECT mofd(date) AS ym, count(*) FROM stata GROUP BY ALL") clear
 csql, query("SELECT firm, avg(wage) FROM stata GROUP BY ALL") explain
 
-* End the session
+* End the session and discard temporary tables and settings
 csql, close
 ```
 
@@ -154,7 +171,15 @@ is kept between calls. `database()` attaches its file for the call only, and
 memory without loading anything: each row goes into the observation its
 column `_n` names (select it from `stata_n`), so the rows may come from window
 functions, joins, filters and aggregates in any order. `_n` must be a whole
-number from 1 to `_N`, at most once per observation, or nothing is stored.
+number from 1 to `_N`, at most once per observation. A violation stops the
+command before any values are written.
+
+If storage fails after `replace` has begun, `csql` drops newly created
+variables. Existing variables may retain changed storage types or some
+new values. A later error in `scalar()` or `local()` leaves the completed
+write in place, including any new variables. Rolling back a DuckDB
+transaction cannot undo changes to Stata data or files.
+
 New variables are typed and labeled as a load with `clear` would make them;
 observations without a row are missing. `replace` also overwrites existing
 variables in the observations the rows name, keeping their formats and
@@ -168,8 +193,9 @@ missing values (`.a`–`.z`) come back as `.`.
 In Stata 16 and later, `frames.name` in SQL reads frame `name`: frames other
 than the current one are copied into DuckDB for the call (the plugin
 interface reads only the current frame), and `frames.<current>` is the data in
-memory itself. `frame(name [, replace])` loads the rows into a frame and
-leaves the current one alone.
+memory itself. Use `frame(name)` with a new name to keep all existing
+frames intact. `frame(name, replace)` can overwrite an existing frame,
+including the current frame if you name it.
 
 ## Labels, notes and characteristics, in .dta and Parquet files
 

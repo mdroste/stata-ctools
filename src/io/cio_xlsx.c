@@ -224,6 +224,15 @@ int cio_scan_xlsx(cio_dataset *dataset, const char *path)
     }
     else if (x.num_sheets > 0 && x.sheets[x.selected_sheet].kind != XLSX_SHEET_WORKSHEET)
         goto done; /* only chart, dialog or macro sheets: native imports no data */
+    else if (x.selected_sheet > 0)
+    {
+        char firsttab[8];
+        cio_local_text("__cio_firsttab", firsttab, sizeof(firsttab));
+        if (*firsttab == '1')
+            goto done;
+        if ((rc = SF_macro_save("___cio_selected_sheet", x.sheets[x.selected_sheet].name)))
+            goto done;
+    }
     if ((rc = xlsx_parse_shared_strings(&x)) || (rc = xlsx_parse_styles(&x)) ||
         (rc = xlsx_parse_worksheet(&x)))
         goto done;

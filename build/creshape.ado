@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! C-accelerated reshape between wide and long form (ctools)
 *! original: Stata's reshape (reshape.ado 4.7.1, October 4, 2023)
 *! original: see help creshape for details
@@ -6,11 +6,22 @@
 program define creshape, rclass
     version 14.1
 
-    * Check observation limit (Stata plugin API limitation)
-    if _N > 2147483647 {
-        di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
-        di as error "This is a limitation of Stata's plugin API"
-        exit 920
+    * Let the reference parse the original command, including rejected
+    * stubs and qualifiers, before creshape changes any ReS_* settings.
+    if _N > 2147483647 | strpos(`"`macval(0)'"', "compat") {
+        _parse comma lhs rhs : 0
+        local original : copy local 0
+        local 0 `"`macval(rhs)'"'
+        syntax [, COMPAT(string) THReads(integer 0) Verbose *]
+        if !inlist("`compat'", "", "reshape") | `threads' < 0 error 198
+        if "`compat'" == "reshape" | _N > 2147483647 {
+            if `"`macval(options)'"' != "" local rhs `", `macval(options)'"'
+            else local rhs
+            version `=_caller()': reshape `macval(lhs)' `macval(rhs)'
+            return local cmd "reshape"
+            exit
+        }
+        local 0 : copy local original
     }
     u_mi_not_mi_set creshape other
 

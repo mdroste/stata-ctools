@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! original: Stata's qreg (qreg.ado 4.4.2, May 8, 2020)
 *! original: see help cqreg for details
 
@@ -7,6 +7,33 @@
 program define cqreg, eclass byable(recall) prop(sw mi)
     version 14.1
 
+    * Let qreg parse the legacy weight grammar before modern syntax runs.
+    * The explicit reference route also owns its starting values and trace.
+    if _caller() < 13 | _N > 2147483647 | strpos(`"`macval(0)'"', "compat") {
+        _parse comma call opts : 0
+        local original : copy local 0
+        local 0 `"`macval(opts)'"'
+        syntax [, COMPAT(string) Verbose THReads(integer 0) *]
+        if !inlist("`compat'", "", "qreg") | !inrange(`threads',0,256) error 198
+        if _caller() < 13 | _N > 2147483647 | "`compat'" == "qreg" {
+            if _by() {
+                local refopts : copy local options
+                if `"`macval(call)'"' == "" error 190
+                * qreg runs outside the byable(recall) context.
+                local 0 `"`macval(call)'"'
+                syntax anything [if/] [in] [fw aw iw pw]
+                if "`in'" != "" error 190
+                local group `_byindex' == `=_byindex()'
+                if `"`macval(if)'"' != "" local group `"(`macval(if)') & (`group')"'
+                if "`weight'" != "" local wspec [`weight'`exp']
+                local call `"`macval(anything)' if `macval(group)' `macval(wspec)'"'
+                local options : copy local refopts
+            }
+            version `=_caller()': qreg `macval(call)', `macval(options)'
+            exit
+        }
+        local 0 : copy local original
+    }
     if replay() {
         if _by() error 190
         if "`e(cmd)'" != "cqreg" error 301
@@ -22,50 +49,37 @@ program define cqreg, eclass byable(recall) prop(sw mi)
     * Drop whatever an interrupted run left behind
     _ctools_cleanup cqreg
 
-    * Check observation limit (Stata plugin API limitation)
-    if _N > 2147483647 {
-        di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
-        di as error "This is a limitation of Stata's plugin API"
-        exit 920
-    }
-
     * Capture full command line before parsing
     local cmdline "cqreg `0'"
 
     syntax varlist(min=1 numeric fv) [if] [in] [fw iw pw], [Quantile(real 0.5) Absorb(varlist) ///
-        VCE(string) DENmethod(string) BWmethod(string) Verbose TOLerance(real 1e-12) MAXiter(integer 200) NOPReprocess(integer 0) THReads(integer 0) ///
+        VCE(string) DENmethod(string) BWmethod(string) Verbose TOLerance(real 1e-12) MAXiter(numlist integer max=1 >=1 <=2147483647) NOPReprocess(integer 0) THReads(integer 0) ///
         Level(cilevel) NOLOg LOg WLSiter(integer 1) ITERate(string) TRACE *]
     * qreg's display options; log and nolog show or hide the iteration log
     _get_diopts diopts, `options'
 
-    * qreg's wlsiter() and iterate() set the weighted least-squares start
-    * and the iteration limit of its simplex solver. They are checked as qreg
-    * checks them; the interior-point solver uses neither (its limit is
-    * maxiter()).
+    * wlsiter() only applies to qreg's simplex start. Both iteration
+    * limits below set the per-solve budget of the interior-point solver.
     if `wlsiter' < 1 {
         di as err "{p}{bf:wlsiter(`wlsiter')} must be a positive integer{p_end}"
         exit 198
     }
     if `"`iterate'"' != "" {
         capture confirm integer number `iterate'
-        if _rc | real(`"`iterate'"') <= 0 {
-            di as err "{p}{bf:iterate({it:#})} must be a nonnegative integer{p_end}"
+        if _rc | !inrange(real(`"`iterate'"'), 1, 2147483647) {
+            di as err "{p}{bf:iterate()} must be a positive integer up to 2147483647{p_end}"
             exit 198
         }
+        if "`maxiter'" != "" & real("`maxiter'") != `iterate' {
+            di as err "cqreg: iterate() and maxiter() specify different limits"
+            exit 198
+        }
+        local maxiter `iterate'
     }
-    * qreg under version 12 or earlier reports its old standard errors,
-    * which cqreg does not reproduce
-    if _caller() < 13 {
-        di as text "(note: cqreg reports qreg's standard errors of version 13 and later, not those of version " _caller() ")"
-    }
-
+    if "`maxiter'" == "" local maxiter 200
     * Least-squares partialling is not valid for the quantile-loss objective.
     if "`absorb'" != "" {
         di as error "cqreg: absorb() is not supported; use explicit factor-variable indicators"
-        exit 198
-    }
-    if `maxiter' < 1 {
-        di as error "cqreg: maxiter() must be positive"
         exit 198
     }
     * nopreprocess(#): # > 0 turns off the preprocessing of large samples
@@ -387,6 +401,7 @@ program define cqreg, eclass byable(recall) prop(sw mi)
     if "`verbose'" != "" quietly _ctools_clock __ct_called
     if `reg_rc' {
         _ctools_cleanup cqreg
+        if `reg_rc' == 430 & "`iterate'" != "" exit 498
         di as error "cqreg: regression failed (rc=`reg_rc')"
         exit `reg_rc'
     }

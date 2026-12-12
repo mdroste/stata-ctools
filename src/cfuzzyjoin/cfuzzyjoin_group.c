@@ -421,7 +421,8 @@ ST_retcode cfj_group(const char *args)
 
     ctools_filtered_data fd;
     ctools_filtered_data_init(&fd);
-    stata_retcode lrc = cfj_load(&fd, 1, 1 + nby, CTOOLS_LOAD_MARKER);
+    const int longtext = cfj_flag(args, "longtext") ? CFJ_LOAD_LONG : 0;
+    stata_retcode lrc = cfj_load(&fd, 1, 1 + nby, CTOOLS_LOAD_MARKER | longtext);
     if (lrc)
     {
         ctools_filtered_data_free(&fd);

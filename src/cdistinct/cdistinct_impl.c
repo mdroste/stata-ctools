@@ -10,12 +10,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static int missing_key(const stata_data *d, size_t row, int nkeys)
+static int missing_key(const stata_data *d, size_t row, int nkeys, double missval)
 {
     for (int k = 0; k < nkeys; k++)
     {
         const stata_variable *v = &d->vars[k];
-        if (v->type == STATA_TYPE_DOUBLE ? SF_is_missing(v->data.dbl[row])
+        if (v->type == STATA_TYPE_DOUBLE ? v->data.dbl[row] >= missval
                                          : !v->data.str[row] || !v->data.str[row][0])
             return 1;
     }
@@ -95,104 +95,162 @@ static ST_retcode cdistinct_grow(cdistinct_entry **table, size_t *capacity)
     return 0;
 }
 
-static ST_retcode cdistinct_hash_count(const stata_data *d, const int *keys, int nk, int missing,
-                                       size_t *total, size_t *distinct, int *sort)
+typedef struct
 {
-    cdistinct_entry *table = NULL;
-    size_t capacity = 0;
-    ST_retcode rc = 0;
-    double missval = SV_missval;
-    *total = *distinct = 0;
-    *sort = 0;
-    for (size_t i = 0; i < d->nobs; i++)
+    cdistinct_entry *entries;
+    size_t capacity, count;
+} cdistinct_table;
+
+/* Return 1 when the bounded table fills, -1 on allocation failure. */
+static inline int cdistinct_insert(cdistinct_table *t, const stata_data *d, const int *keys,
+                                   int nk, size_t row, uint64_t hash, size_t limit)
+{
+    if (!t->capacity && cdistinct_grow(&t->entries, &t->capacity))
+        return -1;
+    size_t slot = hash & (t->capacity - 1);
+    while (t->entries[slot].row)
     {
-        uint64_t hash;
-        if (!cdistinct_row_hash(d, i, nk, missing, missval, &hash))
-            continue;
-        (*total)++;
-        if (!capacity && (rc = cdistinct_grow(&table, &capacity)))
-            break;
-        size_t slot = hash & (capacity - 1);
-        while (table[slot].row)
+        if (t->entries[slot].hash == hash &&
+            !ctools_compare_rows(d, t->entries[slot].row - 1, keys, d, row, keys, nk))
+            return 0;
+        slot = (slot + 1) & (t->capacity - 1);
+    }
+    if (t->count >= t->capacity - t->capacity / 4)
+    {
+        if (t->capacity == limit)
+            return 1;
+        if (cdistinct_grow(&t->entries, &t->capacity))
+            return -1;
+        slot = hash & (t->capacity - 1);
+        while (t->entries[slot].row)
+            slot = (slot + 1) & (t->capacity - 1);
+    }
+    t->entries[slot] = (cdistinct_entry){row + 1, hash};
+    t->count++;
+    return 0;
+}
+
+/* Each partition retains just one row per distinct tuple. Merge these into
+ * the first partition by exact comparison, without numbering or sorting
+ * the groups. High cardinality anywhere falls back to sorting all rows. */
+static ST_retcode cdistinct_hash_count(const stata_data *d, const int *keys, int nk, int missing,
+                                       size_t *total, size_t *distinct, int *sort, int team)
+{
+    const size_t n = d->nobs;
+    const double missval = SV_missval;
+    /* At most 64 KiB per small trial, 256 KiB per large partition. */
+    const size_t limit = n >= 2 * MIN_OBS_PER_THREAD ? 16384 : 4096;
+    cdistinct_table *tables = calloc((size_t)team, sizeof(*tables));
+    if (!tables)
+        return 920;
+    size_t count = 0;
+    int failed = 0, full = 0;
+    #pragma omp parallel for schedule(static) num_threads(team) if (team > 1) \
+        reduction(+:count) reduction(|:failed,full)
+    for (int part = 0; part < team; part++)
+    {
+        cdistinct_table t = {0};
+        const size_t begin = n * (size_t)part / team, end = n * (size_t)(part + 1) / team;
+        for (size_t i = begin; i < end; i++)
         {
-            if (table[slot].hash == hash &&
-                !ctools_compare_rows(d, table[slot].row - 1, keys, d, i, keys, nk))
-                break;
-            slot = (slot + 1) & (capacity - 1);
-        }
-        if (table[slot].row)
-            continue;
-        if (*distinct >= capacity - capacity / 4)
-        {
-            /* Bound the trial table at 64 KiB. High-cardinality inputs then
-             * use the shared radix/merge sorter instead of a growing table. */
-            if (capacity == 4096)
+            uint64_t hash;
+            if (!cdistinct_row_hash(d, i, nk, missing, missval, &hash))
+                continue;
+            count++;
+            int rc = cdistinct_insert(&t, d, keys, nk, i, hash, limit);
+            if (rc)
             {
-                *sort = 1;
+                failed |= rc < 0;
+                full |= rc > 0;
                 break;
             }
-            if ((rc = cdistinct_grow(&table, &capacity)))
-                break;
-            slot = hash & (capacity - 1);
-            while (table[slot].row)
-                slot = (slot + 1) & (capacity - 1);
         }
-        table[slot] = (cdistinct_entry){i + 1, hash};
-        (*distinct)++;
+        tables[part] = t;
     }
-    free(table);
-    return rc;
+    for (int part = 1; !failed && !full && part < team; part++)
+        for (size_t i = 0; i < tables[part].capacity; i++)
+        {
+            cdistinct_entry entry = tables[part].entries[i];
+            if (!entry.row)
+                continue;
+            int rc = cdistinct_insert(tables, d, keys, nk, entry.row - 1, entry.hash, limit);
+            if (rc)
+            {
+                failed = rc < 0;
+                full = rc > 0;
+                break;
+            }
+        }
+    *sort = full;
+    *total = count;
+    *distinct = tables[0].count;
+    for (int part = 0; part < team; part++)
+        free(tables[part].entries);
+    free(tables);
+    return failed ? 920 : 0;
+}
+
+/* A nonmissing tuple cannot equal a tuple containing a missing field.
+ * Comparing with the immediate predecessor therefore counts each valid
+ * run once, including when a run straddles two partitions. */
+static int cdistinct_ordered(const stata_data *d, const int *keys, int nk, int missing,
+                             const perm_idx_t *order, size_t *total, size_t *distinct, int team)
+{
+    const double missval = SV_missval;
+    size_t count = 0, runs = 0;
+    int disorder = 0;
+    #pragma omp parallel for schedule(static) num_threads(team) if (team > 1) \
+        reduction(+:count,runs) reduction(|:disorder)
+    for (size_t i = 0; i < d->nobs; i++)
+    {
+        size_t row = order ? order[i] : i;
+        int cmp = i ? ctools_compare_rows(d, order ? order[i - 1] : i - 1, keys, d, row, keys, nk) : -1;
+        disorder |= cmp > 0;
+        if (!missing && missing_key(d, row, nk, missval))
+            continue;
+        runs += cmp != 0;
+        count++;
+    }
+    *total = count;
+    *distinct = runs;
+    return !disorder;
 }
 
 static ST_retcode cdistinct_fast_count(stata_data *d, const int *keys, int nk, int missing,
                                        size_t *total, size_t *distinct)
 {
-    size_t n = d->nobs, i = 0;
-    *total = *distinct = 0;
-    /* An ordered input needs neither a hash table nor a permutation. */
-    for (; i < n; i++)
-    {
-        int cmp = i ? ctools_compare_rows(d, i - 1, keys, d, i, keys, nk) : -1;
-        if (cmp > 0)
+    const size_t n = d->nobs;
+    int team = ctools_get_openmp_threads();
+    if (n < 2 * MIN_OBS_PER_THREAD)
+        team = 1;
+    else if ((size_t)team > n / MIN_OBS_PER_THREAD)
+        team = (int)(n / MIN_OBS_PER_THREAD);
+
+    /* Reject disorder cheaply before committing to a full ordered scan. */
+    size_t probe = n < 64 ? n : 64, i;
+    for (i = 1; i < probe; i++)
+        if (ctools_compare_rows(d, i - 1, keys, d, i, keys, nk) > 0)
             break;
-        if (!missing && missing_key(d, i, nk))
-            continue;
-        if (cmp || !*total)
-            (*distinct)++;
-        (*total)++;
-    }
-    if (i == n)
+    if (i >= probe && cdistinct_ordered(d, keys, nk, missing, NULL, total, distinct, team))
         return 0;
-    if (i < n)
-    {
-        int sort = 0;
-        ST_retcode rc = cdistinct_hash_count(d, keys, nk, missing, total, distinct, &sort);
-        if (rc || !sort)
-            return rc;
-        if (n > SIZE_MAX / sizeof(*d->sort_order))
-            return 920;
-        /* stata_data owns this buffer and releases it with aligned_free. */
-        d->sort_order = ctools_cacheline_alloc(n * sizeof(*d->sort_order));
-        if (!d->sort_order)
-            return 920;
-        for (size_t j = 0; j < n; j++)
-            d->sort_order[j] = j;
-        rc = ctools_stata_rc(ctools_order_stable(d, keys, nk));
-        if (rc)
-            return rc;
-    }
-    *total = *distinct = 0;
-    size_t previous = 0;
-    for (size_t p = 0; p < n; p++)
-    {
-        size_t row = d->sort_order ? d->sort_order[p] : p;
-        if (!missing && missing_key(d, row, nk))
-            continue;
-        if (!*total || ctools_compare_rows(d, previous, keys, d, row, keys, nk))
-            (*distinct)++;
-        (*total)++;
-        previous = row;
-    }
+
+    int sort = 0;
+    ST_retcode rc = cdistinct_hash_count(d, keys, nk, missing, total, distinct, &sort, team);
+    if (rc || !sort)
+        return rc;
+    if (n > SIZE_MAX / sizeof(*d->sort_order))
+        return 920;
+    /* stata_data owns this buffer and releases it with aligned_free. */
+    d->sort_order = ctools_cacheline_alloc(n * sizeof(*d->sort_order));
+    if (!d->sort_order)
+        return 920;
+    #pragma omp parallel for schedule(static) num_threads(team) if (team > 1)
+    for (size_t j = 0; j < n; j++)
+        d->sort_order[j] = j;
+    rc = ctools_stata_rc(ctools_order_stable(d, keys, nk));
+    if (rc)
+        return rc;
+    cdistinct_ordered(d, keys, nk, missing, d->sort_order, total, distinct, team);
     return 0;
 }
 
@@ -236,8 +294,9 @@ ST_retcode cdistinct_main(const char *args)
     for (int k = 0; k < nk; k++)
         cols[k] = k + 1;
     t_parse = ctools_timer_seconds();
+    int selection = ctools_parse_bool_option(args, "skipif") ? CTOOLS_LOAD_SKIP_IF : CTOOLS_LOAD_MARKER;
     rc = ctools_stata_rc(ctools_data_load(&fd, cols, nk, 1, SF_nobs(),
-                                          CTOOLS_LOAD_MARKER | CTOOLS_LOAD_NO_SORT_ORDER));
+                                          selection | CTOOLS_LOAD_NO_SORT_ORDER));
     if (rc)
         goto done;
     t_load = ctools_timer_seconds();

@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "creghdfe##syntax"}{...}
 {viewerjumpto "Description" "creghdfe##description"}{...}
 {viewerjumpto "Options" "creghdfe##options"}{...}
@@ -28,19 +28,20 @@
 {synopthdr}
 {synoptline}
 {syntab:Model}
+{synopt:{opt compat(reghdfe)}}run the installed {cmd:reghdfe} for the entire fit{p_end}
 {synopt:{opt a:bsorb(absvars[, suboptions])}}categorical variables representing fixed effects to absorb, with optional heterogeneous slopes and {it:newvar}{cmd:=} targets; optional; suboptions {opt save:fe} (or {opt g:enerate}), {opt replace}, {opt noi:sily}{p_end}
 {synopt:{opt noab:sorb}}absorb only the constant (the default without {opt absorb()}){p_end}
 {synopt:{opt nocon:stant}}do not report {cmd:_cons}{p_end}
 {synopt:{opt keepsin:gletons}}keep singleton groups{p_end}
 {synopt:{opt dof:adjustments(doftype)}}degrees of freedom adjustment method{p_end}
-{synopt:{opt group:var(newvar)}}save mobility group identifier{p_end}
-{synopt:{opt g:roup(groupvar)}}group identifier; one regression row per group, with model variables constant within groups{p_end}
+{synopt:{opt groupv:ar(newvar)}}save the mobility group identifier in a new variable{p_end}
+{synopt:{opt g:roup(groupid)}}use an existing group identifier to fit one row per group, with model variables constant within groups{p_end}
 {synopt:{opt i:ndividual(indvar)}}individual identifier, with {opt group()}; include {it:indvar} in {opt absorb()} to absorb individual fixed effects{p_end}
 {synopt:{opt ag:gregation(mean|sum)}}how the individual effects add up within a group; default {cmd:mean}{p_end}
 
 {syntab:SE/Robust}
 {synopt:{opt vce(vcetype)}}variance estimator; {opt un:adjusted} (default; also {opt ols} or {opt conventional}), {opt r:obust}, {opt cl:uster} {it:clustvars}, {opt dk:raay} [{it:#}], {opt conl:ey} {it:#}{cmd:,} {it:conleyopts}, or {opt boot:strap}[{cmd:,} {it:bootopts}]{p_end}
-{synopt:{opt cl:uster(clustvars)}}synonym for {opt vce(cluster} {it:clustvars}{opt )}{p_end}
+{synopt:{opt cl:uster(clustvars)}}synonym for {opt vce(cluster clustvars)}{p_end}
 {synopt:{opt fevce(bootstrap[, feopts])}}bootstrap standard errors of the {opt savefe} fixed effects{p_end}
 {synopt:{opt wild:bootstrap}[{opt (wildopts)}]}wild (cluster) bootstrap p-values and confidence intervals of the coefficients{p_end}
 
@@ -80,6 +81,12 @@
 {pstd}
 {opt aweight}s, {opt fweight}s, and {opt pweight}s are allowed; see {help weight}.
 {opt pweight}s imply {opt vce(robust)} unless clustering is specified.
+
+{pstd}
+{bf:Protect existing variables.} A successful fit with the compiled estimator
+drops every variable whose name starts with {cmd:__hdfe}, even without
+{opt savefe} or {opt absorb()}. Rename any such variables you want to keep
+before fitting the model.
 
 
 {marker description}{...}
@@ -127,11 +134,21 @@ deficient.
 {pstd}
 Typing {cmd:creghdfe} without arguments replays the results with the same
 options as estimation. {cmd:creghdfe} accepts {cmd:reghdfe}'s solver and memory
-options (see {it:Convergence} below). {cmd:reghdfe}'s {opt version(3)} and
-{opt version(5)} are not allowed (error 198); {opt version()} with any other
-number is not allowed (error 9), as in {cmd:reghdfe}. {cmd:reghdfe}'s
-programming options {opt nopartialout}, {opt noregress}, {opt keepmata}, and
-{opt varlist_is_touse} are not allowed (error 198).
+options (see {it:Convergence} below). Use {opt compat(reghdfe)} for
+{opt version(3)} and {opt version(5)}, which require the corresponding
+historical ado files, and for the Mata programming options {opt nopartialout},
+{opt noregress}, {opt keepmata} and {opt varlist_is_touse}. These options
+return error 198 on the compiled path. To use the retained Mata object,
+load the reference class with {cmd:quietly include reghdfe.mata, adopath}
+in a clean Mata session. {opt noregress} makes the partialled data available
+as {cmd:HDFE.solution.data}. Staged calls have no fitted model to replay.
+The compiled estimator requires at least two retained clusters in each
+cluster dimension (error 498).
+
+{pstd}
+The compiled path requires at most 2,147,483,647 observations in
+memory (error 920), even for a smaller selection. Use {opt compat(reghdfe)}
+to run the original command subject to its own limits.
 
 
 {marker options}{...}
@@ -167,13 +184,19 @@ A term may be preceded by {it:newvar}{cmd:=} to save its estimates in
 synonym {opt generate}) saves every effect not so named, in {cmd:__hdfe1__},
 {cmd:__hdfe2__}, etc. (and {cmd:__hdfe1__Slope1}, ... for slopes), numbered by
 term. A saved slope is the coefficient of the level, not its product with the
-slope variable. As in {cmd:reghdfe}, each run first drops any variables named
-{cmd:__hdfe*}, so reruns and {helpb bootstrap} work with {opt savefe}. Other
-output names must be new; suboption {opt replace} allows an existing
-{it:newvar} target to be replaced, but {it:newvar}{cmd:Slope}{it:#} must still
-be new. Suboption {opt noisily} displays the absorbed effects as parsed; other
-suboptions are not allowed (error 198). Individual fixed effects depend on the
-normalization used.
+slope variable.
+
+{pmore}
+At the end of a successful fit, the compiled estimator drops existing
+{cmd:__hdfe*} variables before writing any new ones.
+To overwrite a named effect, specify {opt replace}
+inside {opt absorb()}, as in {cmd:absorb(fe=firm, replace)}. The associated
+slope variables ({cmd:feSlope1}, {cmd:feSlope2}, ...) must still be new.
+Suboption {opt noisily} displays the absorbed effects as parsed. Other
+suboptions are not allowed (error 198).
+
+{pmore}
+Individual fixed effects depend on the normalization used.
 They are calculated iteratively, subject to {opt iterate()}, and sum to y - xb -
 residual; with slopes, each effect's intercept and slopes are fitted together
 within each level, as {cmd:reghdfe} does. On a poorly connected graph (low
@@ -198,7 +221,7 @@ marked {cmd:?} in the table and in column {cmd:Inexact?} of
 {cmd:e(dof_table)}.
 
 {phang}
-{opt group(groupvar)}, {opt individual(indvar)}, and {opt aggregation(mean|sum)}
+{opt group(groupid)}, {opt individual(indvar)}, and {opt aggregation(mean|sum)}
 fit {cmd:reghdfe}'s models of group outcomes with individual fixed effects. The
 data have one observation per group and individual, such as a patent and each
 of its inventors. The dependent variable, regressors, cluster variables, and
@@ -213,11 +236,11 @@ their sum with {cmd:aggregation(sum)}. As in {cmd:reghdfe}, each individual
 costs one degree of freedom and none is counted as redundant (marked {cmd:?}),
 and a group with an individual found in no other group is a singleton. The
 fixed effects are solved by LSMR, as with {cmd:reghdfe}'s
-{cmd:technique(lsmr)}, to {opt tolerance()}/100. {opt individual()} may not be
-combined with fweights, heterogeneous slopes, {opt savefe} or
-{it:newvar}{cmd:=} targets, {opt vce(bootstrap)}, {opt fevce()},
-{marker wild_bootstrap}{...}
-{opt wildbootstrap()}, or {opt groupvar()}. With aweights or pweights, the
+{cmd:technique(lsmr)}, to {opt tolerance()}/100. With {opt individual()},
+the compiled estimator excludes fweights, heterogeneous slopes, {opt savefe},
+{it:newvar}{cmd:=} on the individual effect, {opt vce(bootstrap)},
+{opt fevce()}, {opt wildbootstrap()} and {opt groupvar()}. A named target
+on a different effect is allowed. With aweights or pweights, the
 estimates are the weighted least-squares fit (the regression on explicit
 individual-share variables), which {cmd:reghdfe} 6.13.1 does not produce.
 
@@ -227,7 +250,8 @@ the other effects as usual.
 
 {phang}
 {opt groupvar(newvar)} creates a new variable containing the mobility group
-identifier for each observation. As in {cmd:reghdfe}, mobility groups are
+identifier for each observation. Its shortest abbreviation is {opt groupv()}.
+As in {cmd:reghdfe}, mobility groups are
 connected components in the network formed by the first two fixed effects that
 are not nested within the cluster variable, and no variable is created when no
 such pair exists or degrees of freedom are not adjusted for mobility groups
@@ -266,7 +290,7 @@ coefficient block, changing only the constant's row and column.
 degrees of freedom. {opt wildbootstrap} takes one cluster variable.
 
 {phang}
-{opt vce(dkraay} [{it:#}]{opt )} computes Driscoll-Kraay standard errors,
+{cmd:vce(dkraay} [{it:#}]{cmd:)} computes Driscoll-Kraay standard errors,
 robust to heteroskedasticity and to correlation across panels and over time,
 as {cmd:reghdfe} does. The data must be {helpb tsset} or {helpb xtset} with a time
 variable. The moments are summed within each time period and a Bartlett kernel
@@ -278,7 +302,7 @@ periods cost none. {cmd:e(dkraay_bw)} is the bandwidth used.
 
 {marker conley}{...}
 {phang}
-{opt vce(conley} {it:#}{cmd:,} {opt lat:itude(varname)} {opt lon:gitude(varname)} [{it:conleyopts}]{opt )}
+{cmd:vce(conley} {it:#}{cmd:,} {opt lat:itude(varname)} {opt lon:gitude(varname)} [{it:conleyopts}]{cmd:)}
 computes Conley (1999) standard errors, robust to heteroskedasticity, to
 spatial correlation between observations up to {it:#} kilometers apart, and
 optionally to serial correlation within each panel unit. This is a
@@ -291,9 +315,9 @@ follows {opt vce(robust)}. The cutoff may also be given as
 {opt distcutoff(#)}. {it:conleyopts} are
 
 {p2colset 12 34 36 2}{...}
-{p2col:{opt t:ime(varname)}}time variable, in its own units; spatial correlation is counted within a period. Default: the {helpb tsset}/{helpb xtset} time variable, if any, in periods of its delta (below){p_end}
+{p2col:{opt t:ime(varname)}}time variable, in its own units; spatial correlation is counted within a period. Default: the {helpb tsset} or {helpb xtset} time variable, if any, in periods of its delta (below){p_end}
 {p2col:{opt p:anel(varname)}}panel unit for serial correlation (also {opt id()}). Default: the {helpb xtset} panel variable, if any{p_end}
-{p2col:{opt notime} {opt nopanel}}ignore the {helpb tsset}/{helpb xtset} variables{p_end}
+{p2col:{opt notime} {opt nopanel}}ignore the {helpb tsset} or {helpb xtset} variables{p_end}
 {p2col:{opt lag:cutoff(#)}}serial correlation within a unit up to {it:#} periods apart (default 0){p_end}
 {p2col:{opt bart:lett}}Bartlett (conical) spatial kernel, 1 - d/{it:#}, instead of the uniform one{p_end}
 {p2col:{opt acr:eg}}{cmd:acreg}'s conventions instead of {cmd:ols_spatial_HAC}'s (below){p_end}
@@ -319,13 +343,13 @@ get weight 1 (with {opt hac}, 1 - |t1 - t2|/({opt lagcutoff()} + 1)), or, with
 {opt lagcutoff(0)}, only those of the same period; and V takes the lower
 triangle of {cmd:acreg}'s product. Without a panel variable each observation
 is its own unit.
-With the {helpb tsset}/{helpb xtset} time variable (no {opt time()}) the
+With the {helpb tsset} or {helpb xtset} time variable (no {opt time()}) the
 time values are divided by its delta, so that {opt lagcutoff()} and
 {opt lagdistcutoff()} count periods (weekly dates with {cmd:delta(7)}:
 {cmd:lagcutoff(2)} is two weeks); with {opt time()} they are in the units of
 that variable, as in both references. Longitudes are not wrapped at
-{c +-}180: two points on either side of the date line are as far apart as
-their longitudes say (as in both references). On test data the slope
+±180°. As in both references, the distance calculation uses the full
+difference in longitude across the date line. On test data the slope
 covariances matched
 {cmd:ols_spatial_HAC} on two-way demeaned data within 2e-13 and {cmd:acreg}
 with {opt pfe1()} and {opt pfe2()} within 1e-12, relative. {cmd:e(conley_pairs)}
@@ -342,7 +366,7 @@ specified; {opt vce(unadjusted)} and {opt vce(ols)} are not allowed, as in
 
 {marker bootstrap}{...}
 {phang}
-{opt vce(bootstrap} [{cmd:,} {it:bootopts}]{opt )} computes bootstrap standard
+{cmd:vce(bootstrap} [{cmd:,} {it:bootopts}]{cmd:)} computes bootstrap standard
 errors (a pairs bootstrap: observations or clusters are resampled with
 replacement). {cmd:reghdfe} has no such option. It is much faster than the
 {helpb bootstrap} prefix. The results are those {cmd:vce(bootstrap)} posts
@@ -363,7 +387,7 @@ sample's is missing, as with the {cmd:bootstrap} prefix. {it:bootopts} are:
 {p2col:{opt mse}}center the variance on {cmd:e(b)} instead of the replicate mean ({cmd:e(vcetype)} is then {cmd:Bstrap *} and {cmd:e(mse)} is {cmd:mse}, as with {cmd:bootstrap}){p_end}
 {p2col:{opt l:evel(#)}}level of the posted intervals and of the table at estimation; the command's own {opt level()} sets it too, and the two may not differ{p_end}
 {p2col:{opt nodots}, {opt dots(#)}}progress display{p_end}
-{p2col:{opt sav:ing(filename}[{cmd:,} {opt replace} {opt double} {opt every(#)}]{opt )}}save the replicates' coefficients as {helpb bootstrap} saves them{p_end}
+{p2col:{cmdab:sav:ing(}{it:filename}[{cmd:,} {opt replace} {opt double} {opt every(#)}]{cmd:)}}save the replicates' coefficients as {helpb bootstrap} saves them{p_end}
 {p2colreset}{...}
 
 {pmore}
@@ -401,7 +425,7 @@ them.
 
 {marker fe_bootstrap}{...}
 {phang}
-{opt fevce(bootstrap} [{cmd:,} {it:feopts}]{opt )} computes bootstrap standard
+{cmd:fevce(bootstrap} [{cmd:,} {it:feopts}]{cmd:)} computes bootstrap standard
 errors of the fixed effects that {opt absorb(..., savefe)} saves, by the same
 pairs bootstrap. It requires {opt savefe}. Each replicate re-estimates the model
 on its resample and recovers the effects of the levels it contains; a level's
@@ -447,13 +471,14 @@ thinly connected. {cmd:creghdfe} then displays a warning (also on replay), and
 {cmd:e(fe_norm_warning)} is 1. The summed effect d is identified, so its
 standard errors from {opt dse()} do not depend on the normalization.
 
+{marker wild_bootstrap}{...}
 {phang}
 {opt wildbootstrap}[{opt (wildopts)}] adds wild bootstrap p-values and
 confidence intervals for the coefficients, after the analytic fit: e(b),
 e(V) and the coefficient table are unchanged, and a second table reports,
 for each tested coefficient, the bootstrap p-value of H0: b = 0 and the
 interval found by inverting the bootstrap test. It needs {opt vce(robust)}
-or {opt vce(cluster} {it:clustvar}{opt )}; with clusters it is the wild
+or {opt vce(cluster clustvar)}; with clusters it is the wild
 cluster bootstrap, and with {opt vce(robust)} it draws one weight per
 observation. By default the null hypothesis is imposed (WCR, the restricted
 wild cluster bootstrap). The algorithm and its conventions are those of
@@ -528,6 +553,7 @@ effects, or explicit solver options select the method of alternating
 projections (MAP); {opt iterate()} below 1000 also selects MAP.
 
 {phang}
+{opt iterate(.)} sets a cap of 2,147,483,646.
 {opt iterate(#)} specifies a positive maximum number of iterations for the
 solver (and for recovering {opt savefe} effects). The default is
 {cmd:16000}. Without {opt individual()}, a limit below 1000 selects MAP
@@ -555,6 +581,15 @@ unlikely to converge; {cmd:rand_kaczmarz} is not allowed (error 3498), as in
 at its default, selects MAP. The estimates agree within the tolerance.
 
 {phang}
+{opt compat(reghdfe)} runs the installed {cmd:reghdfe} and requires its
+dependencies. Use it with more than ten expanded intercepts and slopes or
+to combine {opt individual()} with heterogeneous slopes or {opt groupvar()}.
+For example, {cmd:creghdfe y x, group(p) individual(j) absorb(a##c.z j) compat(reghdfe)}.
+The reference command controls speed, weighting, saved results, prediction
+and replay. {cmd:e(cmd)} is {cmd:reghdfe} and {cmd:e(ctools_cmd)} is
+{cmd:creghdfe}. Use reference estimation options for these calls.
+
+{phang}
 {opt technique(map)} runs the method of alternating projections (MAP),
 {cmd:reghdfe}'s default iteration, in place of the default direct solve for
 the coefficients of the fixed effects. The estimates agree to within
@@ -567,9 +602,11 @@ is {cmd:creghdfe}. They require {cmd:reghdfe} and use its speed. Ordinary
 fits and individual-effects LSMR continue to use the compiled plugin. {cmd:technique(cg)} is not allowed (error 3498), as
 in {cmd:reghdfe}. Without {opt individual()}, {opt preconditioner(str)}
 also selects MAP. The individual-effects LSMR uses diagonal preconditioning.
-{opt prune}, {opt poolsize(#)}, {opt compact}, {opt fastregress} and
-{opt parallel(#)} ({cmd:reghdfe}'s memory, speed and worker-process options)
-are accepted and have no effect; {opt threads()} sets the number of threads.
+Specify {opt compat(reghdfe)} for other preconditioners or for
+{opt poolsize(#)}, {opt compact}, {opt fastregress} and {opt parallel(#)}.
+They control resources on the installed estimator only. A smaller pool does
+not guarantee a lower memory peak. {opt threads()} sets the compiled
+thread limit. {cmd:reghdfe} 6 disables {opt prune}.
 
 {phang}
 {cmd:reghdfe}'s undocumented solver properties may be set as in
@@ -580,7 +617,7 @@ are accepted and have no effect; {opt threads()} sets the number of threads.
 and posts no estimates, even with {opt abort(0)}; check fixed-effect
 connectivity and scaling.
 {opt miniter(#)}, {opt min_ok(#)}, {opt accel_start(#)}, and
-{opt accel_freq(#)} are accepted and have no effect. Any other
+{opt accel_freq(#)} require {opt compat(reghdfe)} to change the reference solver's schedule. Any other
 {it:key}{cmd:(}{it:value}{cmd:)} is not allowed (error 198), as in
 {cmd:reghdfe}.
 
@@ -605,17 +642,24 @@ the two forms may be given (error 198 otherwise).
 {dlgtab:Data recovery}
 
 {pstd}
-By default, an error or interruption removes new output variables and clears
-{cmd:e()}. Failure to converge within the iteration limit returns error 430
-unless you specify {opt abort(0)}.
+By default, the compiled estimator removes new variables after an error or
+interruption. It replaces existing variables only after the fit, any
+requested bootstrap and the display of results have succeeded.
+
+{pstd}
+If you use {cmd:capture}, check {cmd:_rc} before using {cmd:e()}. An early
+error, such as an unknown variable in {opt absorb()} (error 111), can leave
+the previous estimates in place. Once the compiled estimator starts preparing
+the estimation sample, a failure clears {cmd:e()}. For example, {cmd:if 0}
+leaves an empty sample (error 2001). Failure to converge within the
+iteration limit returns error 430 unless you specify {opt abort(0)}.
 
 {phang}
 {opt snapshot} uses {help preserve} to copy the whole dataset for recovery.
 Stata may write the copy to disk when it exceeds {cmd:c(max_preservemem)}.
 
 {phang}
-{opt fast} skips data recovery. An error or interruption can leave partially
-filled output variables. It cannot be combined with {opt snapshot}.
+{opt fast} skips data recovery. It cannot be combined with {opt snapshot}.
 
 
 {dlgtab:Reporting}
@@ -660,8 +704,10 @@ absorbed effects. {opt stdp} gives its standard error. Estimate with
 
 {pstd}
 Residual and fixed-effect output variables are missing outside the estimation
-sample. Their names, including those from {opt groupvar()} and {opt savefe},
-must be distinct new variables.
+sample. Use distinct names for all outputs. Supply new names to
+{opt residuals(newvar)} and {opt groupvar(newvar)}. Bare {opt residuals}
+replaces {cmd:_reghdfe_resid}, and {cmd:absorb(fe=firm, replace)} allows
+{cmd:fe} to replace an existing variable.
 
 {marker examples}{...}
 {title:Examples}
@@ -749,7 +795,7 @@ must be distinct new variables.
 {synopt:{cmd:e(conley_lagdist)}, {cmd:e(conley_hac)}}{opt lagdistcutoff()} and {opt hac} (if {cmd:vce(conley, acreg)}){p_end}
 {synopt:{cmd:e(conley_pairs)}}pairs with nonzero weight, ordered, each observation with itself included (if {cmd:vce(conley)}){p_end}
 {synopt:{cmd:e(conley_periods)}, {cmd:e(conley_units)}}periods and panel units (if {cmd:vce(conley)}){p_end}
-{synopt:{cmd:e(conley_tdelta)}}the delta the {helpb tsset}/{helpb xtset} times were divided by, if not 1 (if {cmd:vce(conley)}){p_end}
+{synopt:{cmd:e(conley_tdelta)}}the delta the {helpb tsset} or {helpb xtset} times were divided by, if not 1 (if {cmd:vce(conley)}){p_end}
 {synopt:{cmd:e(fe_N_reps)}}replicates run for the fixed effects (if {cmd:fevce(bootstrap)}){p_end}
 {synopt:{cmd:e(fe_split_reps)}}replicates in which a connected set of levels split (if {cmd:fevce(bootstrap)}){p_end}
 {synopt:{cmd:e(fe_norm_warning)}}1 with two or more absorbed effects: the normalization caveat applies (if {cmd:fevce(bootstrap)}){p_end}
@@ -847,10 +893,9 @@ which may have a newer development version.{p_end}
 {p2colreset}{...}
 
 {pstd}
-{cmd:creghdfe} follows this version even if another version of {cmd:reghdfe}
-is installed. {cmd:which reghdfe} shows the version installed on your machine.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+{cmd:which reghdfe} shows the version installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:creghdfe} at

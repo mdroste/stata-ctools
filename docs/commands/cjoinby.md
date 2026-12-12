@@ -38,7 +38,7 @@ observations. The result replaces the data in memory.
 
 ```stata
 cjoinby [varlist] using filename [, unmatched(none|both|master|using) update replace ///
-    _merge(varname) nolabel threads(#) verbose snapshot fast]
+    _merge(varname) nolabel threads(#) verbose snapshot fast compat(joinby)]
 ```
 
 Without a varlist, the join is on the variables the two datasets have in
@@ -151,6 +151,11 @@ them).
 | `r(keyvars)` | Key variable names |
 
 ## Differences from joinby
+
+Use `compat(joinby)` to give the installed `joinby` the original keys and
+options. This reproduces its abbreviation rules, empty-file errors, pairing
+order and placement of `e(sample)`. The original supplies its own returned
+results and failure behavior. Omit `fast` and `snapshot` on this route.
 
 - The order of observations within ties is fixed (see above).
 - Without a varlist, the common variables are found by their exact names;

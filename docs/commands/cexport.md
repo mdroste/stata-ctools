@@ -6,7 +6,8 @@ SAS7BDAT, SAS XPORT5/8, SPSS SAV, and ESRI shapefiles. See
 
 ## Format examples
 
-These templates use your own files and variables.
+These templates use your own files and variables. The examples with
+`replace` overwrite the named files. Use an empty directory to try them.
 
 ```stata
 cexport excel using "output.xls", firstrow(variables) replace
@@ -24,6 +25,46 @@ Excel writers support `sheet(..., modify)`, `sheet(..., replace)`, adding
 worksheets, and `keepcellfmt` (see [Excel export](#excel-export) below). When
 an XLSX edit overwrites part of a shared formula, the other cells keep their
 formulas; Excel recalculates formulas when the workbook is next opened.
+
+## Dataset size
+
+For more than 2,147,483,647 observations in memory, the default is error
+920 even if `if` or `in` selects fewer rows. Above the limit, `compat(export)`
+uses Stata's writer for delimited text, Excel, dBase, SPSS, XPORT5, XPORT8,
+shapefiles and SAS (if `export_sas` is installed). Parquet has no fallback.
+XPORT5 still returns error 920 above the limit if you combine `if` and
+`replace`. See [observation limits](../IO_PARITY.md#observation-limits).
+
+At or below the limit, `compat(export)` calls Stata's writer for
+[Excel](#excel-export). The compiled [XPORT writers](#statistical-format-selections)
+use it to change how they handle empty selections (XPORT5) or choose
+observations (XPORT8). Other formats do
+not accept it at these sizes. The selection and quoting rules below
+describe plugin exports. Stata's writer can copy data and uses its own
+options, quoting, file handling, size limits and stored results.
+
+## Statistical format selections
+
+With a filename alone, `cexport` writes the source variables in order.
+In dBase, `if` applies to the range selected by `in`, so `if _n<=2 in 5/10`
+writes observations 5 and 6. The 255-variable limit counts source variables.
+The 1,000,000,000-row limit counts selected records. A larger selection
+returns error 901 before publication.
+
+SPSS and XPORT8 keep business dates as numeric indexes. A note identifies
+each `%tb` column. Retain the original calendar to interpret the indexes.
+
+An empty XPORT5 selection writes no files and returns `r(N)=0`. Use
+`compat(export)` to stop with error 2000 instead. Both modes leave any
+existing transport file and companion files intact, even with `replace`.
+
+XPORT8 keeps all selected rows by default. Use `compat(export)` to reproduce
+Stata's sample rules with `if` or `in`. That mode omits rows with missing
+selected numeric values and drops every row if any selected variable is a
+string. With no qualifier, both modes keep all rows.
+
+SAS, SPSS and XPORT8 can convert dates while writing when variable slots are
+scarce. An `if` qualifier still needs a slot for the sample marker.
 
 ## Parquet
 
@@ -108,7 +149,7 @@ cexport delimited [varlist] using filename [if] [in] [, options]
 |--------|-------------|
 | `novarnames` | Do not write variable names as header row (`novar`, as with `export delimited`) |
 | `quote` | Quote all string fields (`q`) |
-| `noquoteif` | Never quote strings, even if they contain delimiters |
+| `noquoteif` | Disable automatic quoting for delimiters and double quotes. An explicit `quote` still applies. |
 | `datafmt` | Apply numeric and date/time display formats |
 | `nolabel` | Write numeric codes instead of value-label text |
 | `datestring(fmt)` | Write date/time variables as strings using a common Stata format |
@@ -170,11 +211,33 @@ cexport delimited using output.csv, quote replace
 
 | Mode | Behavior |
 |------|----------|
-| Default | Quote strings containing the delimiter or a quotation mark; as with `export delimited`, a line break or leading or trailing spaces alone do not quote a field |
+| Default | Quote strings containing the delimiter or a double quote. A line break or padding alone does not trigger quoting. |
 | `quote` | Quote all string fields unconditionally |
-| `noquoteif` | Never quote fields. Delimiters or newlines within a value may then be read as field or row boundaries |
+| `noquoteif` | Disable automatic quoting. Delimiters within a string can create extra columns. |
+| `quote noquoteif` | Quote every string field |
 
-Embedded quotes within strings are escaped by doubling them (`"` becomes `""`).
+Inside quoted fields, double quotes are doubled (`"` becomes `""`).
+The rules apply to strings and value label text. Display-formatted
+numeric values are unquoted.
+
+**Multiline text can split one observation into several rows.** Use
+`quote` when exporting and `bindquotes(strict)` when
+[importing](cimport.md#delimited-text). Increase `maxquotedrows()`
+on import for fields that span more than 20 lines.
+
+Run this example as one do-file. It checks that the two-line note
+survives the round trip and restores the data originally in memory.
+
+```stata
+preserve
+sysuse auto, clear
+tempfile notes
+generate note = "first" + char(10) + "second" in 1
+cexport delimited make note using "`notes'" in 1, quote
+cimport delimited using "`notes'", clear varnames(1) bindquotes(strict)
+assert _N == 1 & note == "first" + char(10) + "second"
+restore
+```
 
 ### Output format
 
@@ -199,13 +262,22 @@ XLSX workbook. `cell(start)` sets the upper-left cell the data are written to
 `.xls` gets a binary workbook, and any other name (`.xlsm`, `.xltx`, `.dat`, `.csv`...) is kept and holds an
 XLSX workbook. Sheet names and filenames may contain spaces. As in Stata, `sh()`, `date()` and `miss()` abbreviate `sheet()`, `datestring()` and `missing()`, and `val()` abbreviates `vallabfile()` (XPORT5). `threads(#)` also limits the threads used for Excel export.
 
-Delimited, Excel and Parquet exports write a temporary file in the destination directory
-and rename it when done, so the directory must allow new files, and a failed
-export leaves an existing file unchanged. Without `replace`, `cexport` exits
-with an error if the file exists, even if another process creates it during the
-export. As with `export`, `replace` replaces a symbolic link with a regular file
+The compiled delimited, Excel and Parquet writers use a temporary file in
+the destination directory and rename it when done. The directory must allow
+new files. A failed export leaves an existing file unchanged. Without
+`replace` or a worksheet update, an existing file is an error even if
+another process creates it during the export. As with `export`,
+`replace` replaces a symbolic link with a regular file
 (its target is not changed), `sheet(..., modify)` writes through the link, and a
 write-protected file is not replaced.
+
+Use `compat(export)` for Stata's Excel date representations and `locale()`
+handling when creating a workbook or replacing one in full. In this mode,
+an existing workbook without `replace` gives error 602 even when adding,
+modifying or replacing a single worksheet. The compiled writer uses
+Unicode and reports differences in date representations.
+See the [Excel mapping](../IO_PARITY.md#export). Only the compiled writer
+edits existing sheets. It refuses BIFF5 edits (610) and chart targets (601).
 
 New Excel workbooks use the 1900 date system; edits preserve the existing workbook's date system. Daily dates retain their calendar day;
 `%tc` retains milliseconds as fractional days, and `%tC` is converted to `%tc`

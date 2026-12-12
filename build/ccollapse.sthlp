@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "ccollapse##syntax"}{...}
 {viewerjumpto "Description" "ccollapse##description"}{...}
 {viewerjumpto "Options" "ccollapse##options"}{...}
@@ -82,6 +82,7 @@ If {it:stat} is not specified, {opt mean} is assumed.
 {synopt :{opt frame(name)}}accepted for {cmd:collapse} compatibility; no effect{p_end}
 {synoptline}
 {syntab:Advanced}
+{synopt:{opt compat(collapse)}}run collapse to reproduce its summation order and weighted percentile ranks{p_end}
 {synopt :{opt thr:eads(#)}}maximum number of threads to use{p_end}
 {synopt :{opt v:erbose}}display timing breakdown{p_end}
 {synoptline}
@@ -123,6 +124,11 @@ asks for a statistic of a string variable other than {opt first}, {opt last},
 {opt firstnm} and {opt lastnm}, {cmd:ccollapse} exits with {cmd:collapse}'s
 error message and return code.
 
+{pstd}
+The compiled path requires at most 2,147,483,647 observations in
+memory (error 920), even for a smaller selection. Use {opt compat(collapse)}
+to run the original command subject to its own limits.
+
 
 {marker options}{...}
 {title:Options}
@@ -160,6 +166,12 @@ after every statistic has been computed, so the original data remain after
 {phang}
 {opt threads(#)} sets the maximum number of threads (1–256).
 {cmd:threads(0)}, the default, uses the {help ctools##threads:ctools setting}.
+
+{phang}
+{opt compat(collapse)} runs {cmd:collapse} under the caller's version, including its summation
+order. Use this for exact reproduction of weighted percentiles when a target
+falls at a boundary between widely separated observations. The plugin's
+scalars are not updated.
 
 {phang}
 {opt verbose} displays a timing breakdown.
@@ -323,10 +335,9 @@ follows the syntax and results of {cmd:collapse}.
 {p2colreset}{...}
 
 {pstd}
-{cmd:ccollapse} follows {cmd:collapse} as it behaves in this Stata release.
-{cmd:which collapse} shows the version of {cmd:collapse.ado} in your Stata.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+{cmd:which collapse} shows the version installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:ccollapse} at

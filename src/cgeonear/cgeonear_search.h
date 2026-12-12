@@ -20,6 +20,7 @@ typedef struct
     int sphere;   /* great-circle distances (else the ellipsoid) */
     int miles;    /* report miles */
     size_t k;     /* nearcount() */
+    int diagnostics; /* verbose only: inspect the first omitted neighbor */
     size_t limit; /* long form: limit(), SIZE_MAX when not given */
     double r;     /* sphere radius, km */
     cgeo_ellipsoid e;
@@ -52,6 +53,7 @@ typedef struct
     double *dist;
     size_t nout;
     size_t evals;
+    size_t tied_bases, failed_pairs; /* verbose: split ties and retained failures */
 } cgeo_result;
 
 void cgeo_result_init(cgeo_result *r);

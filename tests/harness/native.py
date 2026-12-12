@@ -40,6 +40,7 @@ COMPANIONS = {
     ],
     "crangestat/crangestat_impl.c": [
         "crangestat/crangestat_kernels.c",
+        "crangestat/crangestat_reg.c",
         "crangestat/crangestat_general.c",
     ],
     "hdfe/hdfe_solver.c": [

@@ -20,6 +20,11 @@ predict double fitted if e(sample), xbd
 creghdfe depvar indepvars [if] [in] [weight] [, absorb(varlist) options]
 ```
 
+**Protect existing variables.** A successful fit with the compiled estimator
+drops every variable whose name starts with `__hdfe`, even without `savefe`
+or `absorb()`. Rename any such variables you want to keep before fitting the
+model.
+
 ## Options
 
 ### Model options
@@ -29,23 +34,23 @@ creghdfe depvar indepvars [if] [in] [weight] [, absorb(varlist) options]
 | `absorb(absvars)` | Categorical fixed effects; without `absorb()`, the model has a constant and no absorbed effects |
 | `absorb(id##c.x)`, `absorb(id#c.x)`, `absorb(id##c.(x z))`, `absorb(id##(c.x c.z))` | Heterogeneous slopes, with or without the intercept of `id`; with slopes alone the model has no constant, as in reghdfe |
 | `absorb(newvar=absvar)` | Save that effect in `newvar` (its slopes in `newvarSlope1`, ...) |
-| `absorb(absvars, savefe)` | Save the other fixed effects in `__hdfe#__` (slopes in `__hdfe#__Slope1`, ...); `generate` is a synonym. As in reghdfe, each run first drops existing `__hdfe*` variables, so reruns and `bootstrap:` work |
+| `absorb(absvars, savefe)` | Save the other fixed effects in `__hdfe#__` (slopes in `__hdfe#__Slope1`, ...). `generate` is a synonym |
 | `absorb(newvar=absvar, replace)`, `absorb(absvars, noisily)` | Replace an existing `newvar` target (`newvarSlope#` must be new); show the parsed effects. Other suboptions exit with error 198 |
 | `absorb(ib2.var)`, `absorb(ibn.var)` | As `i.var`; `e(absvars)` keeps the term as typed |
 | `residuals(newvar)` (`res()`, `resid()`, `resid2()`) | Save residuals in a new variable |
 | `residuals` (`res`, `resid`) | Save residuals in `_reghdfe_resid`, replacing it, as in reghdfe |
-| `groupvar(newvar)` | Save mobility-group identifiers |
-| `group(groupvar)` | One regression row per group (a patent); its variables must be constant within the group |
+| `groupvar(newvar)` | Save mobility-group identifiers in a new variable. The shortest abbreviation is `groupv()` |
+| `group(groupid)` | Use an existing group identifier to fit one row per group (a patent). Model variables must be constant within the group |
 | `individual(indvar)`, `aggregation(mean\|sum)` | With `group()`: individual (inventor) fixed effects, `indvar` in `absorb()`, entering each group as the mean (default) or sum of its individuals' effects, as in reghdfe |
 | `dofadjustments(string)` | Absorbed degrees-of-freedom adjustments; default `all` |
 | `tolerance(#)` | Projection tolerance; default `1e-8` |
-| `iterate(#)` | Maximum solver iterations; default 16,000. Without `individual()`, a limit below 1,000 selects MAP |
+| `iterate(#)` | Maximum solver iterations, default 16,000. `iterate(.)` sets a cap of 2,147,483,646. Without `individual()`, a limit below 1,000 selects MAP |
 | `transform(str)`, `acceleration(str)` | reghdfe's MAP variants, with its names and abbreviations: `symmetric_kaczmarz` (default), `kaczmarz`, `cimmino`; `cg` (default), `sd`, `aitken`, `none`. Without `individual()`, either option selects MAP, even when it names the default. As in reghdfe, `kaczmarz` with `cg` displays a warning, and `rand_kaczmarz` exits with error 3498 |
 | `technique(map\|lsmr\|lsqr)`, `preconditioner()` | Without `individual()`, `technique(map)` or any `preconditioner()` selects MAP, with the same tolerance. With `individual()`, the compiled solver uses LSMR. `technique(lsmr)` without `individual()` and `technique(lsqr)` run the installed `reghdfe` with its full estimation results and replay; `technique(cg)` exits with error 3498 |
-| `prune`, `poolsize(#)`, `compact`, `fastregress`, `parallel(#)` | Accepted for compatibility with reghdfe; no effect |
-| `abort(0)` | reghdfe's undocumented solver property: keep the projection after `iterate()` iterations without convergence, `e(converged)` = 0. `miniter()`, `min_ok()`, `accel_start()`, `accel_freq()` are accepted with no effect; other `key(value)` options exit with error 198 |
-| `version(#)` | Not supported: `version(3)` and `version(5)` (historical reghdfe) exit with error 198, other numbers with error 9, as in reghdfe |
-| `nopartialout`, `noregress`, `keepmata`, `varlist_is_touse` | Not allowed (error 198): they hand reghdfe's Mata `HDFE` object to other commands, and creghdfe has none |
+| `prune`, `poolsize(#)`, `compact`, `fastregress`, `parallel(#)` | For reference resource controls specify `compat(reghdfe)`. The compiled fit keeps its own memory settings. The pin disables `prune` |
+| `abort(0)` | reghdfe's undocumented solver property: keep the projection after `iterate()` iterations without convergence, `e(converged)` = 0. For `miniter()`, `min_ok()`, `accel_start()` and `accel_freq()` use `compat(reghdfe)` and the solver that consumes the setting |
+| `version(#)` | Use `compat(reghdfe)` for `version(3)` or `version(5)`. A compiled request for a historical estimator returns 198 |
+| `nopartialout`, `noregress`, `keepmata`, `varlist_is_touse` | Use `compat(reghdfe)` for the Mata `HDFE` object. The compiled fit returns 198 |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `snapshot`, `fast` | Use a recovery snapshot, or skip recovery; mutually exclusive |
 
@@ -369,11 +374,52 @@ Slopes work with `vce(bootstrap)`, `fevce()` and `wildbootstrap()`.
 
 ### Group and individual fixed effects
 
-`group()`, `individual()` and `aggregation()` follow reghdfe: one row per group, one coefficient per individual with none counted as redundant, and groups with an individual found in no other group dropped as singletons. The model is solved with LSMR (reghdfe's `technique(lsmr)`) to a tolerance 100 times tighter than `tolerance()`. With `individual()`, fweights, slopes, saved effects, `vce(bootstrap)`, `fevce()`, `wildbootstrap()` and `groupvar()` are not allowed. With aweights or pweights, the estimates are the weighted least-squares fit, equal to the regression on explicit individual-share variables, which reghdfe 6.13.1 does not produce. `creghdfe` exits with error 459 when the group and individual variables do not identify the observations (reghdfe intends this check, but it never runs).
+`group()`, `individual()` and `aggregation()` follow reghdfe: one row per group, one coefficient per individual with none counted as redundant, and groups with an individual found in no other group dropped as singletons. The model is solved with LSMR (reghdfe's `technique(lsmr)`) to a tolerance 100 times tighter than `tolerance()`. With `individual()`, the compiled fit excludes fweights, slopes, `savefe`, named targets on the individual effect, `vce(bootstrap)`, `fevce()`, `wildbootstrap()` and `groupvar()`. A named target on another effect is allowed. With aweights or pweights, the estimates are the weighted least-squares fit, equal to the regression on explicit individual-share variables, which reghdfe 6.13.1 does not produce. `creghdfe` exits with error 459 when the group and individual variables do not identify the observations (reghdfe intends this check, but it never runs).
+
+For example, suppose team 1 consists of two researchers, 2 and 5, and
+has weight 3. With `aggregation(mean)` the team contributes one row to
+weighted least squares. Its two membership columns are both 1/2. With
+`aggregation(sum)` they are both 1. In either case the objective assigns
+weight 3 to that team's squared residual. To check the fit, construct one
+such column per researcher, retain one row per team and run weighted OLS
+with these columns and the remaining regressors.
+
+### Clustered inference
+
+Each cluster dimension needs two or more retained groups (error 498).
+For example, with `vce(cluster firm year)` the inclusion-exclusion estimate
+can have a negative eigenvalue. Clipping the full covariance matrix and
+the slope block separately can leave the combined matrix indefinite.
+If Stata would replace that matrix with zero, `creghdfe` retains the
+corrected slope block and adjusts the constant's row and column to make
+the matrix positive semidefinite. Otherwise it keeps the reference
+convention, which can leave an indefinite matrix. For one regressor evaluated
+at `x=2` the variance used by `predict, stdp` is
+`4 V[x,x] + 4 V[x,_cons] + V[_cons,_cons]`. Agreement on slope standard
+errors alone therefore gives no guarantee of equal prediction errors.
 
 ## Errors
 
-The names in `residuals()` and `groupvar()` and the names of saved fixed effects must be new, distinct variable names, with reghdfe's exceptions: each run drops `__hdfe*` variables, `residuals` without a name replaces `_reghdfe_resid`, and `absorb(..., replace)` replaces existing `newvar=` targets. If `creghdfe` fails or you press Break, the variables it added are dropped; `snapshot` uses `preserve` instead, and `fast` does not restore anything. `iterate()` and `tolerance()` must be positive. Unless you specify `abort(0)`, reaching the iteration limit without convergence returns error 430 and stores no estimates. If the solver breaks down numerically (for example, with extreme weights), `creghdfe` exits with error 498 and stores no estimates, even with `abort(0)`; check fixed-effect connectivity and scaling.
+Use distinct names for all outputs. Supply new names to `residuals(newvar)`
+and `groupvar(newvar)`. Bare `residuals` replaces `_reghdfe_resid`.
+With `absorb(fe=firm, replace)`, the saved effect can replace an existing
+`fe`. Any associated slope variables (`feSlope1`, `feSlope2`, ...) must
+still be new.
+
+The compiled estimator drops existing `__hdfe*` variables and replaces
+requested outputs only after the fit, any requested bootstrap and the display
+of results have succeeded. By default, it removes new variables after an
+error or Break.
+`snapshot` uses `preserve` to copy the whole dataset for recovery.
+`fast` skips data recovery.
+
+If you use `capture`, check `_rc` before using `e()`. An early error, such
+as an unknown variable in `absorb()` (error 111), can leave the previous
+estimates in place. Once the compiled estimator starts preparing the
+estimation sample, a failure clears `e()`. An empty sample from `if 0`
+is one example (error 2001).
+
+Finite `iterate()` values must be positive integers up to 2,147,483,646. `tolerance()` must be positive. Unless you specify `abort(0)`, reaching the iteration limit without convergence returns error 430 and stores no estimates. If the solver breaks down numerically (for example, with extreme weights), `creghdfe` exits with error 498 and stores no estimates, even with `abort(0)`; check fixed-effect connectivity and scaling.
 
 ## See also
 
@@ -385,7 +431,48 @@ The names in `residuals()` and `groupvar()` and the names of saved fixed effects
 
 ## Explicit reference behavior
 
-LSMR without individual effects, and LSQR requests, use the installed
-`reghdfe`. Its prediction and replay commands remain valid: `e(cmd)` is
-`reghdfe`, with `e(ctools_cmd)` set to `creghdfe`. Ordinary fits and native
-individual-effects LSMR retain the compiled path.
+With `compat(reghdfe)`, the installed estimator handles
+`poolsize()`, `compact`, `fastregress` and `parallel()`. Smaller pools
+bound the size of each projection block, though peak memory can rise
+when a compact fit saves a copy of the input. `parallel()` uses worker
+processes and requires the reference command's dependencies. The compiled
+path uses `threads()` for shared-memory parallelism. It issues a note if
+asked to change its memory or worker policy through these options.
+
+Compiled individual-effects LSMR uses diagonal preconditioning.
+Select `compat(reghdfe)` to choose `preconditioner(none)`, diagonal or
+block-diagonal, or to set solver-specific stopping and acceleration
+schedules. The reference then controls weighting, convergence and iteration
+counts. `abort(0)` on the compiled fit keeps an unconverged projection.
+
+For a historical fit, use `creghdfe y x, absorb(id) version(5) compat(reghdfe)`
+with `reghdfe5.ado` installed. Version 3 requires `reghdfe3.ado`.
+For staged computations, load the reference class in a clean Mata session
+before accessing the exported object.
+
+```stata
+quietly include reghdfe.mata, adopath
+creghdfe y x, absorb(id) noregress compat(reghdfe)
+mata: rows(HDFE.solution.data)
+mata: mata drop HDFE
+```
+
+`nopartialout` stops after sample setup, `noregress` after partialling,
+and `keepmata` retains the object after a fit. A staged call has no
+fitted model to replay. With `nopartialout varlist_is_touse`, supply an
+existing byte sample indicator as the sole variable.
+
+Use `compat(reghdfe)` for more than ten expanded intercepts and slopes or
+to combine `individual()` with heterogeneous slopes or `groupvar()`.
+
+```stata
+creghdfe y x, group(p) individual(j) absorb(a##c.z j) compat(reghdfe)
+creghdfe y x, group(p) individual(j) absorb(a b j) groupvar(mob) compat(reghdfe)
+```
+
+These requests, LSQR and LSMR without individual effects run the installed
+`reghdfe` with its dependencies. Use reference estimation options on these
+calls. Weighting, mobility group creation, speed, prediction and replay
+follow the installed version. `e(cmd)` is `reghdfe` and `e(ctools_cmd)`
+records `creghdfe`. Ordinary fits and individual-effects LSMR retain the
+compiled path.

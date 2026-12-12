@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "cpsmatch##syntax"}{...}
 {viewerjumpto "Description" "cpsmatch##description"}{...}
 {viewerjumpto "Options" "cpsmatch##options"}{...}
@@ -32,7 +32,7 @@
 
 {syntab:Matching Method}
 {synopt:{opth n:eighbor(#)}}number of nearest neighbors (default: 1){p_end}
-{synopt:{opth cal:iper(#)}}caliper width for matching{p_end}
+{synopt:{opth cal:iper(#)}}limit neighbor distances, including after smoothing, or set the radius with {opt radius}{p_end}
 {synopt:{opt radius}}radius matching{p_end}
 {synopt:{opt kernel}}kernel matching{p_end}
 {synopt:{opt llr}}local linear regression matching{p_end}
@@ -44,10 +44,12 @@
 {synopt:{opt w(matrix)}}weighting matrix of the quadratic metric{p_end}
 
 {syntab:Matching Options}
+{synopt:{opt strict}}reject nonbinary treatment codes before replacing any outputs{p_end}
 {synopt:{opt com:mon}}impose common support{p_end}
 {synopt:{opt trim(#)}}impose common support by trimming # percent{p_end}
 {synopt:{opt norep:lacement}}match without replacement{p_end}
 {synopt:{opt ties}}include all tied matches{p_end}
+{synopt:{opt compat(psmatch2)}}run the installed {cmd:psmatch2} for its donor selection and multiplicities{p_end}
 {synopt:{opt desc:ending}}match in descending propensity score order{p_end}
 
 {syntab:Outcome Analysis}
@@ -94,8 +96,15 @@ with {opt llr} and a kernel other than Epanechnikov, run time is proportional
 to the number of treated times the number of controls, as in {cmd:psmatch2}.
 
 {pstd}
-{cmd:cpsmatch} creates the variables {cmd:psmatch2} creates; see
-{help cpsmatch##results:Stored results}.
+{bf:Before matching,} save any variables with
+{help cpsmatch##outputs:matching output names} and any value labels named
+{cmd:_treated} or {cmd:_support} that you need to keep. {cmd:cpsmatch}
+can overwrite both, even when you restrict the sample.
+
+{pstd}
+The compiled path requires at most 2,147,483,647 observations in
+memory (error 920), even for a smaller selection. Use {opt compat(psmatch2)}
+to run the original command subject to its own limits.
 
 
 {marker options}{...}
@@ -141,12 +150,18 @@ treated observation. The default is 1. With {opt ties}, additional matches
 may be included if there are ties at the boundary.
 
 {phang}
-{opth caliper(#)} specifies the maximum distance for a valid match:
-observations without a match within the caliper are off support. On the
-propensity score, the distance must be less than the caliper; on the
-Mahalanobis metric, the squared distance must be less than or equal to the
-caliper. Kernel and llr
-matching ignore {opt caliper()}, as in {cmd:psmatch2}.
+{opth caliper(#)} limits eligible nearest neighbors. With a positive caliper,
+the absolute difference in matching scores must be strictly less than
+{it:#}. For {opt mahalanobis()}, the computed squared distance must be
+at most {it:#}. Rounding can affect matches at the boundary.
+Omitting {opt caliper()} or specifying
+{cmd:caliper(0)} leaves distances unrestricted. A treated observation with
+no eligible neighbor is off support.
+
+{pmore}
+The same rule applies after {opt spline} or the default {opt llr} on the
+score. {opt kernel} and other forms of {opt llr} use {opt bwidth()} and
+ignore {opt caliper()}. With {opt radius}, the caliper sets the radius.
 
 {phang}
 {opt radius} specifies radius matching: every control with a score distance
@@ -167,17 +182,20 @@ when {opt bwidth()} is 0 or negative; the normal kernel has unbounded support
 and uses the absolute value of {opt bwidth()}, as in {cmd:psmatch2}.
 
 {phang}
-{opt llr} specifies local linear regression matching: the matched outcome is
-the intercept of a kernel-weighted regression of the controls' outcomes on
-their distance. With the Epanechnikov kernel (the default) on the propensity
-score, as {cmd:psmatch2} does, the controls' outcomes are smoothed with
-{helpb lpoly} ({cmd:degree(1)}, bandwidth {opt bwidth()}) and stored in
-{cmd:_s_}{it:outcome}, and each treated observation is matched to its nearest
-neighbor(s)' smoothed values (so {cmd:_id}, {cmd:_n1} and {cmd:_nn} are
-created). With another kernel or on the Mahalanobis metric, each treated
-observation is matched by its own weighted regression; observations where it
-cannot be estimated are off support. {opt llr} needs {opt outcome()} with the
-Epanechnikov kernel on the score, and cannot be combined with {opt kernel}.
+{opt llr} specifies local linear regression matching. On the propensity
+score with the Epanechnikov kernel (the default), {cmd:cpsmatch} first
+smooths the controls' outcomes using {helpb lpoly} with {cmd:degree(1)}
+and bandwidth {opt bwidth()}. It stores the smoothed values in
+{cmd:_s_}{it:outcome}. It then matches each treated observation to its
+nearest eligible controls and uses their smoothed outcomes.
+{opt caliper()} restricts this second step only. This form requires
+{opt outcome()} and creates {cmd:_id}, {cmd:_n1} and {cmd:_nn}.
+
+{pmore}
+With another kernel or on the Mahalanobis metric, the matched outcome is
+the intercept of a separate kernel-weighted regression for each treated
+observation. Observations for which the regression cannot be estimated
+are off support. {opt llr} cannot be combined with {opt kernel}.
 
 {phang}
 {opth kerneltype(string)} specifies the kernel function for kernel and llr matching:
@@ -222,6 +240,13 @@ columns follow {opt mahalanobis()}.
 {dlgtab:Matching Options}
 
 {phang}
+{opt strict} exits with error 459 if any treatment value in the initial
+sample is neither 0 nor 1. The check respects {cmd:if} and {cmd:in} and
+skips rows with missing treatment or score covariates. It precedes exclusions
+for missing outcomes or supplied scores, score estimation, and changes to
+variables or labels. It also applies with {opt compat(psmatch2)}.
+
+{phang}
 {opt common} imposes the common support restriction, excluding treated
 observations with propensity scores outside the range of control propensity
 scores (with {opt ate}, also controls outside the range of the treated).
@@ -249,13 +274,21 @@ without replacement, when controls are equally distant, the one with the lower
 score is matched, as in {cmd:psmatch2}.
 
 {phang}
+{opt compat(psmatch2)} runs the installed {cmd:psmatch2} after input and
+output-name checks, using its speed, donor ordering, generated variables
+and stored results. Use version 4.1.0 for the reference standard errors.
+{opt threads()} and {opt verbose} apply to the compiled mode.
+
+{phang}
 {opt ties} includes as matches all observations tied at the boundary
 distance. With replacement, every donor no farther away than the #th nearest
 neighbor of {opt neighbor(#)} is matched, each once. This differs from
-{cmd:psmatch2} when # is greater than 1 and the score has ties: {cmd:psmatch2}
+{cmd:psmatch2} when # is greater than 1 and distances are tied, even if
+scores are unique. For example, scores of 0.25 and 0.75 are equally far
+from 0.5. {cmd:psmatch2}
 matches the donors tied with the nearest one and then the next # - 1
-positions around the nearest, so it matches a donor tied with the nearest one
-twice and leaves out donors tied at the #th distance. In that case, the
+positions around the nearest, so it can match a donor tied with the nearest one
+twice or leave out donors tied at the #th distance. In that case, the
 weights, effects, and standard errors of {cmd:cpsmatch} differ from those of
 {cmd:psmatch2}. The same rule applies to the same-arm matches of {opt ai(#)}
 with # greater than 1. Without replacement, {opt ties} works as in
@@ -310,8 +343,8 @@ When {cmd:cpsmatch} estimates the propensity score itself and matches on it,
 (Abadie and Imbens 2016), as {cmd:psmatch2} does, and the note under the table
 says so. The ATT standard error is then the same with and without {opt ate}.
 The correction is not applied with {opt pscore()}, {opt samplevar},
-{opt caliper()}, {opt ties}, {opt noreplacement}, {opt altvariance},
-{opt common}, {opt trim()}, {opt index}, {opt odds} or {opt mahalanobis()}.
+a positive {opt caliper()}, {opt ties}, {opt noreplacement}, {opt altvariance},
+{opt common}, {opt trim()} below 100, {opt index}, {opt odds} or {opt mahalanobis()}.
 It follows {cmd:psmatch2}'s computation, which estimates the derivative term
 of the ATT and ATU corrections from matches on the score rather than on the
 covariates (see {cmd:psmatch2}'s help file).
@@ -350,7 +383,7 @@ Mahalanobis variables and, when specified, outcomes. Estimated scores also
 restrict matching to the score model's estimation sample.
 
 {pstd}
-As in {cmd:psmatch2}, the treatment variable may take any values.
+Without {opt strict}, the treatment variable may take any values.
 {cmd:_treated} holds it as a byte, and observations with {cmd:_treated} equal
 to 1 are matched to those equal to 0. Observations with any other value stay
 in the sample, on support, with {cmd:_weight} equal to {cmd:_treated}, and are
@@ -359,15 +392,28 @@ values, which {cmd:psmatch2} matches as treated or controls. If there are no
 treated or no control observations, the command still runs, and the ATT is
 missing.
 
+{marker outputs}{...}
 {pstd}
-Each run replaces existing {cmd:_pscore}, {cmd:_weight}, {cmd:_id},
-{cmd:_n1}...{cmd:_n}{it:k}, {cmd:_pdif}, {cmd:_support}, {cmd:_treated},
-{cmd:_nn} and {cmd:_}{it:outcome} variables. Input variables may not have the
-names of variables that {cmd:cpsmatch} creates, such as {cmd:_pscore},
-{cmd:_weight}, {cmd:_id}, {cmd:_support}, {cmd:_treated}, {cmd:_nn},
-{cmd:_pdif}, {cmd:_n}{it:#}, or the names derived from the outcomes; the
-command then exits with an error before changing any variable. Observation
-order is preserved.
+{bf:Variables and value labels.} By default, {cmd:cpsmatch} drops existing
+{cmd:_pscore}, {cmd:_weight}, {cmd:_id}, {cmd:_pdif}, {cmd:_support},
+{cmd:_treated}, {cmd:_nn}, {cmd:_n1} through {cmd:_n}{it:k} for
+{cmd:neighbor(}{it:k}{cmd:)}, and {cmd:_}{it:outcome} for each outcome.
+It does this even when the method does not recreate every variable.
+It also replaces {cmd:_s_}{it:outcome} for {opt spline} or Epanechnikov
+{opt llr} on the score, and {cmd:_self_}{it:outcome} for {opt ai()}.
+
+{pstd}
+The command redefines the value labels {cmd:_treated} and {cmd:_support}.
+Any other variable using either label displays the new text.
+If an input variable has a reserved output name, {cmd:cpsmatch} stops
+before changing the data. Observation order is preserved.
+
+{pstd}
+Results from earlier runs may remain, including higher-numbered neighbors
+or outcomes from a different method. For example, after {cmd:neighbor(2)}
+followed by {cmd:neighbor(1)}, {cmd:_n2} can still contain the first run's
+matches. See {help cpsmatch##results:Stored results} for the variables
+each method creates.
 
 {pstd}
 {cmd:_id} and {cmd:_n}{it:k} follow {cmd:psmatch2}. {cmd:_id} is each
@@ -456,6 +502,21 @@ least-squares regression of the outcome on treatment, as in {cmd:psmatch2}.
 {pstd}Display timing breakdown:{p_end}
 {phang2}{cmd:. cpsmatch mbsmoke mage medu, outcome(bweight) verbose}{p_end}
 
+{pstd}Check the effect of a caliper after local linear smoothing on
+artificial data. Adjacent scores differ by 1/101, so a caliper of 0.001
+leaves no eligible matches.{p_end}
+{phang2}{cmd:. preserve}{p_end}
+{phang2}{cmd:. clear}{p_end}
+{phang2}{cmd:. set obs 100}{p_end}
+{phang2}{cmd:. generate double p = _n/101}{p_end}
+{phang2}{cmd:. generate byte t = mod(_n,2)}{p_end}
+{phang2}{cmd:. generate double y = p^2}{p_end}
+{phang2}{cmd:. cpsmatch t, pscore(p) llr outcome(y)}{p_end}
+{phang2}{cmd:. assert r(n_matched) == 50}{p_end}
+{phang2}{cmd:. cpsmatch t, pscore(p) llr outcome(y) caliper(.001)}{p_end}
+{phang2}{cmd:. assert r(n_matched) == 0 & missing(r(att))}{p_end}
+{phang2}{cmd:. restore}{p_end}
+
 
 {marker results}{...}
 {title:Stored results}
@@ -470,6 +531,10 @@ least-squares regression of the outcome on treatment, as in {cmd:psmatch2}.
 {synopt:{cmd:r(n_controls)}}number of control observations{p_end}
 {synopt:{cmd:r(n_matched)}}number of treated observations on support{p_end}
 {synopt:{cmd:r(n_off_support)}}number of treated observations off support{p_end}
+{synopt:{cmd:r(n_undefined_odds)}}observations excluded for undefined log odds{p_end}
+{synopt:{cmd:r(n_missing_score)}}observations excluded for a missing score (with {opt verbose}){p_end}
+{synopt:{cmd:r(n_negative_treatment)}}negative treatment values in the matching sample (with {opt verbose}){p_end}
+{synopt:{cmd:r(n_other_treatment)}}positive treatment values other than 1 in the matching sample (with {opt verbose}){p_end}
 {synopt:{cmd:r(common_min)}}minimum control propensity score{p_end}
 {synopt:{cmd:r(common_max)}}maximum control propensity score{p_end}
 {synopt:{cmd:r(att)}}ATT (if outcome specified; missing when no treated observation is matched){p_end}
@@ -508,21 +573,22 @@ name fits in 32 characters):
 {synopt:{cmd:r(table)}}with {opt outcome()}: rows {cmd:b}, {cmd:se}, {cmd:z}, {cmd:pvalue}, {cmd:ll}, {cmd:ul}, {cmd:df}, {cmd:crit} and {cmd:eform}, and a column for each outcome's ATT (with {opt ate}, also ATU and ATE), as in {cmd:psmatch2}; the confidence limits use the normal distribution and {helpb set level}{p_end}
 
 {pstd}
-{cmd:cpsmatch} creates the following variables, with {cmd:psmatch2}'s
-variable labels (with the prefix {cmd:cpsmatch:}):
+The variables created depend on the matching method. See
+{help cpsmatch##outputs:Remarks} before reusing existing names.
+Variable labels begin with {cmd:cpsmatch:}.
 
 {synoptset 16 tabbed}{...}
 {p2col 5 16 20 2: Variables}{p_end}
 {synopt:{cmd:_pscore}}estimated or provided propensity score (the log odds with {opt odds}){p_end}
 {synopt:{cmd:_treated}}treatment indicator, value-labeled Untreated/Treated{p_end}
 {synopt:{cmd:_support}}common support indicator, value-labeled Off support/On support{p_end}
-{synopt:{cmd:_weight}}weight of the matched controls (with {opt ate} also of the treated): with nearest-neighbor matching, the frequency of use as a match (1/{it:k} each with {it:k} neighbors); with kernel and llr matching, the sum of the kernel weights; 1 for the treated without {opt ate}; missing for unused controls and observations off support. {cmd:char _weight[Type]} is {cmd:aweight}.{p_end}
+{synopt:{cmd:_weight}}weight of matched controls (with {opt ate} also of the treated). Nearest neighbors, including matches after smoothing, receive 1/{it:k} per use with {it:k} matches. Kernel matching and other forms of {opt llr} accumulate kernel weights. Without {opt ate}, treated observations on support receive 1. Unused controls and observations off support have missing weights. {cmd:char _weight[Type]} is {cmd:aweight}.{p_end}
 {synopt:{cmd:_}{it:outcome}}matched outcome of each treated observation (with {opt ate}, also control){p_end}
 {synopt:{cmd:_id}}position in the matching order (nearest-neighbor matching; see Remarks){p_end}
 {synopt:{cmd:_n1}...{cmd:_n}{it:k}}{cmd:_id} of the {it:k} nearest neighbors{p_end}
 {synopt:{cmd:_nn}}number of matches (with {opt ties} possibly more than {opt neighbor()}); zero for unmatched treated and for controls on support without {opt ate} (missing for the controls when {opt ai()} corrects for the estimated score without {opt ate}); for radius and kernel matching on the score, the number of controls with a positive weight{p_end}
 {synopt:{cmd:_pdif}}absolute score difference to the nearest neighbor (nearest-neighbor matching on the score; also filled for the controls when {opt ai()} corrects for the estimated score){p_end}
-{synopt:{cmd:_s_}{it:outcome}}smoothed outcome ({opt llr} with the Epanechnikov kernel, {opt spline}){p_end}
+{synopt:{cmd:_s_}{it:outcome}}smoothed outcome ({opt llr} on the score with the Epanechnikov kernel, {opt spline}){p_end}
 {synopt:{cmd:_self_}{it:outcome}}mean same-arm matched outcome, or the conditional variance with {opt altvariance} ({opt ai()}){p_end}
 
 
@@ -590,10 +656,9 @@ specified. {cmd:which psmatch2} shows the version on your machine, and
 {cmd:ssc install psmatch2, replace} installs 4.1.0.
 
 {pstd}
-{cmd:cpsmatch} follows this version even if another version of {cmd:psmatch2}
-is installed. {cmd:which psmatch2} shows the version installed on your
-machine. {help ctools##acknowledgments:help ctools} lists the pinned versions
-of all ctools commands.
+{cmd:which psmatch2} shows the version installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:cpsmatch} at

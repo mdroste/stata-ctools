@@ -2920,9 +2920,11 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
      * does not reproduce a constant v, so d was not centered exactly. The
      * constant follows the reference order: mean(log mu) - xbar*b
      * - mean(offset) + log(stdev_y). */
-    /* The sum of the fixed effects, d = z - residual - Xb, and its weighted
-     * mean are read by d() and by the saved fixed effects only: without
-     * either they are not formed. */
+    /* ppml_final_solve already refitted eta for the posted coefficients.
+     * Use that same predictor for d = eta - Xb. Subtracting the sandwich
+     * residual from the working response instead loses digits when a
+     * positive outcome has an IRLS mean at the floor. Only d() and saved
+     * effects require the centered fixed-effect sum. */
     ST_int d_var_idx = 0;
     if (SF_scal_use("__cppmlhdfe_d_idx", &val) == 0) d_var_idx = (ST_int)val;
     const int need_d = d_var_idx > 0 || ppml_save_effects_wanted(g_ppml_state);
@@ -2945,7 +2947,7 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
                 blog = dd_add_d(blog, w * (total > log_floor ? total : log_floor));
                 if (offset_compact) boff = dd_add_d(boff, w * offset_compact[ii]);
                 if (need_d) {
-                    ST_double d = z_orig[ii] - vce_resid[ii];
+                    ST_double d = eta[ii];
                     for (ST_int kk = 0; kk < K_keep; kk++) d -= X[(size_t)keep_idx[kk]*N+ii]*beta_final[kk];
                     bd = dd_add_d(bd, w * d);
                 }
@@ -2976,7 +2978,7 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
          * among threads. d() stores these values. */
         #pragma omp parallel for schedule(static) if (N > 65536)
         for (ST_int ii = 0; ii < N; ii++) {
-            separation_certificate[ii] = z_orig[ii] - vce_resid[ii] - mean_d;
+            separation_certificate[ii] = eta[ii] - mean_d;
             for (ST_int kk = 0; kk < K_keep; kk++)
                 separation_certificate[ii] -= X[(size_t)keep_idx[kk] * N + ii] * beta_final[kk];
         }

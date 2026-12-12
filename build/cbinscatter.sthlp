@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "cbinscatter##syntax"}{...}
 {viewerjumpto "Description" "cbinscatter##description"}{...}
 {viewerjumpto "Options" "cbinscatter##options"}{...}
@@ -25,13 +25,17 @@
 {weight}
 [{cmd:,} {it:options}]
 
+{p 8 17 2}
+{cmd:cbinscatter} {it:yvar xvar} [{it:controls}] {ifin} {weight}{cmd:,}
+{opt compat(binsreg)} [{it:binsreg_options}]
+
 {pstd}
 As in {cmd:binscatter}, several {it:yvar}s may precede {it:xvar}. The sample is
 the observations where every variable is nonmissing, so every {it:yvar} uses
 the same sample and the same bins of {it:xvar}. Each {it:yvar} gets its own
 binned means and fit line, and all are drawn in one graph, with one series per
 {it:yvar} for each by-group; the legend names the {it:yvar} (and the group).
-{opt savedata()} saves the bins of every {it:yvar}, with the variables
+The default {opt savedata()} dataset stores the bins of every {it:yvar}, with the variables
 {cmd:y_index} and {cmd:depvar}. The results are stored in
 {cmd:e(bindata_y}{it:#}{cmd:)}, {cmd:e(coefs_y}{it:#}{cmd:)}, and {cmd:e(fit_basis_y}{it:#}{cmd:)}, along with
 {cmd:e(num_depvars)} and {cmd:e(graphcmd)}.
@@ -40,6 +44,7 @@ binned means and fit line, and all are drawn in one graph, with one series per
 {synopthdr}
 {synoptline}
 {syntab:Main}
+{synopt:{opt compat(binscatter|binscatter7|binsreg)}}use a literal file stem or run the installed {cmd:binsreg}{p_end}
 {synopt:{opt n:quantiles(#)}}number of bins (default 20){p_end}
 {synopt:{opt c:ontrols(varlist)}}control variables to partial out via OLS{p_end}
 {synopt:{opt a:bsorb(varlist)}}fixed effects to absorb via HDFE{p_end}
@@ -110,6 +115,11 @@ versions of {cmd:binscatter} and {cmd:binsreg}.
 Tied x values stay in the same bin, so bins need not contain equal numbers of
 observations and some requested bins may be empty. Weights affect cutpoints,
 bin means, and fitted lines.
+
+{pstd}
+In compiled modes, {cmd:cbinscatter} exits with error 920 if the
+dataset has more than 2,147,483,647 observations, even when {cmd:if} or
+{cmd:in} selects a smaller sample.
 
 
 {marker options}{...}
@@ -283,6 +293,12 @@ drawn may differ from those of {cmd:binscatter}. These options are not allowed
 with {cmd:method(binsreg)} or {opt nofastxtile}.
 
 {phang}
+{opt compat(binscatter)} uses the compiled classic method and treats
+{opt savedata()} as a literal stem. Only a CSV and a do-file are written.
+For example, {cmd:savedata(plot.csv)} writes {cmd:plot.csv.csv} and
+{cmd:plot.csv.do}, leaving {cmd:plot.csv} untouched.
+
+{phang}
 {opt savedata(filename)} saves the bin data. If {it:filename} has no extension
 and the default method is used, three files are written:
 {it:filename}{cmd:.csv} and {it:filename}{cmd:.do}, as in {cmd:binscatter}, and
@@ -294,10 +310,14 @@ with {cmd:insheet}, labels the variables, and redraws the graph with
 ({cmd:by_group}, {cmd:bin_id}, {cmd:x_mean}, {cmd:y_mean}, {cmd:n_obs}, and,
 with several {it:yvar}s, {cmd:y_index} and {cmd:depvar}). If {it:filename} has
 an extension (for example, {cmd:mybins.dta}), or with {cmd:method(binsreg)},
-only the {cmd:.dta} file is written; {cmd:binsreg}'s own {opt savedata()}
-layout is not available. An existing file is overwritten only with
-{opt replace}; otherwise, the command exits with error 602 before computing
-anything.
+only a Stata dataset is written. File names ending in {cmd:.csv} or
+{cmd:.do} are invalid for binary datasets. In compiled modes the command
+lists and checks the destinations before fitting. Existing files require
+{opt replace}. For an implicit {cmd:.dta} or a nonstandard extension the
+dataset must have the label {cmd:cbinscatter bin data} and its variables
+must match a bin layout described above.
+Specify {cmd:plot.dta} explicitly to overwrite a different dataset. Writes
+are sequential, so a disk error can leave an incomplete set of files.
 
 {dlgtab:Graph Options}
 
@@ -427,15 +447,21 @@ are removed by iterative projection.{p_end}
 {pstd}Medians, separate fits on each side of 25 mpg, and the bins in a variable:{p_end}
 {phang2}{cmd:. cbinscatter price mpg, medians rd(25) genxq(mpg_bin)}{p_end}
 
-{pstd}Save bin data without displaying graph:{p_end}
-{phang2}{cmd:. cbinscatter price mpg, nograph savedata(mybins)}{p_end}
+{pstd}Run the remaining examples together in a do-file. They use temporary
+files for the bin datasets. To keep a dataset, give {opt savedata()} a
+new filename ending in {cmd:.dta}.{p_end}
+{phang2}{cmd:. tempfile mybins classic_bins binsreg_bins}{p_end}
+
+{pstd}Save the bin data without displaying a graph.{p_end}
+{phang2}{cmd:. cbinscatter price mpg, nograph savedata("`mybins'")}{p_end}
+{phang2}{cmd:. describe using "`mybins'"}{p_end}
 
 {pstd}Using the binsreg method (Cattaneo et al.):{p_end}
 {phang2}{cmd:. cbinscatter price mpg, controls(weight) method(binsreg)}{p_end}
 
 {pstd}Compare classic vs binsreg methods:{p_end}
-{phang2}{cmd:. cbinscatter price mpg, controls(weight) method(classic) savedata(classic_bins)}{p_end}
-{phang2}{cmd:. cbinscatter price mpg, controls(weight) method(binsreg) savedata(binsreg_bins)}{p_end}
+{phang2}{cmd:. cbinscatter price mpg, controls(weight) method(classic) savedata("`classic_bins'")}{p_end}
+{phang2}{cmd:. cbinscatter price mpg, controls(weight) method(binsreg) savedata("`binsreg_bins'")}{p_end}
 
 
 {marker legacy}{...}
@@ -457,8 +483,29 @@ residualization method.
 {dlgtab:Differences from binsreg}
 
 {pstd}
+{opt compat(binscatter7)} runs the installed {cmd:binscatter} with its
+exact draw order, file targets, limits and error behavior. Restore both
+seeds and the original row order to reproduce weighted subsamples. Use
+{opt nodraw} for an undisplayed graph. Some legacy conflicts print an
+error and return success. {opt compat(binscatter)} retains the compiled
+algorithm and selects classic file targets.
+
+{pstd}
+{opt compat(binsreg)} runs the installed {cmd:binsreg}, using its grammar,
+speed, sample and stored results. Install version 2.2 to match the reference
+sample and bin selection rules. Supply positional controls as in
+{cmd:cbinscatter y x w, compat(binsreg) nbins(20) at(median)}.
+Interacted fixed effects, singleton handling and {opt reghdfeopt()} follow
+the installed command. Omit {opt method()} and {opt threads()}.
+Use {opt binspos(es)} for equal spacing and {opt binspos(numlist)} without
+{opt nbins()} for supplied knots. {opt binsmethod()} selects the original
+IMSE procedure. {opt ci()} and {opt cb()} request pointwise and simultaneous
+intervals, with {opt simsseed()} for reproducible simulation. The original
+{opt savedata()} writes the layer grids and interval endpoints.
+
+{pstd}
 {cmd:method(binsreg)} computes {cmd:binsreg}'s binned means on fixed quantile
-bins of the raw x. These {cmd:binsreg} features are not available:
+bins of the raw x. This compiled method omits the following features:
 
 {phang2}o the IMSE-optimal number of bins, {opt binsmethod()}, {opt nbinsrot()},
 {opt binspos()}, {opt pselect()}, and {opt sselect()};{p_end}
@@ -476,7 +523,7 @@ confidence intervals, bands, or tests);{p_end}
 {phang2}o {cmd:binsreg}'s {opt savedata()} layout.{p_end}
 
 {pstd}
-Specify {cmd:binsreg}'s positional controls ({cmd:binsreg y x w1 w2}) in
+In the compiled method specify {cmd:binsreg}'s positional controls ({cmd:binsreg y x w1 w2}) in
 {opt controls(w1 w2)}; with more than two variables, {cmd:cbinscatter}, like
 {cmd:binscatter}, reads them as several y variables and one x. {cmd:binsreg}'s
 {cmd:e()} results are not stored; see
@@ -580,10 +627,9 @@ distributed August 20, 2026. {cmd:binsreg} is not on SSC.{p_end}
 {p2colreset}{...}
 
 {pstd}
-{cmd:cbinscatter} follows these versions even if others are installed.
-{cmd:which} shows the version of each command installed on your machine.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+Use {cmd:which} to check the installed versions of the original ado-files.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:cbinscatter} at

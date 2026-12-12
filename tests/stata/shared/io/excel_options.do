@@ -293,6 +293,13 @@ if !`rc' {
     local rc=_rc
 }
 cio_record "xls default sheet skips a chart sheet" `rc'
+capture noisily {
+    cimport excel using "`root'/chart_sheet_first.xls", compat(import) clear
+    assert c(k)==0 & _N==0
+    cimport excel using "`root'/chart_sheet_first.xls", sheet("Data") compat(import) clear
+    cf _all using `first_worksheet', all
+}
+cio_record "xls compat(import) uses first tab unless sheet() specified" `=_rc'
 capture noisily cimport excel using "`root'/chart_sheet_first.xls", sheet("Chart1") clear
 cio_record "xls sheet() naming a chart sheet fails" `=cond(_rc==601,0,9)'
 cio_workbook_test using "`root'/chart_sheet_first.xls", name("xls describe lists a chart sheet without a range")
@@ -305,6 +312,34 @@ capture noisily cexport excel c using "`root'/chart_sheet_first.xls", sheet("Cha
 local cr=_rc
 quietly checksum "`root'/chart_sheet_first.xls"
 cio_record "xls modify of a chart sheet fails and keeps the file" `=cond(`cr'==601 & r(checksum)==`before',0,9)'
+foreach book in legacy chart_only {
+    capture noisily {
+        local name = cond("`book'" == "legacy", "Data", "Chart1")
+        local path "`root'/`book'.xls"
+        quietly checksum "`path'"
+        local before = r(checksum)
+        foreach mode in "" "compat(export)" {
+            capture cexport excel c using "`path'", sheet("`name'", modify) cell(B2) `mode'
+            local rc = _rc
+            assert `rc' == cond("`mode'"!="",602,cond("`book'"=="legacy",610,601))
+            quietly checksum "`path'"
+            assert r(checksum)==`before'
+        }
+    }
+    cio_record "`book' refuses unsafe edits with original bytes intact" `=_rc'
+}
+capture noisily {
+    tempfile expected
+    cimport excel using "`root'/legacy.xls", clear
+    assert A[1]=="Café" & A[2]=="42"
+    foreach loc in de_DE ZZ_UNKNOWN {
+        import excel using "`root'/legacy.xls", clear locale("`loc'")
+        save "`expected'", replace
+        cimport excel using "`root'/legacy.xls", clear locale("`loc'") compat(import)
+        cf _all using "`expected'", all
+    }
+}
+cio_record "BIFF5 code page and explicit locale agree with import excel" `=_rc'
 * Header names as native: Unicode letters, decimal digits and underscores of
 * the first 32 characters, leading digits dropped, validity judged in the
 * requested case (so _cons and str10 stand under upper).

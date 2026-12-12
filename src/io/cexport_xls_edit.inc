@@ -461,8 +461,10 @@ static int xe_edit(const char *path, const char *sheet, int action, int keep,
     ctools_error("cexport", "%s is not a worksheet", sheet);
     return 601;
   }
-  if (wb->is5ver)
+  if (wb->is5ver) {
+    ctools_error("cexport", "cannot edit a BIFF5 workbook. Save a copy as Excel 97-2003 or XLSX first");
     return 610;
+  }
   size_t oldlen = wb->olestr->size, freshlen;
   unsigned char *old = malloc(oldlen), *fresh = xe_file(generated, &freshlen);
   long *bounds = NULL;

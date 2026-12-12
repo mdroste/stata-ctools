@@ -84,6 +84,7 @@ stata_retcode ctools_apply_permutation(stata_data *d) { return STATA_OK; }
 
 #include "crangestat/crangestat_impl.c"
 #include "crangestat/crangestat_kernels.c"
+#include "crangestat/crangestat_reg.c"
 #include "crangestat/crangestat_general.c"
 #include "ctools_order.c"
 int main(int argc, char **argv) {

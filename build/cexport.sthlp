@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "cexport##syntax"}{...}
 {viewerjumpto "Description" "cexport##description"}{...}
 {viewerjumpto "Options for delimited" "cexport##options"}{...}
@@ -58,11 +58,12 @@
 {syntab:Main}
 {synopt:{opt d:elimiter(char)}}field delimiter; default is comma{p_end}
 {synopt:{opt replace}}overwrite existing file{p_end}
+{synopt:{opt compat(export)}}use Stata's writer only above the {help cexport##limits:plugin limit}{p_end}
 
 {syntab:Formatting}
 {synopt:{opt novar:names}}do not write variable names as header row{p_end}
-{synopt:{opt q:uote}}quote all string fields{p_end}
-{synopt:{opt noquoteif}}do not automatically quote strings containing delimiters{p_end}
+{synopt:{opt q:uote}}quote all string fields, including multiline text{p_end}
+{synopt:{opt noquoteif}}disable automatic quoting for delimiters and double quotes{p_end}
 {synopt:{opt nolabel}}export values instead of value labels{p_end}
 {synopt:{opt datafmt}}export numeric variables using their display formats{p_end}
 {synopt:{opt datestring(fmt)}}custom format for date/time variables{p_end}
@@ -95,6 +96,8 @@
 {synopt:{opt date:string(fmt)}}custom format for date/time variables{p_end}
 {synopt:{opt miss:ing(string)}}replacement value for missing data; default is empty cell{p_end}
 {synopt:{opt keepcellfmt}}retain existing cell formats when modifying a worksheet{p_end}
+{synopt:{opt locale(name)}}select Stata's locale with {opt compat(export)}{p_end}
+{synopt:{opt compat(export)}}use {cmd:export excel} for a new workbook or complete replacement{p_end}
 
 {syntab:Reporting}
 {synopt:{opt verbose}}display progress information{p_end}
@@ -141,6 +144,23 @@ versions of {cmd:export delimited}, {cmd:export excel}, and
 {cmd:export (other formats)}.
 {* ctools-credit:end}{...}
 
+{marker limits}{...}
+{pstd}
+The plugin stops with error 920 above 2,147,483,647 observations in memory,
+even if {cmd:if} or {cmd:in} selects fewer rows. Above this limit, specify
+{opt compat(export)} to run Stata's writer for delimited text, Excel, dBase, SPSS, XPORT5,
+XPORT8 or shapefiles, or for SAS when {cmd:export_sas} is installed.
+Stata's writer uses its own options, quoting rules, file handling and stored
+results. It may copy the dataset. For XPORT5 this route rejects {cmd:if}
+combined with {opt replace} (error 920) to protect files on an empty selection.
+Parquet remains subject to the plugin limit.
+
+{pstd}
+At or below the limit, {opt compat(export)} calls Stata's writer for
+{help cexport##exceloptions:Excel}. The compiled {help cexport##formats:XPORT writers}
+use it to change how they handle empty selections (XPORT5) or choose
+observations (XPORT8). Other formats do not accept it at these sizes.
+
 {marker options}{...}
 {title:Options for delimited}
 
@@ -160,13 +180,25 @@ for tab-delimited output.
 {opt novarnames} specifies that variable names should not be written as the
 first row of the file.
 
+{marker quoting}{...}
 {phang}
-{opt quote} specifies that all string fields should be enclosed in double
-quotes, regardless of content.
+{opt quote} encloses every string field in double quotes. By default,
+the compiled writer quotes a string only if it contains the delimiter
+or a double quote. Inside a quoted field, each double quote is doubled.
+These rules apply to strings, including value label text. Numeric values
+written with display formats are unquoted.
+
+{pmore}
+{bf:A line break alone does not trigger quoting.} A reader can split one
+observation into several rows. Use {opt quote} for multiline strings and
+{cmd:bindquotes(strict)} when reading the file with
+{help cimport##bindquotes:cimport delimited}. Increase {opt maxquotedrows()}
+on import if a field spans more than 20 lines.
 
 {phang}
-{opt noquoteif} specifies that strings should never be quoted, even if they
-contain the delimiter character.
+{opt noquoteif} disables automatic quoting. A delimiter in an unquoted
+field can create an extra column on import. If you specify both
+{opt quote} and {opt noquoteif}, {opt quote} still forces quoting.
 
 {phang}
 {opt nolabel} specifies that numeric values should be exported as raw values
@@ -252,6 +284,9 @@ workbook.
 {phang}
 {opt cell(start)} specifies the starting cell for the data export. The default
 is "A1". For example, {cmd:cell(B5)} starts the export at column B, row 5.
+From that cell, the selected data and any column headers must fit on the
+worksheet. The limits are 65,536 rows and 256 columns for .xls and
+1,048,576 rows and 16,384 columns for .xlsx.
 
 {phang}
 {opt replace} specifies that {it:filename} be replaced if it already exists.
@@ -299,8 +334,19 @@ Without them, dates are converted to Excel date values and assigned date
 formats; see {help cexport##remarks:Remarks}.
 
 {phang}
-{opt locale(name)} is accepted and has no effect; {cmd:cexport} writes text as
-Unicode (UTF-8 in .xlsx files, UTF-16 in .xls files).
+{opt locale(name)} alone gives a note that the plugin writes Unicode
+(UTF-8 in .xlsx files, UTF-16 in .xls files).
+
+{phang}
+{opt compat(export)} runs {cmd:export excel} with Stata's own locale
+diagnostics, date handling, text limits, file handling and stored results.
+Use only native options. This mode creates a new workbook or replaces one
+in full with {opt replace}. If the workbook exists and you omit {opt replace},
+the command returns error 602 even if you specify a new sheet,
+{cmd:sheet(name, modify)} or {cmd:sheet(name, replace)}.
+To edit an existing worksheet, omit {opt compat(export)}. The plugin
+refuses to edit a BIFF5 workbook
+(error 610) or target a chart sheet (error 601).
 
 
 {dlgtab:Reporting}
@@ -330,7 +376,8 @@ reads all of them.
 {phang}
 {opt rowgroupsize(#)} sets the number of rows in each row group, the unit
 that readers such as Arrow and DuckDB read in parallel and skip with the
-column statistics; the default is 1,048,576 rows, as in Arrow.
+column statistics. Specify an integer from 1 to 2,147,483,647. The default
+is 1,048,576 rows, as in Arrow.
 
 {phang}
 {opt nolabel} leaves the value labels out of the file's Stata metadata.
@@ -374,12 +421,30 @@ count. The file does not depend on the number of threads.
 {cmd:cexport} {it:format} [{varlist}] {ifin} {cmd:using} {it:filename}
 [{cmd:,} {opt replace} {it:format_options}]
 
+{p 8 12 2}
+{cmd:cexport} {it:format} {it:filename} {ifin}
+[{cmd:,} {opt replace} {it:format_options}]
+
+{pstd}
+With a filename alone, these writers use all source variables in order.
+
 {synoptset 22}{...}
 {synopt:{cmd:dbase}}.dbf files; {opt version(3)}, {opt datafmt}, {opt origdbfdate}{p_end}
 {synopt:{cmd:sas}}.sas7bdat files{p_end}
 {synopt:{cmd:spss}}.sav files; {opt novallabels}{p_end}
-{synopt:{cmd:sasxport5}}.xpt files; {opt rename}, {opt val:labfile(xpf|sascode|both|none)}{p_end}
-{synopt:{cmd:sasxport8}}.v8xpt files; {opt vallabfile}{p_end}
+{synopt:{cmd:sasxport5}}.xpt files; {opt rename}, {opt val:labfile(xpf|sascode|both|none)}, {opt compat(export)}{p_end}
+{synopt:{cmd:sasxport8}}.v8xpt files; {opt vallabfile}, {opt compat(export)}{p_end}
+
+{pstd}
+An empty XPORT5 selection leaves the destination and companion files
+untouched. By default, {cmd:cexport} reports {cmd:r(N)=0} and writes no
+file. Specify {opt compat(export)} for error 2000 on an empty selection.
+
+{pstd}
+XPORT8 keeps all selected observations by default. With {opt compat(export)}
+and an {cmd:if} or {cmd:in} qualifier, Stata's sample rules exclude
+observations with missing selected values. Selecting any string variable
+in this mode excludes all observations. With no qualifier, all rows remain.
 
 {pstd}
 {opt novallabels} omits SPSS value labels. XPORT5 uses {cmd:vallabfile(xpf)} by
@@ -402,6 +467,15 @@ are changed and listed.
 dBase export defaults to version IV; {cmd:version(3)} selects version III.
 {opt datafmt} applies numeric display formats. {opt origdbfdate} uses the date
 retained in dataset characteristics by a prior dBase import.
+With both {cmd:if} and {cmd:in}, positional conditions refer to the restricted
+range. For example, {cmd:if _n<=2 in 5/10} writes rows 5 and 6. Use
+deterministic observation subscripts in these conditions. A random draw
+inside a subscript can give a different index on the bounds check and is
+rejected with error 198.
+The dataset may contain at most 255 variables, even if fewer are selected.
+Selecting more than 1,000,000,000 observations gives error 901.
+The selected variables may occupy at most 4,000 bytes per observation in
+Stata. Strings must be fixed-width, at most 254 bytes each.
 
 {pstd}
 As with {cmd:export spss} and {cmd:export sasxport8}, SPSS and XPORT8 exports
@@ -410,16 +484,17 @@ and half-yearly dates as the first day of the period with the matching SPSS or
 SAS date format. SAS ({cmd:.sas7bdat}) exports also write {cmd:%tC} values
 with {cmd:cofC()}, since SAS datetimes have no leap seconds; their other
 period dates keep Stata's units. Business-calendar ({cmd:%tb}) values are
-written as numbers. Each converted date variable needs one temporary variable, which counts toward
-the {help maxvar} limit.
+written as numbers. The SPSS and XPORT8 writers identify the affected
+columns in a note. Save the original business calendar to interpret the
+indexes. Near {help maxvar}, the writer converts dates directly
+without reserving extra variables for the converted values. An {cmd:if}
+condition still needs a free variable for the sample marker.
 
 {pstd}
 XPORT5 names the member after the file name, up to its first period and eight
 bytes, as {cmd:export sasxport5} does; XPORT8 names it {cmd:DATASET}.
 SPSS numeric formats are set from the display format: the width is the display
-width plus 3, comma formats become COMMA, and {cmd:%e} formats become E. dBase
-export allows 255 variables and an observation width ({cmd:c(width)}) of 4,000
-bytes.
+width plus 3, comma formats become COMMA, and {cmd:%e} formats become E.
 
 {p 8 12 2}
 {cmd:cexport shp using} {it:filename}
@@ -436,9 +511,14 @@ the whole geometry dataset and does not accept a variable list or {cmd:if}/{cmd:
 {title:Remarks}
 
 {pstd}
-Delimited, Excel and Parquet exports first write a temporary file. The
-destination file is created or replaced only after the export succeeds. Without {opt replace}
-or a sheet-update option, an existing destination is an error.
+These remarks describe the compiled writers. See
+{help cexport##limits:when Stata handles the file} with {opt compat(export)}.
+
+{pstd}
+Delimited, Excel and Parquet exports first write a temporary file.
+The destination file is created or replaced only after the export succeeds.
+Without {opt replace} or a sheet-update option, an existing destination is
+an error.
 
 {pstd}
 New Excel workbooks use the 1900 date system. Daily dates retain their calendar
@@ -487,7 +567,10 @@ is specified.
 {marker examples}{...}
 {title:Examples}
 
-{pstd}Setup:{p_end}
+{pstd}Save any data you want to keep and run the examples in order in an
+empty working directory. They replace the data in memory and overwrite
+the named files. Several examples reuse {cmd:auto.csv} and {cmd:auto.xlsx}.
+The worksheet update modifies the workbook created immediately before it.{p_end}
 {phang2}{cmd:. sysuse auto, clear}{p_end}
 
 {pstd}{ul:Delimited export examples}
@@ -510,8 +593,19 @@ is specified.
 {pstd}Export subset of observations:{p_end}
 {phang2}{cmd:. cexport delimited using foreign_cars.csv if foreign == 1, replace}{p_end}
 
-{pstd}Export with date formatting (using variable display formats):{p_end}
+{pstd}Export using the variables' display formats.{p_end}
 {phang2}{cmd:. cexport delimited using auto.csv, datafmt replace}{p_end}
+
+{pstd}Write one observation with a two-line note and check that it
+comes back as one observation. Run the block together to keep the
+temporary file available and restore the auto data afterward.{p_end}
+{phang2}{cmd:. preserve}{p_end}
+{phang2}{cmd:. tempfile notes}{p_end}
+{phang2}{cmd:. generate note = "first" + char(10) + "second" in 1}{p_end}
+{phang2}{cmd:. cexport delimited make note using "`notes'" in 1, quote}{p_end}
+{phang2}{cmd:. cimport delimited using "`notes'", clear varnames(1) bindquotes(strict)}{p_end}
+{phang2}{cmd:. assert _N == 1 & note == "first" + char(10) + "second"}{p_end}
+{phang2}{cmd:. restore}{p_end}
 
 {pstd}{ul:Excel export examples}
 
@@ -549,12 +643,20 @@ is specified.
 {phang2}{cmd:. sysuse auto, clear}{p_end}
 {phang2}{cmd:. cexport parquet make price mpg using foreign.parquet if foreign == 1, compression(gzip) replace}{p_end}
 
-{pstd}Query the file with SQL, with its labels restored:{p_end}
+{pstd}Optional. This query reads {cmd:auto.parquet} created above and
+replaces the data in memory with group means. It requires the DuckDB
+library to be available to {cmd:csql} first (see
+{help csql##install:Installing DuckDB}).{p_end}
 {phang2}{cmd:. csql, query("SELECT rep78, avg(price) AS price FROM 'auto.parquet' GROUP BY rep78 ORDER BY rep78") clear}{p_end}
 
 
 {marker results}{...}
 {title:Stored results}
+
+{pstd}
+The results below apply to the compiled writers. When Stata writes the
+file, {cmd:cexport} returns the results of the corresponding {cmd:export}
+command.
 
 {pstd}
 {cmd:cexport delimited} and {cmd:cexport excel} store the following in {cmd:r()}:
@@ -571,7 +673,8 @@ is specified.
 
 {pstd}
 Parquet, other statistical and dBase exports return {cmd:r(N)}, {cmd:r(k)}, and
-{cmd:r(filename)}. Shapefile export returns {cmd:r(filename)} only.
+{cmd:r(filename)}. An empty XPORT5 selection omits {cmd:r(filename)}
+because no file was written. Shapefile export returns {cmd:r(filename)} only.
 
 {title:Author}
 
@@ -621,9 +724,9 @@ Michael Droste{break}
 {p2colreset}{...}
 
 {pstd}
-{cmd:cexport} follows these commands as they behave in this Stata release.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+Use {cmd:which} to check the installed versions of the original ado-files.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:cexport} at

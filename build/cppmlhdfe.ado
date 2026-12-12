@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! original: ppmlhdfe 2.3.3 (November 2, 2025) by Sergio Correia, Paulo Guimarães, and Thomas Zylkin
 *! original: see help cppmlhdfe for details
 
@@ -22,6 +22,10 @@ program define _cppmlhdfe_impl, eclass
         syntax [, *]
         if inlist(`"`options'"', "version", "reload") {
             _cppmlhdfe_`options'
+            exit
+        }
+        if "`e(ctools_cmd)'" == "cppmlhdfe" & "`e(cmd)'" == "ppmlhdfe" {
+            ppmlhdfe `0'
             exit
         }
         if "`e(cmd)'" != "cppmlhdfe" error 301
@@ -48,13 +52,6 @@ program define _cppmlhdfe_impl, eclass
     local __ppml_args `"`0'"'
     local __refit_sample : word 1 of $CTOOLS_cppmlhdfe_refit_
     global CTOOLS_cppmlhdfe_refit_
-    * Check observation limit (Stata plugin API limitation)
-    if _N > 2147483647 {
-        di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
-        di as error "This is a limitation of Stata's plugin API"
-        exit 920
-    }
-
     * Start wall clock timer
     local __do_timing = 0
     quietly _ctools_clock __ct_lap98
@@ -63,12 +60,12 @@ program define _cppmlhdfe_impl, eclass
     _ctools_cleanup cppmlhdfe
 
     syntax varlist(min=1 fv ts) [aw fw pw] [if] [in] [, Absorb(string) VCE(string) FEVCE(string) Verbose(integer 0) ///
-        TOLerance(real 1e-8) ITERATE(integer 10000) THReads(integer 0) ///
+        TOLerance(real 1e-8) ITERATE(real 10000) THReads(integer 0) ///
         EXPosure(varname) OFFset(varname) ///
-        IRLSTOLerance(real 0) IRLSMAXiter(integer 10000) ///
+        IRLSTOLerance(real 0) IRLSMAXiter(real 10000) ///
         SEPTOLerance(real 1e-8) ///
         DOFadjustments(string) D(name) D2 NOAbsorb KEEPSINgletons GROUPVar(name) ///
-        CLuster(string) MAXITerations(integer 10000) ITOLerance(real 0) ///
+        CLuster(string) MAXITerations(real 10000) ITOLerance(real 0) ///
         SEParation(string) EForm IRr noLog TIMEit ///
         GUESS(string) Standardize_data(integer 1) Min_ok(integer 1) ///
         Use_exact_solver(integer 0) Use_exact_partial(integer -1) Use_heuristic_tol(integer 1) ///
@@ -79,7 +76,24 @@ program define _cppmlhdfe_impl, eclass
         Simplex_tol(real 1e-12) Simplex_maxiter(integer 1000) TAGSEP(name) ZVARname(name) ///
         ACCELeration(string) TRANSform(string) POOLsize(integer 0) BTOL(real 1e-8) CONLIM(real 1e8) ///
         NOWILDtable R2 target_inner_tol(real -1) relu_debug(integer 0) relu_report_r2(integer 0) ///
-        PRUNE CONDition RRE(varname numeric) ALGorithm(string) SLOPEmethod(string) *]
+        PRUNE CONDition RRE(varname numeric) ALGorithm(string) SLOPEmethod(string) COMPAT(string) *]
+
+    if "`compat'" != "" {
+        if "`compat'" != "ppmlhdfe" {
+            di as error "compat() must be ppmlhdfe"
+            exit 198
+        }
+        _ctools_reference ppmlhdfe `macval(cmdline_typed)'
+        ereturn local ctools_cmd cppmlhdfe
+        exit
+    }
+
+    * Check observation limit (Stata plugin API limitation)
+    if _N > 2147483647 {
+        di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
+        di as error "This is a limitation of Stata's plugin API"
+        exit 920
+    }
 
     * The absorb() suboptions ppmlhdfe passes to reghdfe, and its GLM
     * properties (min_ok(), relu_tol()...) there
@@ -127,7 +141,14 @@ program define _cppmlhdfe_impl, eclass
         if "`vce'" != "" error 198
         local vce cluster `cluster'
     }
+    if "`prune'" != "" di as text "(specify compat(ppmlhdfe) for vertex pruning and pruning counts)"
     if `maxiterations' != 10000 local irlsmaxiter `maxiterations'
+    * Keep the IRLS and projection limits separate. Reserve one step for
+    * the nonconvergence count in signed 32-bit iteration loops.
+    if `iterate' == . local iterate 2147483646
+    if `irlsmaxiter' == . local irlsmaxiter 2147483646
+    if `iterate' > 2147483646 | `iterate' != floor(`iterate') | ///
+        `irlsmaxiter' > 2147483646 | `irlsmaxiter' != floor(`irlsmaxiter') error 198
     if inlist("`separation'", "", "def", "default", "standard", "auto", "on") local separation fe simplex relu
     if inlist("`separation'", "all", "full") local separation fe simplex relu mu
     if inlist("`separation'", "no", "off", "none") local separation
@@ -459,6 +480,10 @@ program define _cppmlhdfe_impl, eclass
             if "`target'"!="" local fe_target_`group_count' `target'Slope`target_slope'
             local fe_automatic_`group_count' `automatic'
         }
+    }
+    if `group_count' > 10 {
+        di as error "cppmlhdfe: use compat(ppmlhdfe) for more than ten absorbed intercepts and slopes"
+        exit 198
     }
     forvalues g=1/`group_count' {
         local name `fe_target_`g''
@@ -872,7 +897,7 @@ program define _cppmlhdfe_impl, eclass
     local __indepops = (strpos("`indepvars'", ".") | strpos("`indepvars'", "#"))
 
     * The plugin checks y >= 0 on the loaded sample before singleton or
-    * separation removal, returning r(198). Do not scan the data twice.
+    * separation removal, returning r(459). Do not scan the data twice.
 
     * Expand factor variables
     local __fvn_ok 0
@@ -1592,17 +1617,9 @@ program define _cppmlhdfe_impl, eclass
 
     * Post results. With factor variables, buildfvinfo lets margins check
     * estimability, as after ppmlhdfe.
-    * buildfvinfo costs a pass over the data and is only
-    * needed when a coefficient other than a base level is omitted; with a
-    * full-rank design every margin is estimable.
-    local bfv
-    _ms_op_info `b'
-    if r(fvops) {
-        local __bfv_names : colnames `b'
-        foreach __bfv_name of local __bfv_names {
-            if strpos("`__bfv_name'", "o.") & !strpos("`__bfv_name'", "b.") local bfv buildfvinfo
-        }
-    }
+    * Use ppmlhdfe's omission rule on the existing coefficient and VCE
+    * matrices. This also marks zero slopes under a constant outcome.
+    _ms_findomitted `b' `V'
     * Posting and publication of the automatic outputs are one transaction:
     * a Break cannot separate the new e() from the outputs it refers to
     nobreak {
@@ -2370,13 +2387,15 @@ program define _cppmlhdfe_abs_options
     }
     * reghdfe's maxiterations(): its partialling iteration limit, iterate()
     if "`maxiterations'"!="" {
-        confirm number `maxiterations'
-        local maxiterations = int(`maxiterations')
-        if `maxiterations' > 0 local iterate `maxiterations'
+        local iterate `maxiterations'
     }
     if "`iterate'"!="" {
-        confirm integer number `iterate'
-        if `iterate'<1 | missing(`iterate') error 198
+        if "`iterate'" != "." {
+            capture confirm number `iterate'
+            if _rc error 198
+        }
+        if `iterate' == . local iterate 2147483646
+        if !inrange(`iterate',1,2147483646) | `iterate' != floor(`iterate') error 198
         c_local iterate `iterate'
     }
     if "`dofadjustments'"!="" c_local dofadjustments `dofadjustments'
@@ -3597,6 +3616,36 @@ program define _ctools_newvars
         confirm new variable `name'
         local seen `seen' `name'
     }
+end
+
+* Narrow delegation of unsupported reference options; no work on native paths
+program define _ctools_reference
+    version 14.1
+    gettoken command 0 : 0
+    local caller = _caller()
+    * Leave weights, time-series expressions and if/in exactly as typed.
+    * syntax anything(everything) still rejects [] weights in this position.
+    gettoken anything 0 : 0, parse(",") bind quotes
+    syntax [, THReads(integer 0) SNAPshot FAST COMPAT(string) *]
+    if `threads' < 0 error 198
+    if "`snapshot'`fast'" == "snapshotfast" error 198
+    * ctools also accepts bare verbose; reference estimators require
+    * a numeric level. Bind option arguments so quoted text is untouched.
+    if strpos(`"`options'"', "verbose") {
+        local rest `"`macval(options)'"'
+        local options
+        while `"`rest'"' != "" {
+            gettoken token rest : rest, bind quotes
+            if `"`token'"' == "verbose" local token verbose(1)
+            local options `"`macval(options)' `macval(token)'"'
+        }
+    }
+    capture noisily version `caller': `command' `macval(anything)', `macval(options)'
+    local rc = _rc
+    if `rc' == 199 {
+        di as error "This specification needs `command' and its dependencies. See help c`command' for the reference version."
+    }
+    exit `rc'
 end
 
 * _ctools_strw — set string width metadata for ctools flat buffer optimization

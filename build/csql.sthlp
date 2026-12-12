@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "csql##syntax"}{...}
 {viewerjumpto "Description" "csql##description"}{...}
 {viewerjumpto "Options" "csql##options"}{...}
@@ -78,7 +78,7 @@ Install DuckDB, or show the version in use
 {synopt:{opt read:only}}attach {opt database()} read-only{p_end}
 {synopt:{opt mem:ory(limit)}}DuckDB's memory limit for this call, such as {cmd:memory(16GB)}; default is 80% of RAM{p_end}
 {synopt:{opt temp:dir(path)}}where DuckDB spills data that do not fit in memory{p_end}
-{synopt:{opt thr:eads(#)}}number of threads; default is the ctools setting ({help ctools##threads:ctools, threads()}){p_end}
+{synopt:{opt thr:eads(#)}}maximum number of threads, default is the {help ctools##threads:ctools setting}{p_end}
 {synopt:{opt lib:rary(filename)}}the DuckDB library to use{p_end}
 {synopt:{opt ver:bose}}display a timing breakdown{p_end}
 {synopt:{opt noprog:ress}}do not show the progress of long statements{p_end}
@@ -176,6 +176,13 @@ as a global macro, so write {cmd:?}, {cmd:\$1}, or use {opt file()}.
 
 {dlgtab:Result}
 
+{marker recovery}{...}
+{pstd}
+Save a copy of data you need before using {opt clear}, {opt replace} or
+{cmd:frame(}{it:name}{cmd:, replace)}. An error can occur after the data
+have changed. If you also need the first row in scalars or local macros,
+extract it in a separate query before replacing data or overwriting a file.
+
 {phang}
 {opt clear} loads the rows of the last statement into memory, replacing the
 data there, as {cmd:use, clear} does. Without {opt clear}, {opt frame()},
@@ -183,33 +190,43 @@ data there, as {cmd:use, clear} does. Without {opt clear}, {opt frame()},
 and leaves the data in memory as they were.
 
 {phang}
-{cmd:frame(}{it:name} [{cmd:, replace}]{cmd:)} loads the rows into frame
-{it:name}, which is created, and leaves the current frame as it was.
-{opt replace} allows an existing frame's data to be replaced. Requires Stata
-16 or later.
+{cmd:frame(}{it:name} [{cmd:, replace}]{cmd:)} loads the rows into a new
+frame {it:name}. {opt replace} allows the data in an existing frame to be
+replaced, including the current frame if you name it. Requires Stata 16 or
+later.
 
 {phang}
 {opt generate} stores the rows in the data in memory: the last statement
 must return a column {cmd:_n}, each row's observation number (select it from
 {cmd:stata_n}), and every other column becomes a new variable that holds the
-row's value in that observation. Observations no row names are missing. A
+row's value in that observation. Other observations have missing values. A
 column named like an existing variable is an error. See
 {help csql##store:Storing rows in the data}.
 
 {phang}
-{opt replace} stores the rows as {opt generate} does, and a column named like
-an existing variable replaces that variable's values in the observations the
-rows name; its other observations keep theirs. With {cmd:csql, install},
-{opt replace} installs DuckDB again.
+{opt replace} stores the rows as {opt generate} does. A column named like an
+existing variable replaces its values only in the observations the rows
+name. See {help csql##store:Storing rows in the data} for checks and
+recovery after an error. With {cmd:csql, install}, {opt replace} installs
+DuckDB again.
 
 {phang}
-{opt scalar(names)} stores the values of the first row in scalars, the first
-column in the first name, and so on; the columns must be numbers. Without a
-row, the scalars are missing.
+{opt scalar(names)} stores the first row's values in scalars, starting
+with the first column. Each requested column must be numeric. If there
+are no rows, the scalars are missing.
 
 {phang}
 {opt local(names)} stores the values of the first row in local macros of the
 caller, as text (numbers with every digit they need).
+
+{pmore}
+For a nonempty result, {cmd:csql} checks the number of names in
+{opt scalar()} and {opt local()} and the types of the columns requested
+by {opt scalar()} after loading, saving or storing the rows. For example,
+{cmd:SELECT 9 AS x, 'abc' AS y} with {cmd:clear scalar(a b)} returns
+error 109 because {cmd:y} is text. The new dataset remains in memory and
+scalar {cmd:a} already holds 9. Use {cmd:scalar(a)} for the first column
+alone or {cmd:local(a b)} for both values as text.
 
 {phang}
 {opt matrix(name)} stores the rows in matrix {it:name}, with the columns'
@@ -285,8 +302,8 @@ for the rest of the session. The default is a folder in Stata's temporary
 folder ({cmd:c(tmpdir)}), which {cmd:csql, close} removes.
 
 {phang}
-{opt threads(#)} sets the number of threads for this call. The default is
-the ctools setting; see {help ctools##threads:ctools, threads()}.
+{opt threads(#)} sets the maximum number of threads for this call.
+The default is the {help ctools##threads:ctools setting}.
 When the data read from Stata contain strL variables, DuckDB uses one
 thread so that strL reads and query errors return safely to Stata.
 
@@ -357,6 +374,13 @@ order, and {cmd:if} and {cmd:in} its observations: {cmd:csql price mpg if}
 observation's number in the data.
 
 {pstd}
+If the current dataset exceeds 2,147,483,647 observations before
+{cmd:if} or {cmd:in}, {cmd:stata} and {cmd:stata_n} are unavailable.
+You can still query files. Writing into that dataset with {opt generate}
+or {opt replace}, or reading another frame above the same limit, gives
+error 198.
+
+{pstd}
 {cmd:stata_vars} lists the variables of the data in memory (position, name,
 SQL name, storage type, format, value label, variable label),
 {cmd:stata_labels} the value labels in memory (name, value, text), and
@@ -388,6 +412,10 @@ next one finds: tables and views ({cmd:CREATE TEMP TABLE},
 databases attached with {cmd:ATTACH}, extensions loaded, and credentials made
 with {cmd:CREATE SECRET}. Calls after the first start in milliseconds.
 
+{pstd}
+Template. Supply {cmd:firms.parquet} with an {cmd:industry} column. Start
+with an unused table name {cmd:firms}. The last command ends the DuckDB
+session and discards all its temporary tables and settings.{p_end}
 {phang2}{cmd:. csql, query("CREATE TEMP TABLE firms AS FROM 'firms.parquet'")}{p_end}
 {phang2}{cmd:. csql, query("SELECT industry, count(*) FROM firms GROUP BY ALL")}{p_end}
 {phang2}{cmd:. csql, close}{p_end}
@@ -398,8 +426,10 @@ that reads them: a view made of {cmd:stata} in one call reads the data in
 memory of each later call. Nothing of the data in memory or of a .dta file is
 kept between calls (copy them into a table to keep them). Tables kept in the
 session hold memory until they are dropped or the session ends; past
-{opt memory()}, DuckDB moves them to {opt tempdir()}. A call that fails rolls
-back a transaction it left open. {cmd:clear all} does not end the session.
+{opt memory()}, DuckDB moves them to {opt tempdir()}. If a query fails,
+{cmd:csql} rolls back any open DuckDB transaction. This does not undo
+{help csql##recovery:changes to Stata data or files}.
+{cmd:clear all} does not end the session.
 
 {marker store}{...}
 {title:Storing rows in the data}
@@ -409,17 +439,37 @@ back a transaction it left open. {cmd:clear all} does not end the session.
 data in memory, without loading anything again: each row goes into the
 observation its column {cmd:_n} names, and its other columns become variables.
 {cmd:stata_n} gives the observation numbers, so the rows may come from window
-functions, joins, filters or aggregates, in any order:
+functions, joins, filters or aggregates, in any order.
 
+{pstd}
+Moving average template. Load one observation per {cmd:firm} and {cmd:year}
+with numeric {cmd:wage}. The new variable {cmd:ma3} averages wages over the
+current and up to two preceding observations within each firm.{p_end}
 {phang2}{cmd:. csql, query("SELECT _n, avg(wage) OVER (PARTITION BY firm ORDER BY year ROWS 2 PRECEDING) AS ma3 FROM stata_n") generate}{p_end}
+
+{pstd}
+Price template. Load {cmd:ticker} and {cmd:date}. Supply
+{cmd:prices.parquet} with one {cmd:price} per {cmd:ticker} and {cmd:date}.
+For each ticker, the new variable {cmd:price} takes the price from the
+latest record on or before the observation date.{p_end}
 {phang2}{cmd:. csql, query("SELECT s._n, p.price FROM stata_n s ASOF JOIN 'prices.parquet' p ON s.ticker = p.ticker AND s.date >= p.date") generate}{p_end}
 
 {pstd}
 {cmd:_n} must be a whole number from 1 to {cmd:_N} in every row, and no
-observation may take two rows (as {cmd:merge 1:1} requires); otherwise
-nothing is stored. Observations no row names are missing in new variables and
-keep their values in replaced ones; a {cmd:NULL} stores missing ({cmd:.} or
-{cmd:""}). SQL has a single {cmd:NULL}, so extended missing values do not
+observation may take two rows. {cmd:csql} checks both conditions before
+writing any values. If a check fails, the data in memory remain unchanged.
+
+{pstd}
+If a storage error occurs after {opt replace} has begun to change variable
+types or write values, {cmd:csql} drops newly created variables. Existing
+variables may retain a new storage type or some of the new values. A later
+error in {help csql##recovery:extracting the first row} leaves the completed
+write in place, including any new variables.
+
+{pstd}
+Observations absent from the result have missing values in new variables
+and keep their values in replaced ones. A {cmd:NULL} stores missing
+({cmd:.} or {cmd:""}). SQL has a single {cmd:NULL}, so extended missing values do not
 survive a round trip: {opt replace} with a query that returns {cmd:x}
 unchanged turns {cmd:.a} to {cmd:.z} in {cmd:x} into {cmd:.}.
 
@@ -438,16 +488,20 @@ variable is one of the sort variables. Break waits until the store is done.
 
 {pstd}
 In Stata 16 and later, {cmd:frames.}{it:name} reads frame {it:name}, so a
-query can join the data in memory with other frames:
+query can join the data in memory with other frames.
 
+{pstd}
+Template. The current frame must contain {cmd:firm_id} and a second
+frame named {cmd:firms} must contain {cmd:firm_id} and {cmd:industry}.
+The query creates a new frame named {cmd:merged}.{p_end}
 {phang2}{cmd:. csql, query("SELECT s.*, f.industry FROM stata s JOIN frames.firms f USING (firm_id)") frame(merged)}{p_end}
 
 {pstd}
 Frames other than the current one are copied into DuckDB for the call (the
 plugin interface reads only the current frame) and dropped when it ends;
 {cmd:frames.}{it:current} is the data in memory itself. Results take labels
-from the frames read as from other sources. {opt frame()} loads the rows into
-a frame and leaves the current one alone.
+from the frames read as from other sources. Use a new name in {opt frame()}
+to keep the current data and all other frames intact.
 
 {marker types}{...}
 {title:Types}
@@ -571,7 +625,8 @@ better (the tests check 1e-12).
 {pstd}
 Names that are SQL keywords, such as {cmd:foreign}, {cmd:year} in some
 contexts, or {cmd:order}, must be quoted, {cmd:"foreign"}, and the SQL then
-goes within compound quotes:
+goes within compound quotes. This example assumes {cmd:foreign} and
+numeric {cmd:price} are in memory, as in {cmd:sysuse auto}.
 
 {phang2}{cmd:. csql, query(`"SELECT "foreign", avg(price) FROM stata GROUP BY "foreign""')}{p_end}
 
@@ -613,54 +668,49 @@ supports). Its macOS library needs macOS 11 or later.
 {marker examples}{...}
 {title:Examples}
 
-{pstd}Setup{p_end}
-{phang2}{cmd:. csql, install}{p_end}
-{phang2}{cmd:. sysuse auto}{p_end}
+{pstd}These examples require the DuckDB library. See
+{help csql##install:Installing DuckDB} for the one-time setup.{p_end}
+
+{pstd}{ul:Examples using the auto data}{p_end}
+
+{pstd}Save any data you want to keep. Run this sequence in a fresh Stata
+session in an empty working directory. It replaces the data in memory,
+sets scalars {cmd:n} and {cmd:mean} and matrix {cmd:M}, and writes files
+as described below. The final command ends the DuckDB session.{p_end}
 
 {pstd}List the most expensive cars{p_end}
+{phang2}{cmd:. sysuse auto, clear}{p_end}
 {phang2}{cmd:. csql, query("SELECT make, price, mpg FROM stata ORDER BY price DESC LIMIT 5")}{p_end}
 
-{pstd}Means by group, loaded into memory; {cmd:foreign} keeps its labels{p_end}
+{pstd}Load means by group into memory. {cmd:foreign} keeps its labels.{p_end}
 {phang2}{cmd:. csql, query(`"SELECT "foreign", count(*) AS n, avg(price) AS price FROM stata GROUP BY ALL"') clear}{p_end}
 
-{pstd}Aggregate a Parquet file larger than memory{p_end}
-{phang2}{cmd:. csql using "transactions.parquet", query("SELECT firm_id, year, SUM(sales) AS sales FROM data GROUP BY firm_id, year") clear}{p_end}
-
-{pstd}Join two Parquet files{p_end}
-{phang2}{cmd:. csql, query("SELECT a.*, b.industry FROM read_parquet('sales.parquet') a JOIN read_parquet('firms.parquet') b ON a.firm_id = b.firm_id") clear}{p_end}
-
-{pstd}Join the data in memory with a Stata dataset on disk, without loading it{p_end}
-{phang2}{cmd:. csql, query("SELECT s.*, f.industry FROM stata s LEFT JOIN 'firms.dta' f USING (firm_id)") clear}{p_end}
-
-{pstd}Subset a large .dta file, as {cmd:use if} does{p_end}
-{phang2}{cmd:. csql using "big.dta", query("SELECT id, year, income FROM data WHERE year >= 2010") clear}{p_end}
-
-{pstd}Convert a folder of CSV files to one Parquet file{p_end}
-{phang2}{cmd:. csql, query("SELECT * FROM read_csv('raw/*.csv')") saving("all.parquet", replace)}{p_end}
-
-{pstd}Keep tables in a database file between calls{p_end}
-{phang2}{cmd:. csql, database("work.duckdb") query("CREATE OR REPLACE TABLE firms AS SELECT * FROM 'firms.dta'")}{p_end}
-{phang2}{cmd:. csql, database("work.duckdb") query("SELECT industry, count(*) FROM firms GROUP BY ALL")}{p_end}
-
-{pstd}Keep a table in the session, without a file{p_end}
+{pstd}Reload the car observations and keep a temporary table in the session.{p_end}
+{phang2}{cmd:. sysuse auto, clear}{p_end}
 {phang2}{cmd:. csql, query("CREATE TEMP TABLE cars AS SELECT * FROM stata")}{p_end}
 {phang2}{cmd:. csql, query("SELECT count(*) FROM cars")}{p_end}
 
-{pstd}Rank cars by price within origin, and their price against the origin's mean, as new variables{p_end}
+{pstd}Within each origin, calculate each car's price rank and the
+difference between its price and the group mean.{p_end}
 {phang2}{cmd:. sysuse auto, clear}{p_end}
 {phang2}{cmd:. csql, query(`"SELECT _n, rank() OVER w AS rank, price - avg(price) OVER (PARTITION BY "foreign") AS dprice FROM stata_n WINDOW w AS (PARTITION BY "foreign" ORDER BY price)"') generate}{p_end}
 
 {pstd}Replace a variable in some observations only{p_end}
 {phang2}{cmd:. csql, query("SELECT _n, price * 1.1 AS price FROM stata_n WHERE rep78 = 5") replace}{p_end}
 
-{pstd}Join another frame, and load the result into a third{p_end}
-{phang2}{cmd:. frame create origins}{p_end}
-{phang2}{cmd:. frame origins: set obs 2}{p_end}
-{phang2}{cmd:. frame origins: generate byte foreign = _n - 1}{p_end}
-{phang2}{cmd:. frame origins: generate str8 region = cond(foreign, "abroad", "home")}{p_end}
-{phang2}{cmd:. csql, query(`"SELECT s.make, o.region FROM stata s JOIN frames.origins o USING ("foreign")"') frame(regions)}{p_end}
+{pstd}In Stata 16 or later, join another frame and load the result into
+a third. Run this block together so the temporary names remain available.{p_end}
+{phang2}{cmd:. tempname origins regions}{p_end}
+{phang2}{cmd:. frame create `origins'}{p_end}
+{phang2}{cmd:. frame `origins': set obs 2}{p_end}
+{phang2}{cmd:. frame `origins': generate byte foreign = _n - 1}{p_end}
+{phang2}{cmd:. frame `origins': generate str8 region = cond(foreign, "abroad", "home")}{p_end}
+{phang2}{cmd:. csql, query(`"SELECT s.make, o.region FROM stata s JOIN frames.`origins' o USING ("foreign")"') frame(`regions')}{p_end}
+{phang2}{cmd:. frame `regions': list in 1/5}{p_end}
+{phang2}{cmd:. frame drop `origins'}{p_end}
+{phang2}{cmd:. frame drop `regions'}{p_end}
 
-{pstd}Only some variables and observations; a count into a scalar{p_end}
+{pstd}Store the count and mean for foreign cars in scalars.{p_end}
 {phang2}{cmd:. sysuse auto, clear}{p_end}
 {phang2}{cmd:. csql price mpg if foreign, query("SELECT count(*), avg(price) FROM stata") scalar(n mean)}{p_end}
 
@@ -674,19 +724,51 @@ supports). Its macOS library needs macOS 11 or later.
 {pstd}Values bound to parameters{p_end}
 {phang2}{cmd:. csql, query("SELECT make, price FROM stata WHERE price > ? AND make LIKE ?") args(10000 "C%")}{p_end}
 
-{pstd}Write one .dta file per value, and Parquet with snappy compression{p_end}
+{pstd}Write one .dta file per repair rating in {cmd:byrep/} and a Parquet
+file with Snappy compression. Both commands overwrite existing output.{p_end}
 {phang2}{cmd:. csql, query("SELECT * FROM stata") saving(byrep.dta, partition(rep78) replace)}{p_end}
 {phang2}{cmd:. csql, query("SELECT * FROM stata") saving(auto.parquet, replace compression(snappy))}{p_end}
 
-{pstd}COPY to a .dta file inside a script{p_end}
+{pstd}Use {cmd:COPY} to write or overwrite {cmd:prices.dta} inside a script.{p_end}
 {phang2}{cmd:. csql, query("COPY (SELECT make, price FROM stata) TO 'prices.dta'; SELECT count(*) FROM 'prices.dta'")}{p_end}
 
-{pstd}Stata's functions in SQL; how a query runs{p_end}
+{pstd}Use Stata functions in SQL and inspect a query plan.{p_end}
 {phang2}{cmd:. csql, query("SELECT ttail(20, 2.1) AS p, mofd(mdy(3, 15, 2024)) AS m")}{p_end}
 {phang2}{cmd:. csql, query("SELECT rep78, avg(price) FROM stata GROUP BY ALL") explain}{p_end}
 
 {pstd}End the session{p_end}
 {phang2}{cmd:. csql, close}{p_end}
+
+{pstd}{ul:Templates for your own files}{p_end}
+
+{pstd}These templates are independent. Supply the listed inputs for each.
+Commands with {opt clear} replace the data in memory.{p_end}
+
+{pstd}Aggregate {cmd:transactions.parquet} with columns {cmd:firm_id},
+{cmd:year} and numeric {cmd:sales}.{p_end}
+{phang2}{cmd:. csql using "transactions.parquet", query("SELECT firm_id, year, SUM(sales) AS sales FROM data GROUP BY firm_id, year") clear}{p_end}
+
+{pstd}Join {cmd:sales.parquet} to {cmd:firms.parquet}. Both need
+{cmd:firm_id}, and the latter must also contain {cmd:industry}.{p_end}
+{phang2}{cmd:. csql, query("SELECT a.*, b.industry FROM read_parquet('sales.parquet') a JOIN read_parquet('firms.parquet') b ON a.firm_id = b.firm_id") clear}{p_end}
+
+{pstd}Load data with {cmd:firm_id} into memory and join them to
+{cmd:firms.dta} on disk, which must contain {cmd:firm_id} and {cmd:industry}.{p_end}
+{phang2}{cmd:. csql, query("SELECT s.*, f.industry FROM stata s LEFT JOIN 'firms.dta' f USING (firm_id)") clear}{p_end}
+
+{pstd}Read a subset of {cmd:big.dta} with variables {cmd:id},
+numeric {cmd:year} and {cmd:income}.{p_end}
+{phang2}{cmd:. csql using "big.dta", query("SELECT id, year, income FROM data WHERE year >= 2010") clear}{p_end}
+
+{pstd}Combine CSV files with the same columns in {cmd:raw/}. This
+overwrites {cmd:all.parquet} if it exists.{p_end}
+{phang2}{cmd:. csql, query("SELECT * FROM read_csv('raw/*.csv')") saving("all.parquet", replace)}{p_end}
+
+{pstd}Supply {cmd:firms.dta} with an {cmd:industry} variable.
+The first command creates or replaces the persistent table {cmd:firms}
+in {cmd:work.duckdb}. The second reads that table.{p_end}
+{phang2}{cmd:. csql, database("work.duckdb") query("CREATE OR REPLACE TABLE firms AS SELECT * FROM 'firms.dta'")}{p_end}
+{phang2}{cmd:. csql, database("work.duckdb") query("SELECT industry, count(*) FROM firms GROUP BY ALL")}{p_end}
 
 
 {marker results}{...}

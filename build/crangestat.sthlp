@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "crangestat##syntax"}{...}
 {viewerjumpto "Description" "crangestat##description"}{...}
 {viewerjumpto "Options" "crangestat##options"}{...}
@@ -56,7 +56,8 @@ around the dash ({cmd:(mean) x1 - x3}), as in {cmd:rangestat}.
 {synopt:{opt casew:ise}}use only the observations with no missing value in the statistic's variables{p_end}
 {synopt:{opt d:escribe}}describe the new variables{p_end}
 {synopt:{opt local(name)}}store the names of the new variables in local {it:name}{p_end}
-{synopt:{opt noch:eck}}accepted for compatibility with {cmd:rangestat}; has no effect{p_end}
+{synopt:{opt compat(rangestat)}}reuse Mata results for equal bounds in a group{p_end}
+{synopt:{opt noch:eck}}disable reuse of Mata results{p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads to use{p_end}
 {synopt:{opt v:erbose}}display timing breakdown{p_end}
 
@@ -104,6 +105,11 @@ Applications include:
 {p 8 12 2}- Peer statistics that leave out a whole firm, household or region
 with {opt excludeby()}, optionally weighted{p_end}
 
+{pstd}
+{cmd:crangestat} exits with error 920 if the dataset has more than
+2,147,483,647 observations, even when {cmd:if} or {cmd:in} selects a smaller
+sample.
+
 
 {marker options}{...}
 {title:Options}
@@ -141,8 +147,12 @@ functions {opt casewise} applies to the variables passed to them.
 {phang}
 {opt describe} runs {help describe} on the new variables, and {opt local(name)}
 stores their names in the caller's local {it:name}, as in {cmd:rangestat}.
-{opt nocheck} is accepted for compatibility with {cmd:rangestat} and has no
-effect.
+{opt compat(rangestat)} runs a user-written Mata function once per unique
+pair of bounds within each group, at the last eligible observation in key
+and input order, as in {cmd:rangestat}. This extra ordering affects seeded
+and stateful functions. The default runs the function on each nonempty
+window. {opt nocheck}, {opt excludeself} or {opt excludeby()} also
+request separate calls. Built-in statistics keep their usual algorithms.
 
 {phang}
 {opt by(varlist)} specifies that statistics should be computed separately
@@ -425,10 +435,9 @@ statistics ({cmd:p1} to {cmd:p99}, {cmd:iqr}) are additions in ctools.
 {p2colreset}{...}
 
 {pstd}
-{cmd:crangestat} follows this version even if another version of
-{cmd:rangestat} is installed. {cmd:which rangestat} shows the version
-installed on your machine. {help ctools##acknowledgments:help ctools} lists
-the pinned versions of all ctools commands.
+{cmd:which rangestat} shows the version installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:crangestat} at

@@ -498,6 +498,22 @@ def xls_sheet_fixtures(directory: Path):
     (directory / "chart_sheet_first.xls").write_bytes(
         workbook([("Chart1", 2, chart), ("Data", 0, sheet(data)), ("Other", 0, sheet(other))])
     )
+    (directory / "chart_only.xls").write_bytes(workbook([("Chart1", 2, chart)]))
+
+    # BIFF5 uses short BOF, XF and DIMENSIONS records. Strings are encoded
+    # with the workbook's CP1252 code page, including the accented label.
+    def old_bof(kind):
+        return record(0x809, struct.pack("<4H", 0x500, kind, 0xDBB, 1993))
+
+    def old_bound(offset):
+        return record(0x85, struct.pack("<IBBB", offset, 0, 0, 4) + b"Data")
+
+    header = old_bof(5) + record(0x42, struct.pack("<H", 1252)) + record(0x22, bytes(2))
+    header += record(0xE0, bytes(16)) * 16
+    header += old_bound(len(header) + len(old_bound(0)) + 4) + record(0x0A)
+    body = old_bof(0x10) + record(0x200, struct.pack("<5H", 0, 2, 0, 1, 0))
+    body += record(0x204, struct.pack("<4H", 0, 0, 0, 4) + b"Caf\xe9") + number(1, 0, 42) + record(0x0A)
+    (directory / "legacy.xls").write_bytes(ole_workbook(header + body))
 
 
 

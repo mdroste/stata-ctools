@@ -12,32 +12,33 @@ Cox's `cipolate` (SSC).
 
 `cinterpolate` creates a new variable by interpolating `yvar` on `xvar`:
 linearly by default, as `ipolate` does, or by local cubic interpolation with
-`cubic`, as `cipolate` does. Neither `ipolate` nor `cipolate` needs to be
-installed. Missing values of `yvar` between known points are filled in, and
+`cubic`, as `cipolate` does. The compiled methods require neither command.
+Only `cubic compat(cipolate)` requires the installed `cipolate`. Missing values of `yvar` between known points are filled in, and
 observations stay in their original order.
 
 ## Syntax
 
 ```stata
 cinterpolate yvar xvar [if] [in], generate(newvar) ///
-    [by(varlist) epolate cubic threads(#) verbose]
+    [by(varlist) epolate cubic compat(cipolate) threads(#) verbose]
 ```
 
-`by varlist:` may be used in place of `by()`, but not together with it
-(error 190).
+Both `ipolate` and `cipolate` accept `by()`. Use `by varlist:` in its
+place if the data are sorted. Combining the two gives error 190.
 
 ## Options
 
 | Option | Description |
 |--------|-------------|
-| `generate(newvar)` | Name of the new variable, stored as `double` (required) |
+| `generate(newvar)` | Name of the new variable, stored as `double` in compiled modes (required) |
 | `by(varlist)` | Interpolate separately within groups. Group variables may be numeric, string or `strL` (including long and binary values); missing values form groups of their own, with `.`, `.a`, `.b`, … each a separate group |
 | `epolate` | Also extrapolate at both ends, along the line through the nearest two distinct known x values |
 | `cubic` | Local cubic interpolation through the two nearest distinct known x values on each side of a gap. Not allowed with `epolate` |
+| `compat(cipolate)` | With `cubic`, use the installed command's anchor selection, storage type, and rounding |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown after the results |
 
-## What the result looks like
+## Compiled results
 
 - Within each group, nonmissing y values at the same x are averaged.
 - The new variable is missing where `xvar` is missing, outside `if`/`in`,
@@ -79,7 +80,6 @@ when the number is not zero and stores it in `r()`:
 
 ## Differences from ipolate and cipolate
 
-- `by()` is an addition; the `by:` prefix also works.
 - Observations keep their order.
 - With `cubic`, y values at repeated x values are averaged before the four
   points are chosen, and extended missing values are treated as missing.
@@ -114,4 +114,9 @@ See the [published results](../benchmarks/readme_profile/results.md) and
 `cubic compat(cipolate)` delegates to the installed `cipolate` for exact
 anchor selection and intermediate rounding, including missing results from
 duplicate anchors. The default compiled mode continues to use distinct
-anchors. The explicit mode requires cipolate and uses its speed.
+anchors. The explicit mode uses `cipolate`'s speed and Stata's default
+numeric type. It retains extended missing outcomes and counts only
+system missing values in `r(N)`. With `by(g)`, `cipolate` evaluates positional conditions such
+as `if _n <= 20` or `in 1/15` in the original observation order and restores
+that order after interpolation. An explicit `by g:` prefix retains the usual
+Stata restrictions on `in`.

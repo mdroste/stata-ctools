@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "cfuzzyjoin##syntax"}{...}
 {viewerjumpto "Description" "cfuzzyjoin##description"}{...}
 {viewerjumpto "Options for link" "cfuzzyjoin##options_link"}{...}
@@ -67,6 +67,7 @@ Groups of similar strings (as {cmd:strgroup})
 {synoptset 28 tabbed}{...}
 {synopthdr:link_options}
 {synoptline}
+{synopt:{opt compat(reclink)}}run the installed {cmd:reclink} for its pairing of duplicate records{p_end}
 {synopt:{opt wm:atch(numlist)}}weights of agreement, one per variable; default 1 each{p_end}
 {synopt:{opt wnom:atch(numlist)}}weights of disagreement; default {opt wmatch()}{p_end}
 {synopt:{opt orb:lock(varlist|none)}}compare only records that agree on at least one of these variables; default all of {varlist} when it has four or more{p_end}
@@ -97,8 +98,10 @@ Groups of similar strings (as {cmd:strgroup})
 {synopt:{opt g:enerate(newvarname)}}name of the score variable; default {cmd:similscore}{p_end}
 {synopt:{opt over:ride}}replace the data in memory even when they have unsaved changes{p_end}
 {synopt:{opt ti:me}}display the date and time at the start and the end{p_end}
-{synopt:{opt f:lag(#)}}accepted for compatibility (progress reports){p_end}
-{synopt:{opt keepm:ata}}accepted for compatibility; there are no Mata objects to keep{p_end}
+{synopt:{opt compat(matchit)}}run installed {cmd:matchit} for original diagnostics and Mata state{p_end}
+{synopt:{opt strictw:eights}}refuse a weighted join if {opt wgtfile()} lacks any gram{p_end}
+{synopt:{opt f:lag(#)}}progress interval under {opt compat(matchit)}{p_end}
+{synopt:{opt keepm:ata}}retain working data under {opt compat(matchit)}{p_end}
 {synopt:{opt verbose}}display a timing breakdown{p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads to use{p_end}
 {synoptline}
@@ -109,7 +112,9 @@ Groups of similar strings (as {cmd:strgroup})
 {synopt:{opt norm:alize(shorter|longer|none)}}divide the edit distance by the length of the shorter string (the default), of the longer one, or by nothing{p_end}
 {synopt:{opt first}}match only strings with the same first character{p_end}
 {synopt:{opt noclean}}do not trim leading and trailing blanks before comparing{p_end}
-{synopt:{opt force}}accepted for compatibility; {cmd:cfuzzyjoin group} has no observation limit{p_end}
+{synopt:{opt compat(strgroup)}}run installed {cmd:strgroup} with its original rules{p_end}
+{synopt:{opt longt:ext}}compare complete grouping strings over 2,045 bytes{p_end}
+{synopt:{opt force}}allow large groups with {opt compat(strgroup)}{p_end}
 {synopt:{opt verbose}}display a timing breakdown{p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads to use{p_end}
 {synoptline}
@@ -179,6 +184,15 @@ by-group.
 
 {marker options_link}{...}
 {title:Options for link}
+
+{phang}
+{opt compat(reclink)} uses the installed {cmd:reclink}'s sort-dependent
+many-to-many pairing, speed, file handling and results. An existing
+{opt debug()} target still causes an error. The compiled default keeps all
+tied best matches and reports any increase in the number of rows. For
+example, two master records and three using records with identical names
+produce six rows by default and three under {cmd:reclink}. Timing options
+and the stored counts below apply to the compiled mode.
 
 {phang}
 {opt idmaster(varname)} is required and names the variable that identifies the
@@ -328,10 +342,16 @@ renamed by appending a number, as {cmd:matchit} does.
 unsaved changes.
 
 {phang}
-{opt time}, {opt flag()} and {opt keepmata} are {cmd:matchit}'s options for
-timing, progress reports and Mata objects; {opt time} displays the date and
-time, the others have no effect.
+{opt time} prints timestamps. Use {opt compat(matchit)} for progress
+under {opt flag()}, the full diagnostic tables and {opt keepmata} data.
+The wrapper releases its callback pointers on success and on error so
+that {cmd:clear all} can unload the code safely.
 
+{phang}
+With {cmd:using}, {opt weights()} and {opt wgtfile()}, the compiled method
+reports the number of absent grams assigned frequency 1 in
+{cmd:r(N_imputed)}. {opt strictweights} rejects an incomplete file before
+publishing results. It requires this method without {opt stopwordsauto}.
 
 {marker options_group}{...}
 {title:Options for group}
@@ -407,8 +427,7 @@ exits with a syntax error. {opt wnomatch()} weights must be numbers.
 {cmd:match}: {it:filename} may omit the {cmd:.dta} extension. With
 {cmd:using}, grams missing from {opt wgtfile()} count as 1 ({cmd:matchit}
 stops with a Mata error). {opt diagnose} lists the grams that both datasets
-have. Only the built-in similarity, score, and weight functions are available;
-{cmd:matchit} also accepts user-written Mata functions. When {opt txtusing()}
+have. Custom functions use {cmd:matchit}. When {opt txtusing()}
 has the name of the score variable, the score variable is named
 {cmd:similscore1} ({cmd:matchit} never finishes).
 
@@ -422,10 +441,15 @@ plugin reads only the first 244 bytes of each string; {cmd:cfuzzyjoin group}
 compares whole strings.
 
 {pstd}
-The data are limited to 2,147,483,647 observations. {cmd:cfuzzyjoin match}
+The plugin accepts at most 2,147,483,647 observations in each input
+before any selection and in the result. {cmd:cfuzzyjoin match}
 reads complete text {cmd:strL} values, including strings longer than 2,045
 bytes, and retains complete text in join results. Binary matching text is
-not supported. The 2,045-byte limit still applies to {cmd:link} and {cmd:group}.
+not supported. {cmd:link} compares complete matching strings. Keep
+{opt idusing()} within 2,045 bytes. {cmd:group} requires {opt longtext}
+above 2,045 bytes because distance calculations can become expensive.
+{opt compat(strgroup)} uses the original 244-byte comparisons, blank
+handling and large-group checks. Do not combine it with {opt longtext}.
 
 {pstd}
 Custom {cmd:simf_}, {cmd:weight_} and {cmd:score_} Mata callbacks run through
@@ -437,41 +461,47 @@ and long text use the compiled implementation.
 {marker examples}{...}
 {title:Examples}
 
-{pstd}Setup: the car names of the auto data, and a copy with a typo in most names:{p_end}
+{pstd}Save any data you want to keep. Run these examples in order in
+one do-file so the temporary datasets remain available.{p_end}
+
+{pstd}Create two copies of the auto data. In the second copy, change the
+first lowercase {cmd:a} in each car name to {cmd:e} where present.{p_end}
+{phang2}{cmd:. tempfile cars_b cars_a pass1 names_b}{p_end}
 {phang2}{cmd:. sysuse auto, clear}{p_end}
 {phang2}{cmd:. keep make foreign price}{p_end}
 {phang2}{cmd:. generate rid = _n}{p_end}
-{phang2}{cmd:. save cars_b}{p_end}
+{phang2}{cmd:. save "`cars_b'"}{p_end}
 {phang2}{cmd:. rename rid id}{p_end}
 {phang2}{cmd:. replace make = subinstr(make, "a", "e", 1)}{p_end}
-{phang2}{cmd:. save cars_a}{p_end}
+{phang2}{cmd:. save "`cars_a'"}{p_end}
 
-{pstd}Link the cars by name, blocking on {cmd:foreign}:{p_end}
-{phang2}{cmd:. cfuzzyjoin link make foreign using cars_b, idmaster(id) idusing(rid) gen(score) wmatch(10 2) wnomatch(8 1)}{p_end}
-{phang2}{cmd:. list make Umake score if _merge == 3 & score < .9}{p_end}
+{pstd}Link cars by name and origin, giving the name more weight.{p_end}
+{phang2}{cmd:. cfuzzyjoin link make foreign using "`cars_b'", idmaster(id) idusing(rid) gen(score) wmatch(10 2) wnomatch(8 1)}{p_end}
+{phang2}{cmd:. list make Umake score in 1/5}{p_end}
 
-{pstd}A second pass on the name alone, on what the first pass left:{p_end}
-{phang2}{cmd:. keep if _merge == 3}{p_end}
-{phang2}{cmd:. save pass1}{p_end}
-{phang2}{cmd:. use cars_a, clear}{p_end}
-{phang2}{cmd:. cfuzzyjoin link make using cars_b, idmaster(id) idusing(rid) gen(score) exclude(pass1)}{p_end}
+{pstd}Save only the pairs with identical names. Exclude those pairs
+and search again using the name alone.{p_end}
+{phang2}{cmd:. keep if _merge == 3 & make == Umake}{p_end}
+{phang2}{cmd:. save "`pass1'"}{p_end}
+{phang2}{cmd:. use "`cars_a'", clear}{p_end}
+{phang2}{cmd:. cfuzzyjoin link make using "`cars_b'", idmaster(id) idusing(rid) gen(score) exclude("`pass1'")}{p_end}
 
-{pstd}Every pair of names with a bigram similarity of at least 0.7:{p_end}
-{phang2}{cmd:. use cars_b, clear}{p_end}
+{pstd}Every pair of names with a bigram similarity of at least 0.7{p_end}
+{phang2}{cmd:. use "`cars_b'", clear}{p_end}
 {phang2}{cmd:. rename make rname}{p_end}
-{phang2}{cmd:. save names_b}{p_end}
-{phang2}{cmd:. use cars_a, clear}{p_end}
-{phang2}{cmd:. cfuzzyjoin match id make using names_b, idusing(rid) txtusing(rname) threshold(0.7)}{p_end}
+{phang2}{cmd:. save "`names_b'"}{p_end}
+{phang2}{cmd:. use "`cars_a'", clear}{p_end}
+{phang2}{cmd:. cfuzzyjoin match id make using "`names_b'", idusing(rid) txtusing(rname) threshold(0.7)}{p_end}
 
-{pstd}Token similarity weighted by rarity, ignoring frequent words:{p_end}
-{phang2}{cmd:. use cars_a, clear}{p_end}
-{phang2}{cmd:. cfuzzyjoin match id make using names_b, idusing(rid) txtusing(rname) similmethod(token) weights(log) stopwordsauto}{p_end}
+{pstd}Token similarity weighted by rarity, ignoring frequent words{p_end}
+{phang2}{cmd:. use "`cars_a'", clear}{p_end}
+{phang2}{cmd:. cfuzzyjoin match id make using "`names_b'", idusing(rid) txtusing(rname) similmethod(token) weights(log) stopwordsauto}{p_end}
 
-{pstd}The similarity of two columns:{p_end}
+{pstd}The similarity of two columns{p_end}
 {phang2}{cmd:. cfuzzyjoin match make rname, similmethod(ngram, 3) generate(sim3)}{p_end}
 
-{pstd}Group spellings of car names within each origin:{p_end}
-{phang2}{cmd:. use cars_a, clear}{p_end}
+{pstd}Group spellings of car names within each origin{p_end}
+{phang2}{cmd:. use "`cars_a'", clear}{p_end}
 {phang2}{cmd:. bysort foreign: cfuzzyjoin group make, generate(model) threshold(0.2)}{p_end}
 
 
@@ -560,10 +590,9 @@ Julian Reif's GitHub repository (github.com/reifjulian/strgroup) has a newer
 1.0.4, which {cmd:cfuzzyjoin group} follows.
 
 {pstd}
-{cmd:cfuzzyjoin} follows these versions even if others are installed.
-{cmd:which} shows the version of each command installed on your machine.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+Use {cmd:which} to check the installed versions of the original ado-files.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:cfuzzyjoin} at

@@ -4,12 +4,14 @@ Sort Stata datasets.
 
 ## Overview
 
-`csort` sorts observations in ascending key order and keeps tied observations
+By default, `csort` sorts observations in ascending key order and keeps tied observations
 in their original order. It records the sort order unless you specify
 `nosortedby`. Use `stream()` to reduce memory use on wide datasets.
 
 Only `in` ranges are supported; `if` is not allowed. An `in` range or a dataset
-containing `strL` variables runs `sort, stable`.
+containing `strL` variables runs `sort, stable` by default. This also
+applies above 2,147,483,647 observations. Use `compat(sort) unstable`
+for native tie order with the original sort seed.
 
 Break takes effect after sorting finishes. If a read, write, or allocation
 fails during reordering, `csort` restores the original row order. Reload the
@@ -18,7 +20,7 @@ data if the command reports that recovery also failed.
 ## Syntax
 
 ```stata
-csort varlist [in] [, options]
+csort varlist [in] [, compat(sort) unstable options]
 ```
 
 ## Options
@@ -29,11 +31,24 @@ csort varlist [in] [, options]
 | `stream(#)` | Stream 1–16 variables at a time |
 | `nostream` | Disable automatic streaming |
 | `nosortedby` | Skip the final step that records the data as sorted (the sort marker) |
+| `compat(sort)` | Keep the caller's `r()` results. The default posts sorting diagnostics. |
+| `unstable` | With `compat(sort)`, call native `sort` for its seed-dependent tie order. Use only native sort options. |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown |
-| `stable` | Accepted for compatibility with `sort`; `csort` is always stable |
+| `stable` | Accepted for compatibility with `sort`; `csort` is stable by default |
 
 ## Examples
+
+To sort without losing the results of a restricted summary, use
+
+```stata
+sysuse auto, clear
+summarize price if foreign
+csort price, compat(sort)
+display r(N)
+```
+
+The displayed count is 22. Without `compat(sort)`, `r(N)` is 74, the number of rows sorted.
 
 ```stata
 sysuse auto, clear
@@ -72,11 +87,11 @@ available algorithms.
 
 A timing result is missing when the selected method does not measure that stage.
 
-Native `sort` leaves the caller's `r()` results alone; `csort` replaces them with the results above.
+Native `sort` leaves the caller's `r()` results alone. By default, `csort` replaces them with the results above.
 
 ## Technical notes
 
-`csort` is stable and places numeric missing values after nonmissing values.
+By default, `csort` is stable and places numeric missing values after nonmissing values.
 `nosortedby` skips recording the sort order; later commands may then sort
 again even though the observations are already ordered.
 

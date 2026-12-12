@@ -322,6 +322,10 @@ static void test_link_offsets(void)
 
 int main(void)
 {
+    assert(cfj_rows_fit((uint64_t)INT32_MAX - 1));
+    assert(cfj_rows_fit(INT32_MAX));
+    assert(!cfj_rows_fit((uint64_t)INT32_MAX + 1));
+    assert(!cfj_rows_fit((uint64_t)INT32_MAX * INT32_MAX));
     test_link_offsets();
     test_levenshtein();
     test_soundex();

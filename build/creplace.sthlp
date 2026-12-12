@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "creplace##syntax"}{...}
 {viewerjumpto "Description" "creplace##description"}{...}
 {viewerjumpto "Remarks" "creplace##remarks"}{...}
@@ -39,7 +39,8 @@ and selected numeric functions on float and double targets. Integer and
 fixed-string targets support literal assignments that fit their storage type.
 Small datasets, grouped calls, sorted targets, subscripts, time-series
 operators, string operations, and expressions requiring wider storage run
-Stata's {cmd:replace}.
+Stata's {cmd:replace}. Datasets with more than 2,147,483,647 observations
+also use {cmd:replace}, even with {cmd:if} or {cmd:in}.
 
 {pstd}
 Use {cmd:ctools, threads(#)} to set the thread limit. {cmd:creplace} adds no
@@ -76,9 +77,9 @@ syntax is delegated to the installed Stata command under the caller's version.
 {p2colreset}{...}
 
 {pstd}
-{cmd:creplace} follows {cmd:replace} as it behaves in this Stata release.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+Use {cmd:about} to check your Stata release.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:creplace} at

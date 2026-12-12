@@ -1,7 +1,7 @@
 # csample
 
-Draw a random sample without replacement. `csample` has the syntax, messages
-and return codes of Stata's `sample`.
+Draw a random sample without replacement using Stata's `sample` syntax
+or the `count(#)` option.
 
 `csample` is pinned to `sample.ado` 2.4.0 (January 20, 2021). See
 [Attribution](../ATTRIBUTION.md#csample).
@@ -15,29 +15,43 @@ drawn is rounded to the nearest integer, separately within each `by()` group.
 With `count` or `count(#)`, the number is a count of observations instead, and
 a group with fewer observations is kept whole.
 
-With 100 percent, or a count of at least `_N`, nothing is dropped and nothing
-is displayed. A negative count is treated as zero, after a message.
+**Check the count before sampling.** `csample -1, count` displays a message,
+drops every eligible observation and returns success. `csample, count(-1)`
+stops with error 125 and leaves the data intact. Use `count(#)` if an
+invalid negative count should stop your do-file.
+
+On nonempty data, 100 percent or a count of at least `_N` exits before
+evaluating the selection, sorting or updating the stored scalars.
+
+For plugin draws, the entire input dataset must fit within 2,147,483,647
+observations (error 920), even with `if` or `in`. Calls to `sample` use
+Stata's own limits.
 
 ## Syntax
 
 ```stata
-csample # [if] [in] [, count by(varlist) pduplicates(#) threads(#) verbose]
-csample [if] [in], count(#) [by(varlist) pduplicates(#) threads(#) verbose]
-by varlist: csample # [if] [in] [, count ...]
+csample # [if] [in] [, count by(varlist) pduplicates(#) compat(sample) threads(#) verbose]
+csample [if] [in], count(#) [by(varlist) pduplicates(#) compat(sample) threads(#) verbose]
+by varlist: csample # [if] [, count ...]
 ```
 
 ## Options
 
 | Option | Description |
 |--------|-------------|
-| `count` | `#` is a number of observations, not a percentage |
-| `count(#)` | Draw up to `#` observations; the same as `#, count`. Cannot be combined with a `#` before the comma. `count(0)` drops every observation in the sample |
-| `by(varlist)` | Sample separately within each group of `varlist`; the `by varlist:` prefix does the same |
-| `pduplicates(#)` | Accepted for `sample` compatibility (an undocumented `sample` option); no effect |
+| `count` | Interpret the preceding integer as the number to draw. A negative count is treated as zero after a message |
+| `count(#)` | Draw up to `#` observations. Specify a nonnegative integer and omit the number before the comma |
+| `by(varlist)` | Draw separately within each group. The `by varlist:` prefix is an alternative |
+| `pduplicates(#)` | Controls the uniforms in `compat(sample)` only |
+| `compat(sample)` | Use `sample` for its exact draw, row order and subsequent RNG state. |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown after the message |
 
-Group variables may be numeric, string or `strL` (including binary values);
+Both `csample 0, count` and `csample, count(0)` drop every eligible observation.
+Combining `by:` with `by()` gives error 190. Omit `in` for grouped draws.
+`csample` checks this restriction (error 190) after the early exits for a
+full sample or no eligible observations.
+Group variables may be numeric, string or `strL` (including binary values) and
 missing group values form groups. Weights are not allowed.
 
 ## Examples
@@ -67,9 +81,9 @@ csample 25
 
 ## What the result looks like
 
-With `by()`, the data are left sorted by the `by()` variables, with the kept
-observations in their original order within each group, as with `sample`.
-Without `by()`, the kept observations stay in their original order.
+After a grouped draw, the data are sorted by the grouping variables.
+The fast draw retains the original order within each group. `sample` can
+change that order. Without `by()` the fast draw keeps the original order.
 
 `set seed` reproduces a draw with the same data, observation order and
 options.
@@ -87,7 +101,11 @@ options.
 | `_csample_ngroups` | Number of groups |
 | `_csample_threads` | Number of threads used |
 
-If no observations are eligible, the counts and `_csample_threads` are 0.
+If the dataset is empty or the selection is evaluated and no observations
+qualify, the counts and `_csample_threads` are zero and no sort occurs.
+On nonempty data, `csample 100` and counts of at least `_N` skip the selection
+entirely. Even `csample 100 if 0` leaves these scalars absent or unchanged
+from a previous call. Calls delegated to `sample` also leave them unchanged.
 
 ## Differences from sample
 
@@ -97,13 +115,18 @@ If no observations are eligible, the counts and `_csample_threads` are 0.
   `threads()` and `verbose` are then ignored.
 - Without `by()`, the kept observations keep their original order; `sample`
   leaves them in random order.
-- `count(#)` is an alternative to `sample`'s `#, count`.
-- `pduplicates()` is accepted and has no effect.
-- If Stata refuses a result-scalar write after the small-sample compaction
-  succeeds, `csample` can exit with an error before dropping observations,
-  while some original rows have already been overwritten. This late host-error
-  path does not restore the original dataset. Full rollback is deferred to
-  preserve sampling speed; normal successful draws are unaffected.
+- `count(#)` accepts only nonnegative integers. The positional count
+  follows `sample`'s rule for negative values.
+- With `by()`, `csample` retains the input order within each group. `sample`
+  may permute ties. `compat(sample)` uses the caller's version of `sample`
+  and reproduces both the row order and the subsequent random stream.
+  It translates `count(#)` and forwards `pduplicates()`. It leaves plugin
+  scalars unchanged and ignores `threads()` and `verbose`.
+- For small whole-data draws, the plugin retains the overwritten prefix
+  through publication of its result scalars. If a scalar write fails, it
+  writes the prefix back. This uses the same buffer as the original move.
+  A host failure during recovery or a subsequent Stata error during
+  truncation can still leave partial changes.
 
 ## Performance
 

@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "cdestring##syntax"}{...}
 {viewerjumpto "Description" "cdestring##description"}{...}
 {viewerjumpto "Options" "cdestring##options"}{...}
@@ -33,7 +33,7 @@
 {synopt:{opth i:gnore(chars)}}remove specified characters before converting{p_end}
 {synopt:{opt force}}convert nonnumeric strings to missing{p_end}
 {synopt:{opt float}}generate numeric variables as type {cmd:float}{p_end}
-{synopt:{opt percent}}convert percentages to fractional form{p_end}
+{synopt:{opt percent}}divide by 100 if a selected value of the variable contains {cmd:%}{p_end}
 {synopt:{opt dpcomma}}interpret comma as decimal point{p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads to use{p_end}
 {synopt:{opt v:erbose}}display timing breakdown{p_end}
@@ -59,8 +59,12 @@ are reported as already numeric and left alone. {opt generate()} must then
 name a new variable for every variable in the dataset.
 
 {pstd}
-{cmd:cdestring} displays the same messages and return codes as
-{cmd:destring}.
+{cmd:cdestring} accepts {cmd:if} and {cmd:in} as extensions to
+{cmd:destring}. With either qualifier the entire dataset must fit within
+2,147,483,647 observations (error 920). Without qualifiers,
+{cmd:cdestring} calls {cmd:destring} on larger datasets or under
+{help version} 13 or earlier. In those calls {opt verbose} and
+{opt threads()} have no effect and the ctools scalars are unchanged.
 
 {pstd}
 {cmd:cdestring} creates new numeric variables (when using {opt generate()}) or
@@ -76,7 +80,7 @@ As with {cmd:destring}, empty strings, strings containing only whitespace, and
 that is not a number, including {cmd:"NA"} and {cmd:"NaN"}, is nonnumeric.
 
 {pstd}
-If a variable contains any nonnumeric value (after the characters in
+If a selected observation contains a nonnumeric value (after the characters in
 {opt ignore()} are removed), {cmd:cdestring} does not generate or replace that
 variable unless {opt force} is specified; see {opt force}.
 
@@ -94,8 +98,9 @@ source variable. This option may not be combined with {opt replace}.
 
 {phang}
 {opt replace} replaces the string variables with numeric variables of the same
-name, keeping their positions, notes, and characteristics. {opt replace} may
-not be combined with {opt generate()}.
+name, keeping their positions, notes, and characteristics. For each converted
+variable, values outside {cmd:if}/{cmd:in} become numeric missing. Use
+{opt generate()} to keep the original strings.
 
 {dlgtab:Options}
 
@@ -131,11 +136,12 @@ still converted, and the return code is 0. Numbers outside the range of a
 double precision before compression. This uses less memory but has less precision.
 
 {phang}
-{opt percent} handles percentage values. It removes any percent signs ({cmd:%})
-found in the strings, and if any value of a variable contains {cmd:%}, all
-values of that variable are divided by 100, as with {cmd:destring}. For
-example, "50%" becomes 0.50, and "25" in the same variable becomes 0.25.
-{opt percent} implies {cmd:ignore("%")}.
+{opt percent} removes percent signs and checks each variable separately.
+If any value selected by {cmd:if}/{cmd:in} contains {cmd:%}, {cmd:cdestring}
+divides all converted values of that variable by 100. For example, if the
+selection includes "2%" and "4", they become 0.02 and 0.04. If the only
+percent sign lies outside the selection, "4" becomes 4. To remove the sign
+and keep the original scale, use {cmd:ignore("%")} alone.
 
 {phang}
 {opt dpcomma} specifies that the decimal point is represented by a comma. As
@@ -154,6 +160,9 @@ such as "1.234,56", also specify {cmd:ignore(".")}.
 
 {marker remarks}{...}
 {title:Remarks}
+
+{pstd}
+Before version 14, unqualified calls use the original byte parser. Calls with {cmd:if} or {cmd:in} keep modern parsing. With {opt replace}, unselected values become missing.
 
 {pstd}
 Both fixed-width strings ({cmd:str#}) and long strings ({cmd:strL}) are supported.
@@ -204,9 +213,11 @@ variable gets the characteristics {cmd:destring} (the characters removed) and
 {phang2}{cmd:. gen str12 euro_price = "1.234,56"}{p_end}
 {phang2}{cmd:. cdestring euro_price, generate(euro_num) dpcomma ignore(".")}{p_end}
 
-{pstd}Convert percentages:{p_end}
-{phang2}{cmd:. gen str6 pct = string(runiform()*100, "%5.1f") + "%"}{p_end}
+{pstd}Compare the units when the only percent sign is in observation 1.{p_end}
+{phang2}{cmd:. gen str2 pct = cond(_n == 1, "2%", "4")}{p_end}
 {phang2}{cmd:. cdestring pct, generate(pct_frac) percent}{p_end}
+{phang2}{cmd:. cdestring pct if _n > 1, generate(pct_sub) percent}{p_end}
+{phang2}{cmd:. assert pct_frac == .04 & pct_sub == 4 if _n > 1}{p_end}
 
 {pstd}Force conversion of mixed data:{p_end}
 {phang2}{cmd:. replace price_str = "N/A" in 1/10}{p_end}
@@ -235,7 +246,13 @@ variable gets the characteristics {cmd:destring} (the characters removed) and
 {synopt:{cmd:_cdestring_n_failed}}number of nonnumeric values, summed over variables (with or without {opt force}){p_end}
 
 {pstd}
-When the {opt verbose} option is specified, {cmd:cdestring} additionally stores:
+The plugin records the following diagnostics even without {opt verbose}.
+They cover only conversions handled by the plugin. If all string inputs
+take the {cmd:strL} path in Stata, the times are zero and thread diagnostics
+can be absent or left over from a previous call. With only numeric inputs,
+{cmd:cdestring} sets both counts above to zero and leaves the diagnostics
+unchanged. When the entire call goes to {cmd:destring}, none of the
+scalars on this page are updated.
 
 {synopt:{cmd:_cdestring_time_parse}}time to parse arguments (seconds){p_end}
 {synopt:{cmd:_cdestring_time_load}}time to select rows and load inputs when the plugin varlist contains strL (seconds){p_end}
@@ -275,10 +292,9 @@ University (see {bf:[D] destring}).
 {p2colreset}{...}
 
 {pstd}
-{cmd:cdestring} follows {cmd:destring} as it behaves in this Stata release.
-{cmd:which destring} shows the version of {cmd:destring.ado} in your Stata.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+{cmd:which destring} shows the version installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:cdestring} at

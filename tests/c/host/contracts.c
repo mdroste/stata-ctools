@@ -57,6 +57,10 @@ static void lifecycle(void) {
  invoke(&io,"column 1",0); invoke(&io,"load",0); invoke(&io,"blob 1 1 0",459);
  assert(freed[CTOOLS_CMD_CIO]==1);
  assert(ctools_command_begin(&io,"column 1")==198);
+ invoke(&io,"scanrange",0); invoke(&io,"column 1",0); invoke(&io,"load",0);
+ invoke(&io,"scanfirsttab",0); invoke(&io,"column 1",0); invoke(&io,"load",0);
+ ctools_command_reset();
+ assert(freed[CTOOLS_CMD_CIO]==3);
  invoke(&join,"using 1",0); invoke(&join,"prepare 1",920);
  assert(ctools_command_begin(&join,"write")==198);
  invoke(&join,"using 1",0); invoke(&join,"prepare 1",0); invoke(&join,"write",0);

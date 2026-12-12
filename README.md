@@ -9,7 +9,7 @@
 ```
 
 [![Build](https://github.com/mdroste/stata-ctools/actions/workflows/build.yml/badge.svg)](https://github.com/mdroste/stata-ctools/actions/workflows/build.yml)
-![Version](https://img.shields.io/badge/version-1.5.3-blue)
+![Version](https://img.shields.io/badge/version-1.6.0-blue)
 
 **Please report problems and suggestions on [Issues](https://github.com/mdroste/stata-ctools/issues).**
 
@@ -39,19 +39,21 @@ ssc install ctools, replace
 You can also manually install ctools by downloading the latest ZIP from [Releases](https://github.com/mdroste/stata-ctools/releases)
 and copying its contents to a directory on your Stata [ADOPATH](https://www.stata.com/support/faqs/programming/search-path-for-ado-files/).
 
-To update an existing installation to the latest tagged GitHub release:
+To install the latest GitHub release if it is newer, run the following
+command. On Windows, run it first in a fresh Stata session.
 ```stata
 ctools, update
 ```
 
-Restart Stata after replacing a loaded plugin. See
+Restart Stata after installation. See
 [installation and upgrades](docs/INSTALLATION.md) for release channels,
 manual installation, and migration notes.
 
 
 ## Commands
 
-Each ctools command reimplements the commands next to it, except where marked †. See [Attribution](docs/ATTRIBUTION.md) for authors and pinned versions.
+The table lists the original commands and alternatives marked †.
+See [Attribution](docs/ATTRIBUTION.md) for authors and reference versions.
 
 | ctools | Replaces | What it does |
 | :--- | :--- | :--- |
@@ -104,7 +106,7 @@ See the [documentation index](docs/README.md) for command guides, development an
 
 - [Command features](docs/FEATURES.md), [usage examples](docs/USAGE.md), and Stata's `help <command>`.
 - [Compatibility and limitations](docs/COMPATIBILITY.md), including supported options and numerical differences.
-- [Attribution](docs/ATTRIBUTION.md): the original command behind each ctools command, its authors, and the pinned version.
+- [Attribution](docs/ATTRIBUTION.md) lists the original commands, their authors, and the versions used for comparison.
 - [Installation and building from source](docs/INSTALLATION.md) and the [developer guide](docs/development/README.md).
 
 

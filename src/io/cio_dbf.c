@@ -871,6 +871,12 @@ static int cio_dbf_widen(const cio_rows *rows, unsigned char *fields, const int 
     return 0;
 }
 
+/* Stata applies this limit to selected records, before opening the file. */
+static int cio_dbf_row_limit(size_t count)
+{
+    return count > 1000000000 ? 901 : 0;
+}
+
 int cio_export_dbf(const char *selection)
 {
     char path[4096], replace[8], version[12], datafmt[8];
@@ -964,6 +970,11 @@ int cio_export_dbf(const char *selection)
     }
     if ((rc = cio_export_rows(&rows, selection)))
         goto done;
+    if ((rc = cio_dbf_row_limit(rows.n)))
+    {
+        ctools_error("cexport", "dBase accepts at most 1,000,000,000 observations");
+        goto done;
+    }
     if ((rc = cio_dbf_widen(&rows, fields, kinds, k, &record)))
         goto done;
     /* The ado applies native's 4000-byte c(width) limit; the record itself

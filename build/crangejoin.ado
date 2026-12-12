@@ -1,11 +1,20 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! C-accelerated interval joins (ctools)
 *! original: rangejoin 1.1.3 (April 13, 2021) by Robert Picard
 *! original: see help crangejoin for details
 program define crangejoin
     version 14.1
     syntax anything(name=interval) using/, [BY(varlist) Keepusing(string) ///
-        Prefix(string) Suffix(string) All Verbose THReads(integer 0) SNAPshot FAST]
+        Prefix(string) Suffix(string) All Verbose THReads(integer 0) SNAPshot FAST COMPAT(string)]
+    * Let Stata's original handle datasets or joins outside the plugin's index range.
+    if "`compat'" != "" {
+        if "`compat'" != "rangejoin" | "`snapshot'`fast'" != "" | !inrange(`threads', 0, 256) error 198
+        _parse comma lhs rhs : 0
+        local 0 `"`macval(rhs)'"'
+        syntax , COMPAT(string) [THReads(integer 0) Verbose *]
+        version `=_caller()': rangejoin `macval(lhs)', `macval(options)'
+        exit
+    }
     * verbose: the timing breakdown (_crangejoin_timing), from the stamps and
     * plugin times _crangejoin_impl returns in __crj_timing
     local __timing = "`verbose'" != ""

@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "cegen##syntax"}{...}
 {viewerjumpto "Description" "cegen##description"}{...}
 {viewerjumpto "Functions" "cegen##functions"}{...}
@@ -39,6 +39,7 @@
 {synopt:{it:fcn_options}}options of the function; see {help cegen##functions:Functions}{p_end}
 
 {syntab:Performance options}
+{synopt:{opt compat(egen)}}pass the original expression to egen, including observation subscripts{p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads to use{p_end}
 {synopt:{opt v:erbose}}display timing breakdown{p_end}
 {synoptline}
@@ -71,6 +72,11 @@ subscript, or {cmd:sum()}. This group-local interpretation also applies to
 may evaluate such expressions in a different order for these functions.
 To make the interpretation explicit when comparing commands, generate the
 expression into a variable under the intended {cmd:by} order first.
+
+{pstd}
+The compiled path requires at most 2,147,483,647 observations in
+memory (error 920), even for a smaller selection. Use {opt compat(egen)}
+to run the original command subject to its own limits.
 
 
 {marker functions}{...}
@@ -256,11 +262,20 @@ does not sort it.
 Results do not depend on the number of threads.
 
 {phang}
+{opt compat(egen)} runs {cmd:egen} under the caller's version. Use this for position-dependent
+expressions such as {cmd:median(x[_n-1])} when matching the reference
+function's evaluation order matters. The default evaluates this lag within
+each group. With {cmd:egen} the lag may refer to a different group.
+
+{phang}
 {opt verbose} displays a timing breakdown.
 
 
 {marker remarks}{...}
 {title:Remarks}
+
+{pstd}
+For deterministic ties, sort by the group, value and a unique identifier before {cmd:rank(), unique} or filtered {cmd:seq()}. Use {opt compat(egen)} to follow the original sort and summation order.
 
 {pstd}
 {bf:Results.} With by-groups, {cmd:egen} adds up each group in the order of
@@ -434,10 +449,9 @@ The {cmd:threads()} and {cmd:verbose} options, and the {cmd:altdef} and
 {p2colreset}{...}
 
 {pstd}
-{cmd:cegen} follows these versions even if others are installed. {cmd:which}
-shows the version of each command installed on your machine.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+Use {cmd:which} to check the installed versions of the original ado-files.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:cegen} at

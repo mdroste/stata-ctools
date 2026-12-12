@@ -1,7 +1,8 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "cimport##syntax"}{...}
 {viewerjumpto "Description" "cimport##description"}{...}
+{viewerjumpto "Replacing and recovering data" "cimport##recovery"}{...}
 {viewerjumpto "Options for delimited text" "cimport##options"}{...}
 {viewerjumpto "Options for Excel" "cimport##exceloptions"}{...}
 {viewerjumpto "Parquet" "cimport##parquet"}{...}
@@ -19,6 +20,11 @@
 
 {marker syntax}{...}
 {title:Syntax}
+
+{pstd}
+Some readers clear the data in memory before parsing the file. See
+{help cimport##recovery:Replacing and recovering data} for when to use
+{opt clear} and {opt snapshot}.
 
 {p 8 17 2}
 {cmdab:cimport}
@@ -45,8 +51,9 @@ variables is an error.
 {synopthdr}
 {synoptline}
 {syntab:Main}
-{synopt:{opt clear}}clear data in memory before loading{p_end}
+{synopt:{opt clear}}required to replace any observations or variables, even if saved{p_end}
 {synopt:{opt delimiters(chars[, collapse|asstring])}}specify field delimiter; default is automatic detection{p_end}
+{synopt:{opt compat(import)}}run Stata's {cmd:import delimited} with its own options and storage rules{p_end}
 
 {syntab:Variable names}
 {synopt:{opt varn:ames(rule)}}header row number or {opt nonames}; default is automatic detection{p_end}
@@ -99,11 +106,13 @@ variables is an error.
 {synoptline}
 {syntab:Main}
 {synopt:{opt sh:eet(name)}}worksheet name to import{p_end}
+{synopt:{opt compat(import)}}use the first tab if {opt sheet()} is omitted. With {opt locale()}, run {cmd:import excel}.{p_end}
+{synopt:{opt locale(name)}}select Stata's locale with {opt compat(import)}{p_end}
 {synopt:{opt cellr:ange(range)}}cell range to import (e.g., A1:F100){p_end}
 {synopt:{opt first:row}}treat first row as variable names{p_end}
 {synopt:{opt allstring}[{cmd:(}{it:format}{cmd:)}]}import all columns as string, optionally using a numeric format{p_end}
 {synopt:{opt case(option)}}variable name case; {opt preserve}, {opt lower}, or {opt upper}{p_end}
-{synopt:{opt clear}}clear data in memory before loading{p_end}
+{synopt:{opt clear}}required to replace any observations or variables, even if saved{p_end}
 {synopt:{opt desc:ribe}}list worksheet names and ranges without loading data{p_end}
 {synopt:{opt v:erbose}}accepted; Excel import displays no timing details{p_end}
 {synopt:{opt snap:shot}}use {help preserve} to restore data after an error or interruption{p_end}
@@ -137,9 +146,10 @@ variables is an error.
 {synoptset 32 tabbed}{...}
 {synopthdr:parquet options}
 {synoptline}
-{synopt:{opt clear}}replace data in memory{p_end}
+{synopt:{opt clear}}required to replace data with unsaved changes{p_end}
 {synopt:{opt rowr:ange([start][:end])}}row range of data to load{p_end}
-{synopt:{opt favormemory}}accepted for compatibility; has no effect{p_end}
+{synopt:{opt favormemory}}retain parallel decoding unless combined with {opt compat(import)}{p_end}
+{synopt:{opt compat(import)}}with {opt favormemory}, decode one selected column at a time{p_end}
 {synopt:{opt snap:shot}}use {help preserve} to restore data after an error or interruption{p_end}
 {synopt:{opt fast}}skip data recovery after an error or interruption{p_end}
 {synoptline}
@@ -171,6 +181,58 @@ versions of {cmd:import delimited}, {cmd:import excel}, and
 {cmd:import (other formats)}.
 {* ctools-credit:end}{...}
 
+{pstd}
+The plugin can load at most 2,147,483,647 observations. For delimited
+text and Parquet, the limit applies to the observations imported after
+{opt rowrange()} (error 920).
+
+{marker recovery}{...}
+{title:Replacing and recovering data}
+
+{pstd}
+{opt clear} allows the import to replace the data in memory. The rules
+below apply when loading data with the compiled readers. {opt describe},
+where available, leaves the data in memory alone.
+
+{synoptset 34}{...}
+{synopthdr:Format}
+{synoptline}
+{synopt:Delimited text, Excel}Use {opt clear} if there are any observations
+or variables, even if saved. The default restores the original data on
+a failed load.{p_end}
+{synopt:Parquet}Use {opt clear} if {cmd:c(changed)} is 1. The default
+restores the original data on a failed load.{p_end}
+{synopt:dBase, SAS, SPSS, XPORT8, shapefile}Use {opt clear} if there are
+any observations or variables, even if saved. Add {opt snapshot} to
+recover the original data on failure.{p_end}
+{synopt:XPORT5}Use {opt clear} if {cmd:c(changed)} is 1. Specify
+{opt snapshot} to recover the original data on failure, even when
+{opt clear} is unnecessary.{p_end}
+{synoptline}
+
+{pstd}
+For delimited text, Excel and Parquet, the default usually keeps an
+in-memory copy until loading finishes on Stata 16 or later. Earlier
+versions use {help preserve}.
+
+{phang}
+{opt snapshot} uses {help preserve} to copy the original data before the
+import can discard them. Stata may write the copy to disk when it exceeds
+{cmd:c(max_preservemem)}. After a successful import, only the imported
+data remain in memory. Save the original first if you will need it again.
+
+{phang}
+{opt fast} skips recovery and reduces memory use. An error or interruption can
+leave an empty or incomplete import. It cannot be combined with {opt snapshot}.
+
+{pstd}
+Stata's own recovery rules apply to {help cimport##fred:FRED and Haver},
+delimited text with {opt compat(import)} and Excel with both
+{opt locale()} and {opt compat(import)}. Use only native options in
+these cases. If a required encoding converter is unavailable,
+{cmd:cimport} drops {opt snapshot} and {opt fast} and calls
+{cmd:import delimited}, which also handles its own recovery.
+
 {marker options}{...}
 {title:Options for delimited text}
 
@@ -184,8 +246,10 @@ does for Stata's own file commands.
 {dlgtab:Main}
 
 {phang}
-{opt clear} specifies that it is okay to replace the data in memory, even
-though the current data have not been saved to disk.
+{opt clear} is required if the dataset has observations or variables,
+even if you just saved it. See
+{help cimport##recovery:Replacing and recovering data} for {opt snapshot}
+and {opt fast}.
 
 {phang}
 {opt delimiters(chars)} specifies the delimiter used in the file. The default is automatic detection; use {cmd:delimiters(",")} to force comma. Use {cmd:delimiters(tab)} or {cmd:delimiters(\t)} for
@@ -226,8 +290,14 @@ with {opt upper}).
 
 {phang}
 {opt asfloat} uses Stata {help data types:float} for noninteger numeric
-columns. Integer columns retain their inferred byte, int, or long storage. This uses less memory than
-double but has less precision. Cannot be combined with {opt asdouble}.
+columns where possible. Integer columns retain their inferred byte, int, or
+long storage. Cannot be combined with {opt asdouble}.
+
+{pmore}
+A mixed column with integers outside the long range uses double. When the
+input extends beyond the initial 513 lines, {cmd:cimport} also uses double
+for mixed columns with integers outside -16,777,216 to 16,777,216. This
+protects large integers when a fraction appears late, even with {opt asfloat}.
 
 {phang}
 {opt asdouble} uses Stata {help data types:double} for noninteger numeric
@@ -256,6 +326,7 @@ in 2,045 bytes. Without it, columns with highly variable text lengths may use
 
 {dlgtab:Parsing}
 
+{marker bindquotes}{...}
 {phang}
 {opt bindquotes(option)} specifies how quoted fields are handled.
 {opt loose} (the default) binds quoted fields within a line, but every newline
@@ -270,15 +341,19 @@ opens it, so {cmd: "x"} after a delimiter and a space is read as typed.
 Under {cmd:bindquotes(strict)}, a CRLF line ending inside quotes is kept as CR.
 
 {pmore}
+For multiline strings, use {help cexport##quoting:quote} when exporting
+and {cmd:bindquotes(strict)} when importing. Increase {opt maxquotedrows()}
+if a field spans more than 20 lines. {opt strict} cannot join lines that
+were written without enclosing quotes.
+
+{pmore}
 {cmd:NaN} and {cmd:Infinity}, with that capitalization and an optional sign,
 are read as numeric missing values, and {cmd:d} or {cmd:D} is accepted as the
 exponent marker ({cmd:1d3} is 1000), as in {cmd:import delimited}; {cmd:nan}
 and {cmd:NA} are read as text. Display formats are set from the storage types
 needed by a sample of lines, the same sample {cmd:import delimited} uses: the
 first 513 lines, blocks of 512 lines beginning at lines 1,026, 2,050, 4,098,
-and so on, and the final incomplete block. With a file that has more columns
-than {cmd:maxvar} allows, {cmd:cimport} exits with error 900, as in
-{cmd:import delimited}.
+and so on, and the final incomplete block.
 
 {phang}
 {opt encoding(encoding)} overrides automatic encoding detection. As in
@@ -292,20 +367,21 @@ including {cmd:Big5-HKSCS}, {cmd:x-EUC-TW}, {cmd:x-ISCII91} and
 {cmd:ISO-2022-JP-2}. Unknown charset names still return error 198.
 
 {phang}
-{opt rowrange([start][:end])} specifies a range of rows to import. As in
+{opt rowr:ange([start][:end])} specifies a range of rows to import. As in
 {cmd:import delimited}, rows are lines of the file: the variable-names line,
 blank lines, and lines inside quoted fields all count. Lines end at LF, CRLF,
 or a lone CR. Use
-{opt rowrange(100:200)} to import lines 100-200, and {opt rowrange(100:)} or
-{opt rowrange(100)} to import from line 100 to the end.
+{cmd:rowrange(100:200)} to import lines 100 through 200, and
+{cmd:rowrange(100:)} or {cmd:rowrange(100)} to import from line 100 to the end.
 
 {phang}
-{opt colrange([start][:end])} specifies a range of columns to import.
-Use {opt colrange(2:5)} to import columns 2-5, or {opt colrange(3:)}
+{opt colr:ange([start][:end])} specifies a range of columns to import.
+Use {cmd:colrange(2:5)} to import columns 2 through 5, or {cmd:colrange(3:)}
 to import from column 3 to the last column. As in {cmd:import delimited},
 columns outside the range are ignored: the header is detected and generated
 names are numbered within the range, and {opt numericcols()} and
-{opt stringcols()} count columns within the range.
+{opt stringcols()} count columns within the range. If the selected columns
+exceed {cmd:c(maxvar)}, {cmd:cimport} exits with error 900.
 
 {phang}
 {opt emptylines(option)} specifies how empty lines in the file are handled:
@@ -317,7 +393,12 @@ observation with all values missing. As in {cmd:import delimited},
 Automatic delimiter and header detection can differ from {cmd:import delimited}
 when a file mixes several potential separators or has only reserved words in its
 first row. Specify {opt delimiters()} and {opt varnames()} for an unambiguous
-interpretation. Malformed UTF-16 surrogate sequences are rejected with r(459)
+interpretation. To reproduce Stata's detection, rounding, and type promotion,
+specify {opt compat(import)}. This runs {cmd:import delimited} and uses its
+stored results, recovery behavior and speed. Use only native options with it.
+
+{pstd}
+Malformed UTF-16 surrogate sequences are rejected with r(459)
 before the data in memory change; native Stata may consume the following
 delimiter in such files.
 
@@ -345,23 +426,6 @@ may span with {cmd:bindquotes(strict)}. It accepts an integer or
 {cmd:unlimited}. The default is 20; zero, a negative number and {cmd:unlimited}
 remove the limit, as in {cmd:import delimited}.
 When a field exceeds the limit, {cmd:cimport} exits with error 5101.
-
-{dlgtab:Data recovery}
-
-{pstd}
-For delimited and Excel imports, an error or interruption restores the data
-previously in memory. On Stata 16 or later, recovery usually keeps an in-memory
-copy until the import finishes. Earlier versions use {help preserve}.
-
-{phang}
-{opt snapshot} uses {help preserve} to copy the data before importing. Stata
-may write the copy to disk when it exceeds {cmd:c(max_preservemem)}. This
-option also protects the original data for the other file formats, which
-otherwise clear the dataset before reading the input.
-
-{phang}
-{opt fast} skips recovery and reduces memory use. An error or interruption can
-leave an empty or incomplete import. It cannot be combined with {opt snapshot}.
 
 {dlgtab:Speed}
 
@@ -397,7 +461,10 @@ labels, a data label or characteristics.
 
 {phang}
 {opt sheet(name)} selects a worksheet. By default, the first worksheet is used.
-Chart, dialog, and macro sheets contain no importable worksheet data.
+If chart, dialog, or macro tabs precede it, a note identifies the selected
+worksheet. With {opt compat(import)} and no {opt sheet()}, the first tab is
+used even if it contains no worksheet data. A leading chart then gives an
+empty dataset. Specify {opt sheet()} to choose the worksheet explicitly.
 
 {phang}
 {opt cellrange(range)} selects a rectangular range, for example {cmd:A1:F100}.
@@ -436,12 +503,17 @@ Use it without column selections or other import options. Empty worksheets
 and non-worksheet tabs have no reported range.
 
 {phang}
-{opt clear}, {opt snapshot}, and {opt fast} have the meanings given above.
-{opt verbose} is accepted and has no effect. {opt locale()} is accepted and has
-no effect; text is read as Unicode, using the workbook's code page for .xls
-files. {opt detail} is accepted and has no effect; the {cmd:r(N)} and
-{cmd:r(k)} it adds to {cmd:import excel}'s results are always returned.
-{opt threads()} is not allowed; Excel import uses the
+For {opt clear}, {opt snapshot} and {opt fast}, see
+{help cimport##recovery:Replacing and recovering data}.
+With {opt locale()} and {opt compat(import)} together, {cmd:cimport} calls
+{cmd:import excel} and uses Stata's locale diagnostics and recovery rules.
+Otherwise {opt locale()} produces a note. The compiled reader uses the
+workbook's code page for .xls files.
+
+{phang}
+The compiled reader accepts {opt verbose} and {opt detail} without
+changing its output. A successful load always returns {cmd:r(N)} and
+{cmd:r(k)}. The reader does not accept {opt threads()} and uses the
 {help ctools##threads:ctools thread setting}.
 
 {marker parquet}{...}
@@ -464,7 +536,7 @@ columns and their types and stores the numbers of rows and columns; like
 data cannot be read.
 
 {pstd}
-{opt rowrange(start:end)} loads rows {it:start} to {it:end}. {it:start} may be
+{opt rowr:ange(start:end)} loads rows {it:start} to {it:end}. {it:start} may be
 {cmd:f} (the first row) and {it:end} may be {cmd:l} (the last row) or omitted;
 a negative number counts from the end, so {cmd:rowrange(-10)} loads the last
 10 rows.
@@ -512,16 +584,30 @@ Data page versions 1 and 2 and the PLAIN, dictionary, RLE, BIT_PACKED,
 DELTA_BINARY_PACKED, DELTA_LENGTH_BYTE_ARRAY, DELTA_BYTE_ARRAY and
 BYTE_STREAM_SPLIT encodings are read, uncompressed or compressed with Snappy,
 Gzip, Brotli, Zstandard, LZ4 or LZ4_RAW. Like {cmd:import parquet},
-{cmd:cimport parquet} cannot read LZO. {opt favormemory} has no effect; only
-the selected columns are read.
+{cmd:cimport parquet} cannot read LZO. Only selected columns are read.
 
 {pstd}
-By default, an import that fails restores the data in memory; {opt fast}
-skips that copy, and {opt snapshot} makes it with {help preserve}.
+Use {cmd:favormemory compat(import)} together to decode and load one selected
+column at a time. This reduces peak memory on wide inputs and can take
+longer. Each selected column still needs room for its selected rows, in
+addition to the Stata dataset. {opt favormemory} alone keeps parallel decoding.
+
+{pstd}
+By default, a failed Parquet load restores the original data.
+See {help cimport##recovery:Replacing and recovering data} for
+{opt fast} and {opt snapshot}.
 
 
 {marker formats}{...}
 {title:Other file formats}
+
+{pstd}
+{bf:These six readers clear the data in memory before parsing the file.}
+A malformed file can therefore leave you with an empty dataset. Use
+{opt snapshot} to restore the original on error, including the XPORT8
+companion-file error below. See
+{help cimport##recovery:Replacing and recovering data} for when you also
+need {opt clear}.
 
 {p 8 12 2}
 {cmd:cimport} {it:format} {cmd:using} {it:filename}
@@ -531,7 +617,7 @@ skips that copy, and {opt snapshot} makes it with {help preserve}.
 The following formats and options are available:
 
 {synoptset 22}{...}
-{synopt:{cmd:dbase}}.dbf files; {opt case(preserve|lower|upper)}{p_end}
+{synopt:{cmd:dbase}}.dbf files with at most 255 fields, {opt case(preserve|lower|upper)}{p_end}
 {synopt:{cmd:sas}}.sas7bdat files; {opt bcat(filename)}, {opt encoding(name)}, {opt case()}{p_end}
 {synopt:{cmd:spss}}.sav or .zsav files; {opt zsav}, {opt encoding(name)}, {opt case()}{p_end}
 {synopt:{cmd:sasxport5}}.xpt files; {opt member(name)}, {opt novallabels}, {opt describe}{p_end}
@@ -546,7 +632,9 @@ space does ({cmd:a-b} means {cmd:a} and {cmd:b}), and names not in the file
 are ignored; if no name matches, the import exits with error 111 ("no matching
 names found in data"). The variables and the {cmd:in} range are selected while
 the file is read, so only the selection is held in memory; {cmd:if} is applied
-afterward to the selected variables. The other formats in this table import
+afterward to the selected variables. With {cmd:if _n==1 in 5/l}, the first
+observation of the selected range is the file's fifth observation.
+The other formats in this table import
 the whole file. Variable names keep their case by default
 ({cmd:case(preserve)}), except in XPORT5, which uses lowercase names.
 
@@ -566,6 +654,11 @@ that companion file.
 For XPORT8, {opt vlabfile(filename)} reads a companion transport file first.
 If it contains data, the command stops with error 4 and leaves those data in
 memory; use {opt snapshot} to retain the original dataset on this error.
+
+{pstd}
+SAS and SPSS strings longer than 2,045 bytes are stored as {cmd:strL}
+with display format {cmd:%9s}. Numeric SPSS Z variables use {cmd:%10.0g}.
+A note identifies each affected column.
 
 {pstd}
 Shapefile import reads geometry into {cmd:_ID}, {cmd:_X}, {cmd:_Y},
@@ -632,6 +725,10 @@ before changing the data. This includes Windows {cmd:Big5-HKSCS},
 {cmd:x-EUC-TW}, {cmd:x-ISCII91} and {cmd:ISO-2022-JP-2}. The fallback
 retains native import options and returned metadata; it uses native speed.
 Unknown encoding names and malformed-input errors are not retried.
+The UTF-32 reader discards out-of-range words and incomplete final words,
+uses {cmd:?} for isolated surrogates and preserves literal U+FFFD.
+Malformed UTF-16 surrogate sequences return error 459 to avoid consuming
+a field separator. The data in memory are kept.
 Compiled platform converters can still replace invalid multibyte sequences
 where native import drops them; converter availability and malformed-input
 handling are separate compatibility questions.
@@ -640,7 +737,11 @@ handling are separate compatibility questions.
 {marker examples}{...}
 {title:Examples}
 
-{pstd}Setup: create a CSV file to import:{p_end}
+{pstd}Save any data you want to keep and run the examples in order in an
+empty working directory. They replace the data in memory and overwrite
+{cmd:auto.csv}, {cmd:auto.tsv}, {cmd:mydata.xlsx} and {cmd:auto.parquet}.{p_end}
+
+{pstd}Create a CSV file to import.{p_end}
 {phang2}{cmd:. sysuse auto, clear}{p_end}
 {phang2}{cmd:. export delimited using auto.csv, replace}{p_end}
 
@@ -700,6 +801,16 @@ handling are separate compatibility questions.
 
 {pstd}Import rows 64 through 74 of columns make and price:{p_end}
 {phang2}{cmd:. cimport parquet make price using auto, rowrange(64:74) clear}{p_end}
+
+{pstd}{ul:Protect the original data during a dBase import}{p_end}
+
+{pstd}Run this block together. Create a temporary dBase file from the
+auto data. If the import fails, {opt snapshot} restores the full dataset.
+On success, only the two imported variables remain.{p_end}
+{phang2}{cmd:. sysuse auto, clear}{p_end}
+{phang2}{cmd:. tempfile cars}{p_end}
+{phang2}{cmd:. cexport dbase make price using "`cars'"}{p_end}
+{phang2}{cmd:. cimport dbase using "`cars'", clear snapshot}{p_end}
 
 
 {marker results}{...}
@@ -787,9 +898,9 @@ Michael Droste{break}
 {p2colreset}{...}
 
 {pstd}
-{cmd:cimport} follows these commands as they behave in this Stata release.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+Use {cmd:which} to check the installed versions of the original ado-files.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:cimport} at

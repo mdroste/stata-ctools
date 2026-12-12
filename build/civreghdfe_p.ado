@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 
 program define civreghdfe_p, rclass
     version 14.1
@@ -8,10 +8,10 @@ program define civreghdfe_p, rclass
     local was_score = !c(rc)
     if `was_score' {
         _score_spec `anything', score
-        local 0 `s(varlist)' `if' `in', residuals
+        local 0 `s(typlist)' `s(varlist)' `if' `in', residuals
     }
 
-    syntax newvarname [if] [in] [, XB STDP Residuals XBD D DResiduals]
+    syntax newvarname [if] [in] [, XB STDP Residuals XBD D DResiduals COMPAT(string)]
 
     * Ensure there is only one option
     opts_exclusive "`xb' `stdp' `residuals' `xbd' `d' `dresiduals'"
@@ -39,6 +39,10 @@ program define civreghdfe_p, rclass
     * only residuals can be predicted, as ivreg2; with absorb() xb and stdp
     * refer to the posted coefficients, as ivreghdfe's reghdfe_p
     local partial_ct = cond(missing(e(partial_ct)), 0, e(partial_ct))
+    if "`compat'" != "" & ("`compat'" != "ivreg2" | "`residuals'" == "" | `partial_ct' == 0 | "`fixed_effects'" != "") {
+        di as error "compat(ivreg2) requires residuals after partial() without absorb()"
+        exit 198
+    }
     if `partial_ct' > 0 & "`fixed_effects'" == "" & "`residuals'" == "" {
         di as error "option `xb'`stdp'`xbd'`d'`dresiduals' not supported with the partial() option"
         exit 198
@@ -85,6 +89,22 @@ program define civreghdfe_p, rclass
             * projection on the partialled-out terms, on the estimation
             * sample with its weights (with the constant: in e(b), or
             * partialled out with the other terms)
+            * A fresh random draw or a result left by a later command
+            * would fit a different projection. Refuse before computing it.
+            * ivreg2_p's projection is unweighted. Opt in on this prediction
+            * only, without changing the stored structural coefficients.
+            local pwt
+            if "`e(wtype)'" != "" & "`compat'" == "" {
+                local pwt [`e(wtype)'`e(wexp)']
+                local draws "uniform|uniformint|normal|binomial|poisson|beta|chi2|gamma|hypergeometric"
+                local draws "`draws'|nbinomial|t|weibull|weibullph|exponential|logistic|laplace|cauchy"
+                local draws "`draws'|geometric|pareto|igaussian"
+                local volatile "([ers]|return|uniform|r(`draws'))\s*[(]|_(b|se|coef)\s*\["
+                if ustrregexm(lower(`"`e(wexp)'"'), "(^|[^a-z0-9_])(`volatile')") {
+                    di as error "partial() prediction needs reproducible weights. Store the weights in a variable before estimation."
+                    exit 198
+                }
+            }
             tempvar xbvar ypart esample rpart
             tempname ivest
             * The auxiliary projection always uses the estimation sample.
@@ -92,8 +112,6 @@ program define civreghdfe_p, rclass
             PredictXB `xbvar' if e(sample) | `touse', xb
             quietly gen double `ypart' = `depvar' - `xbvar'
             quietly gen byte `esample' = e(sample)
-            local pwt
-            if "`e(wtype)'" != "" local pwt [`e(wtype)'`e(wexp)']
             local pcons = cond(e(partialcons) == 1, "", "noconstant")
             * a partialled-out constant (no absorb()) is the regression's own
             local pterms `e(partial)'

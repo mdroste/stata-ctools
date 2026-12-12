@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "csample##syntax"}{...}
 {viewerjumpto "Description" "csample##description"}{...}
 {viewerjumpto "Options" "csample##options"}{...}
@@ -32,15 +32,22 @@
 {synopthdr}
 {synoptline}
 {syntab:Main}
-{synopt:{opt c:ount}}{it:#} is a number of observations, not a percentage{p_end}
-{synopt:{opt count(#)}}draw up to {it:#} observations (same as {it:#}{cmd:, count}){p_end}
+{synopt:{opt c:ount}}interpret the preceding {it:#} as a count of observations{p_end}
+{synopt:{opt count(#)}}draw up to {it:#} observations. Requires a nonnegative integer{p_end}
 {synopt:{opt by(varlist)}}sample within groups defined by {it:varlist}{p_end}
-{synopt:{opt pdup:licates(#)}}accepted for {cmd:sample} compatibility; no effect{p_end}
+{synopt:{opt pdup:licates(#)}}used only by {cmd:sample}{p_end}
 {synoptline}
 {syntab:Advanced}
+{synopt:{opt compat(sample)}}use sample for its exact draw, row order and subsequent RNG state{p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads to use{p_end}
 {synopt:{opt v:erbose}}display timing breakdown{p_end}
 {synoptline}
+
+{pstd}
+{bf:Check the count before sampling.} {cmd:csample -1, count} displays
+a message, drops every eligible observation and returns success.
+{cmd:csample, count(-1)} stops with error 125 and leaves the data intact.
+Use {opt count(#)} if a negative count should stop your do-file.
 
 
 {marker description}{...}
@@ -65,9 +72,14 @@ of observations instead, and a group with fewer than {it:#} observations is
 kept whole.
 
 {pstd}
-Messages and return codes are the same as {cmd:sample}'s. With 100 percent, or
-a count of at least {cmd:_N}, nothing is dropped and nothing is displayed. A
-negative count is treated as zero, after a message.
+For plugin draws, {cmd:csample} exits with error 920 if the dataset has more
+than 2,147,483,647 observations, even when {cmd:if} or {cmd:in} selects a
+smaller sample. Calls to {cmd:sample} use Stata's own limits.
+
+{pstd}
+On nonempty data, a request for 100 percent or a count at least as large
+as the entire dataset ({cmd:_N}) exits before evaluating the selection,
+sorting or updating the stored scalars.
 
 {pstd}
 Use {help set seed} to reproduce a draw with the same data, observation order,
@@ -81,28 +93,41 @@ and need not select the same observations from the same seed.
 {dlgtab:Main}
 
 {phang}
-{opt count} specifies that {it:#} is the number of observations to draw, as
-in {cmd:sample}. {opt count(#)} is the same as {it:#}{cmd:, count}; it may not
-be combined with a {it:#} before the comma. When used with {opt by()}, {it:#}
-observations are drawn from each group, or all observations if the group is smaller.
-{cmd:count(0)}, like {cmd:sample 0, count}, drops every observation in the sample.
+{opt count} treats the integer before the comma as the number of observations
+to draw. A negative integer is treated as zero after a message.
 
 {phang}
-{opt by(varlist)}, or the {cmd:by} {it:varlist}{cmd::} prefix, draws the
-sample separately within each group defined by {it:varlist}. Group variables
-may be {cmd:strL} (including binary values). As with {cmd:sample}, the data
-are left sorted by the {opt by()} variables, with the kept observations in
-their original order within each group.
+{opt count(#)} requires a nonnegative integer and cannot be combined with
+a number before the comma. Both forms draw up to the specified number of
+eligible observations per group. Both {cmd:csample 0, count} and
+{cmd:csample, count(0)} drop all eligible observations.
 
 {phang}
-{opt pduplicates(#)}, an undocumented {cmd:sample} option, is allowed but has
-no effect.
+{opt by(varlist)} draws a separate sample within each group. The
+{cmd:by} {it:varlist}{cmd::} prefix is an alternative to {opt by()}.
+Combining the two gives error 190. Omit {cmd:in} for grouped draws.
+{cmd:csample} checks this restriction (error 190) after the early exits
+for a full sample or no eligible observations.
+Group variables may be {cmd:strL} (including binary values).
+After a grouped draw, {cmd:csample} leaves the data sorted by group and
+preserves the original order within groups. {cmd:sample} may rearrange
+observations within groups.
+
+{phang}
+{opt pduplicates(#)}, an undocumented {cmd:sample} option, has an effect
+only with {opt compat(sample)}.
 
 {dlgtab:Advanced}
 
 {phang}
 {opt threads(#)} sets the maximum number of threads (1–256).
 {cmd:threads(0)}, the default, uses the {help ctools##threads:ctools setting}.
+
+{phang}
+{opt compat(sample)} runs {cmd:sample} under the caller's version, before drawing any random
+numbers. This reproduces its row order and the state of the random-number
+generator. {opt count(#)} becomes {it:#}{cmd:, count}. The plugin's scalars
+are not updated. {opt verbose} and {opt threads()} have no effect.
 
 {phang}
 {opt verbose} displays a timing breakdown after the message.
@@ -115,6 +140,11 @@ no effect.
 Numeric and string grouping variables are allowed; missing group values form
 groups. Without {opt by()}, the retained observations keep their original
 order ({cmd:sample} leaves them in random order). Weights are not accepted.
+
+{pstd}
+{cmd:csample} drops observations in place. Use {helpb preserve} first if
+you cannot reload the data. A failure while restoring overwritten values
+or dropping the remaining rows can leave the dataset incomplete.
 
 {pstd}
 Under {help version} 6 or earlier, {cmd:csample} calls {cmd:sample}, so old
@@ -151,11 +181,10 @@ ignored.
 {title:Stored results}
 
 {pstd}
-Known failure-path compatibility gap: if Stata refuses a result-scalar write
-after small-sample compaction succeeds, {cmd:csample} can return an error before
-dropping observations, with some original rows already overwritten. This late
-host-error path does not restore the original dataset. Full rollback is deferred
-to preserve sampling speed; normal successful draws are unaffected.
+For a small whole-data draw, the plugin keeps the prefix it overwrites
+until it has stored all results. If a result write fails, it writes the
+prefix back. A failed recovery write or a later Stata error during
+truncation can still leave incomplete data.
 
 {pstd}
 {cmd:csample} stores the following in global scalars (accessible via
@@ -170,7 +199,12 @@ to preserve sampling speed; normal successful draws are unaffected.
 {synopt:{cmd:_csample_threads}}number of threads used{p_end}
 
 {pstd}
-If no observations are eligible, the counts and {cmd:_csample_threads} are 0.
+If the dataset is empty or the selection is evaluated and no observations
+qualify, the counts and {cmd:_csample_threads} are zero and no sort occurs.
+On nonempty data, {cmd:csample 100} and counts of at least {cmd:_N} skip the
+selection entirely. Even {cmd:csample 100 if 0} leaves these scalars absent
+or unchanged from a previous call. Calls delegated to {cmd:sample} also
+leave these scalars unchanged.
 
 
 {marker author}{...}
@@ -201,10 +235,9 @@ Michael Droste{break}
 {p2colreset}{...}
 
 {pstd}
-{cmd:csample} follows {cmd:sample} as it behaves in this Stata release.
-{cmd:which sample} shows the version of {cmd:sample.ado} in your Stata.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+{cmd:which sample} shows the version installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:csample} at

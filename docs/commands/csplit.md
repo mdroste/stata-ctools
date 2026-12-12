@@ -32,7 +32,7 @@ Observations outside `if`/`in` get empty strings (missing values after
 | `parse(parse_strings)` | One or more literal delimiters, which may be several characters long, for example `parse("\|" ";" "::")`. Without it, spaces separate the fields |
 | `notrim` | Keep leading and trailing spaces; requires `parse()` |
 | `limit(#)` | Create at most # fields; the rest of the text is discarded. # must be positive |
-| `destring` | Convert the new variables to numeric with Stata's `destring` |
+| `destring` | Convert the new variables to numeric using Stata's `destring` rules |
 | `force` | With `destring`: values that cannot be converted become missing |
 | `float` | With `destring`: store as `float` |
 | `ignore(strings)` | With `destring`: remove these characters before converting |
@@ -40,9 +40,11 @@ Observations outside `if`/`in` get empty strings (missing values after
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown after the results |
 
-`force`, `float`, `ignore()` and `percent` are passed to `destring` and are
-allowed only with `destring`. Without `force`, a variable that holds
-nonnumeric values stays a string, as with `destring`.
+`force`, `float`, `ignore()` and `percent` require `destring`. Without
+`force`, a variable that holds nonnumeric values stays a string.
+For fixed-width input, [`cdestring`](cdestring.md) normally converts
+the fields together. If staging all fields would exceed `maxvar`,
+Stata's `destring` converts them one at a time.
 
 ## How fields are formed
 

@@ -10,6 +10,7 @@ Create binned scatter plots.
 
 ```stata
 cbinscatter yvar [yvar ...] xvar [if] [in] [weight] [, options]
+cbinscatter yvar xvar [controls] [if] [in] [weight], compat(binsreg) [binsreg_options]
 ```
 
 ## Options
@@ -23,6 +24,9 @@ cbinscatter yvar [yvar ...] xvar [if] [in] [weight] [, options]
 | `absorb(varlist)` | Fixed effects to absorb via HDFE (numeric or string; any codes) |
 | `by(varname)` | Create separate series by group |
 | `method(string)` | `classic` (default) residualizes x and y; `binsreg` bins raw x and adjusts bin means jointly with controls |
+| `compat(binscatter)` | Use the classic method and write only the CSV and do-file for `savedata()` |
+| `compat(binscatter7)` | Run installed `binscatter` with its own draw order, graph options, output files and legacy errors |
+| `compat(binsreg)` | Run the installed `binsreg`, including its positional controls, estimation sample, and results |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 
 ### Line fitting options
@@ -48,6 +52,23 @@ cbinscatter yvar [yvar ...] xvar [if] [in] [weight] [, options]
 `medians`, `noaddmean`, `rd()`, `xq()` and the random-subsample options belong to the classic method and
 are not allowed with `method(binsreg)`. They can be combined with several y variables, `by()`, `controls()` and `absorb()`.
 
+### Saving bin data
+
+To replace `binscatter` in a script, use `compat(binscatter)`. Its
+`savedata()` argument is a literal stem. For example, `savedata(plot.csv)`
+writes `plot.csv.csv` and `plot.csv.do`. It leaves `plot.csv` and any
+`plot.csv.dta` untouched. This mode uses the compiled classic method.
+
+In compiled modes the command lists the destinations before fitting and
+checks for existing files unless `replace` is specified. To save just a
+Stata dataset use an explicit `.dta` path. File names ending in `.csv`
+or `.do` cannot be used for a binary dataset. With `replace`, an implied
+`.dta` or a nonstandard extension can overwrite an existing file only if
+it has the label `cbinscatter bin data` and its variables match the
+single- or multiple-outcome bin layout. Name
+`plot.dta` explicitly to overwrite a different dataset. Writes are
+sequential and a disk error can leave an incomplete set of files.
+
 ### Graph options
 
 | Option | Description |
@@ -69,9 +90,43 @@ are not allowed with `method(binsreg)`. They can be combined with several y vari
 binscatter 7.02, including its messages. If an option is given in both its current and its legacy form,
 cbinscatter displays binscatter's message and exits with error 198 (binscatter exits with r(0)).
 
+### Exact classic draws
+
+Use `compat(binscatter7)` when weighted ties or subsampling affect exact
+reproduction. Set both the RNG and sort seed and restore the original row
+order. This mode delegates all arguments except `compat()` to installed
+`binscatter`. Use `nodraw` for an undisplayed graph. Its limits and file
+replacement behavior apply. Some legacy option conflicts print an error
+and return success. The compiled option `compat(binscatter)` controls file
+targets and retains the ctools binning algorithm.
+
 ### Differences from binsreg
+
+For the original `binsreg` syntax use `compat(binsreg)`. This option
+runs the installed command at its usual speed with its own options and
+`e()` results. Install version 2.2 to match the reference sample and bin
+selection rules. Positional controls, `at()`, interacted fixed effects,
+`reghdfeopt()` and the handling of singletons then follow that installation.
+Omit ctools options such as `method()` and `threads()`.
+
+```stata
+cbinscatter y x w, compat(binsreg) nbins(20) at(median)
+cbinscatter y x w, compat(binsreg) nbins(20) absorb(g) reghdfeopt(keepsingletons)
+cbinscatter y x, compat(binsreg) nbins(5) by(g) samebinsby binspos(es)
+cbinscatter y x, compat(binsreg) binsmethod(rot) pselect(1) sselect(1)
+cbinscatter y x, compat(binsreg) nbins(5) dots(1 1) line(2 2) deriv(1) ///
+    ci(2 2) cb(2 2) vce(robust) simsseed(231) savedata(curves) nodraw
+```
+
+For user-supplied knots specify `binspos(numlist)` and omit `nbins()`.
+Simultaneous bands use the installed command's `nsims()`, `simsgrid()`
+and `simsseed()`. Its `savedata()` contains separate layer grids and
+confidence endpoints. Its `e()` stores degree and smoothness, critical
+values, group counts and available selection constants. Optional
+`usegtools` support depends on the installed packages.
+
 `method(binsreg)` computes binsreg's binned means on fixed quantile bins of the raw x. The following
-binsreg features are not available: IMSE-optimal bins
+binsreg features are unavailable in this compiled method: IMSE-optimal bins
 (`nbins()` selection, `binsmethod()`, `nbinsrot()`, `binspos()`, `pselect()`/`sselect()`), `dots(p s)`
 with p > 0, `line()`, `ci()`, `cb()`, `deriv()`, `at()`, `vce()`, `level()`, `nsims()`; `polyreg(p)` above 3
 (at most `linetype(cubic)`); `samebinsby`, `bycolors()`, `bysymbols()`, `bylpatterns()` (each group is
@@ -123,8 +178,10 @@ cbinscatter price mpg, linetype(qfit) title("Price vs Fuel Efficiency") ///
 * With weights
 cbinscatter price mpg [aw=weight], nquantiles(15)
 
-* Save bin data without displaying graph
-cbinscatter price mpg, nograph savedata(mybins)
+* Inspect a temporary bin dataset without displaying a graph
+tempfile mybins
+cbinscatter price mpg, nograph savedata("`mybins'")
+describe using "`mybins'"
 
 * Cubic fit with verbose timing
 cbinscatter price mpg, linetype(cubic) verbose
@@ -207,7 +264,7 @@ cbinscatter price mpg, linetype(cubic) verbose
 
 ## Comparison with binscatter
 
-`binscatter` absorbs fixed effects through `reghdfe`; `cbinscatter` absorbs them itself.
+`binscatter` absorbs fixed effects through `areg`. `cbinscatter` absorbs them itself.
 
 ## Controls and weights
 

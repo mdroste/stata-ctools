@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "chdfe##syntax"}{...}
 {viewerjumpto "Description" "chdfe##description"}{...}
 {viewerjumpto "Options" "chdfe##options"}{...}
@@ -40,6 +40,10 @@ missing or zero weights are excluded. Singleton categories are removed
 repeatedly until no more remain. Generated residuals are missing outside
 this sample. An empty sample returns error 2000.
 
+{pstd}When removing fixed effects, {cmd:chdfe} exits with error 920 if the
+dataset has more than 2,147,483,647 observations, even when {cmd:if} or
+{cmd:in} selects a smaller sample.
+
 {marker options}{...}
 {title:Options}
 
@@ -67,6 +71,12 @@ variables. {opt keepvars()} retains additional variables. {opt keepids} keeps
 category IDs named {cmd:__ID1__}, {cmd:__ID2__}, and so on, and cluster IDs named
 {cmd:__CL1__}, and so on; both require {opt clear}. Specify exactly one of
 {opt generate()} and {opt clear}.
+
+{pstd}After {opt clear}, {cmd:mata: asarray(varlist_cache,"i.a")} returns
+the output names for {cmd:i.a} in order, including the leading blank used
+by {cmd:hdfe}. Plain variables, interactions, and time-series terms also
+have entries. Missing keys return an empty string. Each successful
+{opt clear} replaces the map. Failed calls and {opt generate()} leave it intact.
 A failed call leaves the original dataset intact.
 
 {pstd}{opt clustervars(varlist)} supplies cluster categories for the absorbed
@@ -185,10 +195,9 @@ from.{p_end}
 {p2colreset}{...}
 
 {pstd}
-{cmd:chdfe} follows this version even if another version of {cmd:hdfe} is
-installed. {cmd:which hdfe} shows the version installed on your machine.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+{cmd:which hdfe} shows the version installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:chdfe} at

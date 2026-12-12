@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "crangejoin##syntax"}{...}
 {viewerjumpto "Description" "crangejoin##description"}{...}
 {viewerjumpto "Options" "crangejoin##options"}{...}
@@ -18,7 +18,7 @@ specified intervals
 {p 8 12 2}{cmd:crangejoin} {it:keyvar low high} {cmd:using} {it:filename}
 [{cmd:,} {opt by(varlist)} {opt k:eepusing(varlist)} {opt p:refix(string)}
 {opt s:uffix(string)} {opt a:ll} {opt threads(#)} {opt verbose}
-{opt snap:shot} {opt fast}]
+{opt snap:shot} {opt fast} {opt compat(rangejoin)}]
 
 {marker description}{...}
 
@@ -75,6 +75,11 @@ names conflict.
 Recovery uses an in-memory copy on Stata 16 or later and {help preserve} on
 earlier versions.
 
+{pstd}{opt compat(rangejoin)} runs the installed {cmd:rangejoin} with its
+{cmd:rangestat} dependency and their own capacity limits. This skips the
+plugin's input and output checks. It does not guarantee that a larger result
+will fit in the installed command. Omit {opt snapshot} and {opt fast}.
+
 {pstd}{opt snapshot} uses {help preserve} for recovery on every Stata version.
 Stata may write the copy to disk when it exceeds {cmd:c(max_preservemem)}.
 
@@ -86,35 +91,41 @@ joined dataset. It cannot be combined with {opt snapshot}.
 
 {title:Examples}
 
+{pstd}Each example replaces the data in memory. Run each block together
+in a do-file so its temporary dataset remains available.{p_end}
+
 {pstd}Every trading day within five days of each day:{p_end}
+{phang2}{cmd:. tempfile sp500_close}{p_end}
 {phang2}{cmd:. sysuse sp500, clear}{p_end}
 {phang2}{cmd:. keep date close}{p_end}
-{phang2}{cmd:. save sp500_close}{p_end}
-{phang2}{cmd:. crangejoin date -5 5 using sp500_close}{p_end}
+{phang2}{cmd:. save "`sp500_close'"}{p_end}
+{phang2}{cmd:. crangejoin date -5 5 using "`sp500_close'"}{p_end}
 
 {pstd}Cars priced within 100 of each car's price, with the bounds in variables:{p_end}
+{phang2}{cmd:. tempfile cars}{p_end}
 {phang2}{cmd:. sysuse auto, clear}{p_end}
 {phang2}{cmd:. keep make price}{p_end}
-{phang2}{cmd:. save cars}{p_end}
+{phang2}{cmd:. save "`cars'"}{p_end}
 {phang2}{cmd:. generate lower = price - 100}{p_end}
 {phang2}{cmd:. generate upper = price + 100}{p_end}
-{phang2}{cmd:. crangejoin price lower upper using cars, keepusing(make)}{p_end}
+{phang2}{cmd:. crangejoin price lower upper using "`cars'", keepusing(make)}{p_end}
 
 {pstd}Every pair of days of the same person (missing bounds are unbounded):{p_end}
+{phang2}{cmd:. tempfile diary}{p_end}
 {phang2}{cmd:. sysuse xtline1, clear}{p_end}
 {phang2}{cmd:. keep if day < td(1feb2002)}{p_end}
-{phang2}{cmd:. save diary}{p_end}
-{phang2}{cmd:. crangejoin day . . using diary, by(person) suffix(_all)}{p_end}
+{phang2}{cmd:. save "`diary'"}{p_end}
+{phang2}{cmd:. crangejoin day . . using "`diary'", by(person) suffix(_all)}{p_end}
 
 {marker remarks}{...}
 {title:Remarks}
 
 {pstd}Every matching pair produces an output observation, so the joined dataset
-can be much larger than either input. Inputs and output are limited to
+can be much larger than either input. The plugin checks total matches and unmatched master rows before resizing the data. Inputs and output in this mode are limited to
 2,147,483,647 observations. Numeric, string, and {cmd:strL} variables are
 allowed, but {opt by()} variables may not be {cmd:strL} (error 106 with
 {cmd:merge}'s message, as in {cmd:rangejoin}).
-{cmd:rangejoin} and {cmd:rangestat} are not required.
+Only {opt compat(rangejoin)} requires {cmd:rangejoin} and {cmd:rangestat}.
 
 
 {title:Author}
@@ -149,10 +160,9 @@ Nicholas J. Cox, and Roberto Ferrer.
 {p2colreset}{...}
 
 {pstd}
-{cmd:crangejoin} follows this version even if another version of
-{cmd:rangejoin} is installed. {cmd:which rangejoin} shows the version
-installed on your machine. {help ctools##acknowledgments:help ctools} lists
-the pinned versions of all ctools commands.
+{cmd:which rangejoin} shows the version installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:crangejoin} at

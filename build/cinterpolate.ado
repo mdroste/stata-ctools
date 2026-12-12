@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! C-accelerated linear and cubic interpolation (ctools)
 *! original: Stata's ipolate (ipolate.ado 1.3.5, April 23, 2020)
 *! original: cipolate 1.0.0 (July 4, 2002) by Nicholas J. Cox
@@ -135,13 +135,12 @@ program define _cinterpolate_cipolate
     version 14.1
     args caller compat cubic epolate threads prefix by generate selection
     if "`compat'" != "cipolate" | "`cubic'" == "" | "`epolate'" != "" | `threads' < 0 error 198
-    if "`prefix'" != "" {
-        if "`by'" != "" error 190
-        local by "`prefix'"
-    }
-    local pre
-    if "`by'" != "" local pre "bysort `by':"
-    version `caller': `pre' cipolate `macval(selection)', generate(`generate')
+    * cipolate marks if/in before sorting on by(). Only an actual
+    * prefix may impose the by-prefix restrictions on the selection.
+    if "`prefix'" != "" & "`by'" != "" error 190
+    if "`prefix'" != "" local pre "by `prefix':"
+    if "`by'" != "" local group "by(`by')"
+    version `caller': `pre' cipolate `macval(selection)', generate(`generate') `group'
 end
 
 * verbose: the timing breakdown (_ctools_timing). The C rows are the plugin's

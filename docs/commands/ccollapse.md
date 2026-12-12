@@ -7,7 +7,7 @@
 ## Syntax
 
 ```stata
-ccollapse clist [if] [in] [weight] [, by(varlist) cw fast clabel frame(name) threads(#) verbose]
+ccollapse clist [if] [in] [weight] [, by(varlist) cw fast clabel frame(name) compat(collapse) threads(#) verbose]
 ```
 
 `clist` is any combination of
@@ -26,6 +26,7 @@ with `stat` one of `mean` (the default), `median`, `p1` to `p99`, `sd`, `semean`
 | `fast` | Accepted; no effect (see below) |
 | `clabel` | Label targets "stat of varname" (an undocumented option of `collapse`) |
 | `frame(name)` | Accepted and has no effect, as in `collapse` |
+| `compat(collapse)` | Run `collapse` to reproduce its summation order and weighted percentile ranks. |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown |
 
@@ -44,6 +45,10 @@ with `stat` one of `mean` (the default), `median`, `p1` to `p99`, `sd`, `semean`
 ## Speed and failures
 
 `ccollapse` finds the groups without sorting the data when it can, so it is fastest when the data are already sorted by the `by()` variables or when the keys are whole numbers in a small range. The data in memory are not changed until all statistics are computed, so an error or Break leaves them as they were; no `preserve` copy is made.
+
+Use `ccollapse (p50) x [aw=w], compat(collapse)` to reproduce a boundary
+decision made by the installed `collapse`. This runs the original command
+under the caller's version and leaves ctools timing and result scalars untouched.
 
 ## Differences from collapse
 

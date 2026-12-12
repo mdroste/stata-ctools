@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! original: winsor2 1.1 (December 16, 2014) by Yujun Lian
 *! original: gstats winsor from gtools 1.10.1 (December 5, 2022) by Mauricio Caceres Bravo
 *! original: see help cwinsor for details
@@ -18,7 +18,7 @@ program define cwinsor, rclass
     local __command `"`0'"'
     if "`mode'" == "" {
         syntax varlist(numeric) [if] [in] [aw fw iw pw], [REPLACE ///
-            P(string) PREfix(string) Suffix(string) GENerate(namelist) COMPAT(string) BY(varlist) Trim *]
+            P(string) PRefix(string) Suffix(string) GENerate(namelist) COMPAT(string) BY(varlist) Trim *]
         local __target_prefix `"`prefix'"'
         if `"`p'"' != "" {
             capture confirm number `p'
@@ -96,7 +96,7 @@ program define _cwinsor_impl, rclass
     * The abbreviations of winsor2 and gstats winsor: s() suffix, p() prefix,
     * t trim, c() cuts, l label, gen() generate. p() holding a number is
     * cwinsor's lower percentile (a prefix cannot be a number).
-    syntax varlist(numeric) [if] [in] [aw fw iw pw], [Cuts(numlist min=2 max=2 >=0 <=100) P(string) PREfix(string) Q(real 99) Trim BY(varlist) Suffix(string) GENerate(namelist) REPLACE Label noMISSing Verbose THReads(integer 0) SNAPshot FAST ///
+    syntax varlist(numeric) [if] [in] [aw fw iw pw], [Cuts(numlist min=2 max=2 >=0 <=100) P(string) PRefix(string) Q(real 99) Trim BY(varlist) Suffix(string) GENerate(namelist) REPLACE Label noMISSing Verbose THReads(integer 0) SNAPshot FAST ///
         compress forcestrl BENCHmark BENCHmarklevel(integer 0) HASHmethod(string) oncollision(string) COMPAT(string)]
     if !inlist("`compat'", "", "winsor2", "gstats") error 198
     if "`compat'" == "winsor2" {
@@ -104,6 +104,11 @@ program define _cwinsor_impl, rclass
         if "`missing'" == "nomissing" error 198
         if "`replace'" != "" & "`suffix'" != "" error 198
         if "`generate'`prefix'" != "" error 198
+        * A nonnumeric p() abbreviates prefix(), even in this mode.
+        if `"`p'"' != "" {
+            capture confirm number `p'
+            if _rc error 198
+        }
     }
     * verbose (or benchmark): wall-clock stamps around the plugin calls
     * (shown by _cwinsor_timing)
@@ -152,9 +157,11 @@ program define _cwinsor_impl, rclass
         local q : word 2 of `cuts'
     }
     if "`compat'" == "winsor2" & `p' > `q' {
-        local swap = `p'
-        local p = `q'
-        local q = `swap'
+        * Keep the existing endpoint-only no-op. A reversed interior
+        * interval fails in winsor2 before it can modify any target.
+        if `p' == 100 & `q' == 0 exit
+        di as error "winsor2 requires cuts() in ascending order"
+        exit 111
     }
     * winsor2 exits successfully before checking targets or changing data.
     if "`compat'" == "winsor2" & `p' == 0 & `q' == 100 exit
@@ -212,6 +219,9 @@ program define _cwinsor_impl, rclass
     * The plugin's stores into a frame alias variable have no effect; refuse
     * them as replace and winsor2 do
     local inplace = "`suffix'`prefix'`generate'" == ""
+    if `inplace' & "`replace'" == "" {
+        di as txt "note: cwinsor changes source variables in place. Use compat(winsor2) or compat(gstats) for new variables."
+    }
     if `inplace' & c(stata_version) >= 18 {
         foreach v of local varlist {
             mata: st_local("__cw_alias", strofreal(st_isalias(st_local("v"))))
@@ -355,8 +365,10 @@ program define _cwinsor_impl, rclass
                 * replace: the existing target is overwritten, keeping its
                 * place in the data
                 if "`newvar'" != "`v'" {
+                    if "`compat'" == "gstats" local oldtype`gen_index' : type `newvar'
                     quietly recast double `newvar'
-                    quietly replace `newvar' = cond(`touse' & !missing(`v'), `v', .)
+                    if "`compat'" == "gstats" quietly replace `newvar' = cond(`touse', `v', .)
+                    else quietly replace `newvar' = cond(`touse' & !missing(`v'), `v', .)
                 }
                 continue
             }
@@ -370,6 +382,7 @@ program define _cwinsor_impl, rclass
                 local nofill = (`nobs_sample' == _N)
                 mata: (void) st_addvar(st_local("output_type"), st_local("newvar"), `nofill')
             }
+            else if "`compat'" == "gstats" quietly gen double `newvar' = `v' if `touse'
             else quietly gen double `newvar' = `v' if `touse' & !missing(`v')
         }
     }
@@ -396,7 +409,9 @@ program define _cwinsor_impl, rclass
     * Build options
     local opts "p=`p' q=`q'"
     if "`compat'" == "gstats" local opts "`opts' gstats"
-    if `direct_outputs' local opts "`opts' newoutputs"
+    * The plugin's newoutputs flag converts .a through .z to system missing.
+    * gstats preserves these codes on selected rows.
+    if `direct_outputs' & "`compat'" != "gstats" local opts "`opts' newoutputs"
     * Every observation is in the sample without if/in (and without weights
     * or nomissing leaving some out): the plugin then reads no marker
     if `nobs_sample' == _N local opts "`opts' skipif"
@@ -518,7 +533,12 @@ program define _cwinsor_impl, rclass
         local label_low = `p'
         local label_high = `q'
         if `label_low' < 1 local label_low "0`label_low'"
-        local label_note = cond("`trim'" != "", "-Trim", "-Winsor") + "(p`label_low',p`label_high')"
+        if "`compat'" == "gstats" {
+            * gstats labels each variable independently, with a space before the percentiles.
+            local label_low = cond(`p' == 0, "0", "`label_low'")
+            local label_note = cond("`trim'" != "", " - Trimmed", " - Winsor") + " (p`label_low', p`label_high')"
+        }
+        else local label_note = cond("`trim'" != "", "-Trim", "-Winsor") + "(p`label_low',p`label_high')"
     }
 
     * gstats winsor's results: groups, the smallest and largest, and the cuts
@@ -550,6 +570,7 @@ program define _cwinsor_impl, rclass
             local output_type : type `v'
             if "`compat'" != "gstats" & "`by'"!="" & "`trim'"=="" & (!`precise_generated' | !inlist("`output_type'", "double", "long")) local output_type "`c(type)'"
             if "`compat'" != "gstats" & "`by'" != "" & `precise_generated' & "`output_type'" == "long" local output_type double
+            if "`oldtype`target_index''" != "" local output_type `oldtype`target_index''
             recast `output_type' `target', force
             * recast retains the double working copy's format. gen/egen use
             * the default format for the final storage type instead.

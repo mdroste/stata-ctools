@@ -1,14 +1,29 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! C-accelerated distinct value counts
 *! original: distinct 1.4.3 (September 3, 2023) by Gary Longton and Nicholas J. Cox
 *! original: see help cdistinct for details
 program define cdistinct, rclass byable(recall)
     version 14.1
-    * Check observation limit (Stata plugin API limitation)
-    if _N > 2147483647 {
-        di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
-        di as error "This is a limitation of Stata's plugin API"
-        exit 920
+    if _N > 2147483647 | strpos(`"`macval(0)'"', "compat") {
+        syntax [anything(everything)] [, COMPAT(string) THReads(integer 0) Verbose *]
+        if !inlist("`compat'", "", "distinct") | !inrange(`threads', 0, 256) error 198
+        if "`compat'" != "" | _N > 2147483647 {
+            if _by() {
+                local refopts : copy local options
+                * A nested command does not inherit byable(recall)'s group.
+                * Use Stata's existing index, which moves with each sort.
+                local 0 `"`macval(anything)'"'
+                syntax [varlist] [if/] [in]
+                if "`in'" != "" error 190
+                local group `_byindex' == `=_byindex()'
+                if `"`macval(if)'"' != "" local group `"(`macval(if)') & (`group')"'
+                local anything `"`varlist' if `macval(group)'"'
+                local options : copy local refopts
+            }
+            version `=_caller()': distinct `macval(anything)', `macval(options)'
+            return add
+            exit
+        }
     }
     * Options, defaults and messages below are those of distinct 1.4.3.
     * width() and a bare sort are in its syntax but not in its help file.
@@ -90,6 +105,10 @@ program define cdistinct, rclass byable(recall)
         }
     }
     marksample touse, novarlist
+    * Keep the marker on the wire for older plugins. For an unrestricted
+    * sample the plugin need not read it again for every variable.
+    local select
+    if `"`if'`in'"' == "" & !_by() local select skipif
     _ctools_load
     capture program ctools_plugin, plugin using("`__ctools_plugin'")
     if _rc != 0 & _rc != 110 exit 601
@@ -120,7 +139,7 @@ program define cdistinct, rclass byable(recall)
         if _N {
             if `__timing' quietly _ctools_clock __ct_call
             plugin call ctools_plugin `keys' `touse', ///
-                "cdistinct `threadopt' nkeys=`nk' `missing' `verbose'"
+                "cdistinct `threadopt' nkeys=`nk' `missing' `verbose' `select'"
             if `__timing' {
                 quietly _ctools_clock __ct_now
                 local __t_call = `__t_call' + `__ct_now' - `__ct_call'

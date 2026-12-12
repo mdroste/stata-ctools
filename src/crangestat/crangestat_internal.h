@@ -263,6 +263,27 @@ typedef struct
 size_t crangestat_lower_bound(const double *key, size_t start, size_t end, double target);
 size_t crangestat_upper_bound(const double *key, size_t start, size_t end, double target);
 
+/* Complete-case multivariate statistics. The caller initializes all results
+ * to missing. EMPTY means no window produced the full set of columns.
+ * REPAIR requests a reference calculation only for rows marked with -1. */
+typedef enum
+{
+    CRS_MULTI_EMPTY = 0,
+    CRS_MULTI_OK,
+    CRS_MULTI_REPAIR,
+    CRS_MULTI_NOMEM
+} crangestat_multi_status;
+crangestat_multi_status crangestat_pairs(const double *key, const double *x, const double *y,
+                                         const group_info *groups, size_t ngroups,
+                                         const crangestat_config *cfg, const double *lows,
+                                         const double *highs, const uint32_t *classes,
+                                         int corr, int threads, double *counts, double *values);
+crangestat_multi_status crangestat_reg(const double *key, double *const *src, size_t k,
+                                       const group_info *groups, size_t ngroups,
+                                       const crangestat_config *cfg, const double *lows,
+                                       const double *highs, const uint32_t *classes,
+                                       int threads, double **results);
+
 /* Window of observation i when the bounds come from variables (rangestat's
  * interval(key lowvar highvar)): the keys in [low, high], where a missing
  * low is unbounded below and a missing high unbounded above, as inrange().

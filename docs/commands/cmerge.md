@@ -44,7 +44,10 @@ key order (the first pairing of each), then, in key order, the using-only
 observations and the other `1:m` or `m:m` pairings. A `1:1` result without
 using-only observations is sorted by the keys. When `merge` sorts a master with
 tied keys, its order within ties depends on `set sortseed`; `cmerge` keeps the
-existing order.
+existing order. With `m:m`, this can change which payloads are paired,
+including which last row gets repeated. Prefer unique keys or add a sequence
+number within each key. To replicate a prior run, restore the input order
+and sort seed and specify `compat(merge)`.
 
 ## Options
 
@@ -64,6 +67,7 @@ existing order.
 | `update` | Fill missing master values from same-named using variables |
 | `replace` | Replace conflicting nonmissing values; requires `update` |
 | `preserve_order(#)` | Preserve master observation order when set to 1 |
+| `compat(merge)` | Pass the modern merge syntax to `merge`. Use only its options. |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `debug` | Show the command that performs the merge (`merge`'s undocumented option) |
 | `snapshot` | Restore the master after a failure from a `preserve` snapshot (written to disk above `c(max_preservemem)`) |
@@ -71,6 +75,11 @@ existing order.
 | `tempdta` | Merge data with `strL` variables in the plugin, through a temporary `.dta` file, instead of `merge` |
 
 ## Examples
+
+These are independent templates for your own datasets. Load the master
+before each merge. The named using file must contain the indicated keys
+and any variables listed in `keepusing()`. See [Quick start](#quick-start)
+for an example that creates its own inputs.
 
 ```stata
 * One-to-one merge
@@ -150,6 +159,11 @@ half the time of `merge`; on 2 million it was about 10% slower. The option is
 not the default because the file may be written to disk. It has no effect
 without strL variables and is not used when the master has frame alias
 variables.
+
+For a key that is a frame alias in both datasets, use `compat(merge)`
+with the linked frame still available. Stata verifies the link and backing
+variable. The compiled path refuses overlapping aliases. A matching pair
+of aliases can work for `merge` while `joinby` still rejects the key.
 
 ## Failures
 

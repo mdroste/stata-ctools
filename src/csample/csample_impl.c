@@ -83,9 +83,11 @@ typedef struct {
     or a failed read). Nothing here polls for Break, so the move completes
     once it starts.
 
+    On success the caller owns the existing prefix buffer until the last
+    result scalar has been published. This needs no second copy or scan.
     Returns a Stata return code only when the data could not be put back.
 */
-static stata_retcode csample_compact(size_t kept, int *done)
+static stata_retcode csample_compact(size_t kept, int *done, ctools_filtered_data *saved)
 {
     const int nvars = (int)SF_nvars() - 1;
     *done = 0;
@@ -94,21 +96,21 @@ static stata_retcode csample_compact(size_t kept, int *done)
         if (SF_var_is_strl(v)) return STATA_OK;
 
     const size_t first = (size_t)SF_in1();
-    ctools_filtered_data rows, saved;
+    ctools_filtered_data rows;
     ctools_filtered_data_init(&rows);
-    ctools_filtered_data_init(&saved);
+    ctools_filtered_data_init(saved);
     stata_retcode rc = ctools_data_load(&rows, NULL, 0, 0, 0,
                                         CTOOLS_LOAD_MARKER | CTOOLS_LOAD_NO_SORT_ORDER);
     if (rc == STATA_OK && (rows.data.nobs != kept || rows.data.nvars != (size_t)nvars))
         rc = STATA_ERR_INVALID_INPUT;
     if (rc == STATA_OK)
-        rc = ctools_data_load(&saved, NULL, 0, first, first + kept - 1,
+        rc = ctools_data_load(saved, NULL, 0, first, first + kept - 1,
                               CTOOLS_LOAD_SKIP_IF | CTOOLS_LOAD_NO_SORT_ORDER);
-    if (rc == STATA_OK && saved.data.nobs != kept) rc = STATA_ERR_INVALID_INPUT;
+    if (rc == STATA_OK && saved->data.nobs != kept) rc = STATA_ERR_INVALID_INPUT;
     if (rc != STATA_OK) {
         /* nothing was written */
         ctools_filtered_data_free(&rows);
-        ctools_filtered_data_free(&saved);
+        ctools_filtered_data_free(saved);
         return STATA_OK;
     }
 
@@ -117,12 +119,12 @@ static stata_retcode csample_compact(size_t kept, int *done)
         *done = 1;
     } else {
         /* put the overwritten observations (and their flags) back */
-        rc = ctools_data_store(&saved.data, first);
+        rc = ctools_data_store(&saved->data, first);
+        ctools_filtered_data_free(saved);
         if (rc != STATA_OK)
             SF_error("csample: could not restore overwritten observations; data may be inconsistent\n");
     }
     ctools_filtered_data_free(&rows);
-    ctools_filtered_data_free(&saved);
     return rc;
 }
 
@@ -140,7 +142,7 @@ ST_retcode csample_main(const char *args) {
     ctools_group_range *groups = NULL;
     perm_idx_t *sort_perm = NULL;  /* Saved permutation for mapping back */
     size_t *work_indices = NULL;
-    ctools_filtered_data by_filtered;
+    ctools_filtered_data by_filtered, saved;
     perm_idx_t *obs_map = NULL;
     perm_idx_t *if_map = NULL;  /* obs_map when built here by SF_ifobs */
     ST_int obs_start = 0;  /* For null obs_map: first observation number */
@@ -511,7 +513,7 @@ ST_retcode csample_main(const char *args) {
      * twice, where Stata's drop if moves memory. */
     if (ctools_parse_bool_option(args, "compact") && skip_if && keep_idx == SF_nvars() &&
         kept > 0 && kept <= nobs / 4) {
-        rc = csample_compact(kept, &compacted);
+        rc = csample_compact(kept, &compacted, &saved);
         if (rc) goto cleanup;
     }
     t_compact = ctools_timer_seconds() - t_compact;
@@ -532,31 +534,38 @@ cleanup:
 
     /* Store timing scalars */
     double total = ctools_timer_seconds() - t_start;
-    if ((rc = SF_scal_save("_csample_time_load", t_load))) return rc;
-    if ((rc = SF_scal_save("_csample_time_sort", t_sort))) return rc;
-    if ((rc = SF_scal_save("_csample_time_sample", t_sample))) return rc;
-    if ((rc = SF_scal_save("_csample_time_store", t_store))) return rc;
-    if ((rc = SF_scal_save("_csample_time_total", total))) return rc;
-    if ((rc = SF_scal_save("_csample_nobs", (double)nobs))) return rc;
-    if ((rc = SF_scal_save("_csample_kept", (double)kept))) return rc;
-    if ((rc = SF_scal_save("_csample_compacted", (double)compacted))) return rc;
-    if ((rc = SF_scal_save("_csample_dropped", (double)dropped))) return rc;
-    if ((rc = SF_scal_save("_csample_ngroups", (double)ngroups))) return rc;
+    if ((rc = SF_scal_save("_csample_time_load", t_load))) goto finish;
+    if ((rc = SF_scal_save("_csample_time_sort", t_sort))) goto finish;
+    if ((rc = SF_scal_save("_csample_time_sample", t_sample))) goto finish;
+    if ((rc = SF_scal_save("_csample_time_store", t_store))) goto finish;
+    if ((rc = SF_scal_save("_csample_time_total", total))) goto finish;
+    if ((rc = SF_scal_save("_csample_nobs", (double)nobs))) goto finish;
+    if ((rc = SF_scal_save("_csample_kept", (double)kept))) goto finish;
+    if ((rc = SF_scal_save("_csample_compacted", (double)compacted))) goto finish;
+    if ((rc = SF_scal_save("_csample_dropped", (double)dropped))) goto finish;
+    if ((rc = SF_scal_save("_csample_ngroups", (double)ngroups))) goto finish;
 
     #ifdef _OPENMP
-    if ((rc = SF_scal_save("_csample_threads", (double)num_threads))) return rc;
+    if ((rc = SF_scal_save("_csample_threads", (double)num_threads))) goto finish;
     #else
-    if ((rc = SF_scal_save("_csample_threads", 1.0))) return rc;
+    if ((rc = SF_scal_save("_csample_threads", 1.0))) goto finish;
     #endif
 
     /* verbose: the phases the stored times leave out and the thread
      * settings, for the ado's timing breakdown (which drops them) */
     if (config.verbose) {
-        if ((rc = SF_scal_save("_csample_time_parse", load_start - t_start))) return rc;
-        if ((rc = SF_scal_save("_csample_time_compact", t_compact))) return rc;
-        if ((rc = SF_scal_save("_csample_time_cleanup", t_start + total - t_cleanup))) return rc;
-        CTOOLS_SAVE_THREAD_INFO("_csample");
+        if ((rc = SF_scal_save("_csample_time_parse", load_start - t_start))) goto finish;
+        if ((rc = SF_scal_save("_csample_time_compact", t_compact))) goto finish;
+        if ((rc = SF_scal_save("_csample_time_cleanup", t_start + total - t_cleanup))) goto finish;
+        if ((rc = SF_scal_save("_csample_threads_max", (double)ctools_get_max_threads()))) goto finish;
+        rc = SF_scal_save("_csample_openmp_enabled", (double)CTOOLS_OPENMP_ENABLED);
     }
 
-    return 0;
+finish:
+    if (compacted) {
+        if (rc && ctools_data_store(&saved.data, (size_t)SF_in1()) != STATA_OK)
+            SF_error("csample: could not restore overwritten observations; data may be inconsistent\n");
+        ctools_filtered_data_free(&saved);
+    }
+    return rc;
 }

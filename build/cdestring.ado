@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! original: Stata's destring (destring.ado 2.4.4, September 15, 2016), originally written by Nicholas J. Cox
 *! original: see help cdestring for details
 
@@ -6,11 +6,16 @@ program define cdestring
     version 14.1
     local cmdargs `"`0'"'
 
-    * Check observation limit (Stata plugin API limitation)
-    if _N > 2147483647 {
-        di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
-        di as error "This is a limitation of Stata's plugin API"
-        exit 920
+    * The pre-Unicode ignore() grammar treats an unquoted comma as a byte.
+    * Preserve the extension for qualifiers, which destring does not parse.
+    if _caller() < 14 | _N > 2147483647 {
+        syntax [varlist] [if] [in], [Verbose THReads(integer 0) *]
+        if !inrange(`threads', 0, 256) error 198
+        if `"`if'`in'"' == "" {
+            version `=_caller()': destring `varlist', `macval(options)'
+            exit
+        }
+        if _N > 2147483647 exit 920
     }
 
     * Parse syntax. As in destring, no varlist means all variables; numeric

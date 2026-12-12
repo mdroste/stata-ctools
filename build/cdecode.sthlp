@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "cdecode##syntax"}{...}
 {viewerjumpto "Description" "cdecode##description"}{...}
 {viewerjumpto "Options" "cdecode##options"}{...}
@@ -51,11 +51,12 @@ versions of {cmd:decode}.
 {* ctools-credit:end}{...}
 
 {pstd}
-{cmd:cdecode} uses Stata's {cmd:decode} when the result requires
-{cmd:strL} storage (label text longer than 2,045 bytes), when
-{opt maxlength()} truncates text containing multibyte characters, or when the
-ctools plugin is unavailable. {cmd:r(N_plugin)} reports how many variables the
-plugin decoded.
+{cmd:cdecode} uses Stata's {cmd:decode} for all variables if the dataset has
+more than 2,147,483,647 observations or the ctools plugin is unavailable.
+It also uses {cmd:decode} for individual variables when the result requires
+{cmd:strL} storage (label text longer than 2,045 bytes) or {opt maxlength()}
+truncates text containing multibyte characters. {cmd:r(N_plugin)} reports
+how many variables the plugin decoded.
 
 {pstd}
 The source variables must be numeric and have value labels attached. For each
@@ -93,8 +94,8 @@ You must specify either {opt generate()} or {opt replace}, but not both.
 {dlgtab:Options}
 
 {phang}
-{opth maxlength(#)} truncates the decoded strings to a length of at most
-{it:#}, following {cmd:decode}'s rules; {it:#} is an integer from 1 to 32,000.
+{opth maxlength(#)} limits each decoded string to {it:#} bytes, keeping
+multibyte characters whole. {it:#} is an integer from 1 to 32,000.
 By default, the storage type is the one {cmd:decode} chooses, which is
 {cmd:strL} for long labels.
 
@@ -177,9 +178,9 @@ ctools.
 {p2colreset}{...}
 
 {pstd}
-{cmd:cdecode} follows {cmd:decode} as it behaves in this Stata release.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+Use {cmd:about} to check your Stata release.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:cdecode} at

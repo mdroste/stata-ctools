@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! original: Stata's sort (built in)
 *! original: see help csort for details
 
@@ -7,25 +7,26 @@ program define csort, rclass
     * Only the explicit native-contract mode needs a return-results save.
     * The ordinary path retains csort's diagnostic r() results.
     if strpos(`"`0'"', "compat") {
-        syntax varlist [in], [COMPAT(string) *]
-        if "`compat'" != "" & "`compat'" != "sort" error 198
-        if "`compat'" == "sort" {
-            tempname held
-            _return hold `held'
-            capture noisily csort `varlist' `in', `options'
-            local rc = _rc
-            _return restore `held'
+        * Even an invalid key can replace r() during varlist expansion.
+        tempname held
+        _return hold `held'
+        capture noisily {
+            syntax varlist [in], [COMPAT(string) UNSTABLE STABLE *]
+            if !inlist("`compat'", "", "sort") error 198
+            if "`unstable'" != "" {
+                if "`compat'" != "sort" | "`stable'" != "" error 198
+                * Only native sort can replay Stata's sort-seed tie permutation.
+                version `=_caller()': sort `varlist' `in', `options'
+            }
+            else if "`compat'" == "sort" csort `varlist' `in', `options'
+        }
+        local rc = _rc
+        _return restore `held'
+        if `rc' | "`compat'" == "sort" {
             return add
             exit `rc'
         }
     }
-    * Check observation limit (Stata plugin API limitation)
-    if _N > 2147483647 {
-        di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
-        di as error "This is a limitation of Stata's plugin API"
-        exit 920
-    }
-
     * sort's in range and its stable option (csort is always stable, so
     * stable changes nothing)
     syntax varlist [in], [Verbose ALGorithm(string) STReam(integer 0) THReads(integer 0) NOSORTedby NOSTReam STABLE]
@@ -159,7 +160,7 @@ program define csort, rclass
         exit
     }
 
-    if `__has_strl' | `__esfull' {
+    if `__has_strl' | `__esfull' | _N > 2147483647 {
         * (with no observations there is nothing to order, and nosortedby
         * leaves the marker as it was, as the plugin path does)
         if `__do_timing' quietly _ctools_clock __ct_sort
@@ -169,7 +170,8 @@ program define csort, rclass
             _csort_clear_sortedby
         }
         if `__do_timing' _csort_timing `__ct_start' `__ct_sort' . ///
-            cond(`__has_strl', "sort (strL variables)", "sort (no variable slot for e(sample))")
+            cond(_N > 2147483647, "sort (observation limit)", ///
+                cond(`__has_strl', "sort (strL variables)", "sort (no variable slot for e(sample))"))
         return scalar N = _N
         foreach __stat in time_load time_sort time_permute time_store time_stream ///
             time_cleanup time_total threads_max openmp_enabled {

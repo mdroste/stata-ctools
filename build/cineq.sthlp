@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "cineq##syntax"}{...}
 {viewerjumpto "Description" "cineq##description"}{...}
 {viewerjumpto "Options" "cineq##options"}{...}
@@ -45,14 +45,15 @@ cut points, shares, cumulative shares and generalized Lorenz ordinates{p_end}
 {synopt:{opth sour:ces(varlist)}}decompose the Gini and the S-Gini by income
 source{p_end}
 {synopt:{opt nonpos:itive}}keep incomes of zero and below, as {cmd:ineqdec0}{p_end}
-{synopt:{opt sum:marize}}also display summary statistics{p_end}
+{synopt:{opt s:ummarize}}also display summary statistics{p_end}
 {synopt:{cmd:graph(}{it:type} [{cmd:,} {it:twoway_options}]{cmd:)}}draw the
 Lorenz curve ({cmd:lorenz}), the generalized Lorenz curve ({cmd:glorenz}) or
 Pen's parade ({cmd:pen}) of each group{p_end}
 
 {syntab:Groups}
 {synopt:{opth by(varlist)}}compute every statistic separately for each group{p_end}
-{synopt:{opth by:group(varname)}}decompose inequality into within-group and
+{synopt:{opt compat(ineqdeco|ineqdec0)}}interpret {opt by()} as {opt bygroup()} and select the income sample{p_end}
+{synopt:{opth byg:roup(varname)}}decompose inequality into within-group and
 between-group parts, as {cmd:ineqdeco, bygroup()}{p_end}
 
 {syntab:Inference}
@@ -66,6 +67,7 @@ between-group parts, as {cmd:ineqdeco, bygroup()}{p_end}
 {syntab:Results}
 {synopt:{cmd:saving(}{it:{help filename}}[{cmd:, replace}]{cmd:)}}save a dataset
 of the results{p_end}
+{synopt:{cmd:subgroupsaving(}{it:filename}[{cmd:, replace nomatrix}]{cmd:)}}save one row per decomposition subgroup (Stata 16 or later){p_end}
 {synopt:{opt clear}}replace the data in memory with the results{p_end}
 {synopt:{cmd:frame(}{it:name}[{cmd:, replace}]{cmd:)}}put the results in a
 frame (Stata 16 or later){p_end}
@@ -73,7 +75,7 @@ frame (Stata 16 or later){p_end}
 {synopt:{opth for:mat(%fmt)}}display format of every statistic{p_end}
 
 {syntab:Performance}
-{synopt:{opt thr:eads(#)}}number of threads (0 = every thread ctools is allowed); default {cmd:threads(0)}{p_end}
+{synopt:{opt thr:eads(#)}}maximum number of threads, default {cmd:threads(0)}{p_end}
 {synopt:{opt v:erbose}}display timing information{p_end}
 {synoptline}
 {p 4 6 2}
@@ -105,10 +107,10 @@ of {cmd:ineqdeco} and {cmd:ineqdec0}.
 {* ctools-credit:end}{...}
 
 {pstd}
-Each group's incomes are sorted once, in a compiled plugin, and every
-statistic is computed from that order. With {opt by()} the statistics are
-computed for every group in one pass over the data, so that a panel of states
-and years takes about as long as one distribution of the same size.
+The input dataset may contain at most 2,147,483,647 observations before
+{cmd:if} or {cmd:in}. The plugin sorts each group's incomes once and
+computes the statistics from that order. For a large number of groups,
+see {help cineq##limits:matrix limits}.
 
 {pstd}
 {opt bygroup()} decomposes the generalized entropy indices and the Atkinson
@@ -214,16 +216,29 @@ mean is nonzero. Other relative measures require a positive mean.
 {opt summarize} displays the number of observations, the sum of weights, the
 mean, the standard deviation, the minimum, the 5th, 10th, 25th, 50th, 75th,
 90th and 95th percentiles and the maximum, for the whole sample, each by()
-group, and with {opt bygroup()} each subgroup.
+group. With {opt compat(ineqdeco)} or {opt compat(ineqdec0)}, it instead
+displays {cmd:summarize, detail} for the selected observations and for each
+{opt bygroup()} subgroup. {cmd:s} and {cmd:su} are accepted. The
+{opt noprint} option suppresses both forms.
 
 {dlgtab:Groups}
 
 {phang}
+{opt compat(ineqdeco)} and {opt compat(ineqdec0)} interpret {opt by(g)} as
+{opt bygroup(g)}. Use either spelling with a single variable. Missing keys
+are excluded from the decomposition. For example,
+{cmd:cineq income, by(g) compat(ineqdeco)} returns {cmd:r(within_ge2)}
+and {cmd:r(between_ge2)}. The {cmd:ineqdec0} mode sets {opt nonpositive}
+and the {cmd:ineqdeco} mode disallows it. Both modes use the compiled engine.
+The separate-group behavior described below applies without {opt compat()}.
+
+{phang}
 {opth by(varlist)} computes every statistic separately for each group of
 observations with the same values of {it:varlist}, numeric or string. Missing
-values form groups of their own. Results are displayed in one table, stored in
-{cmd:r(stats)}, and with {opt clear}, {opt saving()} or {opt frame()} kept as
-a dataset with one observation per group.
+values form groups of their own. When the results fit within the
+{help cineq##limits:matrix limits}, {cmd:cineq} displays them in one table
+and stores them in {cmd:r(stats)}. Use {opt clear}, {opt saving()} or
+{opt frame()} to keep a dataset with one observation per group.
 
 {phang}
 {opth bygroup(varname)} decomposes inequality by the subgroups defined by
@@ -275,6 +290,26 @@ the by() variables, with their formats and labels, {cmd:N} (observations),
 term, and with {opt reps()} the variables {it:stat}{cmd:_se}, {it:stat}{cmd:_lb}
 and {it:stat}{cmd:_ub}. They may be combined.
 
+{marker limits}{...}
+{pmore}
+{bf:Matrix limits.} Stata limits each matrix dimension to
+{cmd:c(max_matdim)} ({cmd:c(matsize)} in older Stata).
+If only the subgroup table exceeds this limit, pooled results and
+decompositions remain available. If the pooled table exceeds it, use
+{opt clear}, {opt saving()} or {opt frame()} to keep the pooled results.
+
+{phang}
+{cmd:subgroupsaving(}{it:filename}[{cmd:, replace nomatrix}]{cmd:)}
+writes the keys and the statistics of each {opt bygroup()} subgroup in
+a separate dataset, using a temporary frame (Stata 16 or later).
+Use a different path from {opt saving()}. Key names must differ from
+statistic names. {cmd:nomatrix} skips the subgroup table, levels and
+individual subgroup scalars even below the limit and saves memory.
+
+{pmore}
+With {opt sources()}, the matrices must always fit. The source decomposition
+needs one row per source plus a total row for each group.
+
 {phang}
 {opt noprint} suppresses the tables.
 
@@ -286,8 +321,8 @@ displayed with {cmd:%9.0g}, indices, ratios and shares with {cmd:%9.4f}.
 {dlgtab:Performance}
 
 {phang}
-{opt threads(#)} sets the number of threads; 0, the default, uses every
-thread ctools is allowed.
+{opt threads(#)} sets the maximum number of threads (1–256).
+{cmd:threads(0)}, the default, uses the {help ctools##threads:ctools setting}.
 
 {phang}
 {opt verbose} displays a timing breakdown.
@@ -312,17 +347,17 @@ with aweights computes them{p_end}
 {p2col :{opt p}{it:#}{opt p}{it:#}}ratio of two percentiles, as {cmd:p90p10}{p_end}
 {p2col :{opt iqr}}interquartile range{p_end}
 {p2col :{opt gini}}Gini coefficient{p_end}
-{p2col :{opt ge}{it:#}, {opt gem}{it:#}, {opt ge(}{it:#}{opt )}}generalized
+{p2col :{opt ge}{it:#}, {opt gem}{it:#}, {opt ge(#)}}generalized
 entropy index GE({it:#}); {opt mld} is GE(0), the mean log deviation, and
 {opt theil} GE(1), Theil's index{p_end}
-{p2col :{opt a}{it:#}, {opt ahalf}, {opt a(}{it:#}{opt )}}Atkinson index A({it:#}),
+{p2col :{opt a}{it:#}, {opt ahalf}, {opt a(#)}}Atkinson index A({it:#}),
 {it:#} > 0{p_end}
 {p2col :{opt ede}{it:#}, {opt edehalf}}equally-distributed-equivalent income Yede({it:#}){p_end}
 {p2col :{opt w}{it:#}, {opt whalf}}social welfare index W({it:#}){p_end}
 {p2col :{opt wgini}}Sen's welfare index, mean*(1-Gini){p_end}
 {p2col :{opt top}{it:#}, {opt bottom}{it:#}}income share of the top or the bottom
 {it:#} percent{p_end}
-{p2col :{opt share(}{it:#}{opt -}{it:#}{opt )}}income share of the population
+{p2col :{opt share(#-#)}}income share of the population
 between two percentiles{p_end}
 {p2col :{opt s}{it:#}{opt s}{it:#}}share above the first percentile over the share
 below the second, as {cmd:s80s20}{p_end}
@@ -330,9 +365,9 @@ below the second, as {cmd:s80s20}{p_end}
 of the bottom 40 percent ({cmd:s90s40}){p_end}
 {p2col :{opt lorenz}{it:#}, {opt glorenz}{it:#}}Lorenz and generalized Lorenz
 ordinates at {it:#} percent{p_end}
-{p2col :{opt sgini}{it:#}, {opt sgini(}{it:#}{opt )}}S-Gini with parameter {it:#} > 0;
+{p2col :{opt sgini}{it:#}, {opt sgini(#)}}S-Gini with parameter {it:#} > 0;
 {cmd:sgini2} is the Gini{p_end}
-{p2col :{opt qsh(}{it:j}{opt /}{it:n}{opt )}, {opt qcush()}, {opt qgl()}, {opt q()}, {opt qrel()}}quantile
+{p2col :{opt qsh(j/n)}, {opt qcush()}, {opt qgl()}, {opt q()}, {opt qrel()}}quantile
 group {it:j} of {it:n}, as {opt sumdist()} defines them: share, cumulative
 share, GL ordinate, largest value ({it:j} < {it:n}) and that over the median;
 named {cmd:sh}{it:j}, {cmd:cush}{it:j}, {cmd:gl}{it:j}, {cmd:q}{it:j} and
@@ -438,11 +473,15 @@ whole number.
 {title:Stored results}
 
 {pstd}
-{cmd:cineq} stores the following in {cmd:r()}:
+{cmd:cineq} stores the following in {cmd:r()}, subject to the separate
+{help cineq##limits:matrix limits} for pooled estimates and subgroups.
 
 {synoptset 22 tabbed}{...}
 {p2col 5 22 26 2: Scalars}{p_end}
 {synopt:{cmd:r(N)}}number of observations{p_end}
+{synopt:{cmd:r(N_subgroups)}}number of decomposition subgroup rows{p_end}
+{synopt:{cmd:r(subgroup_matrix)}}1 when the subgroup table was posted, 0 if omitted{p_end}
+{synopt:{cmd:r(subgroup_file)}}path written by {opt subgroupsaving()}{p_end}
 {synopt:{cmd:r(N_groups)}}number of by() groups (1 without by()){p_end}
 {synopt:{cmd:r(ngps)}}with {opt sumdist()}: the number of quantile groups{p_end}
 {synopt:{cmd:r(sumw)}, {cmd:r(sum_w)}}sum of weights (without and with by()){p_end}
@@ -539,10 +578,9 @@ of results that {cmd:ineqdeco} does not have.
 {p2colreset}{...}
 
 {pstd}
-{cmd:cineq} follows these versions even if others are installed. {cmd:which}
-shows the version of each command installed on your machine.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+Use {cmd:which} to check the installed versions of the original ado-files.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:cineq} at

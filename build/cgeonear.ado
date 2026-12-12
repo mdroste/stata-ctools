@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! C-accelerated nearest neighbors and geodetic distances (ctools)
 *! original: geonear 2.0.3 (September 4, 2019) by Robert Picard
 *! original: geodist 1.1.0 (June 18, 2019) by Robert Picard
@@ -174,12 +174,22 @@ program define cgeonear, rclass
     * Two forms. With a using file (or neighbors()), geonear's: the nearest
     * neighbors of each base location. With four coordinates, geodist's: the
     * distance between two points, in each observation or once.
-    capture syntax anything [if] [in] [using/] [, Neighbors(string) *]
+    capture syntax anything [if] [in] [using/] [, Neighbors(string) COMPAT(string) *]
     if _rc local near = strpos(`" `macval(0)' "', " using ") > 0
     * neighbors() without a using file is geonear's form unless four
     * coordinates are given: geodist's syntax then rejects the option
     else local near = `"`using'"' != "" | (`"`neighbors'"' != "" & `: word count `anything'' != 4)
     if `near' {
+        * The pin also accepts strL neighbor IDs (and strL bases in long
+        * form). Never inspect the using file twice to decide on dispatch.
+        if "`compat'" != "" {
+            if "`compat'" != "geonear" error 198
+            _parse comma lhs rhs : 0
+            local 0 `"`macval(rhs)'"'
+            syntax , COMPAT(string) [*]
+            version `=_caller()': geonear `macval(lhs)', `macval(options)'
+            exit
+        }
         * Break is recognized only inside _cgeonear_impl. A failure leaves
         * the data as they were: the plugin frees what it holds, and the
         * wide-form variables made for the results are dropped.
@@ -204,6 +214,11 @@ program define cgeonear, rclass
             capture mata: mata drop __cgeonear_meta
             _ctools_cleanup cgeonear
             if `rc' exit `rc'
+            if "`cgeonear_skipped'" != "" return local skipped "`cgeonear_skipped'"
+            if "`cgeonear_tied'" != "" {
+                return scalar tied_bases = `cgeonear_tied'
+                return scalar failed_pairs = `cgeonear_failed'
+            }
         }
         exit
     }
@@ -443,6 +458,7 @@ program define _cgeonear_impl
                     tempvar discard
                     local newvars `newvars' `discard'
                     local ignored `ignored' `discard'
+                    local skipped `skipped' `v'
                 }
                 else local newvars `newvars' `v'
             }
@@ -459,7 +475,11 @@ program define _cgeonear_impl
         * observations are not in that order already
         if !scalar(__cgeonear_inorder) quietly csort `baseid'
         mata: _cgeonear_merge_dta()
-        if "`ignored'" != "" drop `ignored'
+        if "`ignored'" != "" {
+            drop `ignored'
+            di as txt "note: kept existing master values in `skipped'. These columns do not contain new results."
+            c_local cgeonear_skipped `skipped'
+        }
         c_local cgeonear_newvars
         quietly _ctools_lap __time_store __ct_lap `__ct_lap'
     }
@@ -570,6 +590,16 @@ program define _cgeonear_impl
     dis "{hline 79}"
 
     if `timing' {
+        capture confirm scalar __cgeonear_tied_bases
+        if !_rc {
+            local tied = scalar(__cgeonear_tied_bases)
+            local failed = scalar(__cgeonear_failed_pairs)
+            di as txt "Base locations with a split distance tie: " as res `tied'
+            di as txt "Returned pairs with a failed distance: " as res `failed'
+            c_local cgeonear_tied `tied'
+            c_local cgeonear_failed `failed'
+        }
+        else di as txt "note: rebuild the plugin for tie and distance diagnostics"
         local __t_calls = `__t_cbase' + `__t_cusing' + `__t_ccompute'
         if `wide' local __t_cstore 0
         else local __t_calls = `__t_calls' + `__t_cstore'

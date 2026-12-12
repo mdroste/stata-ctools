@@ -19,7 +19,7 @@ strings and `strL`s). The result is sorted by panel and time and stays
 ## Syntax
 
 ```stata
-ctsfill [, full generate(newvar) threads(#) verbose]
+ctsfill [, full generate(newvar) compat(tsfill) threads(#) verbose]
 ctsfill, restore
 ```
 
@@ -37,6 +37,12 @@ there is no varlist, `if` or `in`.
 | `restore` | Put back data `ctsfill` still holds after a failed write (see below) |
 
 ## What the result looks like
+
+`compat(tsfill)` calls Stata's `tsfill` before planning expansion. Use it
+to match the original empty-panel error and sort-seed ties or to request
+a result above the plugin limit on a sufficiently large Stata/MP system.
+The fast path rejects such expansion before changing the data. The option
+does not apply to `ctsfill, restore`.
 
 - Observations are sorted by panel and time (`sortedby` is the panel and
   time variables, as after `tsfill`), and the `tsset` settings in the `_dta`

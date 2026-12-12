@@ -248,7 +248,7 @@ int cio_select_finish(cio_dataset *d)
         SF_error("no matching names found in data\n");
         return 111;
     }
-    if (d->row_last && d->rows_seen < d->row_last)
+    if (d->row_last && d->rows_seen < (d->row_last == SIZE_MAX ? d->row_first : d->row_last))
     {
         SF_error("observation numbers out of range\n");
         return 198;
@@ -908,7 +908,9 @@ static int cio_scan_once(cio_dataset *dataset, const char *kind, int fast)
         cio_local_text("__cio_rowfirst", number, sizeof(number));
         dataset->row_first = (size_t)strtoull(number, NULL, 10);
         cio_local_text("__cio_rowlast", number, sizeof(number));
-        dataset->row_last = (size_t)strtoull(number, NULL, 10);
+        /* "in start/l" has no upper bound, even on streams whose header
+         * omits the row count. Both readers restrict rows before Stata's if. */
+        dataset->row_last = !strcmp(number, "l") ? SIZE_MAX : (size_t)strtoull(number, NULL, 10);
         if (!dataset->row_first || dataset->row_last < dataset->row_first)
             dataset->row_first = dataset->row_last = 0;
     }
@@ -1038,9 +1040,30 @@ static int cio_scan_once(cio_dataset *dataset, const char *kind, int fast)
             return rc;
         }
     }
+    /* The selected columns and their final widths are now known. Report
+     * unusable formats without passing file-supplied text to the console. */
     for (int j = 0; j < dataset->nvar; j++)
-        if (dataset->cols[j].is_string)
-            cio_import_format(&dataset->cols[j], kind);
+    {
+        cio_column *c = &dataset->cols[j];
+        if (c->is_string)
+        {
+            cio_import_format(c, kind);
+            if (c->width > 2045 && (!strcmp(kind, "spss") || !strcmp(kind, "sas")))
+            {
+                char note[160];
+                snprintf(note, sizeof(note), "note: %s column %d uses strL with %%9s because "
+                         "%%%ds exceeds the display width limit\n", kind, j + 1, c->width);
+                SF_display(note);
+            }
+        }
+        else if (c->source_format[0] == 'Z' && !strcmp(kind, "spss"))
+        {
+            char note[160];
+            snprintf(note, sizeof(note), "note: SPSS column %d with Z format remains numeric "
+                     "with %%10.0g\n", j + 1);
+            SF_display(note);
+        }
+    }
     /* Stata labels only integers within +-2,147,483,647. Like native, skip
      * other values rather than letting a truncated one replace an integer
      * code's label. */
@@ -1249,6 +1272,55 @@ int cio_xport_names(int nvar, char (*names)[301], char (*sets)[301], int rename)
     return rc;
 }
 
+/* An export at the variable limit cannot stage ordinary dates in extra
+ * variables. Convert those cells as we encode each row. The leap-second
+ * boundaries come from the host's Cofd(), in %tC milliseconds. */
+typedef struct
+{
+    int n;
+    double ends[256];
+} cio_leaps;
+
+static int cio_get_leaps(cio_leaps *leaps)
+{
+    char list[8192];
+    cio_local_text("__cio_leaps", list, sizeof(list));
+    char *p = list;
+    while (*p)
+    {
+        char *end;
+        double ms = strtod(p, &end);
+        if (end == p || leaps->n >= 256 || !isfinite(ms) ||
+            (leaps->n && ms <= leaps->ends[leaps->n - 1]))
+            return 198;
+        leaps->ends[leaps->n++] = ms;
+        p = end;
+    }
+    return leaps->n ? 0 : 198;
+}
+
+static double cio_ordinary_date(int unit, double x, const cio_leaps *leaps)
+{
+    x = floor(x);
+    if (unit == 2)
+    {
+        /* cofC() still converts numeric timestamps outside the calendar
+         * display range. Only the period functions impose year bounds. */
+        int n = leaps->n;
+        while (n && x < leaps->ends[n - 1])
+            n--;
+        return x - 1000 * n;
+    }
+    const int periods = unit == 3 ? 12 : unit == 4 ? 4 : unit == 5 ? 52 : 2;
+    if (!(x >= -1860 * periods && x < 8040 * periods))
+        return SV_missval;
+    int year = (int)floor(x / periods);
+    int part = (int)x - year * periods;
+    if (unit == 5)
+        return cio_civil_days(1960 + year, 1, 1) + 7 * part;
+    return cio_civil_days(1960 + year, (unsigned)(1 + part * (12 / periods)), 1);
+}
+
 /* What encoding a record needs; strings[j] is 1 for str#, 2 for strL */
 typedef struct
 {
@@ -1256,6 +1328,7 @@ typedef struct
     readstat_variable_t **vars;
     const int *dates, *strings;
     int nvar, spss, xport, xport8;
+    const cio_leaps *leaps;
 } cio_row_writer;
 
 /* Encodes observation i into row (the writer's row_len bytes) through the
@@ -1304,7 +1377,19 @@ static int cio_encode_row(const cio_row_writer *e, unsigned char *row, int i, ch
             }
             else
             {
-                const int date = e->dates[j];
+                int date = e->dates[j];
+                if (date < 0)
+                {
+                    date = -date;
+                    x = cio_ordinary_date(date, x, e->leaps);
+                    if (SF_is_missing(x))
+                    {
+                        *err = call->write_missing_number(at, v);
+                        if (*err != READSTAT_OK)
+                            return 0;
+                        continue;
+                    }
+                }
                 if (e->spss && date)
                     x = ((date != 2 ? x * 86400000 : x) + 11903760000000.0) / 1000;
                 else if (e->xport8 && date && date != 2)
@@ -1399,7 +1484,7 @@ static int cio_write_rows(const cio_row_writer *e, const cio_rows *rows, size_t 
     return result;
 }
 
-int cio_do_export(const char *kind, const char *selection)
+int cio_do_export(const char *kind, const char *selection, int rawdates)
 {
     if (!strcmp(kind, "shp"))
         return cio_shp_export();
@@ -1421,6 +1506,14 @@ int cio_do_export(const char *kind, const char *selection)
         return rc;
     }
     size_t nobs = rows.n;
+    if (!nobs && !strcmp(kind, "sasxport5"))
+    {
+        /* Do not prepare, replace or remove the destination or sidecars.
+         * The wrapper handles both legacy zero counts and strict r(2000). */
+        cio_rows_free(&rows);
+        return cio_local_number("__cio_N", 0);
+    }
+    cio_leaps leaps = {0};
     readstat_writer_t *w = readstat_writer_init();
     if (!w)
     {
@@ -1569,6 +1662,13 @@ int cio_do_export(const char *kind, const char *selection)
         if (!isstr)
         {
             char fmt[80];
+            if (!strncmp(format, "%tb", 3) && (!strcmp(kind, "spss") || !strcmp(kind, "sasxport8")))
+            {
+                char note[160];
+                snprintf(note, sizeof(note), "note: %s column %d stores %%tb business dates as "
+                         "numeric indexes without the calendar\n", kind, j + 1);
+                SF_display(note);
+            }
             if (!strncmp(format, "%td", 3))
                 dates[j] = 1;
             else if (!strncmp(format, "%tc", 3) || !strncmp(format, "%tC", 3))
@@ -1619,6 +1719,12 @@ int cio_do_export(const char *kind, const char *selection)
                     cio_copy_text(fmt, sizeof(fmt), "");
             }
             readstat_variable_set_format(vars[j], fmt);
+            if (rawdates && (dates[j] >= 3 || (dates[j] == 2 && format[2] == 'C')))
+            {
+                if (dates[j] == 2 && !leaps.n && (rc = cio_get_leaps(&leaps)))
+                    goto done;
+                dates[j] = -dates[j];
+            }
         }
         cio_export_meta(j + 1, "labelset", set, sizeof(set));
         cio_export_meta(j + 1, "lcount", count, sizeof(count));
@@ -1707,7 +1813,7 @@ int cio_do_export(const char *kind, const char *selection)
         strl |= strings[j] == 2;
     }
     cio_row_writer encoder = {w, vars, dates, strings, nvar, !strcmp(kind, "spss"),
-                              !strncmp(kind, "sasxport", 8), !strcmp(kind, "sasxport8")};
+                              !strncmp(kind, "sasxport", 8), !strcmp(kind, "sasxport8"), &leaps};
     /* SAV and XPORT records are encoded side by side; SAS7BDAT pages, and
      * strL values (read only on this thread), one at a time */
     if (rows.n && !strl && strcmp(kind, "sas"))

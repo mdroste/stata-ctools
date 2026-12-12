@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! C-accelerated fuzzy joins: record linkage, similarity joins and grouping of similar strings (ctools)
 *! original: reclink 1.7 (January 14, 2010) by Michael Blasnik
 *! original: matchit 1.5.2 (May 2020) by Julio D. Raffo
@@ -44,11 +44,6 @@ end
 
 program define cfuzzyjoin, rclass byable(onecall)
     version 14.1
-    if _N > 2147483647 {
-        di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
-        di as error "This is a limitation of Stata's plugin API"
-        exit 920
-    }
     gettoken sub rest : 0, parse(" ,")
     local byvars
     if _by() local byvars `_byvars'
@@ -92,11 +87,20 @@ end
 program define _cfuzzyjoin_group, rclass
     version 14.1
     syntax varname [if] [in], GENerate(name) THRESHold(real) [first NORMalize(string) ///
-        noCLEAN force Verbose THReads(integer 0) byvars(string)]
+        noCLEAN force Verbose THReads(integer 0) byvars(string) COMPAT(string) LONGText]
     if !inrange(`threads', 0, 256) {
         di as error "threads() must be between 0 and 256"
         exit 198
     }
+    if "`compat'" != "" {
+        if "`compat'" != "strgroup" | "`longtext'" != "" error 198
+        syntax anything(everything), COMPAT(string) [THReads(integer 0) Verbose byvars(string) *]
+        if "`byvars'" != "" local prefix by `byvars':
+        `prefix' strgroup `macval(anything)', `macval(options)'
+        return add
+        exit
+    }
+    if _N > 2147483647 exit 920
     local timing = "`verbose'" != ""
     if `timing' quietly _ctools_clock __ct_start
     * strgroup excludes missing strings (they would spoil the normalization)
@@ -133,7 +137,7 @@ program define _cfuzzyjoin_group, rclass
     }
     local threadopt
     if `threads' > 0 local threadopt threads(`threads')
-    local flags
+    local flags `longtext'
     if "`first'" != "" local flags `flags' first
     if "`clean'" != "noclean" local flags `flags' clean
     if "`verbose'" != "" local flags `flags' verbose
@@ -183,7 +187,7 @@ program define _cfuzzyjoin_match, rclass
     syntax varlist(min=2 max=2) [using/] [, IDUsing(name) TXTUsing(name) ///
         SIMilmethod(string asis) Weights(string) WGTFile(string) Score(string) ///
         Threshold(real .5) Flag(real 20) DIagnose STOPWordsauto SWThreshold(real .2) ///
-        OVERride Generate(string) KEEPMata TIme Verbose THReads(integer 0)]
+        OVERride Generate(string) KEEPMata TIme Verbose THReads(integer 0) COMPAT(string) STRICTWeights]
     if !inrange(`threads', 0, 256) {
         di as error "threads() must be between 0 and 256"
         exit 198
@@ -202,13 +206,39 @@ program define _cfuzzyjoin_match, rclass
         local wrapped = strtrim(`"`rest'"')
         if !inlist("`wrapped'", "soundex", "soundex_nara", "soundex_fk", "soundex_ext", "nysiis_fk") local custom 1
     }
-    if `custom' {
+    if !inlist("`compat'", "", "matchit") error 198
+    if "`strictweights'" != "" & (`custom' | "`compat'" != "" | `"`using'"' == "" | ///
+        `"`wgtfile'"' == "" | inlist("`weights'", "", "noweights") | "`stopwordsauto'" != "") {
+        di as error "strictweights requires a compiled join with weights() and wgtfile() and without stopwordsauto"
+        exit 198
+    }
+    if `custom' | "`compat'" == "matchit" {
         local 0 `"`original'"'
-        syntax anything(everything) [, THReads(integer 0) Verbose *]
-        matchit `macval(anything)', `macval(options)'
+        syntax anything(everything) [, THReads(integer 0) Verbose COMPAT(string) *]
+        * matchit 1.5.2 leaves callback pointers to loaded code with
+        * keepmata and on some errors. Release them before clear all can
+        * unload the ado. Preserve caller objects under these names.
+        local callbacks scorefunc_p similfunc_p
+        if !inlist("`weights'", "", "noweights") local callbacks `callbacks' weightfunc_p
+        foreach cb of local callbacks {
+            tempname prior
+            capture mata: `prior' = `cb'
+            if !_rc local held_`cb' `prior'
+        }
+        capture noisily matchit `macval(anything)', `macval(options)'
+        local rc = _rc
+        foreach cb of local callbacks {
+            capture mata: mata drop `cb'
+            if "`held_`cb''" != "" {
+                mata: `cb' = `held_`cb''
+                mata: mata drop `held_`cb''
+            }
+        }
+        if `rc' exit `rc'
         return add
         exit
     }
+    if _N > 2147483647 exit 920
     * verbose: wall-clock stamps around each plugin call (__ct_*), and the
     * plugin's phase times (scalars _cfuzzyjoin_t_*)
     local timing = "`verbose'" != ""
@@ -279,6 +309,7 @@ program define _cfuzzyjoin_match, rclass
         exit 3499
     }
     if "`time'" != "" di c(current_date) " " c(current_time)
+    if `flag' != 20 | "`keepmata'" != "" di as txt "note: use compat(matchit) for progress and retained Mata objects"
     if `flag' <= 0 {
         di "Flag cannot equal or lower than zero."
         exit
@@ -286,7 +317,7 @@ program define _cfuzzyjoin_match, rclass
     local threadopt
     if `threads' > 0 local threadopt threads(`threads')
     local common score(`score') weights(`wopt')
-    if `"`wgtfile'"' != "" local common `common' wgtfile
+    if `"`wgtfile'"' != "" local common `common' wgtfile `strictweights'
     local vflag
     if `timing' {
         local vflag verbose
@@ -310,6 +341,7 @@ program define _cfuzzyjoin_match, rclass
             di "Loading `wgtfile' as weights file..." _continue
             preserve
             quietly use `"`wfile'"', clear
+            if _N > 2147483647 exit 920
             confirm string variable grams
             confirm numeric variable freq
             _ctools_strw grams freq
@@ -384,6 +416,7 @@ program define _cfuzzyjoin_match, rclass
     if `"`wgtfile'"' != "" {
         di "Loading `wgtfile' as weights file..." _continue
         quietly use `"`wfile'"', clear
+        if _N > 2147483647 exit 920
         confirm string variable grams
         confirm numeric variable freq
         _ctools_strw grams freq
@@ -397,6 +430,7 @@ program define _cfuzzyjoin_match, rclass
     }
     di "Loading USING file: `using'"
     quietly use `"`ufile'"', clear
+    if _N > 2147483647 exit 920
     confirm numeric variable `idusing'
     confirm string variable `txtusing'
     local curtype2 : type `txtusing'
@@ -426,6 +460,15 @@ program define _cfuzzyjoin_match, rclass
     if `rc' {
         capture plugin call ctools_plugin, "cfuzzyjoin clear"
         exit `rc'
+    }
+    if "`strictweights'" != "" & "`cfj_imputed'" == "" {
+        capture plugin call ctools_plugin, "cfuzzyjoin clear"
+        di as error "strictweights requires an updated ctools plugin"
+        exit 601
+    }
+    if "`cfj_imputed'" != "" {
+        if `cfj_imputed' > 0 di as txt "note: assigned frequency 1 to `cfj_imputed' distinct grams absent from wgtfile()"
+        return scalar N_imputed = `cfj_imputed'
     }
     if "`stopwordsauto'" != "" di "Done!"
 
@@ -550,7 +593,7 @@ program define _cfuzzyjoin_link, rclass
     syntax varlist using/ , IDMaster(str) IDUsing(str) Gen(str) [WMatch(str) WNOMatch(str) ///
         EXClude(str) UVarlist(str) MINScore(real 0.6) MINBigram(real 0.6) ORBLock(str) ///
         REQuired(str) _Merge(str) UPRefix(str) EXActstr(str) DEBug(str) ///
-        Verbose THReads(integer 0)]
+        Verbose THReads(integer 0) COMPAT(string)]
     if `"`debug'"' != "" {
         * Check the dataset save() will create, including its default suffix.
         _getfilename `"`macval(debug)'"'
@@ -568,6 +611,17 @@ program define _cfuzzyjoin_link, rclass
         quietly _ctools_clock __ct_start
         local __t_xcall 0
     }
+    * Keep the debug-file guard above even when the user explicitly
+    * requests reclink's sort-dependent many-to-many pairing.
+    if "`compat'" != "" {
+        if "`compat'" != "reclink" error 198
+        _parse comma lhs rhs : 0
+        local 0 `"`macval(rhs)'"'
+        syntax , COMPAT(string) [THReads(integer 0) Verbose *]
+        version `=_caller()': reclink `macval(lhs)', `macval(options)'
+        exit
+    }
+    if _N > 2147483647 exit 920
     * reclink runs under version 8.2, whose syntax keeps a real option as text
     * of about seven significant digits: it compares scores with minscore()
     * and scales bigram scores with minbigram() as that text gives them
@@ -692,6 +746,7 @@ program define _cfuzzyjoin_link, rclass
     }
     if `"`exclude'"' != "" {
         quietly use `idmaster' `idusing' using `"`xfile'"', clear
+        if _N > 2147483647 exit 920
         _ctools_strw `idmaster' `idusing'
         if `timing' quietly _ctools_clock __ct_call
         plugin call ctools_plugin `idmaster' `idusing', "cfuzzyjoin `threadopt' link_exclude `vflag'"
@@ -701,6 +756,7 @@ program define _cfuzzyjoin_link, rclass
         }
     }
     quietly use `"`ufile'"', clear
+    if _N > 2147483647 exit 920
     confirm variable `idusing'
     confirm variable `uvarlist'
     unab usingvars : _all
@@ -765,6 +821,9 @@ program define _cfuzzyjoin_link, rclass
     local uobs = scalar(_cfuzzyjoin_using_N)
     local nout = scalar(_cfuzzyjoin_nout)
     local expand = scalar(_cfuzzyjoin_expand)
+    if `nout' > `mobs' {
+        di as txt "note: retaining all tied best matches expands `mobs' master observations to `nout' rows"
+    }
 
     * The new variables, with everything that describes them: an empty
     * dataset of idusing and the payload, appended to the master

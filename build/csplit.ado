@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! C-accelerated string splitting (ctools)
 *! original: Stata's split (split.ado 2.1.0, November 2, 2021), written by Nicholas J. Cox
 *! original: see help csplit for details
@@ -22,7 +22,6 @@ program define csplit, rclass
         di as error "threads() must be nonnegative"
         exit 198
     }
-    if _N > 2147483647 exit 920
     * destring's options and ignore() are checked as split checks them
     if "`destring'" == "" {
         foreach option in force float ignore percent {
@@ -78,7 +77,7 @@ program define csplit, rclass
     if `fillall' local selectopt `selectopt' fillall
     local timing = "`verbose'" != ""
     * SPI cannot write long strings. Native split retains full strL semantics.
-    if "`: type `varlist''" == "strL" {
+    if "`: type `varlist''" == "strL" | _N > 2147483647 {
         local limopt
         if `limit' local limopt limit(`limit')
         local ignopt
@@ -156,8 +155,41 @@ program define csplit, rclass
         if `timing' quietly _ctools_clock __ct_destring
         local ignopt
         if `"`ignore'"' != "" local ignopt `"ignore(`ignore')"'
-        local destring_vars "`newvars' "
-        destring `destring_vars', replace `force' `float' `ignopt' `percent'
+        local dsargs `"`newvars' , replace `force' `float' `ignopt' `percent'"'
+        * cdestring stages all converted columns together. Keep destring's
+        * one-at-a-time path near maxvar and its empty-list semantics.
+        if !`k' | c(k) + `k' > c(maxvar) | `threads' > 256 {
+            destring `macval(dsargs)'
+        }
+        else {
+            * cdestring reports counts and timings in scalars. Keep any
+            * results from an earlier call intact, even on error or Break.
+            local prior : all scalars "_cdestring_*"
+            local saved
+            foreach name of local prior {
+                tempname held
+                scalar `held' = scalar(`name')
+                local saved `saved' `held'
+            }
+            nobreak {
+                capture noisily break cdestring `macval(dsargs)' `threadopt'
+                local rc = _rc
+                local after : all scalars "_cdestring_*"
+                local created : list after - prior
+                if "`created'" != "" scalar drop `created'
+                foreach name of local prior {
+                    gettoken held saved : saved
+                    scalar `name' = scalar(`held')
+                }
+                if `rc' exit `rc'
+                * Match split's characteristic, including spaces and the
+                * native command name. Unconverted strings have none.
+                foreach v of local newvars {
+                    capture confirm numeric variable `v'
+                    if !_rc char `v'[destring_cmd] `"destring `macval(dsargs)'"'
+                }
+            }
+        }
     }
     if `timing' {
         _csplit_timing `__ct_start' `__ct_scan0' `__ct_scan1' `__ct_write0' `__ct_write1' ///

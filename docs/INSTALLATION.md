@@ -4,9 +4,9 @@
 
 ctools requires Stata 14.1 or later (plugin interface 3.0) on macOS 11 or later (Apple Silicon or Intel), Windows 10 or later (x86-64), or x86-64 Linux with glibc 2.17 or later (RHEL/CentOS 7 and newer). The OpenMP runtime is built into the plugin. See the [platform requirements](development/PLATFORMS.md) for details.
 
-The plugin supports at most 2,147,483,647 (2^31−1) observations. Some commands,
-including `ctsfill`, fall back to Stata on larger datasets; see each command's
-limits.
+The plugin supports at most 2,147,483,647 (2^31−1) observations. On larger
+datasets, `cdecode`, `creplace` and `ctsfill` can use Stata's own commands.
+See `help ctools` and each command's help for input and output limits.
 
 `csql` also requires a DuckDB shared library; `csql, install` downloads it.
 Its Linux requirements are higher than the plugin's baseline. See
@@ -31,14 +31,20 @@ net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools
 
 ### Updating an installation
 
-`ctools, update` installs the latest GitHub release if it is newer than the
-installed version; `ctools, update force` installs it even when the installed
-version is the same or newer. After installing a release, `ctools, update`
-uninstalls earlier ctools installs from GitHub, so `ado dir` lists ctools once;
-files that the new release also contains are kept.
+On Windows, restart Stata and run `ctools, update` before any other ctools
+command. Windows cannot replace a loaded plugin. If installation is needed
+and the plugin is loaded, the updater stops with error 498 before installing.
 
-Restart Stata after replacing a loaded plugin. Earlier ctools releases installed
-their own `cipolate.ado` and `cipolate.sthlp`; the command is now `cinterpolate`.
+`ctools, update` installs the latest GitHub release if it is newer than the
+installed ado version. Use `ctools, update force` to install that release
+even over the same or a newer version. Restart Stata after installation.
+If another version of `ctools.ado` still comes first on the ado-path, the
+updater reports error 498 **after** installation. Run `which ctools, all`
+and make sure Stata finds the new copy first.
+
+When the new release has a package record, the updater tries to remove older
+records from the same GitHub repository. Files listed in the new release
+are kept. Other sources, such as SSC, can still appear in `ado dir`.
 See [Upgrading](UPGRADING.md) for file cleanup and changes that affect existing do-files.
 
 ### Manual Installation
@@ -77,18 +83,18 @@ notarization tickets; first use may require internet access. See
 
 ### The plugin does not match the installed ado files
 
-Each ctools command checks that the plugin and the ado-files come from
-compatible releases. If they do not, the command exits before changing
-anything, with an error that names both and asks you to reinstall:
+The loader returns error 9 if the plugin loads but its identity request
+fails or its protocol is missing or differs from the one the ado-files
+require. A difference in release numbers alone does not trigger this error.
+Commands such as `cdecode` can fall back to Stata when the plugin is
+unavailable. Reinstall the ado-files and plugins from the same release.
 
 ```stata
 net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace
 ```
 
-Then restart Stata: a plugin stays loaded until Stata exits, so a reinstall in a
-running session does not replace it. After a manual installation, copy every file
-from one release ZIP. A plugin from an old release shows no protocol version
-in that error.
+Restart Stata so it loads the new plugin. For a manual installation,
+copy every file from one release ZIP.
 
 ### The plugin cannot be loaded
 

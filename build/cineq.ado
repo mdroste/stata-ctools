@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! C-accelerated inequality measures and distributional statistics
 *! original: ineqdeco 2.2.0 (March 2024) by Stephen P. Jenkins
 *! original: ineqdec0 2.2.0 (March 2024) by Stephen P. Jenkins
@@ -29,14 +29,33 @@ program define _cineq_impl, rclass
     quietly _ctools_clock __ct_start
 
     syntax varname(numeric) [if] [in] [aw fw pw iw] [,                       ///
-        BY(varlist) BYgroup(varname) STATs(string) Welfare SUMmarize           ///
+        BY(varlist) BYgroup(varname) STATs(string) Welfare Summarize           ///
         NONPOSitive LORenz(integer 0) GLORenz(integer 0) SHAREs(integer 0)     ///
         SGini(numlist >0 <=100) SUMDist(integer 0) SOURces(varlist numeric)    ///
         GRaph(string asis)                                                     ///
         REPs(integer 0) SEED(string) CLuster(varname) STRata(varlist)          ///
         Level(cilevel) PERCentile SAVing(string asis) CLEAR FRAME(string asis) ///
-        noPRINT FORmat(string) THReads(integer 0) Verbose]
+        SUBGroupsaving(string asis) noPRINT FORmat(string) THReads(integer 0) Verbose COMPAT(string)]
     local inc `varlist'
+
+    * Both Jenkins commands allow by() as the shortest form of bygroup().
+    * Resolve the ambiguity before building the sample or choosing statistics.
+    if "`compat'" != "" {
+        if !inlist("`compat'", "ineqdeco", "ineqdec0") error 198
+        if "`by'" != "" {
+            if "`bygroup'" != "" | `: word count `by'' != 1 {
+                di as error "compat(`compat') accepts one decomposition variable in by() or bygroup()"
+                exit 198
+            }
+            local bygroup `by'
+            local by
+        }
+        if "`compat'" == "ineqdec0" local nonpositive nonpositive
+        else if "`nonpositive'" != "" {
+            di as error "nonpositive requires compat(ineqdec0) or native cineq syntax"
+            exit 198
+        }
+    }
 
     * ---------------------------------------------------------------------
     * Options
@@ -117,6 +136,21 @@ program define _cineq_impl, rclass
         local savefile `"`s(file)'"'
         local savereplace `s(replace)'
         if "`savereplace'" == "" confirm new file `"`savefile'"'
+    }
+    if `"`subgroupsaving'"' != "" {
+        if "`bygroup'" == "" | c(stata_version) < 16 {
+            di as error "subgroupsaving() requires bygroup() and Stata 16 or later"
+            exit 198
+        }
+        _cineq_subopt `subgroupsaving'
+        local subskip `s(nomatrix)'
+        local subfile `"`s(file)'"'
+        local subreplace `s(replace)'
+        if `"`subfile'"' == `"`savefile'"' {
+            di as error "specify different files for the pooled and subgroup results"
+            exit 198
+        }
+        if "`subreplace'" == "" confirm new file `"`subfile'"'
     }
     local frname
     if `"`frame'"' != "" {
@@ -267,6 +301,7 @@ program define _cineq_impl, rclass
             if `j' <= `nshown' {
                 local colvars `colvars' `cineq_n`j''
                 local cl`i' `"`cineq_l`j''"'
+                local cf`i' `fmt`j''
             }
             else {
                 tempvar t
@@ -278,6 +313,7 @@ program define _cineq_impl, rclass
             local ++i
             if `d' <= `Dsh' {
                 local colvars `colvars' `cineq_dn`d''
+                local cf`i' `fmtd`d''
                 local cl`i' = proper("`cineq_dp`d''") + `" `cineq_l`cineq_ds`d'''"'
             }
             else {
@@ -294,6 +330,7 @@ program define _cineq_impl, rclass
                 local ++nl
                 local lv`nl' `v'
                 local ll`nl' `"`cl`i''"'
+                local lf`nl' `cf`i''
             }
         }
         if `reps' > 0 {
@@ -311,6 +348,7 @@ program define _cineq_impl, rclass
                         local allvars `allvars' `v'_`part'
                         local ++nl
                         local lv`nl' `v'_`part'
+                        local lf`nl' `cf`i''
                         local ll`nl' `"`cl`i'', `ptext'"'
                     }
                 }
@@ -441,8 +479,15 @@ program define _cineq_impl, rclass
     local maxdim = 11000
     capture local maxdim = c(max_matdim)
     if "`maxdim'" == "" | "`maxdim'" == "." local maxdim = c(matsize)
-    local inmat = `G' <= `maxdim' & `nfine' <= `maxdim' & `KD' + 9 <= `maxdim'
-    if !`inmat' & !`tomemory' {
+    * The pooled results and the subgroup table have independent row limits.
+    local inmat = `G' <= `maxdim' & `KD' <= `maxdim'
+    local submat = `inmat' & `nfine' <= `maxdim' & `K' + 9 <= `maxdim'
+    if "`subskip'" != "" local submat 0
+    else if "`bygroup'" != "" & !`submat' {
+        di as txt "note: `nfine' subgroup rows and `=`K' + 9' columns exceed the matrix limit."
+        di as txt "      Subgroup matrices, levels and individual subgroup scalars omitted. Use subgroupsaving() for all rows."
+    }
+    if !`inmat' & !`tomemory' & `"`subfile'"' == "" {
         capture plugin call ctools_plugin, "cineq clear"
         di as error "`G' groups are too many for matrices; specify clear, saving() or frame() to keep the results"
         if c(stata_version) < 16 di as error "  (or raise the limit with {bf:set matsize}; it is now `maxdim')"
@@ -478,10 +523,29 @@ program define _cineq_impl, rclass
             }
             local fetchopt `fetchopt' boot
         }
-        if "`bygroup'" != "" {
-            matrix __cineq_S = J(`nfine', 9 + `K', .)
-            matrix __cineq_V = J(`nfine', 1, .)
-            local fetchopt `fetchopt' sub
+        if "`bygroup'" != "" & `submat' {
+            * Some editions run out of memory on tall matrices below
+            * c(max_matdim). Preserve the separate pooled fetch in that case.
+            capture matrix __cineq_S = J(`nfine', 9 + `K', .)
+            local allocrc = _rc
+            if !`allocrc' {
+                capture matrix __cineq_V = J(`nfine', 1, .)
+                local allocrc = _rc
+            }
+            if inlist(`allocrc', 908, 915, 950) {
+                capture matrix drop __cineq_S
+                local submat 0
+                di as txt "note: insufficient space for subgroup results. Use subgroupsaving(filename, nomatrix)."
+            }
+            else if `allocrc' {
+                foreach m in R I B SE LB UB NR S V X {
+                    capture matrix drop __cineq_`m'
+                    capture matrix rename `U`m'' __cineq_`m'
+                }
+                capture plugin call ctools_plugin, "cineq clear"
+                exit `allocrc'
+            }
+            else local fetchopt `fetchopt' sub
         }
         if `nsrc' {
             matrix __cineq_X = J(`G' * (`nsrc' + 1), `ncolX', .)
@@ -552,7 +616,10 @@ program define _cineq_impl, rclass
                 cond(`nby' > 0, " within each group", "")
         }
         * summary statistics
-        if "`summarize'" != "" {
+        if "`summarize'" != "" & "`compat'" != "" {
+            _cineq_detail `inc' `range', bygroup(`bygroup') marker(`touse') wvar(`wvar') `nonpositive'
+        }
+        else if "`summarize'" != "" {
             local qcols
             local qlabels
             local qformats
@@ -638,7 +705,7 @@ program define _cineq_impl, rclass
             di as txt "Shorrocks: cov(source, `inc')/var(`inc')"
         }
         * decomposition
-        if "`bygroup'" != "" {
+        if "`bygroup'" != "" & `submat' {
             * subgroup summary and indices: rows of __cineq_S, whose column 2
             * holds an observation of the subgroup (and of its by() group)
             di
@@ -658,6 +725,8 @@ program define _cineq_impl, rclass
             di as txt "Subgroup indices, by `bygroup'"
             _cineq_table, matrix(`S') columns(`icols') labels(`ilabels') formats(`iformats') ///
                 keys(`by' `bygroup') obsmat(`S') obscol(2)
+        }
+        if "`bygroup'" != "" {
             if `Dsh' > 0 {
                 di
                 di as txt "Decomposition into within-group and between-group inequality"
@@ -704,7 +773,7 @@ program define _cineq_impl, rclass
             }
         }
     }
-    if "`gtype'" != "" & `inmat' {
+    if "`gtype'" != "" & `inmat' & ("`bygroup'" == "" | `submat') {
         * the columns of the ordinates at 1, ..., 99 percent, the mean, the
         * min and the max
         forvalues c = 1/`K' {
@@ -730,6 +799,50 @@ program define _cineq_impl, rclass
     * ---------------------------------------------------------------------
     * The results as a dataset: in a frame, in a file, in memory
     * ---------------------------------------------------------------------
+    if `"`subfile'"' != "" {
+        * Keep all keys in their original types. The plugin writes only the
+        * requested columns into this frame, including when the matrix is too large.
+        local subkeys `by' `bygroup'
+        local subvars N sumw v mean lambda theta lgmean
+        local duplicate
+        forvalues j = 1/`nshown' {
+            local name `cineq_n`j''
+            if `: list name in subvars' {
+                tempvar extra
+                local duplicate `duplicate' `extra'
+                local name `extra'
+            }
+            local subvars `subvars' `name'
+        }
+        local clash : list subkeys & subvars
+        if "`clash'" != "" {
+            capture plugin call ctools_plugin, "cineq clear"
+            di as error "key name conflicts with subgroup results: `clash'"
+            exit 110
+        }
+        tempname scratch
+        capture noisily {
+            quietly frame put `subkeys' in 1, into(`scratch')
+            frame `scratch' {
+                quietly set obs `nfine'
+                mata: (void) st_addvar("double",tokens(st_local("subvars")),1)
+                plugin call ctools_plugin `subkeys' `subvars', "cineq store subgroups"
+                if "`cineq_subgroups_stored'" != "1" error 601
+                forvalues j = 1/`nshown' {
+                    label variable `cineq_n`j'' `"`cineq_l`j''"'
+                    format `cineq_n`j'' `fmt`j''
+                }
+                if "`duplicate'" != "" drop `duplicate'
+                save `"`subfile'"', `subreplace'
+            }
+        }
+        local subrc = _rc
+        capture frame drop `scratch'
+        if `subrc' {
+            capture plugin call ctools_plugin, "cineq clear"
+            exit `subrc'
+        }
+    }
     if `tomemory' {
         local storeopt = cond(`reps' > 0, "boot", "")
         * metadata of the by() variables, for the dataset in memory
@@ -771,6 +884,7 @@ program define _cineq_impl, rclass
                     if !`rc' {
                         forvalues i = 1/`nl' {
                             label variable `lv`i'' `"`ll`i''"'
+                            if "`lf`i''" != "" format `lv`i'' `lf`i''
                         }
                         if "`hidvars'" != "" drop `hidvars'
                         order `by' `ordered'
@@ -818,6 +932,7 @@ program define _cineq_impl, rclass
                 if !`rc' {
                     forvalues i = 1/`nl' {
                         label variable `lv`i'' `"`ll`i''"'
+                        if "`lf`i''" != "" format `lv`i'' `lf`i''
                     }
                     if "`hidvars'" != "" drop `hidvars'
                     order `by' `ordered'
@@ -882,15 +997,22 @@ program define _cineq_impl, rclass
                 }
             }
         }
-        if "`bygroup'" != "" {
+        if "`bygroup'" != "" & `submat' {
             * subgroups: r(subgroups), and as ineqdeco, without by(),
             * r(<statistic>_<k>) and r(levels)
             * (from the plugin: cineq_srows row names, the values when they
             * are whole nonnegative numbers, cineq_levels the values)
             tempname sub
             local srows `cineq_srows'
-            matrix `sub' = `S'[1..., 1], `V', `S'[1..., 3..9]
-            if `nshown' > 0 matrix `sub' = `sub', `S'[1..., 10..9+`nshown']
+            capture matrix `sub' = `S'[1..., 1], `V', `S'[1..., 3..9+`nshown']
+            local allocrc = _rc
+            if inlist(`allocrc', 908, 915, 950) {
+                local submat 0
+                di as txt "note: insufficient space for subgroup results. Use subgroupsaving(filename, nomatrix)."
+            }
+            else if `allocrc' exit `allocrc'
+        }
+        if "`bygroup'" != "" & `submat' {
             local snames group value N sumw v mean lambda theta lgmean
             forvalues j = 1/`nshown' {
                 local snames `snames' `cineq_n`j''
@@ -1014,7 +1136,12 @@ program define _cineq_impl, rclass
         local snames `snames' `cineq_n`j''
     }
     return local statlist "`snames'"
-    if "`bygroup'" != "" return local bygroup "`bygroup'"
+    if "`bygroup'" != "" {
+        return local bygroup "`bygroup'"
+        return scalar N_subgroups = `nfine'
+        return scalar subgroup_matrix = `submat'
+        if `"`subfile'"' != "" return local subgroup_file `"`subfile'"'
+    }
     if "`sources'" != "" return local sourcevars "`sources'"
     if "`by'" != "" return local by "`by'"
     if "`weight'" != "" {
@@ -1224,6 +1351,33 @@ program define _cineq_graph
         twoway `plots', xtitle("Population share") ytitle("`varname'") ///
             title("Pen's parade (quantile function)") `macval(legend)' `options'
     }
+end
+
+* Reproduce the Jenkins detail table only on an explicit reference request.
+* Mark the input range before any subgroup sort and never reevaluate if.
+program define _cineq_detail, sortpreserve
+    version 14.1
+    syntax varname [in] [, BYgroup(varname) MARKer(varname) WVar(varname) NONPOSitive]
+    tempvar selected
+    mark `selected' `in'
+    if "`marker'" != "" quietly replace `selected' = 0 if !`marker'
+    if "`nonpositive'" == "" quietly replace `selected' = 0 if `varlist' <= 0
+    if "`bygroup'" != "" markout `selected' `bygroup', strok
+    if "`wvar'" == "" local wvar 1
+    di as txt "Summary statistics for distribution of `varlist': all valid cases"
+    summarize `varlist' [aw=`wvar'] if `selected', detail
+    if "`bygroup'" != "" {
+        di as txt "Subgroup summary statistics, for each subgroup k = 1,...,K:"
+        bysort `bygroup': summarize `varlist' [aw=`wvar'] if `selected', detail
+    }
+end
+
+* Avoid the additional Stata matrices and per-level macros when only
+* the long table is needed. The plugin already has all subgroup rows.
+program define _cineq_subopt, sclass
+    syntax anything(name=file id="filename") [, REPLACE NOMATrix]
+    _cineq_saveopt `macval(file)', `replace'
+    sreturn local nomatrix `nomatrix'
 end
 
 * saving(filename [, replace])

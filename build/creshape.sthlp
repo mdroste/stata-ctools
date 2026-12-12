@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "creshape##syntax"}{...}
 {viewerjumpto "Description" "creshape##description"}{...}
 {viewerjumpto "Options" "creshape##options"}{...}
@@ -79,7 +79,8 @@ Advanced syntax
 wide to long: {it:varname}, a new variable; optionally the values to use{p_end}
 {synopt:{opt s:tring}}{it:varname} is a string variable (default is numeric){p_end}
 {synopt:{cmdab:at:wl(}{it:chars}{cmd:)}}use {it:chars} for {cmd:@} in the names of the long form{p_end}
-{synopt:{opt fav:or(favor)}}accepted for compatibility with {cmd:reshape}; recorded, not used{p_end}
+{synopt:{opt fav:or(favor)}}record Stata's method for later use{p_end}
+{synopt:{opt compat(reshape)}}run Stata's reshape with that preference{p_end}
 
 {syntab:ctools}
 {synopt:{opt v:erbose}}display timing breakdown{p_end}
@@ -151,10 +152,15 @@ in the data ({cmd:creshape wide}) or in the variable names
 syntax too.
 
 {phang}
-{opt favor(favor)}, with {it:favor} one of {cmd:speed} or {cmd:memory}, is
-accepted so that {cmd:reshape} commands run unchanged. The value is recorded
-in {cmd:_dta[ReS_favor]}, where a later {cmd:reshape} finds it;
-{cmd:creshape} has one method and does not use it.
+{opt favor(speed)} and {opt favor(memory)} record the preference in
+{cmd:_dta[ReS_favor]}. The plugin keeps its usual method.
+
+{phang}
+{opt compat(reshape)} runs {cmd:reshape} with its own method, identified
+by {cmd:r(cmd)} equal to {cmd:reshape}. Add {opt favor(memory)} to use
+Stata's file-backed method. It can take longer or use more memory.
+Repeat {opt compat(reshape)} on reversals to use the stored preference.
+Plugin timing and thread settings have no effect on this path.
 
 {phang}
 {opt verbose} displays a timing breakdown after the reshape table.
@@ -166,6 +172,9 @@ in {cmd:_dta[ReS_favor]}, where a later {cmd:reshape} finds it;
 
 {marker remarks}{...}
 {title:Remarks}
+
+{pstd}
+Use {opt compat(reshape)} to reproduce the original return code and settings after errors. Check large suffixes and gaps in {opt j()} first. The speed method can lose values or columns.
 
 {pstd}
 {bf:What is checked.} As with {cmd:reshape}, {cmd:creshape} exits with
@@ -189,6 +198,15 @@ characteristics. {cmd:creshape i}, {cmd:j}, {cmd:xij}, {cmd:xi}, {cmd:query},
 The result is sorted by {cmd:i} (and {cmd:j} in long form), as with
 {cmd:reshape}. To build the result, Stata saves the dataset without its
 observations to a temporary file.
+
+{pstd}
+{bf:Size limits.} With more than 2,147,483,647 input observations,
+{cmd:creshape} calls {cmd:reshape} directly.
+For {cmd:creshape long}, the plugin applies the same limit to the number
+of input observations times the number of {cmd:j} values (error 920).
+In either direction, the result must fit within {cmd:c(maxvar)} (error 900).
+If the number of distinct {cmd:j} values exceeds {cmd:c(maxvar)},
+{cmd:creshape wide} gives error 134.
 
 {pstd}
 {bf:Memory.} While it runs, {cmd:creshape} holds the original data in the
@@ -349,10 +367,9 @@ by {cmd:reshape} itself.
 {p2colreset}{...}
 
 {pstd}
-{cmd:creshape} follows {cmd:reshape} as it behaves in this Stata release.
-{cmd:which reshape} shows the version of {cmd:reshape.ado} in your Stata.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+{cmd:which reshape} shows the version installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:creshape} at

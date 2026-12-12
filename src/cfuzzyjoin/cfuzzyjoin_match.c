@@ -44,6 +44,7 @@
     ado's timing breakdown.
 */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -624,6 +625,23 @@ ST_retcode cfj_match_using(const char *args)
         w = (double *)malloc((voc.n ? voc.n : 1) * sizeof(double));
         if (!w)
             rc = STATA_ERR_MEMORY;
+        else if (o.wfile)
+        {
+            size_t missing = 0;
+            for (size_t g = 0; g < voc.n; g++)
+            {
+                missing += !present[g];
+                w[g] = weight_of(o.weights, present[g] ? freq[g] : 1.0);
+            }
+            char count[32];
+            snprintf(count, sizeof(count), "%zu", missing);
+            if (SF_macro_save("_cfj_imputed", count)) rc = STATA_ERR_STATA_WRITE;
+            if (missing && cfj_flag(args, "strictweights"))
+            {
+                SF_error("cfuzzyjoin: wgtfile() lacks frequencies for one or more grams\n");
+                rc = STATA_ERR_INVALID_INPUT;
+            }
+        }
         else
             for (size_t g = 0; g < voc.n; g++)
                 w[g] = weight_of(o.weights, present[g] ? freq[g] : 1.0);
@@ -803,8 +821,19 @@ ST_retcode cfj_match_using(const char *args)
     size_t npairs = 0;
     if (!rc)
     {
+        uint64_t total = 0;
         for (size_t b = 0; b < nblocks; b++)
-            npairs += blocks[b].n;
+            total += blocks[b].n;
+        if (!cfj_rows_fit(total))
+        {
+            SF_error("cfuzzyjoin match: output exceeds the plugin observation limit\n");
+            rc = STATA_ERR_MEMORY;
+        }
+        else
+            npairs = (size_t)total;
+    }
+    if (!rc)
+    {
         mt.pm = (uint32_t *)malloc((npairs ? npairs : 1) * sizeof(uint32_t));
         mt.pu = (uint32_t *)malloc((npairs ? npairs : 1) * sizeof(uint32_t));
         mt.ps = (double *)malloc((npairs ? npairs : 1) * sizeof(double));

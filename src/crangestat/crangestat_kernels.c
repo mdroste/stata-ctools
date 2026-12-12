@@ -1,5 +1,434 @@
 #include "crangestat_internal.h"
 
+/* Central sums for complete pairs. Keep the means relative to the first
+ * pair so a large level does not swallow the small updates to either mean. */
+typedef struct
+{
+    size_t n;
+    double x0, y0, mx, my, xx, yy, xy;
+} pair_moments;
+
+/* Compensate both means and the signed cross-product. Only the
+ * accumulator being built needs the three corrections, never the
+ * snapshots on the stack. */
+typedef struct
+{
+    double mx, my, xy;
+} pair_correction;
+
+static inline void pair_add(double *sum, double *lost, double x)
+{
+    const double step = x - *lost;
+    const double next = *sum + step;
+    *lost = (next - *sum) - step;
+    *sum = next;
+}
+
+static inline void pair_push(pair_moments *m, pair_correction *c, double x, double y)
+{
+    if (x >= SV_missval || y >= SV_missval)
+        return;
+    if (!m->n)
+    {
+        m->n = 1;
+        m->x0 = x;
+        m->y0 = y;
+        return;
+    }
+    const double dx = (x - m->x0) - m->mx, dy = (y - m->y0) - m->my;
+    const double inv = 1.0 / (double)(m->n + 1), w = m->n * inv;
+    pair_add(&m->mx, &c->mx, dx * inv);
+    pair_add(&m->my, &c->my, dy * inv);
+    m->xx += dx * (w * dx);
+    m->yy += dy * (w * dy);
+    pair_add(&m->xy, &c->xy, dx * (w * dy));
+    m->n++;
+}
+
+/* Combine disjoint intervals without subtracting two nearly equal sums.
+ * Keep the new mean relative to the left interval's first complete pair. */
+static inline pair_moments pair_join(pair_moments a, const pair_moments *b)
+{
+    if (!a.n)
+        return *b;
+    if (!b->n)
+        return a;
+    const double dx = (b->x0 - a.x0) + (b->mx - a.mx);
+    const double dy = (b->y0 - a.y0) + (b->my - a.my);
+    const double w = (double)a.n * (double)b->n / (double)(a.n + b->n);
+    a.xx += b->xx + dx * (w * dx);
+    a.yy += b->yy + dy * (w * dy);
+    a.xy += b->xy + dx * (w * dy);
+    a.n += b->n;
+    a.mx += dx * ((double)b->n / a.n);
+    a.my += dy * ((double)b->n / a.n);
+    return a;
+}
+
+static inline crangestat_multi_status pair_result(pair_moments a, int corr, double *count,
+                                                 double *value)
+{
+    const size_t n = a.n;
+    if (!n)
+        return CRS_MULTI_EMPTY;
+    if (n == 1)
+    {
+        *count = 1;
+        return CRS_MULTI_OK;
+    }
+    const double xx = a.xx, yy = a.yy, xy = a.xy;
+
+    /* A negative count requests a reference calculation for just this
+     * row. Replace it once the numerical checks pass. */
+    *count = -1;
+    /* Mata rounds each absolute mean before centering. Retain that
+     * behavior when such rounding can affect the central sums, or when
+     * squared deviations approach the limits of double arithmetic. */
+    if (!isfinite(xx) || !isfinite(yy) || !isfinite(xy) ||
+        (xx && (xx < DBL_MIN || xx <= DBL_EPSILON * n * a.x0 * a.x0)) ||
+        (yy && (yy < DBL_MIN || yy <= DBL_EPSILON * n * a.y0 * a.y0)))
+        return CRS_MULTI_REPAIR;
+    /* By Cauchy-Schwarz, the absolute centered products sum to at most
+     * sqrt(xx)*sqrt(yy). Allow n units of roundoff for Mata's summation
+     * at seven significant digits of agreement, and guard against losing
+     * half the mantissa to cancellation even in short windows. */
+    const double guard = fmax(sqrt(DBL_EPSILON), n * (0.5 * DBL_EPSILON / 1e-7));
+    if (xx && yy && fabs(xy) <= guard * sqrt(xx) * sqrt(yy))
+        return CRS_MULTI_REPAIR;
+    *count = (double)n;
+    if (!corr)
+        *value = xy / (double)(n - 1);
+    else if (xx && yy)
+    {
+        const double rho = (xy / sqrt(xx)) / sqrt(yy);
+        *value = fmax(-1.0, fmin(1.0, rho));
+    }
+    return CRS_MULTI_OK;
+}
+
+/* The queue below covers monotone windows. For arbitrary bounds, store a
+ * balanced tree of disjoint block moments and scan only the two partial
+ * blocks. A query takes logarithmic time even for alternating narrow and
+ * panel-wide windows. All positions refer to the sorted data. */
+#define CRS_PAIR_BLOCK 16
+
+typedef struct
+{
+    const double *x, *y;
+    const uint32_t *classes;
+    uint32_t skip;
+    size_t start, blocks;
+    pair_moments *nodes;
+} pair_tree;
+
+static inline pair_moments pair_scan(const pair_tree *t, size_t lo, size_t hi)
+{
+    pair_moments m = {0};
+    pair_correction c = {0};
+    for (size_t j = lo; j < hi; j++)
+        if (!t->classes || t->classes[j] != t->skip)
+            pair_push(&m, &c, t->x[j], t->y[j]);
+    return m;
+}
+
+static void pair_build(pair_tree *t)
+{
+    for (size_t i = 0; i < t->blocks; i++)
+    {
+        size_t lo = t->start + i * CRS_PAIR_BLOCK;
+        t->nodes[t->blocks + i] = pair_scan(t, lo, lo + CRS_PAIR_BLOCK);
+    }
+    for (size_t i = t->blocks; i > 1;)
+    {
+        i--;
+        t->nodes[i] = pair_join(t->nodes[2 * i], &t->nodes[2 * i + 1]);
+    }
+}
+
+static pair_moments pair_range(const pair_tree *t, size_t lo, size_t hi)
+{
+    size_t left = (lo - t->start + (CRS_PAIR_BLOCK - 1)) / CRS_PAIR_BLOCK;
+    size_t right = (hi - t->start) / CRS_PAIR_BLOCK;
+    if (left >= right)
+        return pair_scan(t, lo, hi);
+    pair_moments a = pair_scan(t, lo, t->start + left * CRS_PAIR_BLOCK);
+    pair_moments b = pair_scan(t, t->start + right * CRS_PAIR_BLOCK, hi);
+    left += t->blocks;
+    right += t->blocks;
+    while (left < right)
+    {
+        if (left & 1)
+            a = pair_join(a, &t->nodes[left++]);
+        if (right & 1)
+            b = pair_join(t->nodes[--right], &b);
+        left /= 2;
+        right /= 2;
+    }
+    return pair_join(a, &b);
+}
+
+typedef struct
+{
+    uint32_t id;
+    perm_idx_t row;
+} pair_class;
+
+static int pair_class_compare(const void *a, const void *b)
+{
+    const pair_class *x = a, *y = b;
+    if (x->id != y->id)
+        return x->id < y->id ? -1 : 1;
+    return (x->row > y->row) - (x->row < y->row);
+}
+
+/* Leave out a sparse class by querying the gaps between its sorted rows. */
+static pair_moments pair_gaps(const pair_tree *t, size_t lo, size_t hi, const pair_class *order,
+                              size_t first, size_t last, size_t *splits)
+{
+    size_t top = last;
+    while (first < top)
+    {
+        size_t mid = first + (top - first) / 2;
+        if (order[mid].row < lo)
+            first = mid + 1;
+        else
+            top = mid;
+    }
+    pair_moments m = {0};
+    for (size_t k = first; k < last && order[k].row < hi; k++)
+    {
+        size_t j = order[k].row;
+        if (lo < j)
+        {
+            pair_moments part = pair_range(t, lo, j);
+            m = pair_join(m, &part);
+        }
+        lo = j + 1;
+        (*splits)++;
+    }
+    pair_moments tail = pair_range(t, lo, hi);
+    return pair_join(m, &tail);
+}
+
+static crangestat_multi_status pair_indexed(const double *key, const double *x, const double *y,
+                                           size_t start, size_t end, size_t from,
+                                           const crangestat_config *cfg, const double *lows,
+                                           const double *highs, const uint32_t *classes, int corr,
+                                           double *counts, double *values)
+{
+    const size_t n = end - start;
+    pair_tree t = {x, y, NULL, 0, start, n / CRS_PAIR_BLOCK, NULL};
+    pair_class *order = NULL;
+    if (classes)
+    {
+        size_t other = start + 1;
+        while (other < end && classes[other] == classes[start])
+            other++;
+        if (other == end)
+            return CRS_MULTI_EMPTY;
+        order = malloc(n * sizeof(*order));
+        if (!order)
+            return CRS_MULTI_NOMEM;
+        for (size_t j = 0; j < n; j++)
+            order[j] = (pair_class){classes[start + j], (perm_idx_t)(start + j)};
+        qsort(order, n, sizeof(*order), pair_class_compare);
+    }
+    if (t.blocks)
+    {
+        t.nodes = malloc(2 * t.blocks * sizeof(*t.nodes));
+        if (!t.nodes)
+        {
+            free(order);
+            return CRS_MULTI_NOMEM;
+        }
+    }
+    pair_build(&t);
+    crangestat_multi_status status = CRS_MULTI_EMPTY;
+    for (size_t first = from - start, last; first < n; first = last)
+    {
+        last = n;
+        if (order)
+        {
+            last = first + 1;
+            while (last < n && order[last].id == order[first].id)
+                last++;
+        }
+        if (t.classes)
+        {
+            t.classes = NULL;
+            pair_build(&t);
+        }
+        size_t splits = 0, prev_lo = 0, prev_hi = 0, prev = 0;
+        for (size_t k = first; k < last; k++)
+        {
+            const size_t i = order ? order[k].row : start + k;
+            double low =
+                lows ? lows[i]
+                     : crangestat_interval_bound(key[i], cfg->interval_low, cfg->low_is_missing, 0);
+            double high = highs ? highs[i]
+                                : crangestat_interval_bound(key[i], cfg->interval_high,
+                                                            cfg->high_is_missing, 1);
+            size_t lo, hi;
+            crangestat_var_window(key, start, end, low, high, &lo, &hi);
+            if (lo == hi)
+                continue;
+            /* Equal intervals keep the same rows within a class. A self
+             * exclusion depends on the current row. */
+            if (order || !cfg->exclude_self)
+            {
+                if (lo == prev_lo && hi == prev_hi)
+                {
+                    counts[i] = counts[prev];
+                    values[i] = values[prev];
+                    continue;
+                }
+                prev_lo = lo;
+                prev_hi = hi;
+                prev = i;
+            }
+            /* Splitting a window adds two partial blocks to scan, about
+             * one block on average. After a group's worth of block scans
+             * build a tree without this class in a single pass. */
+            if (order && splits > t.blocks && !t.classes)
+            {
+                t.classes = classes;
+                t.skip = order[first].id;
+                pair_build(&t);
+            }
+            pair_moments m;
+            if (order && !t.classes)
+                m = pair_gaps(&t, lo, hi, order, first, last, &splits);
+            else if (!order && cfg->exclude_self && i >= lo && i < hi)
+            {
+                pair_moments tail = pair_range(&t, i + 1, hi);
+                m = pair_join(pair_range(&t, lo, i), &tail);
+            }
+            else
+                m = pair_range(&t, lo, hi);
+            crangestat_multi_status row = pair_result(m, corr, counts + i, values + i);
+            if (row > status)
+                status = row;
+        }
+    }
+    free(t.nodes);
+    free(order);
+    return status;
+}
+
+/* A queue with two stacks avoids subtracting a departing outlier from
+ * the variance of the rows that remain. For the current [lo, hi) window
+ * the left stack holds suffixes ending at pivot, and right summarizes
+ * [pivot, hi). When lo passes pivot, transfer the surviving right rows
+ * to the left in reverse order. Every row is pushed at most twice.
+ * Scratch grows with the largest transfer, never with the panel count. */
+static crangestat_multi_status pair_group(const double *key, const double *x, const double *y,
+                                         size_t start, size_t end, const crangestat_config *cfg,
+                                         const double *lows, const double *highs,
+                                         const uint32_t *classes, int corr, double *counts,
+                                         double *values)
+{
+    pair_moments small[32], *left = small, right = {0};
+    pair_correction right_c = {0};
+    size_t capacity = sizeof(small) / sizeof(*small);
+    size_t lo = start, hi = start, pivot = start;
+    crangestat_multi_status status = CRS_MULTI_EMPTY;
+    while (end > start && key[end - 1] >= SV_missval)
+        end--;
+    size_t i = start;
+    for (; !classes && i < end; i++)
+    {
+        const double low =
+            !lows ? crangestat_interval_bound(key[i], cfg->interval_low, cfg->low_is_missing, 0)
+                  : (lows[i] >= SV_missval ? -DBL_MAX : lows[i]);
+        const double high =
+            !highs ? crangestat_interval_bound(key[i], cfg->interval_high, cfg->high_is_missing, 1)
+                   : (highs[i] >= SV_missval ? DBL_MAX : highs[i]);
+        /* Variable bounds or overflow can make either endpoint retreat.
+         * Trailing windows on distinct keys can skip self at the upper
+         * endpoint. Use the tree when self splits a window in two. */
+        if ((lo > start && key[lo - 1] >= low) || (hi > start && key[hi - 1] > high))
+            break;
+        while (lo < end && key[lo] < low)
+            lo++;
+        size_t limit = end;
+        if (cfg->exclude_self && i >= lo && key[i] <= high)
+        {
+            if (hi <= i && (i + 1 == end || key[i + 1] > high))
+                limit = i;
+            else
+                break;
+        }
+        if (lo > pivot)
+        {
+            if (hi < lo)
+                hi = lo;
+            size_t size = hi - lo;
+            if (size > capacity)
+            {
+                if (left != small)
+                    free(left);
+                capacity = size > 2 * capacity ? size : 2 * capacity;
+                left = malloc(capacity * sizeof(*left));
+                if (!left)
+                    return CRS_MULTI_NOMEM;
+            }
+            pair_moments suffix = {0};
+            pair_correction suffix_c = {0};
+            for (size_t k = 0; k < size; k++)
+            {
+                size_t j = hi - 1 - k;
+                pair_push(&suffix, &suffix_c, x[j], y[j]);
+                left[k] = suffix;
+            }
+            pivot = hi;
+            right = (pair_moments){0};
+            right_c = (pair_correction){0};
+        }
+        while (hi < limit && key[hi] <= high)
+        {
+            pair_push(&right, &right_c, x[hi], y[hi]);
+            hi++;
+        }
+        const pair_moments empty = {0};
+        const pair_moments *tail = pivot > lo ? &left[pivot - lo - 1] : &empty;
+        crangestat_multi_status row =
+            pair_result(pair_join(*tail, &right), corr, counts + i, values + i);
+        if (row > status)
+            status = row;
+    }
+    if (left != small)
+        free(left);
+    if (i < end)
+    {
+        crangestat_multi_status rest =
+            pair_indexed(key, x, y, start, end, i, cfg, lows, highs, classes, corr, counts, values);
+        if (rest > status)
+            status = rest;
+    }
+    return status;
+}
+
+crangestat_multi_status crangestat_pairs(const double *key, const double *x, const double *y,
+                                         const group_info *groups, size_t ngroups,
+                                         const crangestat_config *cfg, const double *lows,
+                                         const double *highs, const uint32_t *classes, int corr,
+                                         int threads, double *counts, double *values)
+{
+    int status = CRS_MULTI_EMPTY;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(guided) num_threads(threads) if (threads > 1 && ngroups > 1) reduction(max: status)
+#endif
+    for (size_t g = 0; g < ngroups; g++)
+    {
+        const size_t start = groups[g].start;
+        const int rc = pair_group(key, x, y, start, start + groups[g].count, cfg,
+                                  lows, highs, classes, corr, counts, values);
+        if (rc > status)
+            status = rc;
+    }
+    return (crangestat_multi_status)status;
+}
+
 size_t crangestat_lower_bound(const double *key, size_t start, size_t end, double target)
 {
     while (start < end)

@@ -1,7 +1,7 @@
 # cppmlhdfe
 
-`cppmlhdfe` estimates Poisson pseudo-maximum likelihood in C. It does not
-require `ppmlhdfe` or `reghdfe`.
+`cppmlhdfe` estimates Poisson pseudo-maximum likelihood in C. The compiled
+estimator runs without `ppmlhdfe` or `reghdfe`.
 Models can include regressors, only fixed effects, or no absorbed effects.
 
 ## Quick start
@@ -24,8 +24,15 @@ are supported. Run `help cppmlhdfe` for the complete option reference.
 Numeric and string fixed effects and clusters, categorical interactions,
 heterogeneous slopes (`g#c.z`, `g##c.z`, `g##c.(z t)`, and `g##(c.z c.t)` as in ppmlhdfe), factor regressors,
 frequency/probability/analytic weights, and offset/exposure are supported.
-At most ten absorbed terms (after expansion) and ten cluster variables are
-allowed; each cluster variable must have at least two clusters in the sample.
+The compiled estimator accepts up to ten absorbed terms after expansion
+and ten cluster variables. Each cluster variable must have at least two
+clusters in the sample.
+
+For more than ten expanded terms, use `compat(ppmlhdfe)`, for example
+`cppmlhdfe y x, absorb(h1-h11) compat(ppmlhdfe)`. This requires the installed
+`ppmlhdfe` and its dependencies. Use reference estimation options on these
+calls. Speed, results, prediction and replay follow the installed version.
+`e(cmd)` is `ppmlhdfe` and `e(ctools_cmd)` records `cppmlhdfe`.
 
 ## Common options
 
@@ -60,6 +67,12 @@ and fixed effects, including heterogeneous slopes, as `ppmlhdfe` does.
 checks off. After separated observations are removed, singletons are removed
 again and collinearity is checked again.
 
+A dot in `maxiterations(.)` or `irlsmaxiter(.)` sets the outer
+IRLS limit to 2,147,483,646. `iterate(.)` or `absorb(id, maxiterations(.))`
+sets the projection limit independently. Positive integer limits up to the
+same cap are allowed. Each cluster dimension requires at least two retained
+groups (error 459).
+
 If the fixed-effect projection fails, or IRLS reaches its iteration limit
 without converging, `cppmlhdfe` exits with error 430; so does a fit whose
 linear predictor becomes infinite. With an IRLS tolerance below 1e-10,
@@ -67,7 +80,10 @@ convergence also requires the fitted log-means to change by less than 1e-8.
 As in `ppmlhdfe`, fitted means are floored at 2^-46 (in units of sd(y)) in the
 IRLS weights only. When offsets or exposures vary greatly, `cppmlhdfe` and
 `ppmlhdfe` can differ in the log likelihood, the deviance and occasionally the
-coefficients, because of rounding in very small fitted means.
+coefficients, because of rounding in very small fitted means. Saved `d()`
+uses the refitted linear predictor underlying the likelihood. This avoids
+cancellation when a tiny mean makes the working response and residual very
+large.
 
 ## Advanced controls
 
@@ -119,8 +135,11 @@ accepts the suboptions `generate`, `keepsingletons`, `tolerance`, `iterate` (or
 `verbose(#)` (`verbose(-1)` hides the note on dropped singletons), `prune`,
 `condition`, `rre()`, `algorithm()`, `slopemethod()`, and the GLM properties by
 their full names. `algorithm()`, `slopemethod()`, `rre()`, `prune` and
-`condition` do not change the estimates; `prune` does not store `e(pruned)`,
-and `condition` (which requires two absorbed effects) stores
+`condition` do not change the compiled estimates. For actual degree-one
+pruning and the corresponding `e(pruned)` and `e(num_pruned)`, specify
+`cppmlhdfe y x, absorb(g h) keepsingletons prune compat(ppmlhdfe)`.
+The installed estimator needs its pruning dependencies. The compiled
+solver leaves the graph intact. `condition` (which requires two absorbed effects) stores
 `e(finite_condition)` = -1, as `ppmlhdfe` does. As in `ppmlhdfe`,
 `precondition` and `residuals()` are not allowed; `cppmlhdfe` exits with error
 198 for them and for the other values `reghdfe` rejects (`ppmlhdfe` gives Mata
@@ -298,8 +317,8 @@ regressors as `ppmlhdfe` does (factor levels in `#bn.` form, without base levels
 and omitted terms) followed by `_cons`. `e(footnote)` and `e(estat_cmd)` name
 `_cppmlhdfe_footnote` and `_cppmlhdfe_estat`; `estat` offers the same subcommands,
 `summarize`, `vce` and `ic` with `e(df_m) + 1` degrees of freedom. With a
-constant outcome, omitted regressors keep their names in `e(b)` (`ppmlhdfe`
-adds the `o.` prefix); `e(V)` and the output are the same as `ppmlhdfe`'s.
+constant outcome, `e(b)` and both axes of `e(V)` mark omitted slopes with
+`o.` and preserve factor base levels, following `ppmlhdfe`.
 
 `d(name)` saves the sum of fixed effects; `d2` saves it in `_ppmlhdfe_d`.
 `predict` supports `xb`, `mu` (default, with `ppmlhdfe_p`'s note "(option mu

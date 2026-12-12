@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! original: ivreghdfe 1.1.4 (November 29, 2025) by Sergio Correia
 *! original: ivreg2 4.1.12 (August 14, 2024) by Christopher F Baum, Mark E Schaffer, and Steven Stillman
 *! original: see help civreghdfe for details
@@ -13,8 +13,17 @@ program define civreghdfe, eclass byable(recall)
             di as error "invalid syntax - cannot use by with replay"
             exit 601
         }
-        if "`e(ctools_cmd)'" == "civreghdfe" & "`e(cmd)'" == "ivreghdfe" {
-            ivreghdfe `0'
+        syntax [, VERsion *]
+        if "`version'" != "" {
+            if `"`options'"' != "" error 198
+            _ctools_load
+            di as text "civreghdfe `__ctools_plugin_version'"
+            ereturn clear
+            _civreghdfe_identity `__ctools_plugin_version'
+            exit
+        }
+        if "`e(ctools_cmd)'" == "civreghdfe" & inlist("`e(cmd)'","ivreghdfe","ivreg2") {
+            `e(cmd)' `0'
             exit
         }
         if `"`e(cmd)'"' != "civreghdfe" error 301
@@ -62,13 +71,6 @@ program define civreghdfe, eclass byable(recall)
         exit
     }
 
-    * Check observation limit (Stata plugin API limitation)
-    if _N > 2147483647 {
-        di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
-        di as error "This is a limitation of Stata's plugin API"
-        exit 920
-    }
-
     * Start wall clock timer immediately
     quietly _ctools_clock __ct_lap97
 
@@ -98,8 +100,8 @@ program define civreghdfe, eclass byable(recall)
         Robust ///
         CLuster(varlist) ///
         TOLerance(real 1e-8) ///
-        MAXiter(integer 16000) ///
-        ITERATE(integer 0) ///
+        MAXiter(real 16000) ///
+        ITERATE(string) ///
         Verbose ///
         FIRST ///
         FFIRst ///
@@ -162,15 +164,54 @@ program define civreghdfe, eclass byable(recall)
         NORETURN NOWILDtable CIVAUX ///
         PSD0 PSDA SW Tvar(varname) Ivar(varname) BVCLEAN FVALL FVSEP USEQR ///
         TEChnique(string) TRAnsform(string) ACCELeration(string) PREConditioner(string) ///
-        PRUNE NOSAMPle POOLsize(integer 10) GROUPVar(name) TIMEit noWARN]
+        PRUNE NOSAMPle POOLsize(numlist integer max=1) FASTREGress GROUPVar(name) TIMEit noWARN COMPAT(string)]
 
     * Stock-Watson changes the moment covariance used throughout IV
     * diagnostics. Let ivreghdfe compute the complete reference contract.
-    if "`sw'" != "" {
-        _ctools_reference ivreghdfe `macval(reference_args)'
+    if "`sw'`compat'" != "" | ("`absorb'" != "" & inlist("`technique'", "lsmr", "lsqr")) {
+        if !inlist("`compat'", "", "ivreghdfe", "ivreg2") {
+            di as error "compat() must be ivreghdfe or ivreg2"
+            exit 198
+        }
+        if "`compat'" == "ivreg2" & "`absorb'" != "" {
+            di as error "absorb() requires compat(ivreghdfe)"
+            exit 198
+        }
+        if "`compat'" == "" local compat ivreghdfe
+        if _by() {
+            * Preserve the by-group restriction when handing off to another ado.
+            if "`in'" != "" error 190
+            local group `_byindex' == `=_byindex()'
+            if `"`macval(if)'"' != "" {
+                gettoken iftoken condition : if
+                local group `"(`macval(condition)') & (`group')"'
+            }
+            if "`weight'" != "" local wspec [`weight'=`exp']
+            local reference_args `"`macval(0)' if `macval(group)' `macval(wspec)' `macval(__civ_opts)'"'
+        }
+        _ctools_reference `compat' `macval(reference_args)'
         ereturn local ctools_cmd civreghdfe
         exit
     }
+
+    * Check observation limit (Stata plugin API limitation)
+    if _N > 2147483647 {
+        di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
+        di as error "This is a limitation of Stata's plugin API"
+        exit 920
+    }
+
+    * Do not silently change the implementation of an existing call.
+    if "`fastregress'" != "" {
+        di as error "fastregress requires compat(ivreghdfe) and absorb()"
+        exit 198
+    }
+    if "`fvall'`fvsep'`useqr'" != "" {
+        local __fvref = cond("`absorb'" == "", "ivreg2", "ivreghdfe")
+        local __controls = strtrim(itrim("`fvall' `fvsep' `useqr'"))
+        di as text "(civreghdfe uses its own expansion and solver. Specify compat(`__fvref') for `__controls'.)"
+    }
+    if "`poolsize'" != "" di as text "(poolsize() requires absorb() and compat(ivreghdfe) to change memory use)"
 
     * Freeze incoming-r() qualifiers before parsing helpers replace r().
     * An if that names no r() or s() result goes to marksample as it is,
@@ -183,10 +224,10 @@ program define civreghdfe, eclass byable(recall)
 
     * Evaluate a nontrivial weight once, before marksample and helper calls.
     * Reuse the same data on collinearity and fixed-effect refits.
-    local __weight_typed `"`exp'"'
     if "`weight'" != "" {
         local __we = strtrim(`"`exp'"')
         if substr(`"`__we'"', 1, 1) == "=" local __we = strtrim(substr(`"`__we'"', 2, .))
+        local __weight_typed `"=`__we'"'
         capture confirm numeric variable `__we', exact
         if _rc {
             tempvar __weight_sample __weight_value
@@ -225,14 +266,13 @@ program define civreghdfe, eclass byable(recall)
         di as error "invalid ivar() option - data already -xtset-"
         exit 5
     }
-    * reghdfe's solver options, which ivreghdfe passes on, are checked as
-    * reghdfe checks them. Any of them given runs reghdfe's default
-    * iteration (symmetric Kaczmarz with conjugate gradient) whatever its
-    * value; without them the plugin solves for the coefficients of the
-    * effects (see the help)
+    * Send explicit MAP sweeps to the same projection engine as creghdfe.
     local __map = (`"`technique'`transform'`acceleration'`preconditioner'"' != "")
-    if `__map' _civreghdfe_solver_opts, technique(`technique') transform(`transform') ///
-        acceleration(`acceleration') preconditioner(`preconditioner')
+    if `__map' {
+        _civreghdfe_solver_opts, technique(`technique') transform(`transform') ///
+            acceleration(`acceleration') preconditioner(`preconditioner')
+        if "`absorb'" == "" local __map 0
+    }
     * timeit: the timing breakdown (verbose's)
     local __timeit = ("`timeit'" != "")
     * the Stata phases are timed only for verbose and timeit
@@ -284,7 +324,15 @@ program define civreghdfe, eclass byable(recall)
     }
 
     * iterate() is reghdfe's (and so ivreghdfe's) name for maxiter()
-    if `iterate' > 0 local maxiter = `iterate'
+    if "`iterate'" != "" {
+        if "`iterate'" != "." {
+            capture confirm number `iterate'
+            if _rc error 198
+        }
+        local maxiter `iterate'
+    }
+    if `maxiter' == . local maxiter 2147483646
+    if !inrange(`maxiter', 1, 2147483646) | `maxiter' != floor(`maxiter') error 198
 
     * b0(): ivreg2 evaluates the CUE objective at the given coefficients;
     * it takes no other estimator, and implies noid
@@ -709,7 +757,7 @@ program define civreghdfe, eclass byable(recall)
         }
         local absorb_names : list retokenize absorb_names
         if `G' > 10 {
-            di as error "civreghdfe: at most ten absorbed intercepts and slopes are supported"
+            di as error "civreghdfe: use compat(ivreghdfe) for more than ten absorbed intercepts and slopes"
             exit 198
         }
     }
@@ -1656,6 +1704,10 @@ program define civreghdfe, eclass byable(recall)
     scalar __civreghdfe_vce_type = `vce_type'
     scalar __civreghdfe_maxiter = `maxiter'
     scalar __civreghdfe_map = `__map'
+    if `__map' == 2 {
+        scalar __civreghdfe_transform = `__transform'
+        scalar __civreghdfe_accel = `__acceleration'
+    }
     scalar __civreghdfe_tolerance = `tolerance'
     scalar __civreghdfe_verbose = ("`verbose'" != "")
     scalar __civreghdfe_nested_fe_index = `nested_fe_index'
@@ -2066,6 +2118,7 @@ program define civreghdfe, eclass byable(recall)
     * used the factor variables themselves
     capture confirm scalar __civreghdfe_marked
     if !_rc & `__fvn_ok' capture confirm scalar __civreghdfe_fvdone
+    if !_rc & `__map' == 2 capture confirm scalar __civreghdfe_map_applied
     * (and one that did not fill the marker would have read it unfilled)
     if !_rc & `__fill_marker' capture confirm scalar __civreghdfe_marker_filled
     if _rc {
@@ -2464,6 +2517,7 @@ program define civreghdfe, eclass byable(recall)
             local __c = cond(`__k' <= `K_endog', `K_exog' + `__k', `__k' - `K_endog')
             capture local __is_collin = (__civreghdfe_collinear_`__c' == 1)
             if _rc != 0 local __is_collin = 0
+            if `__is_collin' local __rank_x `__rank_x' `: word `__k' of `varnames''
         }
         local collinear_flags `collinear_flags' `__is_collin'
     }
@@ -2606,11 +2660,22 @@ program define civreghdfe, eclass byable(recall)
     * No buildfvinfo, as in ivreghdfe: the constant is partialled out, and
     * without _cons in e(b) Stata's estimability check rejects estimable
     * margins such as dydx() over factor interactions.
+    * With no surviving slopes ivreghdfe posts the original names for
+    * the all-zero system. Change only its stripes, after the rank and
+    * Wald calculations. The omission lists still identify those terms.
+    if !`K' & `G' & `K_full' == `K_active' & !`__bvclean' {
+        matrix colnames `b_temp' = `varnames_full'
+        matrix colnames `V_temp' = `varnames_full'
+        matrix rownames `V_temp' = `varnames_full'
+        local __b0names `varnames_full'
+    }
     ereturn post `b_temp' `V_temp', esample(`touse') depname(`depname_use')
     * The weights and margins permissions, which postestimation commands reuse
     if `has_weights' {
         ereturn local wtype "`weight'"
-        ereturn local wexp `"=`weight_expr'"'
+        * Weight expressions are evaluated in a temporary column. Prediction
+        * and estimates restore need the expression once that column is gone.
+        ereturn local wexp `"`__weight_typed'"'
     }
     ereturn local marginsok "XB default"
     if `K_endog' > 0 ereturn local marginsnotok "Residuals SCores"
@@ -2702,6 +2767,7 @@ program define civreghdfe, eclass byable(recall)
     ereturn local predict "civreghdfe_p"
     ereturn local resid "`residuals'"
     ereturn local cmd "civreghdfe"
+    _civreghdfe_identity `__ctools_plugin_version'
     ereturn local cmdline `"`cmdline'"'
     ereturn local depvar "`depname_use'"
     ereturn local endogvars "`endogvars'"
@@ -2881,6 +2947,14 @@ program define civreghdfe, eclass byable(recall)
         local __zd = 0
         capture local __zd = (scalar(__civreghdfe_zcollin_`__j') == 1)
         if !`__zd' local __exexog1 `__exexog1' `__v'
+        else local __rank_z `__rank_z' `__v'
+    }
+    * A regressor or excluded instrument surviving the pre-fit collinearity
+    * checks can lose rank after projection. Keep its original name for
+    * diagnostics, even if bvclean removes its coefficient.
+    if "`__rank_x'`__rank_z'" != "" {
+        ereturn local rank_omitted_x "`__rank_x'"
+        ereturn local rank_omitted_z "`__rank_z'"
     }
     _civreghdfe_list1 `__exexog1'
     local __exexog1 `r(list)'
@@ -2979,6 +3053,12 @@ program define civreghdfe, eclass byable(recall)
     local aux_wt ""
     if "`weight'" != "" local aux_wt "[`weight'=`weight_var']"
     local aux_opts small tolerance(`tolerance') maxiter(`maxiter') civaux
+    if `__map' {
+        local __solver_opts technique(map) transform(`__tr_name') acceleration(`__ac_name')
+        local aux_opts `aux_opts' `__solver_opts'
+        ereturn local transform `__tr_name'
+        ereturn local acceleration `__ac_name'
+    }
     if "`absorb'" != "" local aux_opts `aux_opts' absorb(`absorb_names')
     if `"`vce'"' != "" local aux_opts `aux_opts' vce(`vce')
     if `"`bw'"' != "" local aux_opts `aux_opts' bw(`bw_val')
@@ -3018,7 +3098,7 @@ program define civreghdfe, eclass byable(recall)
         _estimates hold `__fe_hold', restore
         global CTOOLS_creghdfe_keephdfe 1
         capture noisily quietly creghdfe `__fe_y' `__fe_w' `__fe_wgt' if `__fe_smp', ///
-            absorb(`fe_terms', savefe) keepsingletons nowarn tolerance(`tolerance') iterate(`maxiter') threads(`threads')
+            absorb(`fe_terms', savefe) keepsingletons nowarn tolerance(`tolerance') iterate(`maxiter') threads(`threads') `__solver_opts'
         local __fe_rc = _rc
         global CTOOLS_creghdfe_keephdfe
         local __fe_cons 0
@@ -3082,7 +3162,7 @@ program define civreghdfe, eclass byable(recall)
         _estimates hold `__gv_hold', restore
         global CTOOLS_creghdfe_keephdfe 1
         capture noisily quietly creghdfe `depvar_var' if `__gv_smp', absorb(`fe_terms') ///
-            groupvar(`groupvar') keepsingletons nowarn tolerance(`tolerance') iterate(`maxiter') threads(`threads')
+            groupvar(`groupvar') keepsingletons nowarn tolerance(`tolerance') iterate(`maxiter') threads(`threads') `__solver_opts'
         local __gv_rc = _rc
         global CTOOLS_creghdfe_keephdfe
         _estimates unhold `__gv_hold'
@@ -3670,7 +3750,8 @@ program define civreghdfe, eclass byable(recall)
             _civreghdfe_sfirst, k1(`__k1') l(`__ffL') endo1(`__endo1') ///
                 znames(`__znames') zxct(`__zx_ct') depvar(`depvar') sample(`save_sample') ///
                 cluster(`__sfcl') nclust(`__sfnc') dofminus(`__user_dofminus') ///
-                sdofminus(`__sfsdof') name(`__sfname') hacv(`"`__eqhacV'"') hacv2(`"`__hacV2'"')
+                sdofminus(`__sfsdof') name(`__sfname') hacv(`"`__eqhacV'"') hacv2(`"`__hacV2'"') ///
+                clean(`__bvclean')
 
         }
         tempname save_hold
@@ -3702,6 +3783,7 @@ program define civreghdfe, eclass byable(recall)
             }
             ereturn local depvar "`save_dep'"
             ereturn local model "`save_stage'"
+            if "`weight'" != "" ereturn local wexp `"`__weight_typed'"'
             * ivreg2's equations count the endogenous regressors
             ereturn scalar k_eq = `K_endog'
             * as ivreg2's: the subtitles, the system's S block, no predict
@@ -3868,6 +3950,15 @@ program define civreghdfe, eclass byable(recall)
         }
     }
     _ctools_cleanup civreghdfe
+end
+
+* Version of the loaded implementation, and the two distinct IV targets.
+program define _civreghdfe_identity, eclass
+    version 14.1
+    ereturn local ivreg2cmd "civreghdfe"
+    ereturn local version "`1'"
+    ereturn local ivreg2_version "04.1.12"
+    ereturn local ivreghdfe_ivreg2_version "04.1.11"
 end
 
 * vce(bootstrap), fevce(bootstrap): run the replicates on the fit the plugin
@@ -4118,6 +4209,12 @@ program define _civreghdfe_solver_opts
         di as error "invalid technique: `technique'"
         exit 198
     }
+    if "`technique'" == "cg" {
+        di as error "invalid algorithm cg"
+        exit 3498
+    }
+    if "`transform'" == "" local transform symmetric_kaczmarz
+    if "`acceleration'" == "" local acceleration conjugate_gradient
     foreach o in transform acceleration preconditioner {
         if `"``o''"' == "" continue
         local v = lower(`"``o''"')
@@ -4139,7 +4236,21 @@ program define _civreghdfe_solver_opts
             di as error "invalid `o': ``o''"
             exit 198
         }
+        local `o' `v'
     }
+    if "`transform'" == "rand_kaczmarz" {
+        di as error "NULL transform function"
+        exit 3498
+    }
+    local tr = cond("`transform'" == "kaczmarz", 1, cond("`transform'" == "cimmino", 2, 0))
+    local ac = cond("`acceleration'" == "none", 0, cond("`acceleration'" == "steepest_descent", 2, ///
+        cond("`acceleration'" == "aitken", 3, 1)))
+    if `tr' == 1 & `ac' == 1 di as text "(warning: convergence is unlikely with transform=kaczmarz and accel=CG)"
+    if `tr' | `ac' != 1 c_local __map 2
+    c_local __transform `tr'
+    c_local __acceleration `ac'
+    c_local __tr_name `transform'
+    c_local __ac_name `acceleration'
 end
 
 * verbose(#) among the options (given with their comma): caller locals
@@ -4537,7 +4648,7 @@ program define _civreghdfe_sfirst, eclass
     version 14.1
     syntax, k1(integer) l(integer) endo1(string) znames(string) zxct(integer) ///
         depvar(string) sample(varname) cluster(integer) nclust(real) ///
-        dofminus(integer) sdofminus(real) name(string) [hacv(string) hacv2(string)]
+        dofminus(integer) sdofminus(real) name(string) clean(integer) [hacv(string) hacv2(string)]
     c_local __sfirsteq ""
     * the instruments kept, in the plugin's order (included, then excluded)
     local zx
@@ -4585,6 +4696,37 @@ program define _civreghdfe_sfirst, eclass
     * exactly symmetric, as ivreg2's makesymmetric() leaves it (ereturn post
     * zeroes a V that is indefinite and not exactly symmetric)
     mata: st_replacematrix("`V'", makesymmetric(st_matrix("`V'")))
+    * ivreg2 stores e(S) on the estimated coordinates. Unless bvclean
+    * applies, expand only b and both axes of V, equation by equation.
+    if !`clean' {
+        local full `e(insts0)'
+        if `: list posof "_cons" in zkept' local full `full' _cons
+        if `: word count `full'' > `l' {
+            foreach dropped in `e(rank_omitted_z)' {
+                mata: st_local("omitted", _civreghdfe_collin_omit(st_local("dropped")))
+                local full : subinstr local full "`dropped'" "`omitted'", word
+            }
+            _ctools_fvsplit, names(`full')
+            local base `r(base)'
+            local active `r(names)'
+            if `: word count `active'' != `l' {
+                di as error "civreghdfe: inconsistent instrument layout in the saved first-stage system"
+                exit 498
+            }
+            local fullnames
+            local flags
+            foreach eq in `depvar' `endo1' {
+                foreach z of local full {
+                    local fullnames `fullnames' `eq':`z'
+                }
+                local flags `flags' `base'
+            }
+            tempname fullb fullV
+            _ctools_ebv `fullb' `fullV', names(`fullnames') base(`flags') bmatrix(`b') vmatrix(`V')
+            local b `fullb'
+            local V `fullV'
+        }
+    }
     * VCE information of the main model
     foreach m in vcetype clustvar clustvar1 clustvar2 kernel tvar ivar {
         local m_`m' `"`e(`m')'"'
@@ -5163,6 +5305,8 @@ program define _civreghdfe_disp, eclass
     if "`e(dups)'" != "" di as text "Duplicates:" _col(23) "`e(dups)'"
     if "`e(collin)'" != "" di as text "Dropped collinear:" _col(23) "`e(collin)'"
     if "`e(ecollin)'" != "" di as text "Reclassified as exog:" _col(23) "`e(ecollin)'"
+    if "`e(rank_omitted_x)'" != "" di as text "Rank omitted (X):" _col(23) "`e(rank_omitted_x)'"
+    if "`e(rank_omitted_z)'" != "" di as text "Rank omitted (Z):" _col(23) "`e(rank_omitted_z)'"
     di as text "{hline 78}"
 
     * Absorbed degrees of freedom table
@@ -6848,10 +6992,13 @@ program define _ctools_reference
     version 14.1
     gettoken command 0 : 0
     local caller = _caller()
-    syntax anything(everything) [, THReads(integer 0) SNAPshot FAST *]
+    * Leave weights, time-series expressions and if/in exactly as typed.
+    * syntax anything(everything) still rejects [] weights in this position.
+    gettoken anything 0 : 0, parse(",") bind quotes
+    syntax [, THReads(integer 0) SNAPshot FAST COMPAT(string) *]
     if `threads' < 0 error 198
     if "`snapshot'`fast'" == "snapshotfast" error 198
-    * ctools also accepts bare verbose; both reference estimators require
+    * ctools also accepts bare verbose; reference estimators require
     * a numeric level. Bind option arguments so quoted text is untouched.
     if strpos(`"`options'"', "verbose") {
         local rest `"`macval(options)'"'
@@ -6862,7 +7009,12 @@ program define _ctools_reference
             local options `"`macval(options)' `macval(token)'"'
         }
     }
-    version `caller': `command' `macval(anything)', `macval(options)'
+    capture noisily version `caller': `command' `macval(anything)', `macval(options)'
+    local rc = _rc
+    if `rc' == 199 {
+        di as error "This specification needs `command' and its dependencies. See help c`command' for the reference version."
+    }
+    exit `rc'
 end
 
 * _ctools_strw — set string width metadata for ctools flat buffer optimization

@@ -21,7 +21,7 @@ cdistinct rep78 foreign, joint
 
 ```stata
 cdistinct [varlist] [if] [in] [, missing abbrev(#) joint minimum(#) maximum(#)
-    sort(specification) width(#) verbose threads(#)]
+    sort(specification) width(#) compat(distinct) verbose threads(#)]
 ```
 
 Omitting the variable list selects all variables. Missing values are excluded
@@ -61,6 +61,11 @@ which includes a sample with no observations. `joint` with no observations to
 count stops with error r(2000) instead.
 
 ## Differences from distinct 1.4.3
+
+Use `compat(distinct)` to call the installed `distinct` for native display
+ties, changing `in` samples and empty-data errors. For a fixed selection
+across variables, use the default or generate a marker such as
+`gen byte chosen = inrange(_n, 2, 5)` and specify `if chosen`.
 
 - `in` selects the same original rows for every variable. In `distinct`,
   internal sorting can change the selection after the first variable. Use a

@@ -32,7 +32,7 @@ error 182, with `decode`'s messages.
 |--------|-------------|
 | `generate(newvarlist)` | New string variables, one distinct name per source variable |
 | `replace` | Replace each source variable with its decoded string; the variable keeps its name, notes and characteristics |
-| `maxlength(#)` | Truncate the strings to at most `#` characters, by `decode`'s rules; `#` is an integer from 1 to 32,000. By default the storage type is the one `decode` chooses, `strL` for long labels |
+| `maxlength(#)` | Keep at most `#` bytes per string, preserving whole characters. Specify an integer from 1 to 32,000. By default `decode` chooses the storage type, including `strL` for long labels. |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown |
 
@@ -51,7 +51,7 @@ label values region region_lbl
 * Decode one variable
 cdecode region, generate(region_str)
 
-* Keep at most three characters
+* Keep at most three bytes
 cdecode region, generate(region_short) maxlength(3)
 
 * Decode only some observations
@@ -68,10 +68,11 @@ cdecode region region2, replace
 Observations outside `if`/`in` get empty strings, also with `replace`. If a
 conversion of several variables fails, the original variables are restored.
 
-`cdecode` passes a variable to Stata's `decode` when the result needs `strL`
-storage (label text longer than 2,045 bytes), when `maxlength()` would cut
-text that contains multibyte characters, or when the ctools plugin is not
-available. `r(N_plugin)` counts the variables the plugin decoded.
+`cdecode` uses Stata's `decode` for all variables if the plugin is unavailable
+or the dataset exceeds 2,147,483,647 observations. It also passes individual
+variables to `decode` when the result needs `strL` storage or `maxlength()`
+would truncate text containing multibyte characters. `r(N_plugin)` counts
+the variables the plugin decoded.
 
 ## Stored results
 

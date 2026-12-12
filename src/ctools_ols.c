@@ -12,6 +12,7 @@
 #include <string.h>
 #include <math.h>
 #include "ctools_ols.h"
+#include "ctools_invsym.h"
 #include "ctools_config.h"
 #include "ctools_unroll.h"
 
@@ -1187,78 +1188,12 @@ static ST_int invsym_sweep(const ST_double *A, ST_int K, ST_double *inv, ST_int 
 {
     if (K == 0) { if (rank_out) *rank_out = 0; return STATA_OK; }
     if (!A || !inv || K < 0) return STATA_ERR_INVALID_INPUT;
-    ST_int i, j;
 
     ST_double *W = (ST_double *)malloc((size_t)K * K * sizeof(ST_double));
-    /* 0 = not yet pivoted, 1 = swept, 2 = dependent (zeroed) */
     ST_int *swept = (ST_int *)calloc(K, sizeof(ST_int));
     if (!W || !swept) { free(W); free(swept); return STATA_ERR_MEMORY; }
 
-    memcpy(W, A, (size_t)K * K * sizeof(ST_double));
-
-    ST_int rank = 0;
-    for (;;) {
-        /* Largest remaining diagonal among the columns not yet pivoted */
-        ST_int p = -1;
-        for (i = 0; i < K; i++) {
-            if (!swept[i] && (p < 0 || W[(size_t)i * K + i] > W[(size_t)p * K + p])) p = i;
-            if (in_order && p >= 0) break;
-        }
-        if (p < 0) break;
-
-        ST_double d = W[(size_t)p * K + p];
-        ST_double d0 = A[(size_t)p * K + p];
-        if (!(d > 0.0) || !(d0 > 0.0) || d < 1e-9 * d0 || d < 1e-19) {
-            swept[p] = 2;
-            continue;
-        }
-
-        /* Sweep on column/row p (Gauss-Jordan pivot for symmetric matrix).
-         * L is small (number of excluded instruments, typically 2-10),
-         * so parallelization would be pure overhead — do not add OMP here. */
-        ST_double inv_d = 1.0 / W[(size_t)p * K + p];
-
-        /* Update off-diagonal block: W[i,j] -= W[i,p] * W[p,j] / d
-         * W[.,p] and W[p,.] are read-only during this loop (only W[i!=p, j!=p] written),
-         * so we precompute scaled pivot column to avoid repeated division. */
-        for (i = 0; i < K; i++) {
-            if (i == p) continue;
-            ST_double wip = W[(size_t)p * K + i] * inv_d;  /* W[i,p] / d, constant for inner loop */
-            for (j = i; j < K; j++) {
-                if (j == p) continue;
-                W[(size_t)j * K + i] -= wip * W[(size_t)j * K + p];
-                if (i != j) W[(size_t)i * K + j] = W[(size_t)j * K + i];
-            }
-        }
-
-        /* Update pivot row/col: W[i,p] /= d, W[p,i] /= d */
-        for (i = 0; i < K; i++) {
-            if (i != p) {
-                W[(size_t)p * K + i] *= inv_d;
-                W[(size_t)i * K + p] *= inv_d;
-            }
-        }
-
-        /* Pivot diagonal: the symmetric sweep keeps the swept block as
-         * -inverse (the later updates use W[p,p] with that sign), so the
-         * result is negated below. */
-        W[(size_t)p * K + p] = -inv_d;
-        swept[p] = 1;
-        rank++;
-    }
-
-    /* Copy result: swept positions have -W (the inverse of the swept
-     * submatrix, as invsym gives), zero out dependent columns */
-    for (i = 0; i < K; i++) {
-        for (j = 0; j < K; j++) {
-            if (swept[i] == 1 && swept[j] == 1) {
-                inv[(size_t)j * K + i] = -W[(size_t)j * K + i];
-            } else {
-                inv[(size_t)j * K + i] = 0.0;
-            }
-        }
-    }
-
+    ST_int rank = ctools_invsym_sweep_work(A, K, W, inv, swept, in_order, 0);
     if (rank_out) *rank_out = rank;
     free(W);
     free(swept);

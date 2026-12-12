@@ -19,7 +19,7 @@ list foreign price mean_price in 1/5
 ## Syntax
 
 ```stata
-cegen [type] newvar = fcn(arguments) [if] [in] [, by(varlist) fcn_options threads(#) verbose]
+cegen [type] newvar = fcn(arguments) [if] [in] [, by(varlist) fcn_options compat(egen) threads(#) verbose]
 by varlist: cegen [type] newvar = fcn(arguments) [if] [in] [, fcn_options]
 ```
 
@@ -29,6 +29,7 @@ requires data sorted by `varlist`.
 | Option | Meaning |
 |---|---|
 | `by(varlist)` | Compute the function within groups. Missing values of the by-variables form groups; each missing code (`.`, `.a`, ...) is a separate group. |
+| `compat(egen)` | Pass the original expression to `egen`, including observation subscripts. |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown (ctools addition). |
 
@@ -111,7 +112,26 @@ those options within each group; without them it is `egen`'s `pctile()`.
   `cut()`, notes, display formats, and the "missing values generated" message
   are `egen`'s. The warnings of `mode()` have the same meaning, in different words.
 
+### Expressions that depend on row position
+
+Suppose `g x`, in order, are (1, 10), (1, 20), (2, 30), (2, 40).
+For group 2, `cegen m = median(x[_n-1]), by(g)` gives 30. The first lag
+in that group is missing. Adding `compat(egen)` calls `egen` and gives 25,
+the median of 20 and 30. To specify the grouping and order independently
+of the function, compute the lag first.
+
+```stata
+by g (x), sort: generate double lag = x[_n-1]
+cegen m = median(lag), by(g)
+```
+
 ## Differences from egen
+
+For reproducible ties, `sort group value id` with a unique ID before
+`cegen r = rank(value), unique by(group)`. This also fixes the order
+for filtered `seq()`. Use `compat(egen)` for the original permutation,
+accumulation order and messages. Reproduce the input order and sort seed
+when comparing tied assignments.
 
 - `rank(), unique`: `egen` breaks ties in the order its sort leaves them,
   which changes between runs. `cegen` breaks them in observation order.

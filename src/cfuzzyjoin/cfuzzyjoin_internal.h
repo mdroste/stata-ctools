@@ -23,6 +23,13 @@
 
 #define CFJ_MODULE "cfuzzyjoin"
 
+/* Each input fits the SPI. Their Cartesian product fits uint64_t but
+ * not necessarily a Stata observation index or a plugin output offset. */
+static inline int cfj_rows_fit(uint64_t rows)
+{
+    return rows <= INT32_MAX;
+}
+
 /* ----------------------------------------------------------------------------
  * Similarity functions (matchit's simf_*)
  * -------------------------------------------------------------------------- */

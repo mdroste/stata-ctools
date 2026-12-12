@@ -1,6 +1,4 @@
-/* Compaction read/store recovery and noncompacting publication failures.
- * Late publication rollback after successful compaction is a documented gap;
- * its proposed regression and fix are retained in the release audit report. */
+/* Compaction read, store and scalar publication failures. */
 /* ctools-test: own-includes */
 #include <assert.h>
 #include <stdio.h>
@@ -108,6 +106,13 @@ int main(void) {
     int publications=publishes;
     assert(publications==16 && compacted==1 && payload[0]==5 && payload[1]==12);
     assert(!strcmp(text[0],"row5") && !strcmp(text[1],"row12") && live==0);
+    for (int failure=1;failure<=publications;failure++) {
+        reset(); publish_at=failure;
+        assert(csample_main(args)==459);
+        assert(stores==2);
+        unchanged();
+        reset(); assert(csample_main(args)==0); assert(compacted==1 && live==0);
+    }
     for (int failure=1;failure<=11;failure++) {
         reset(); publish_at=failure;
         assert(csample_main("3 0 count=2 seedhi=1 seedlo=2 skipif")==459);
@@ -125,6 +130,6 @@ int main(void) {
     reset(); publish_at=1;
     assert(csample_main("3 0 count=6 seedhi=1 seedlo=2 skipif compact")==459);
     assert(stores==0); unchanged();
-    puts("PASS csample compaction: read/store recovery, numeric/string payloads, noncompacting publication errors");
+    puts("PASS csample compaction: read/store recovery, numeric/string payloads, scalar publication errors");
     return 0;
 }

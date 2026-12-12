@@ -637,7 +637,11 @@ int cimport_convert_to_utf8(const char *data, size_t size, CImportEncoding encod
             uint32_t cp=encoding==CIMPORT_ENC_UTF32LE
                 ? (uint32_t)b[0]|((uint32_t)b[1]<<8)|((uint32_t)b[2]<<16)|((uint32_t)b[3]<<24)
                 : (uint32_t)b[3]|((uint32_t)b[2]<<8)|((uint32_t)b[1]<<16)|((uint32_t)b[0]<<24);
-            if (cp>0x10ffff || (cp>=0xd800 && cp<=0xdfff)) cp=0xfffd;
+            /* Stata's UTF-32 reader discards an out-of-range word and
+             * writes '?' for a surrogate. Never consume the next word,
+             * which may be the field separator. Keep real U+FFFD intact. */
+            if (cp > 0x10ffff) continue;
+            if (cp >= 0xd800 && cp <= 0xdfff) cp = '?';
             used+=(size_t)codepoint_to_utf8(cp,out+used);
         }
         out[used]=0;*out_data=out;*out_size=used;return 0;

@@ -170,6 +170,14 @@ ST_retcode crangestat_main(const char *args)
     const char *p = args;
     while (*p == ' ' || *p == '\t') p++;
 
+    /* Multivariate statistics use the same load, by/key order and output
+     * map. A distinct prefix lets older plugins reject a new request
+     * before touching any output. */
+    const int corr = strncmp(p, "corr ", 5) == 0;
+    const int reg = strncmp(p, "reg ", 4) == 0;
+    const int multi = reg || corr || strncmp(p, "cov ", 4) == 0;
+    if (multi) p += corr ? 5 : 4;
+
     int nstats_value;
     if (ctools_parse_next_int(&p, &nstats_value) || nstats_value < 0 ||
         nstats_value > SF_nvars() || nstats_value == 0) {
@@ -186,6 +194,20 @@ ST_retcode crangestat_main(const char *args)
         return 198;
     }
     size_t nsource = (size_t)nsource_value;
+    /* The optional two bound columns follow y and the predictors. For
+     * regression the intercept takes the place of y in the coefficient
+     * vector, so k is also its width. */
+    size_t k_inputs = nsource;
+    if (multi) {
+        if (wtype_value != CRS_W_NONE) return 198;
+        if (config.var_bounds) {
+            if (nsource < 4 || config.low_src != nsource_value - 2 ||
+                config.high_src != nsource_value - 1) return 198;
+            k_inputs -= 2;
+        }
+        if (reg ? (k_inputs < 2 || nstats != 3 + 2 * k_inputs)
+                : (k_inputs != 2 || nstats != 2)) return 198;
+    }
     if (config.var_bounds && (config.low_src < 0 || config.low_src >= nsource_value ||
                              config.high_src < 0 || config.high_src >= nsource_value))
         return 198;
@@ -272,8 +294,14 @@ ST_retcode crangestat_main(const char *args)
         }
     }
 
-    /* Parse stat types (as a group) */
+    /* A multivariate request has a fixed output layout. */
     for (size_t i = 0; i < nstats; i++) {
+        if (multi) {
+            specs[i].type = i == 0 ? STAT_COUNT : STAT_MEAN;
+            specs[i].source_var_idx = 0;
+            specs[i].result_var_idx = result_indices[i];
+            continue;
+        }
         while (*p == ' ' || *p == '\t') p++;
         int stat_int;
         if (ctools_parse_next_int(&p, &stat_int) || stat_int < 0 || stat_int >= STAT_COUNT_ALL) {
@@ -289,7 +317,7 @@ ST_retcode crangestat_main(const char *args)
     }
 
     /* Parse source var mappings (as a group) */
-    for (size_t i = 0; i < nstats; i++) {
+    for (size_t i = 0; !multi && i < nstats; i++) {
         while (*p == ' ' || *p == '\t') p++;
         int src_idx;
         if (ctools_parse_next_int(&p, &src_idx) || src_idx < 0 || src_idx >= (int)nsource) {
@@ -344,6 +372,20 @@ ST_retcode crangestat_main(const char *args)
             role[result_indices[i]] = 1;
         }
         free(role);
+        if (multi) {
+            int invalid = SF_var_is_string(key_idx);
+            for (size_t i = 0; i < nsource && !invalid; i++)
+                invalid = SF_var_is_string(source_indices[i]);
+            for (size_t i = 0; i < nstats && !invalid; i++)
+                invalid = SF_var_is_string(result_indices[i]);
+            if (invalid) {
+                free(source_indices);
+                free(result_indices);
+                free(specs);
+                free(by_indices);
+                return 198;
+            }
+        }
         if (overlap) {
             free(source_indices);
             free(result_indices);
@@ -758,7 +800,8 @@ ST_retcode crangestat_main(const char *args)
 
 
     int general_rc = 0;
-    if (general) {
+    crangestat_multi_status multi_status = CRS_MULTI_OK;
+    if (multi || general) {
         /* excludeby() classes and weights (crangestat_general.c) */
         uint32_t *cid = NULL;
         size_t nclasses = 0;
@@ -773,7 +816,19 @@ ST_retcode crangestat_main(const char *args)
             }
             free(excl_cols);
         }
-        if (!general_rc) {
+        if (!general_rc && multi) {
+            const double *lows = config.var_bounds ? source_data[config.low_src] : NULL;
+            const double *highs = config.var_bounds ? source_data[config.high_src] : NULL;
+            if (reg) {
+                multi_status = crangestat_reg(key_data, source_data, k_inputs, groups, ngroups,
+                                              &config, lows, highs, cid, num_threads, result_data);
+            } else {
+                multi_status = crangestat_pairs(key_data, source_data[0], source_data[1],
+                                                groups, ngroups, &config, lows, highs, cid,
+                                                corr, num_threads, result_data[0], result_data[1]);
+            }
+            if (multi_status == CRS_MULTI_NOMEM) general_rc = 920;
+        } else if (!general_rc) {
             crangestat_general_job job;
             job.nobs = nobs;
             job.key = key_data;
@@ -1475,7 +1530,7 @@ standard_obs_loop:;
     /* === Store Phase === */
     double store_start = ctools_timer_seconds();
 
-    int store_rc = general_rc ? 0
+    int store_rc = (general_rc || multi_status == CRS_MULTI_EMPTY) ? 0
                               : crangestat_store_results(specs, result_data, nstats, nobs, inv_perm,
                                                          obs_map, ctools_get_max_threads());
 
@@ -1512,8 +1567,14 @@ standard_obs_loop:;
         return general_rc;
     }
     if (store_rc) return store_rc;
+    if (multi) {
+        /* Preserve timings from an ordinary request in a mixed call. */
+        ST_retcode rc_save = SF_macro_save("_crs_pair_state", multi_status == CRS_MULTI_OK ? "ok" :
+                                           multi_status == CRS_MULTI_REPAIR ? "repair" : "empty");
+        if (rc_save || !config.verbose) return rc_save;
+    }
     /* Tells the ado file that this plugin knows excludeby() and weights */
-    if (general) {
+    if (general && !multi) {
         ST_retcode feature_rc = SF_scal_save("_crangestat_general", 1.0);
         if (feature_rc) return feature_rc;
     }

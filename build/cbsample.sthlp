@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "cbsample##syntax"}{...}
 {viewerjumpto "Description" "cbsample##description"}{...}
 {viewerjumpto "Options" "cbsample##options"}{...}
@@ -29,13 +29,19 @@
 {synopt:{it:exp}}positional number of draws within each stratum; default is the original number of sampling units{p_end}
 {synopt:{opt cl:uster(varlist)}}variables identifying resampling clusters{p_end}
 {synopt:{opt str:ata(varlist)}}variables identifying strata{p_end}
-{synopt:{opt id:cluster(newvar)}}create a new cluster ID variable; requires {opt cluster()}{p_end}
+{synopt:{opt id:cluster(newvar)}}identify each cluster draw in a new or overwritten variable. Requires {opt cluster()}{p_end}
 {synopt:{opt weight(varname)}}store bootstrap weights instead of resampling{p_end}
 {synoptline}
 {syntab:Advanced}
+{synopt:{opt compat(bsample)}}use bsample for its exact draws, multiplicities, ordering and subsequent RNG state{p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads to use{p_end}
 {synopt:{opt v:erbose}}display timing breakdown{p_end}
 {synoptline}
+
+{pstd}
+Choose a new name for {opt idcluster()}. A successful draw replaces an
+existing variable of that name. With {opt compat(bsample)}, even a failed
+draw can drop it. Use {helpb preserve} first if you need the original data.
 
 
 {marker description}{...}
@@ -63,6 +69,14 @@ With {opt weight()}, the data are kept and the draw counts are stored in a
 variable instead; see {opt weight()}.
 
 {pstd}
+For plugin draws, the input dataset must fit within 2,147,483,647
+observations (error 920), even with {cmd:if}, {cmd:in} or {opt weight()}.
+Before expanding a draw, {cmd:cbsample} checks Stata's observation limit
+{cmd:c(max_N_theory)} (error 901). With {opt idcluster()}, the expanded
+sample must also fit the plugin limit. Calls to {cmd:bsample} use Stata's
+own limits.
+
+{pstd}
 Use {help set seed} to reproduce a draw with the same data, observation order,
 and options. {cmd:cbsample} and {cmd:bsample} need not produce the same sample
 from the same seed.
@@ -79,15 +93,25 @@ algorithm ({cmd:bsample_7}), so old scripts reproduce their resamples;
 {dlgtab:Main}
 
 {phang}
-The expression following {cmd:cbsample} specifies the number of draws within
-each stratum. For example, {cmd:cbsample 2, strata(s)} draws two observations
-from every stratum; adding {cmd:cluster(c)} draws two clusters from every
-stratum. {it:exp} may be an expression, such as {cmd:_N/2}. It is evaluated
-in the sample, or within each stratum with {opt strata()}, where {cmd:_N} is
-the number of observations in the stratum. It must be a constant integer
-(otherwise, error 198) and between 1 and the number of sampling units in each
-stratum (otherwise, error 498). The size may differ across strata:
-{cmd:cbsample _N/2, strata(s)} draws half of each stratum.
+{it:exp} specifies the number of draws. For example,
+{cmd:cbsample 2, strata(s)} draws two observations from each stratum.
+Adding {cmd:cluster(c)} draws two clusters from each stratum. The expression
+must give a constant integer within each stratum (error 198), between 1
+and the number of eligible sampling units there (error 498).
+
+{pmore}
+Without {opt strata()}, {cmd:_N} counts all observations in memory, even
+with {cmd:if} or {cmd:in}. For example, with 74 observations,
+{cmd:cbsample _N/2 in 1/50} draws 37 observations from the first 50.
+To draw 25, {help cbsample##examples:count the eligible observations first}.
+Subscripts such as {cmd:x[1]} refer to the order with eligible observations
+first, sorted by cluster if specified.
+
+{pmore}
+With {opt strata()}, {cmd:_N} counts eligible observations in the current
+stratum. The size may differ across strata. In both cases {cmd:_N} counts
+observations even when drawing clusters, and {cmd:_N/2} fails if {cmd:_N}
+is odd.
 
 {phang}
 As with {cmd:bsample}, if the sample or any stratum has only one cluster,
@@ -96,20 +120,24 @@ every resample would be identical.
 
 {phang}
 {opt cluster(varlist)} specifies the variables that identify resampling clusters.
-When specified, entire clusters are resampled rather than individual observations.
-All observations within a selected cluster receive the same weight.
+All observations in a cluster receive the same draw count. Missing cluster
+IDs form a group, just like other values.
 
 {phang}
-{opt idcluster(newvar)} creates a new variable that identifies each drawn copy
-of a cluster, as {cmd:bsample} does: a cluster drawn twice becomes two
-clusters, so panel estimators can use the resample ({cmd:xtset} {it:newvar}).
+{opt idcluster(newvar)} assigns a separate ID to each drawn copy of a
+cluster. It requires {opt cluster()} and cannot be combined with
+{opt weight()} (error 198). By default, an existing {it:newvar} survives
+a noninteger size (error 198) or a singleton cluster (error 460).
+{opt compat(bsample)} calls {cmd:bsample}, which can drop {it:newvar}
+before either error.
+
+{pmore}
+A cluster drawn twice becomes two panels for {cmd:xtset} {it:newvar}.
 The copies are numbered 1, 2, ... in cluster order, continuing across strata
 in stratum order. Under {help version} 13 or earlier, numbering restarts in
 each stratum. When some stratum draws fewer clusters than it has, the copies
 are numbered in random order. The data are sorted by strata, {it:newvar} and
-the original observation order. An existing variable of that name is
-replaced. {opt idcluster()} requires {opt cluster()} and may not be combined
-with {opt weight()} (r(198)).
+the original observation order.
 
 {phang}
 {opt strata(varlist)} specifies variables identifying strata. Resampling is
@@ -117,6 +145,17 @@ performed independently within each stratum. Missing strata are excluded.
 Cluster labels reused across strata identify separate sampling units.
 {cmd:strata()} and {cmd:cluster()} variables may be {cmd:strL} (including
 binary values).
+
+{pmore}
+On nonempty data, a selection with no eligible observations gives error
+198 without {opt strata()}. With {opt strata()}, the same selection leaves
+zero observations, or sets every draw count to zero with {opt weight()}.
+
+{phang}
+{opt weight(varname)} leaves the rows without a final sort on the plugin
+path. {cmd:bsample} can reorder them. Without {opt weight()}, {cmd:cbsample}
+drops zero counts and expands the rest. With {opt idcluster()} it also sorts
+the copies as described above.
 
 {phang}
 {opt weight(varname)} overwrites an existing numeric variable with bootstrap
@@ -131,6 +170,13 @@ sampled observations.
 {phang}
 {opt threads(#)} sets the maximum number of threads (1–256).
 {cmd:threads(0)}, the default, uses the {help ctools##threads:ctools setting}.
+The plugin can prepare the data in parallel but draws the sample on one thread.
+
+{phang}
+{opt compat(bsample)} runs {cmd:bsample} under the caller's version before drawing any random
+numbers. This reproduces the draws, row order, cluster numbering and the state
+of the random-number generator. The plugin's scalars are not updated.
+{opt verbose} and {opt threads()} have no effect.
 
 {phang}
 {opt verbose} displays a timing breakdown.
@@ -145,8 +191,7 @@ place and keeps no copy of the dataset. Pressing Break takes effect only after
 the sample is complete. If an error occurs while the sample is being expanded
 (for example, because memory runs out), the data are left partly sampled, and
 an existing {opt idcluster()} variable has already been replaced. Use
-{helpb preserve} first if you cannot reload the data. With {opt idcluster()},
-the expanded sample may have at most 2,147,483,647 observations.
+{helpb preserve} first if you cannot reload the data.
 
 
 {marker examples}{...}
@@ -159,6 +204,14 @@ the expanded sample may have at most 2,147,483,647 observations.
 {pstd}Bootstrap sample of specific size:{p_end}
 {phang2}{cmd:. sysuse auto, clear}{p_end}
 {phang2}{cmd:. cbsample 50}{p_end}
+
+{pstd}Draw half of the first 50 observations and check the total weight.{p_end}
+{phang2}{cmd:. sysuse auto, clear}{p_end}
+{phang2}{cmd:. generate double bsweight = 0}{p_end}
+{phang2}{cmd:. count in 1/50}{p_end}
+{phang2}{cmd:. local draws = floor(r(N)/2)}{p_end}
+{phang2}{cmd:. cbsample `draws' in 1/50, weight(bsweight)}{p_end}
+{phang2}{cmd:. assert _cbsample_total_weight == 25}{p_end}
 
 {pstd}Store bootstrap weights instead of resampling:{p_end}
 {phang2}{cmd:. sysuse auto, clear}{p_end}
@@ -175,6 +228,12 @@ the expanded sample may have at most 2,147,483,647 observations.
 {phang2}{cmd:. webuse nlswork, clear}{p_end}
 {phang2}{cmd:. generate double bsweight = 0}{p_end}
 {phang2}{cmd:. cbsample, cluster(idcode) weight(bsweight)}{p_end}
+
+{pstd}Give each sampled copy of a panel a distinct ID.{p_end}
+{phang2}{cmd:. webuse nlswork, clear}{p_end}
+{phang2}{cmd:. confirm new variable newid}{p_end}
+{phang2}{cmd:. cbsample, cluster(idcode) idcluster(newid)}{p_end}
+{phang2}{cmd:. xtset newid year}{p_end}
 
 {pstd}Reproducible bootstrap:{p_end}
 {phang2}{cmd:. sysuse auto, clear}{p_end}
@@ -194,7 +253,7 @@ the expanded sample may have at most 2,147,483,647 observations.
 {synopt:{cmd:_cbsample_n_selected}}number of distinct observations selected at least once{p_end}
 {synopt:{cmd:_cbsample_total_weight}}sum of draw counts across observations; size of the expanded sample{p_end}
 {synopt:{cmd:_cbsample_nobs}}number of eligible observations{p_end}
-{synopt:{cmd:_cbsample_threads}}number of threads used{p_end}
+{synopt:{cmd:_cbsample_threads}}threads used for the draw (1){p_end}
 {synopt:{cmd:_cbsample_nclusters}}number of clusters (if {opt cluster()} specified){p_end}
 {synopt:{cmd:_cbsample_nstrata}}number of strata (if {opt strata()} specified){p_end}
 
@@ -227,10 +286,9 @@ Michael Droste{break}
 {p2colreset}{...}
 
 {pstd}
-{cmd:cbsample} follows {cmd:bsample} as it behaves in this Stata release.
-{cmd:which bsample} shows the version of {cmd:bsample.ado} in your Stata.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+{cmd:which bsample} shows the version installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:cbsample} at

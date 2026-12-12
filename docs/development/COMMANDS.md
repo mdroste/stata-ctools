@@ -264,14 +264,26 @@ found (set `CSQL_DUCKDB` to the library file to run it).
 sample and formats the count table. C counts exact distinct combinations
 without changing Stata data or observation order.
 
-`cdistinct` loads only selected keys, without a copied sample column or an
-initial permutation. It counts sorted inputs in one pass. Other inputs use an
-open-addressed hash table, with exact row comparisons for matching hashes and
-normalized signed zero. The table stops growing at 4,096 slots (64 KiB), then
-falls back to the shared radix/merge sorter. This bounds memory used by the
-hashing attempt when most values are unique. The workload in
+`cdistinct` loads only selected keys and skips reading the marker for an
+unrestricted sample. For ordered inputs, workers count changes from the
+preceding row, including across partition boundaries. For unordered inputs,
+each worker builds an open-addressed hash table. The merge compares rows
+exactly on matching hashes and treats both signs of zero as equal. Each
+table holds at most 4,096 slots (64 KiB) below 200,000 observations and
+16,384 slots (256 KiB) otherwise. If a partition or the merged table would
+exceed its load limit, the shared sorter orders the rows for counting.
+The workload in
 `benchmarks/cdistinct.do` compares ordered, numeric, string, mixed,
 and restricted samples against a separate frozen build.
+
+On OpenMP builds, `_ctools_group` can rank repeated string or composite
+keys with the same tuple tables as `ccollapse` once the selected sample
+reaches 200,000 rows. For a single string key it first looks for a repeat
+in a deterministic sample of 1,024 rows. If it finds none, it sorts
+directly. The sample only chooses the algorithm. Both paths exclude
+tuples with missing components and number the remaining IDs in key
+order. Single numeric keys, label requests and keys that exceed the
+table limits use the stable sort.
 
 `chdfe` parses factor/time-series syntax in ado and uses C group IDs for
 absorbed categories. Its C adapter builds a local `HDFE_State`, removes

@@ -1,10 +1,14 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! C-accelerated filling of gaps in time-series and panel data (ctools)
 *! original: Stata's tsfill (tsfill.ado 6.2.1, May 2, 2007)
 *! original: see help ctsfill for details
 program define ctsfill, rclass
     version 14.1
-    syntax [, Full Generate(name) Verbose THReads(integer 0) RESTORE]
+    syntax [, Full Generate(name) Verbose THReads(integer 0) RESTORE COMPAT(string)]
+    if "`compat'" != "" {
+        if "`compat'" != "tsfill" | "`restore'" != "" error 198
+        local reference tsfill
+    }
     if "`restore'" != "" {
         if "`full'`generate'`verbose'" != "" | `threads' {
             di as error "option restore may not be combined with other options"
@@ -50,7 +54,7 @@ program define ctsfill, rclass
     local sorted0 : list retokenize sorted0
     * the plugin interface reads at most 2,147,483,647 observations: more
     * (Stata/MP) go to tsfill
-    if _N > 2147483647 local route tsfill
+    if _N > 2147483647 | "`reference'" != "" local route tsfill
 
     * Without observations tsfill only sorts (which sets the sort order).
     * (With a panel variable tsfill itself then fails, r(111), on a variable

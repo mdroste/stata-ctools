@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! original: reghdfe 6.13.1 (January 10, 2026) by Sergio Correia and Noah Constantine
 *! original: see help creghdfe for details
 
@@ -49,13 +49,6 @@ end
 program define _creghdfe_impl, eclass
     version 14.1
 
-    * Check observation limit (Stata plugin API limitation)
-    if _N > 2147483647 {
-        di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
-        di as error "This is a limitation of Stata's plugin API"
-        exit 920
-    }
-
     * Start wall clock timer immediately
     local __do_timing = 0
     quietly _ctools_clock __ct_lap98
@@ -75,21 +68,44 @@ program define _creghdfe_impl, eclass
     * numeric: a string variable stops with r(109) as in reghdfe
     syntax varlist(min=1 numeric fv ts) [aw fw pw] [if] [in] [, Absorb(string) NOABsorb VCE(string) FEVCE(string) ///
         CLuster(string) Verbose ///
-        TOLerance(real 1e-8) ITERATE(integer 16000) NOSTANDardize ///
+        TOLerance(real 1e-8) ITERATE(real 16000) NOSTANDardize ///
         DOFadjustments(string) GROUPVar(name) THReads(integer 0) QUAD SNAPshot FAST ///
         noCONstant KEEPSINgletons noHEader noTABle noFOOTnote NOWILDtable ///
         NOSAMPle TIMEit noWARN VERSION(integer -1) ///
         TEChnique(string) TRAnsform(string) ACCELeration(string) PREConditioner(string) ///
-        PRUNE POOLsize(integer 10) COMPACT PARallel(string asis) FASTREGress ///
+        PRUNE POOLsize(numlist integer max=1) COMPACT PARallel(string asis) FASTREGress ///
         noPARTIALout noREGress KEEPMATA varlist_is_touse ///
-        Group_id(string) Individual_id(string) AGgregation(string) *]
+        Group_id(string) Individual_id(string) AGgregation(string) COMPAT(string) *]
 
     * Delegate before sample or parsing helpers replace results that the
     * original qualifier may read. Native individual-effects LSMR stays here.
-    if "`technique'" == "lsqr" | ("`technique'" == "lsmr" & "`individual_id'" == "") {
+    if "`compat'" != "" | "`technique'" == "lsqr" | ("`technique'" == "lsmr" & "`individual_id'" == "") {
+        if !inlist("`compat'", "", "reghdfe") {
+            di as error "compat() must be reghdfe"
+            exit 198
+        }
+        if inlist(`version', 3, 5) {
+            tempname prior
+            _return hold `prior'
+            capture findfile reghdfe`version'.ado
+            local missing = _rc
+            _return restore `prior'
+            if `missing' {
+                di as error "version(`version') requires reghdfe`version'.ado from the reghdfe package"
+                exit 601
+            }
+        }
         _ctools_reference reghdfe `macval(__creghdfe_args)'
-        ereturn local ctools_cmd creghdfe
+        * Staged calls leave HDFE in Mata without posting an estimator.
+        if "`partialout'`regress'" == "" ereturn local ctools_cmd creghdfe
         exit
+    }
+
+    * Check observation limit (Stata plugin API limitation)
+    if _N > 2147483647 {
+        di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
+        di as error "This is a limitation of Stata's plugin API"
+        exit 920
     }
 
     * A refit must reuse the already evaluated sample, including random or
@@ -114,13 +130,13 @@ program define _creghdfe_impl, eclass
             di as error "assert failed: inlist(`version', 3, 5)"
             exit 9
         }
-        di as error "creghdfe: version(`version') runs reghdfe `version', a historical version; creghdfe implements reghdfe 6 only"
+        di as error "specify compat(reghdfe) to run the historical estimator with version(`version')"
         exit 198
     }
     * reghdfe's programming options hand its Mata FixedEffects object to
     * other commands; creghdfe, a compiled plugin, has none to hand over
     foreach __o in `partialout' `regress' `keepmata' `varlist_is_touse' {
-        di as error "creghdfe: option `__o' is a reghdfe programming option that keeps reghdfe's Mata HDFE object; creghdfe has no such object"
+        di as error "specify compat(reghdfe) for `__o' and the Mata HDFE object"
         exit 198
     }
 
@@ -166,6 +182,12 @@ program define _creghdfe_impl, eclass
         local __accel_code = `s(accel_code)'
         local __kcg = `s(kcg)'
         local __map = `s(explicit)'
+    }
+    if `"`poolsize'`compact'`fastregress'`parallel'"' != "" {
+        di as text "(creghdfe uses its own solver and thread settings. Specify compat(reghdfe) for reghdfe's memory and worker options.)"
+    }
+    if "`individual_id'" != "" & "`preconditioner'" != "" {
+        di as text "(individual() uses diagonal preconditioning. Specify compat(reghdfe) to select another preconditioner.)"
     }
     local __timeit = ("`timeit'" != "")
     * reghdfe's group() and individual() (groupvar() is spelled out, as in
@@ -217,7 +239,8 @@ program define _creghdfe_impl, eclass
         di as error `"WARNING: Singleton observations not dropped; statistical significance is biased {browse "http://scorreia.com/reghdfe/nested_within_cluster.pdf":(link)}"'
     }
 
-    if `iterate' < 1 | missing(`tolerance') | `tolerance' <= 0 {
+    if `iterate' == . local iterate 2147483646
+    if !inrange(`iterate', 1, 2147483646) | `iterate' != floor(`iterate') | missing(`tolerance') | `tolerance' <= 0 {
         di as error "creghdfe: iterate() and tolerance() must be positive"
         exit 198
     }
@@ -392,7 +415,7 @@ program define _creghdfe_impl, eclass
         }
         forvalues g = 1/`nfe' {
             if "`absorb_cvars_`g''" != "" {
-                di as error "creghdfe: heterogeneous slopes are not available with individual()"
+                di as error "creghdfe: use compat(reghdfe) for heterogeneous slopes with individual()"
                 exit 198
             }
         }
@@ -475,7 +498,7 @@ program define _creghdfe_impl, eclass
         exit 198
     }
     if `next' > 10 {
-        di as error "creghdfe: at most ten absorbed intercepts and slopes are supported"
+        di as error "creghdfe: use compat(reghdfe) for more than ten absorbed intercepts and slopes"
         exit 198
     }
     * Saved fixed effects: savefe, or a newvar= target on any effect. Every
@@ -915,6 +938,7 @@ program define _creghdfe_impl, eclass
             }
             if `__bs' | `__fe' | `__wild' | "`groupvar'" != "" {
                 di as error "creghdfe: vce(bootstrap), fevce(), wildbootstrap() and groupvar() are not available with individual()"
+                if "`groupvar'" != "" di as error "Use compat(reghdfe) for groupvar() with individual()."
                 exit 198
             }
         }
@@ -2127,10 +2151,12 @@ program define _creghdfe_undoc_opts, sclass
                 exit 198
             }
             if "`key'" == "abort" local abort = (`value' != 0)
+            else local schedule 1
         }
     }
     sreturn clear
     sreturn local abort `abort'
+    if "`schedule'" != "" di as text "(custom stopping and acceleration schedules require compat(reghdfe))"
 end
 
 * technique(), transform(), acceleration() and preconditioner() with
@@ -4169,10 +4195,13 @@ program define _ctools_reference
     version 14.1
     gettoken command 0 : 0
     local caller = _caller()
-    syntax anything(everything) [, THReads(integer 0) SNAPshot FAST *]
+    * Leave weights, time-series expressions and if/in exactly as typed.
+    * syntax anything(everything) still rejects [] weights in this position.
+    gettoken anything 0 : 0, parse(",") bind quotes
+    syntax [, THReads(integer 0) SNAPshot FAST COMPAT(string) *]
     if `threads' < 0 error 198
     if "`snapshot'`fast'" == "snapshotfast" error 198
-    * ctools also accepts bare verbose; both reference estimators require
+    * ctools also accepts bare verbose; reference estimators require
     * a numeric level. Bind option arguments so quoted text is untouched.
     if strpos(`"`options'"', "verbose") {
         local rest `"`macval(options)'"'
@@ -4183,7 +4212,12 @@ program define _ctools_reference
             local options `"`macval(options)' `macval(token)'"'
         }
     }
-    version `caller': `command' `macval(anything)', `macval(options)'
+    capture noisily version `caller': `command' `macval(anything)', `macval(options)'
+    local rc = _rc
+    if `rc' == 199 {
+        di as error "This specification needs `command' and its dependencies. See help c`command' for the reference version."
+    }
+    exit `rc'
 end
 
 * _ctools_strw — set string width metadata for ctools flat buffer optimization

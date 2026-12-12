@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! original: Stata's egen (egen.ado 3.4.2, April 13, 2020)
 *! original: egen xtile() 2.1 (January 14, 2019) from egenmore by Ulrich Kohler and Nicholas J. Cox
 *! original: see help cegen for details
@@ -80,13 +80,6 @@ end
 program define cegen, byable(onecall)
     version 14.1
     local cvers = _caller()
-
-    * Check observation limit (Stata plugin API limitation)
-    if _N > 2147483647 {
-        di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
-        di as error "This is a limitation of Stata's plugin API"
-        exit 920
-    }
 
     local byprefix ""
     if _by() local byprefix "`_byvars'"
@@ -172,7 +165,17 @@ program define _cegen_impl
         local 0 `"`rest'"'
     }
 
-    syntax [if/] [in] [, BY(varlist) THReads(integer 0) Verbose *]
+    syntax [if/] [in] [, BY(varlist) THReads(integer 0) Verbose COMPAT(string) *]
+    if _N > 2147483647 & "`compat'" == "" exit 920
+    if "`compat'" != "" {
+        if "`compat'" != "egen" | `threads' < 0 error 198
+        * Leave the expression unevaluated, including subscripts and running sums.
+        if !`typed' local type
+        if `"`if'"' != "" local if `"if `if'"'
+        if "`by'" != "" local by by(`by')
+        _cegen_egen `cvers' "`byprefix'" `type' `name' = `fcn0'(`args') `if' `in', `by' `options'
+        exit
+    }
     * Later syntax statements reset these macros: keep the command's own
     local ifexp `"`if'"'
     local inrange `"`in'"'

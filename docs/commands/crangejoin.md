@@ -12,14 +12,13 @@ Each observation of the data in memory (the master data) is paired with every
 observation of the using file that has the same `by()` values and a key within
 the master observation's interval, bounds included. Master observations
 without a match are kept, with missing values in the using variables. The
-result replaces the data in memory. Neither `rangejoin` nor `rangestat` needs
-to be installed.
+result replaces the data in memory. The default path requires no community packages.
 
 ## Syntax
 
 ```stata
 crangejoin keyvar low high using filename [, by(varlist) keepusing(varlist) ///
-    prefix(string) suffix(string) all threads(#) verbose snapshot fast]
+    prefix(string) suffix(string) all threads(#) verbose snapshot fast compat(rangejoin)]
 ```
 
 `keyvar` must be numeric in the using file. `low` and `high` each take one of
@@ -45,6 +44,7 @@ date. `if` and `in` are not allowed; drop unwanted master observations first.
 | `all` | Rename every using variable except the `by()` variables |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown after the join |
+| `compat(rangejoin)` | Run the installed `rangejoin` and its `rangestat` dependency, with their own capacity limits and error behavior. Incompatible with `snapshot` or `fast`. |
 | `snapshot` | Restore the master after a failure from a `preserve` snapshot (written to disk above `c(max_preservemem)`) |
 | `fast` | Keep no copy of the master; a failure or Break can leave the data partly joined. Not allowed with `snapshot` |
 
@@ -53,26 +53,31 @@ conflicting names.
 
 ## Examples
 
+Run each block in a do-file to keep its temporary dataset available.
+
 ```stata
 * Every trading day within five days of each day
+tempfile sp500_close
 sysuse sp500, clear
 keep date close
-save sp500_close, replace
-crangejoin date -5 5 using sp500_close
+save "`sp500_close'"
+crangejoin date -5 5 using "`sp500_close'"
 
 * Cars priced within 100 of each car's price, with the bounds in variables
+tempfile cars
 sysuse auto, clear
 keep make price
-save cars, replace
+save "`cars'"
 generate lower = price - 100
 generate upper = price + 100
-crangejoin price lower upper using cars, keepusing(make)
+crangejoin price lower upper using "`cars'", keepusing(make)
 
 * Every pair of days of the same person (missing bounds are unbounded)
+tempfile diary
 sysuse xtline1, clear
 keep if day < td(1feb2002)
-save diary, replace
-crangejoin day . . using diary, by(person) suffix(_all)
+save "`diary'"
+crangejoin day . . using "`diary'", by(person) suffix(_all)
 ```
 
 ## What the result looks like
@@ -106,9 +111,9 @@ memory on Stata 16 or later; Stata 14 and 15 use `preserve`. `snapshot` uses
 
 ## Differences from rangejoin
 
-- Inputs and the result are each limited to 2,147,483,647 observations.
+- The plugin limits each input and the result to 2,147,483,647 rows. It sums match counts and unmatched master rows before resizing the data and returns 920 on overflow. Use `compat(rangejoin)` to try the installed implementation. Its usable capacity depends on Stata and its dependencies.
 - `threads()`, `verbose`, `snapshot` and `fast` are additions. `rangejoin`
-  and `rangestat` are not required.
+  and `rangestat` are needed only for `compat(rangejoin)`.
 
 ## Performance
 

@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! original: Stata's merge (merge.ado 3.2.13, September 12, 2023)
 *! original: see help cmerge for details
 
@@ -205,6 +205,13 @@ program define cmerge, rclass
         return add
         exit
     }
+    * Parse once, before any temporary keys, sample variables or undo state.
+    _cmerge_mode `0'
+    if "`mode'" == "merge" {
+        version `=_caller()': merge `native'
+        return add
+        exit
+    }
     * merge's behavior depends on the caller's version (strL fallback below)
     global CTOOLS_cmerge_caller = _caller()
     global CTOOLS_cmerge_assert_failed
@@ -218,7 +225,6 @@ program define cmerge, rclass
     * The few paths that need a snapshot keep it in memory, in this frame.
     * Option snapshot preserves the whole dataset instead (on disk once it
     * exceeds c(max_preservemem)); option fast keeps no copy at all.
-    _cmerge_mode `0'
     tempname snapframe
     * Stata keeps e(sample) in a hidden column that merge moves with each
     * master observation (0 on using-only ones) but the plugin cannot reach.
@@ -277,10 +283,16 @@ program define _cmerge_esample
 end
 
 * The undo mode requested in cmerge's options: local mode in the caller is
-* snapshot, fast or empty (the default).
+* snapshot, fast, merge (use the original command) or empty (the default).
 program define _cmerge_mode
     gettoken lhs 0 : 0, parse(",")
-    syntax [, SNAPshot FAST *]
+    syntax [, SNAPshot FAST COMPAT(string) *]
+    if "`compat'" != "" {
+        if "`compat'" != "merge" | "`snapshot'`fast'" != "" error 198
+        c_local mode merge
+        c_local native `"`lhs', `options'"'
+        exit
+    }
     if "`snapshot'" != "" & "`fast'" != "" {
         di as error "options snapshot and fast may not be combined"
         exit 198
@@ -758,6 +770,15 @@ program define _cmerge_impl, rclass
         }
     }
 
+    if _N > 2147483647 {
+        if `__use_frames' {
+            frame change `__master_frame'
+            frame drop `__using_frame'
+        }
+        else restore
+        di as error "cmerge: using data exceed the plugin row limit. Use compat(merge)."
+        exit 920
+    }
     * Check key variables exist in using (skip for _n merge)
     if !`merge_by_n' {
         foreach var of local keyvars {

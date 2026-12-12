@@ -1,8 +1,10 @@
 # Upgrading
 
-`ctools, update` installs the latest tagged GitHub release. Restart Stata after
-replacing a loaded plugin. Run `ctools, version` to check the ado and plugin
-versions. See [Installation](INSTALLATION.md) for other installation sources.
+On Windows, run `ctools, update` first in a fresh Stata session. The command
+installs the latest GitHub release if it is newer than the installed ado
+version. Restart Stata after installation, then run `ctools, version` to
+check the ado and plugin versions. See [Installation](INSTALLATION.md#updating-an-installation)
+for forced updates and conflicting copies.
 
 ## Changes that affect existing do-files
 

@@ -12,11 +12,9 @@ typedef struct
      * absorbed effect fe_absvar[g] (1-based); the num_slopes slope variables
      * follow the tsset columns. dof_continuous: dofadjustments(continuous) */
     ST_int num_slopes, slope_flag[10], fe_absvar[10], dof_continuous;
-    /* One of reghdfe's technique(), transform(), acceleration() or
-     * preconditioner() was given: the projection runs reghdfe's default
-     * iteration on the rows (partial_out_columns() would solve for the
-     * coefficients of the effects) */
-    ST_int map;
+    /* Explicit MAP runs on the rows. Transform and acceleration use
+     * partial_out_columns_options() codes, as in creghdfe. */
+    ST_int map, transform, acceleration;
     /* vce(conley): latitude, longitude, [time], [panel] follow the slope
      * variables (__civreghdfe_conley_nvars of them, 0 = none) */
     ST_int conley_nvars;

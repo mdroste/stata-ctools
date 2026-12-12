@@ -211,6 +211,15 @@ int cio_scan_xls(cio_dataset *dataset, const char *path)
             which++;
         if (w->sheets.count && (unsigned)which == w->sheets.count)
             goto done;
+        if (which > 0)
+        {
+            char firsttab[8];
+            cio_local_text("__cio_firsttab", firsttab, sizeof(firsttab));
+            if (*firsttab == '1')
+                goto done;
+            if ((rc = SF_macro_save("___cio_selected_sheet", (char *)cio_xls_sheet_name(w, which))))
+                goto done;
+        }
     }
     if (!w->sheets.count)
     {

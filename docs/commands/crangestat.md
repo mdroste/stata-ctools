@@ -19,8 +19,10 @@ Supported statistics include `count`, `obs`, `missing`, `mean`, `sum`, `min`,
 and the percentiles listed in [the help file](../../build/crangestat.sthlp).
 Percentiles, `median` and `iqr` use Stata's `_pctile` definition. `if` and `in`
 restrict the observations that enter windows and receive results, as in
-`rangestat`. The flexible statistics `(cov)`, `(corr)`, `(reg)` and user-written
-Mata functions are computed in Mata with `rangestat`'s output names. With
+`rangestat`. For `(cov)` and `(corr)`, the plugin reuses the moments of complete
+pairs as the window moves. It uses Mata for variable bounds, exclusions,
+strL grouping keys and cases where rounding could affect the result.
+`(reg)` and user-written functions run in Mata. All use `rangestat`'s output names. With
 `casewise`, observations with a missing value in any variable of a statistic
 are left out of that statistic's windows, as in `rangestat`; this applies to
 every statistic. `describe`,
@@ -60,7 +62,16 @@ contain absolute bounds, and `.` leaves an endpoint unbounded.
 | `describe`, `local(name)` | Describe outputs or store their names in a local macro |
 | `threads(#)`, `verbose` | Set the thread limit or display timings; `threads(0)` uses the ctools setting |
 | `snapshot`, `fast` | Use `preserve` for recovery or skip recovery; mutually exclusive |
-| `nocheck` | Compatibility option; has no effect |
+| `compat(rangestat)` | Reuse user-written Mata results across equal bounds within groups, as in `rangestat` |
+| `nocheck` | Disable callback reuse, even with `compat(rangestat)` |
+
+The default evaluates a user function once per nonempty window. With
+`compat(rangestat)`, the last eligible observation in key and original row
+order represents each distinct pair of bounds in its group. Callbacks run
+in key order at those representatives and results are copied to matching
+rows. This affects random draws and other stateful functions. It requires a
+second ordering of the sample and is opt-in. `nocheck`, `excludeself` and
+`excludeby()` force separate calls. Built-in statistics use their usual paths.
 
 ## Stored results
 

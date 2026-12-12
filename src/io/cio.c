@@ -53,10 +53,15 @@ ST_retcode cio_main(const char *args) {
     return cio_label_info(&cache, atoi(kind));
   if (!strcmp(op, "load"))
     return cio_load(&cache);
-  if (!strcmp(op, "export")) {
+  /* Existing plugins ignore unknown options. Separate operations keep an
+   * old reader from silently selecting a different range or worksheet. */
+  if (!strcmp(op, "scanrange") || !strcmp(op, "scanfirsttab"))
+    return cio_scan(&cache, kind);
+  if (!strcmp(op, "export") || !strcmp(op, "exportdates") ||
+      !strcmp(op, "exportxpt5")) {
     char selection[16] = "";
     sscanf(args, "%*s %*s %15s", selection);
-    return cio_do_export(kind, selection);
+    return cio_do_export(kind, selection, !strcmp(op, "exportdates"));
   }
   return 198;
 }

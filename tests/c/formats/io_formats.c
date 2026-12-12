@@ -67,6 +67,10 @@ int main(int argc,char **argv){
     mock.safestore=checked_store;/* Raw store deliberately NULL. */
     valid(argv[1],"fixture.zsav","spss",3,3);
     valid(argv[1],"long.sas7bdat","sas",3,3);
+    assert(cio_dbf_row_limit(999999999) == 0);
+    assert(cio_dbf_row_limit(1000000000) == 0);
+    assert(cio_dbf_row_limit(1000000001) == 901);
+    assert(cio_dbf_row_limit(INT32_MAX) == 901);
     valid(argv[1],"shape1.shp","shp",4,1);
     valid(argv[1],"multipart.shp","shp",5,5);
     snprintf(filename,sizeof(filename),"%s/raw.v8xpt",argv[1]);

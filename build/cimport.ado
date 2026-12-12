@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! original: Stata's import delimited (import_delimited.ado 1.3.5, April 18, 2022)
 *! original: Stata's import excel (import_excel.ado 1.0.15, September 20, 2019)
 *! original: see help cimport for details
@@ -60,7 +60,7 @@ program define _cimport_dispatch, rclass
 
     if "`subcmd'" == "excel" {
         * Dispatch to Excel import handler
-        cimport_excel `macval(0)'
+        version `=_caller()': cimport_excel `macval(0)'
         return add
         exit
     }
@@ -81,7 +81,22 @@ program define _cimport_dispatch, rclass
         DECIMALSeparator(string) GROUPSeparator(string) ///
         MAXQUOTEDrows(string) EMPTYlines(string) ///
         PARSELocale(string) CHARSET(string) FAVORSTRFixed COLLAPSEDelimiters ///
-        SNAPshot FAST TEMPDTA]
+        SNAPshot FAST TEMPDTA COMPAT(string)]
+    if "`compat'" != "" {
+        if "`compat'" != "import" {
+            di as error "specify compat(import)"
+            exit 198
+        }
+        * Exact Stata detection and numeric promotion are opt-in. Pass the
+        * untouched qualifiers and options through the native parser once.
+        local 0 `"`macval(__native_args)'"'
+        syntax [anything] [using/] [, COMPAT(string) *]
+        local use
+        if `"`macval(using)'"' != "" local use `"using `"`macval(using)'"'"'
+        version `__native_caller': import delimited `macval(anything)' `macval(use)', `macval(options)'
+        return add
+        exit
+    }
     * verbose: wall-clock stamps for the timing breakdown (_cimport_timing)
     local __timing = "`verbose'" != ""
     if `__timing' {
@@ -832,14 +847,30 @@ program define cimport_excel, rclass
     * as neither, as native reads it).
     syntax [anything(equalok)] [using/] [, SHeet(string) CELLRange(string) FIRSTrow ///
         ALLstring(string) ALLstring CASE(string) CLEAR Verbose DEScribe LOCALE(string) DETAIL ///
-        SNAPshot FAST]
+        SNAPshot FAST COMPAT(string)]
 
+    if !inlist("`compat'", "", "import") {
+        di as error "specify compat(import)"
+        exit 198
+    }
     * Native describe is an exclusive workbook-inspection syntax.
     if "`describe'"!="" & (`"`macval(sheet)'`cellrange'`firstrow'`allstring'`macval(allfmt)'`case'`clear'`locale'`detail'"'!="") {
         di as error "option {bf:describe} not allowed"
         exit 198
     }
 
+    if `: length local locale' {
+        if "`compat'" == "import" {
+            * The original reader owns locale resolution and diagnostics,
+            * including platform-specific rules for legacy code pages.
+            local 0 `"`macval(original0)'"'
+            syntax anything(everything equalok) [, COMPAT(string) *]
+            version `=_caller()': import excel `macval(anything)', `macval(options)'
+            return add
+            exit
+        }
+        di as text "note: cimport excel uses the workbook encoding. For Stata's locale handling specify compat(import)."
+    }
     if `"`allfmt'"' != "" {
         if "`allstring'" == "allstring" opts_exclusive "allstring allstring()"
         mata: st_local("fmtvalid",strofreal(st_isnumfmt(st_local("allfmt"))))
@@ -957,6 +988,7 @@ program define cimport_excel, rclass
     if "`case'" != "" {
         local opts `"`macval(opts)' case(`case')"'
     }
+    if "`compat'" == "import" local opts `"`macval(opts)' firsttab"'
     capture noisily _cio_import `kind' `extvarlist' using `"`macval(using)'"', ///
         `firstrow' `allstring' `clear' `describe' `snapshot' `fast' `macval(opts)'
     local rc = _rc
@@ -1493,7 +1525,7 @@ program define _cio_import, rclass
     if "`kind'"=="sasxport8" local options "`options' VLABFile(string)"
     if "`kind'"=="spss" local options "`options' ENCoding(string) ZSAV"
     if "`kind'"=="sasxport5" local options "`options' Describe NOVALlabels Member(string)"
-    if inlist("`kind'","xls","xlsx") local options "`options' SHEET(string) CELLRange(string) FIRSTrow ALLString ALLSTRINGFMT(string) DEScribe"
+    if inlist("`kind'","xls","xlsx") local options "`options' SHEET(string) CELLRange(string) FIRSTrow ALLString ALLSTRINGFMT(string) DEScribe FIRSTTAB"
     * Parse selectors as text: their variables belong to the incoming dataset.
     syntax [anything(everything equalok)] [, `options']
     if "`kind'"=="sasxport5" & "`describe'"!="" & ("`clear'"!="" | "`novallabels'"!="") exit 198
@@ -1548,14 +1580,15 @@ program define _cio_import, rclass
         local kept ""
         while `"`macval(rest)'"' != "" {
             gettoken token rest : rest, bind quotes
-            if `"`token'"' == "in" & !`__cio_rowlast' {
+            if `"`token'"' == "in" & "`__cio_rowlast'" == "0" {
                 gettoken range after : rest, bind
-                if regexm(`"`range'"', "^([fF]|[0-9]+)(/([0-9]+))?$") {
+                if regexm(`"`range'"', "^([fF]|[0-9]+)(/([0-9]+|[lL]))?$") {
                     local first = regexs(1)
                     local last = regexs(3)
                     if inlist("`first'","f","F") local first 1
                     if "`last'" == "" local last `first'
-                    if `first' >= 1 & `last' >= `first' {
+                    if "`last'" == "L" local last l
+                    if `first' >= 1 & ("`last'" == "l" | real("`last'") >= `first') {
                         local __cio_rowfirst `first'
                         local __cio_rowlast `last'
                         local rest `"`macval(after)'"'
@@ -1631,6 +1664,7 @@ program define _cio_import, rclass
     local __cio_sheet `"`macval(sheet)'"'
     local __cio_cellrange "`cellrange'"
     local __cio_firstrow = ("`firstrow'" != "")
+    local __cio_firsttab = ("`firsttab'" != "")
     local __cio_maxvar = c(maxvar)
     local __cio_maxmemory = c(max_memory)
     local __cio_allstring = ("`allstring'" != "")
@@ -1704,12 +1738,20 @@ program define _cio_import, rclass
         local __cio_rawstorage 0
         local __cio_filename `"`macval(using)'"'
     }
-    capture noisily plugin call ctools_plugin, "cio scan `kind'"
+    * An older plugin must reject new selection rules, not silently read
+    * other rows or a different worksheet.
+    local operation scan
+    if "`__cio_rowlast'"=="l" local operation scanrange
+    if `__cio_firsttab' & !`: length local sheet' local operation scanfirsttab
+    capture noisily plugin call ctools_plugin, "cio `operation' `kind'"
     local rc = _rc
     if `rc' {
         capture plugin call ctools_plugin, "cio clear"
         macro drop CTOOLS_CIO_*
         exit `rc'
+    }
+    if `: length local __cio_selected_sheet' {
+        mata: printf("note: skipped non-data tabs and selected worksheet %s\n", st_local("__cio_selected_sheet"))
     }
     local nobs = $CTOOLS_CIO_nobs
     local nvar = $CTOOLS_CIO_nvar
@@ -2179,7 +2221,11 @@ program define _cimport_parquet, rclass
     if !_rc local __desc 1
     else {
         syntax [anything(name=vlist id="vlist")] using/ [, clear ROWRange(string) ///
-            favormemory SNAPshot FAST]
+            favormemory SNAPshot FAST COMPAT(string)]
+        if "`compat'" != "" & ("`compat'" != "import" | "`favormemory'" == "") {
+            di as error "specify compat(import) with favormemory"
+            exit 198
+        }
         if "`snapshot'" != "" & "`fast'" != "" {
             di as error "options snapshot and fast may not be combined"
             exit 198
@@ -2233,7 +2279,7 @@ program define _cimport_parquet, rclass
     * scan waits for them and reports what failed. A range the load rejects
     * below is not decoded.
     local nobs = $CTOOLS_PQ_last - $CTOOLS_PQ_first + 1
-    local start = (_N > 0 | c(k) > 0) & !$CTOOLS_PQ_badrows & `nobs' >= 1 & `nobs' <= 2147483647
+    local start = "`compat'" == "" & (_N > 0 | c(k) > 0) & !$CTOOLS_PQ_badrows & `nobs' >= 1 & `nobs' <= 2147483647
     local snap 0
     local snapframe ""
     if "`fast'" == "" {
@@ -2269,42 +2315,81 @@ program define _cimport_parquet, rclass
             di as error "out of memory"
             exit 3900
         }
-        plugin call ctools_plugin, "cparquet scan"
-        quietly drop _all
-        * The variables are created before the observations: a variable
-        * added to `nobs' observations is filled, and the dataset rewritten,
-        * once per variable; set obs fills them all in one pass.
-        forvalues j = 1/`nout' {
-            local type ${CTOOLS_PQ_vtype_`j'}
-            local name ${CTOOLS_PQ_vname_`j'}
-            * import parquet's own command, so that invalid names fail alike
-            if substr("`type'", 1, 3) == "str" capture noisily quietly gen `type' `name' = ""
-            else capture noisily quietly gen `type' `name' = .
-            if _rc exit 3598
-            if "${CTOOLS_PQ_fmt_`j'}" != "" format ${CTOOLS_PQ_fmt_`j'} `name'
-        }
-        mata: _cpq_labels(`nout')
-        quietly set obs `nobs'
-        plugin call ctools_plugin *, "cparquet load"
-        forvalues j = 1/`nout' {
-            if ${CTOOLS_PQ_blob_`j'} {
-                tempfile blobs
-                global CTOOLS_PQ_blobpath `"`blobs'"'
-                plugin call ctools_plugin, "cparquet blobfile `j'"
-                mata: _cpq_read_blobs(st_global("CTOOLS_PQ_blobpath"), `j', `nobs')
-                capture erase `"`blobs'"'
+        if "`compat'" == "import" & `nout' > 1 {
+            * Each scan releases the preceding column synchronously. Process the
+            * column's full set of row groups together to keep dictionary order
+            * and width inference identical to the default concurrent scan.
+            local columns "$CTOOLS_PQ_cols"
+            local j 0
+            quietly drop _all
+            foreach col of local columns {
+                local ++j
+                global CTOOLS_PQ_cols `col'
+                plugin call ctools_plugin, "cparquet scan"
+                local name ${CTOOLS_PQ_vname_`j'}
+                local type "$CTOOLS_PQ_vtype_1"
+                if substr("`type'", 1, 3) == "str" capture noisily quietly gen `type' `name' = ""
+                else capture noisily quietly gen `type' `name' = .
+                if _rc exit 3598
+                if "$CTOOLS_PQ_fmt_1" != "" format $CTOOLS_PQ_fmt_1 `name'
+                if `j' == 1 quietly set obs `nobs'
+                plugin call ctools_plugin `name', "cparquet load"
+                if $CTOOLS_PQ_blob_1 {
+                    tempfile blobs
+                    global CTOOLS_PQ_blobpath `"`blobs'"'
+                    plugin call ctools_plugin, "cparquet blobfile 1"
+                    mata: _cpq_read_blobs(st_global("CTOOLS_PQ_blobpath"), `j', `nobs')
+                    capture erase `"`blobs'"'
+                }
+                if $CTOOLS_PQ_dict_1 {
+                    tempfile entries
+                    global CTOOLS_PQ_blobpath `"`entries'"'
+                    plugin call ctools_plugin, "cparquet dictfile 1"
+                    mata: _cpq_dict_labels(st_global("CTOOLS_PQ_blobpath"), st_local("name"), $CTOOLS_PQ_dict_1)
+                    label values `name' `name'
+                    capture erase `"`entries'"'
+                }
             }
+            mata: _cpq_labels(`nout')
         }
-        * Dictionary (categorical) columns: value labels from their entries,
-        * modifying a label of the same name as import parquet does
-        forvalues j = 1/`nout' {
-            if ${CTOOLS_PQ_dict_`j'} {
-                tempfile entries
-                global CTOOLS_PQ_blobpath `"`entries'"'
-                plugin call ctools_plugin, "cparquet dictfile `j'"
-                mata: _cpq_dict_labels(st_global("CTOOLS_PQ_blobpath"), st_global("CTOOLS_PQ_vname_`j'"), ${CTOOLS_PQ_dict_`j'})
-                label values ${CTOOLS_PQ_vname_`j'} ${CTOOLS_PQ_vname_`j'}
-                capture erase `"`entries'"'
+        else {
+            plugin call ctools_plugin, "cparquet scan"
+            quietly drop _all
+            * The variables are created before the observations: a variable
+            * added to `nobs' observations is filled, and the dataset rewritten,
+            * once per variable; set obs fills them all in one pass.
+            forvalues j = 1/`nout' {
+                local type ${CTOOLS_PQ_vtype_`j'}
+                local name ${CTOOLS_PQ_vname_`j'}
+                * import parquet's own command, so that invalid names fail alike
+                if substr("`type'", 1, 3) == "str" capture noisily quietly gen `type' `name' = ""
+                else capture noisily quietly gen `type' `name' = .
+                if _rc exit 3598
+                if "${CTOOLS_PQ_fmt_`j'}" != "" format ${CTOOLS_PQ_fmt_`j'} `name'
+            }
+            mata: _cpq_labels(`nout')
+            quietly set obs `nobs'
+            plugin call ctools_plugin *, "cparquet load"
+            forvalues j = 1/`nout' {
+                if ${CTOOLS_PQ_blob_`j'} {
+                    tempfile blobs
+                    global CTOOLS_PQ_blobpath `"`blobs'"'
+                    plugin call ctools_plugin, "cparquet blobfile `j'"
+                    mata: _cpq_read_blobs(st_global("CTOOLS_PQ_blobpath"), `j', `nobs')
+                    capture erase `"`blobs'"'
+                }
+            }
+            * Dictionary (categorical) columns: value labels from their entries,
+            * modifying a label of the same name as import parquet does
+            forvalues j = 1/`nout' {
+                if ${CTOOLS_PQ_dict_`j'} {
+                    tempfile entries
+                    global CTOOLS_PQ_blobpath `"`entries'"'
+                    plugin call ctools_plugin, "cparquet dictfile `j'"
+                    mata: _cpq_dict_labels(st_global("CTOOLS_PQ_blobpath"), st_global("CTOOLS_PQ_vname_`j'"), ${CTOOLS_PQ_dict_`j'})
+                    label values ${CTOOLS_PQ_vname_`j'} ${CTOOLS_PQ_vname_`j'}
+                    capture erase `"`entries'"'
+                }
             }
         }
         * Validation hook: fail as Break would once the data are loaded

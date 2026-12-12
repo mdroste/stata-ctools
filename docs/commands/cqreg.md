@@ -41,12 +41,23 @@ Without `indepvars` the constant-only model is fitted. Typed without a variable 
 | `tolerance(#)` | Convergence tolerance (default: 1e-12) |
 | `maxiter(#)` | Maximum IPM iterations (default: 200) |
 | `nopreprocess(#)` | With # > 0, turns off the preprocessing of large samples (see [Algorithm](#algorithm)), so that every fit uses all observations. The default is `nopreprocess(0)`; # may not be negative |
-| `wlsiter(#)`, `iterate(#)`, `trace` | `qreg`'s simplex-solver options, accepted for compatibility (# must be a positive integer). `wlsiter()` and `iterate()` have no effect (the iteration limit is `maxiter()`); `trace` displays the log line and the coefficients of the solution |
+| `iterate(#)` | Set the same positive per-solve limit as `maxiter()`. Conflicting limits give error 198. Iteration counts differ from those of `qreg`'s simplex algorithm |
+| `wlsiter(#)`, `trace` | `wlsiter()` must be positive and has no effect on the interior-point start. `trace` displays the final log line and coefficients |
 
-Under `version 12` or earlier, `qreg` reports its old standard errors; `cqreg` reports those of
-`qreg` 13 and later and says so in a note.
+Use `cqreg price mpg, wlsiter(3) trace compat(qreg)` to run Stata's simplex
+solver with its weighted least-squares starts and per-iteration output.
+Use `qreg` syntax on this route, including `vce(excluster id)` for the
+original residual cutoff in the units of the outcome. It posts `e(cmd)`
+as `qreg`. Use `predict` and replay with `qreg` or `cqreg, compat(qreg)`.
+Calling under `version 12` or earlier also uses that estimator, including
+its historical standard errors and analytic weights.
 
-If the solver reaches its iteration limit before converging, encounters a numerical failure, or produces nonfinite results, `cqreg` exits with error 430 and does not store new estimates.
+The `bayes:` and `mfp:` prefixes check the command name before the estimator
+can read any options. Use `qreg` directly with those prefixes. `by:`,
+`statsby:`, `stepwise:`, `nestreg:`, `mi estimate:`, `collect:` and
+`rolling:` can run the compiled estimator where Stata supports the prefix.
+
+If the solver reaches its iteration limit before converging, encounters a numerical failure, or produces nonfinite results, `cqreg` leaves the previous estimates in place. Solver nonconvergence gives error 498 with `iterate()` and 430 otherwise. The limit applies separately to preprocessing solves, retries and auxiliary fits.
 
 ### Reporting options
 

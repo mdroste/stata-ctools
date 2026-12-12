@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! original: Stata's bsample (bsample.ado 2.0.8, January 17, 2025)
 *! original: see help cbsample for details
 
@@ -10,6 +10,16 @@ program define cbsample
         exit
     }
 
+    * Parse syntax to match bsample exactly:
+    * bsample [exp] [if] [in], [strata(varlist) cluster(varlist) idcluster(newvar) weight(varname)]
+    syntax [anything(name=n)] [if] [in], [STRata(varlist) CLuster(varlist) IDcluster(string) Weight(varname) Verbose THReads(integer 0) COMPAT(string)]
+    if "`compat'" != "" {
+        if "`compat'" != "bsample" error 198
+        if !inrange(`threads', 0, 256) error 198
+        * Keep the no-argument fast draw and every original option intact.
+        _cbsample_reference `=_caller()' `0'
+        exit
+    }
     * Check observation limit (Stata plugin API limitation)
     if _N > 2147483647 {
         di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
@@ -17,9 +27,6 @@ program define cbsample
         exit 920
     }
 
-    * Parse syntax to match bsample exactly:
-    * bsample [exp] [if] [in], [strata(varlist) cluster(varlist) idcluster(newvar) weight(varname)]
-    syntax [anything(name=n)] [if] [in], [STRata(varlist) CLuster(varlist) IDcluster(string) Weight(varname) Verbose THReads(integer 0)]
     * verbose: wall-clock stamps around the plugin call (shown by
     * _cbsample_timing)
     local __timing = "`verbose'" != ""
@@ -78,18 +85,20 @@ program define cbsample
         local nobs_sample = r(N)
         _return restore `__rhold'
     }
-    * idcluster(), checked and an existing variable of that name dropped
-    * before the draw, as bsample does. bsample has sorted the data by
+    * Validate the destination now. Retain an existing ID until the draw
+    * and output allocation succeed. bsample has sorted the data by
     * sample, strata and cluster when it reports these errors.
     if `"`idcluster'"' != "" {
         local id_error
         if "`cluster'" == "" local id_error "option idcluster() requires option cluster()"
         else if "`__wgtvar'" != "" local id_error "options idcluster() and weight() may not be combined"
+        else if `: word count `idcluster'' != 1 local id_error "idcluster() requires a single variable name"
         else {
             capture confirm new variable `idcluster'
             if _rc {
-                capture confirm variable `idcluster'
+                capture confirm variable `idcluster', exact
                 if _rc local id_error confirm
+                else local oldid `idcluster'
             }
         }
         if "`id_error'" != "" {
@@ -100,12 +109,10 @@ program define cbsample
                 drop `presort'
             }
             else if "`strata'`cluster'" != "" sort `strata' `cluster', stable
-            if "`id_error'" == "confirm" confirm variable `idcluster'
+            if "`id_error'" == "confirm" confirm variable `idcluster', exact
             di as error "`id_error'"
             exit 198
         }
-        capture confirm new variable `idcluster'
-        if _rc drop `idcluster'
     }
     * The resample size is an expression, evaluated as bsample does: on the
     * sample, within each stratum under strata() (so _N counts the stratum)
@@ -128,6 +135,7 @@ program define cbsample
         if "`__wgtvar'" != "" quietly replace `__wgtvar' = 0
         else quietly drop if 1
         if `"`idcluster'"' != "" {
+            if "`oldid'" != "" drop `oldid'
             quietly generate byte `idcluster' = .
             label variable `idcluster' "Bootstrap sample cluster id"
             sort `strata'
@@ -277,6 +285,9 @@ program define cbsample
         quietly replace `__wgtvar' = `__cbsample_weight__'
     }
     else {
+        * The draw already computed the exact expansion count. Check Stata's
+        * own limit before dropping a row, including draws without an ID.
+        if scalar(_cbsample_total_weight) > c(max_N_theory) exit 901
         * No weight(): expand data to match bsample behavior
         if `"`idcluster'"' != "" {
             if scalar(_cbsample_total_weight) > 2147483647 {
@@ -284,11 +295,17 @@ program define cbsample
                 exit 920
             }
             local idmax = scalar(_cbsample_idmax)
-            local idtype = cond(`idmax' <= 100, "byte", cond(`idmax' <= 32740, "int", "long"))
+            local idtype = cond(`idmax' <= 100, "byte", cond(`idmax' <= 32740, "int", cond(`idmax' <= 2147483620, "long", "double")))
             * (the temporary key first: if either variable cannot be added,
             * no idcluster() variable is left behind)
             quietly generate double `__cbsample_key__' = .
-            quietly generate `idtype' `idcluster' = .
+            if "`oldid'" == "" quietly generate `idtype' `idcluster' = .
+            else {
+                tempvar readyid
+                quietly generate `idtype' `readyid' = .
+                drop `oldid'
+                rename `readyid' `idcluster'
+            }
             format `idcluster' %8.0g
         }
         * No copy of the data is kept, as in bsample: an error from here on
@@ -377,9 +394,16 @@ end
 
 * bsample_7, without the ctools-only options
 program define _cbsample_version7
-    syntax [anything(everything)] [, Verbose THReads(integer 0) *]
+    _cbsample_reference 7 `0'
+end
+
+program define _cbsample_reference
+    gettoken caller 0 : 0
+    syntax [anything(everything)] [, Verbose THReads(integer 0) COMPAT(string) *]
+    if !inlist("`compat'", "", "bsample") error 198
     if `"`options'"' != "" local options `", `options'"'
-    bsample_7 `anything' `options'
+    if `caller' < 8 bsample_7 `anything' `options'
+    else version `caller', missing: bsample `anything' `options'
 end
 
 * The resample size bsample takes from [exp]: constant (within each stratum

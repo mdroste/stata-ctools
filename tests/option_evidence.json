@@ -199,6 +199,27 @@
           "anchor": "foreach o in \"nbins(10)\" \"create_xq\" \"x_q(rep78)\""
         }
       ]
+    },
+    "compat": {
+      "kind": "differential",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cbinscatter/reference_targets.do",
+          "anchor": "compat(binscatter)"
+        },
+        {
+          "path": "tests/stata/commands/cbinscatter/reference_layers.do",
+          "anchor": "compat(binscatter7)"
+        },
+        {
+          "path": "tests/stata/commands/cbinscatter/reference_layers.do",
+          "anchor": "compat(binsreg)"
+        }
+      ],
+      "route": "mixed",
+      "target": "binscatter and binsreg",
+      "invocation": "`compat(binscatter)`, `compat(binscatter7)` or `compat(binsreg)`",
+      "reason": "Check literal file stems, classic draws and weights, selected bins, confidence bands and returned layers."
     }
   },
   "cbsample": {
@@ -227,6 +248,19 @@
           "anchor": "capture cbsample `anything' `if' `in', `opts' weight(`w')"
         }
       ]
+    },
+    "compat": {
+      "kind": "differential",
+      "evidence": [
+        {
+          "path": "tests/stata/shared/reference_draws.do",
+          "anchor": "assert c(rngstate)"
+        }
+      ],
+      "route": "Stata",
+      "target": "bsample",
+      "invocation": "`compat(bsample)`",
+      "reason": "Ordered IDs, multiplicities, sorted keys and the subsequent generator state agree."
     }
   },
   "cexport": {
@@ -377,6 +411,23 @@
           "anchor": "_pq_check \"nometadata\""
         }
       ]
+    },
+    "compat": {
+      "kind": "contract",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cexport/reference_options.do",
+          "anchor": "compat(export)"
+        },
+        {
+          "path": "tests/stata/commands/cexport/native_writer.do",
+          "anchor": "compat(export)"
+        }
+      ],
+      "route": "mixed",
+      "target": "export",
+      "invocation": "`compat(export)`",
+      "reason": "Check XPORT selection rules, native Excel output and explicit dispatch for large inputs."
     }
   },
   "cimport": {
@@ -555,6 +606,49 @@
           "anchor": "test_pass \"strL transfer: `o', `path'\""
         }
       ]
+    },
+    "compat": {
+      "kind": "differential",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cimport/reference_options.do",
+          "anchor": "native delimiter and header rules"
+        },
+        {
+          "path": "tests/stata/shared/io/excel_options.do",
+          "anchor": "locale(\"`loc'\") compat(import)"
+        }
+      ],
+      "route": "mixed",
+      "target": "import",
+      "invocation": "`compat(import)`",
+      "reason": "Check delimited inference, the first workbook tab and native Excel locale conversion."
+    },
+    "firsttab": {
+      "kind": "contract",
+      "evidence": [
+        {
+          "path": "tests/stata/shared/io/excel_options.do",
+          "anchor": "xls compat(import) uses first tab"
+        }
+      ],
+      "route": "internal",
+      "target": "import excel",
+      "invocation": "`compat(import)` on Excel",
+      "reason": "A leading chart and an explicit worksheet name give distinct selections."
+    },
+    "favormemory": {
+      "kind": "contract",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cimport/reference_options.do",
+          "anchor": "column-at-a-time values and counts"
+        }
+      ],
+      "route": "plugin",
+      "target": "import parquet",
+      "invocation": "`favormemory compat(import)`",
+      "reason": "The column-at-a-time path preserves values and counts. Bare `favormemory` retains parallel decoding."
     }
   },
   "civreghdfe": {
@@ -844,7 +938,7 @@
     },
     "technique": {
       "kind": "differential",
-      "reason": "reghdfe's option as ivreghdfe passes it: estimates equal ivreghdfe's; an invalid value is refused.",
+      "reason": "MAP settings identify the projection used. LSQR and LSMR with absorbed effects use the installed estimator.",
       "evidence": [
         {
           "path": "tests/stata/commands/civreghdfe/options_ivreg2.do",
@@ -853,12 +947,19 @@
         {
           "path": "tests/stata/commands/civreghdfe/options_ivreg2.do",
           "anchor": "IV-18 invalid `o' refused"
+        },
+        {
+          "path": "tests/stata/commands/civreghdfe/system_and_solvers.do",
+          "anchor": "explicit IV projection methods and replay"
         }
-      ]
+      ],
+      "route": "mixed",
+      "target": "ivreghdfe",
+      "invocation": "`technique()`"
     },
     "transform": {
       "kind": "differential",
-      "reason": "As technique().",
+      "reason": "MAP settings identify the projection used. LSQR and LSMR with absorbed effects use the installed estimator.",
       "evidence": [
         {
           "path": "tests/stata/commands/civreghdfe/options_ivreg2.do",
@@ -867,12 +968,19 @@
         {
           "path": "tests/stata/commands/civreghdfe/options_ivreg2.do",
           "anchor": "IV-18 invalid `o' refused"
+        },
+        {
+          "path": "tests/stata/commands/civreghdfe/system_and_solvers.do",
+          "anchor": "explicit IV projection methods and replay"
         }
-      ]
+      ],
+      "route": "mixed",
+      "target": "ivreghdfe",
+      "invocation": "`transform()`"
     },
     "acceleration": {
       "kind": "differential",
-      "reason": "As technique().",
+      "reason": "MAP settings identify the projection used. LSQR and LSMR with absorbed effects use the installed estimator.",
       "evidence": [
         {
           "path": "tests/stata/commands/civreghdfe/options_ivreg2.do",
@@ -881,18 +989,28 @@
         {
           "path": "tests/stata/commands/civreghdfe/options_ivreg2.do",
           "anchor": "IV-18 invalid `o' refused"
+        },
+        {
+          "path": "tests/stata/commands/civreghdfe/system_and_solvers.do",
+          "anchor": "explicit IV projection methods and replay"
         }
-      ]
+      ],
+      "route": "mixed",
+      "target": "ivreghdfe",
+      "invocation": "`acceleration()`"
     },
     "preconditioner": {
       "kind": "differential",
-      "reason": "As technique().",
+      "reason": "MAP validates the setting. Iterative reference methods receive the requested preconditioner.",
       "evidence": [
         {
           "path": "tests/stata/commands/civreghdfe/options_ivreg2.do",
           "anchor": "\"preconditioner(diag) technique(lsqr)\""
         }
-      ]
+      ],
+      "route": "mixed",
+      "target": "ivreghdfe",
+      "invocation": "`preconditioner()`"
     },
     "prune": {
       "kind": "differential",
@@ -963,6 +1081,88 @@
           "anchor": "IV-30d stored equation"
         }
       ]
+    },
+    "compat": {
+      "kind": "differential",
+      "evidence": [
+        {
+          "path": "tests/stata/shared/hdfe/extended_designs.do",
+          "anchor": "ten native effects, expanded effects and reference replay"
+        },
+        {
+          "path": "tests/stata/commands/civreghdfe/reference_controls.do",
+          "anchor": "cue kclass(1) robust"
+        }
+      ],
+      "route": "Stata",
+      "target": "ivreg2 and ivreghdfe",
+      "invocation": "`compat(ivreg2)` or `compat(ivreghdfe)`",
+      "reason": "Check mixed IV methods, controls and fit results. Only ivreghdfe accepts absorption."
+    },
+    "civinstd": {
+      "kind": "contract",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/civreghdfe/system_and_solvers.do",
+          "anchor": "saved first-stage systems preserve"
+        }
+      ],
+      "route": "internal",
+      "target": "ivreghdfe",
+      "invocation": "`civinstd`",
+      "reason": "The second pass retains factor and omission maps in saved systems."
+    },
+    "civinexog": {
+      "kind": "contract",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/civreghdfe/system_and_solvers.do",
+          "anchor": "saved first-stage systems preserve"
+        }
+      ],
+      "route": "internal",
+      "target": "ivreghdfe",
+      "invocation": "`civinexog`",
+      "reason": "The second pass retains factor and omission maps in saved systems."
+    },
+    "civexexog": {
+      "kind": "contract",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/civreghdfe/system_and_solvers.do",
+          "anchor": "saved first-stage systems preserve"
+        }
+      ],
+      "route": "internal",
+      "target": "ivreghdfe",
+      "invocation": "`civexexog`",
+      "reason": "The second pass retains factor and omission maps in saved systems."
+    },
+    "version": {
+      "kind": "differential",
+      "reason": "Compare both IV implementation versions and verify estimator identity after restoration.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/civreghdfe/reference_controls.do",
+          "anchor": "civreghdfe, version"
+        }
+      ],
+      "route": "plugin",
+      "target": "ivreg2 and ivreghdfe",
+      "invocation": "`, version`"
+    },
+    "fastregress": {
+      "kind": "differential",
+      "reason": "Compare estimates when the reference handles the requested resource controls.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/civreghdfe/reference_controls.do",
+          "anchor": "fastregress poolsize(1)"
+        }
+      ],
+      "route": "Stata",
+      "target": "ivreghdfe",
+      "invocation": "`fastregress poolsize(1) compat(ivreghdfe)`"
     }
   },
   "cppmlhdfe": {
@@ -1117,6 +1317,19 @@
           "anchor": "PPML mobility output collisions and failed-fit cleanup"
         }
       ]
+    },
+    "compat": {
+      "kind": "differential",
+      "evidence": [
+        {
+          "path": "tests/stata/shared/hdfe/extended_designs.do",
+          "anchor": "ten native effects, expanded effects and reference replay"
+        }
+      ],
+      "route": "Stata",
+      "target": "ppmlhdfe",
+      "invocation": "`compat(ppmlhdfe)`",
+      "reason": "Eleven expanded effects use the installed estimator. Sample, estimation results, replay and prediction are checked."
     }
   },
   "cppmlhdfe_p": {
@@ -1154,33 +1367,50 @@
   "cqreg": {
     "absorb": {
       "kind": "unsupported",
-      "reason": "Explicit rejection with no data mutation is tested.",
+      "reason": "Both commands reject the option. Use explicit indicators.",
       "evidence": [
         {
           "path": "tests/stata/commands/cqreg/argument_checks.do",
           "anchor": "cqreg y x, absorb(g)"
         }
-      ]
+      ],
+      "route": "validation",
+      "target": "qreg",
+      "invocation": "`absorb()`"
     },
     "wlsiter": {
       "kind": "differential",
-      "reason": "Accepted with qreg's e() results; invalid values give qreg's error code.",
+      "reason": "Check the three WLS starts and trace against qreg. The compiled solver only validates this control.",
       "evidence": [
         {
           "path": "tests/stata/commands/cqreg/options.do",
           "anchor": "\"wlsiter(3)\" \"iterate(50)\" \"trace\" \"wlsiter(2) iterate(1000) trace\""
+        },
+        {
+          "path": "tests/stata/commands/cqreg/reference_solver.do",
+          "anchor": "WLS sum of weighted deviations"
         }
-      ]
+      ],
+      "route": "mixed",
+      "target": "qreg",
+      "invocation": "`wlsiter(3) trace compat(qreg)`"
     },
     "iterate": {
       "kind": "differential",
-      "reason": "Accepted with qreg's e() results; invalid values give qreg's error code.",
+      "reason": "A positive limit caps each interior-point solve. One-step exhaustion gives 498, preserves estimates and differs from `maxiter()` error 430.",
       "evidence": [
         {
           "path": "tests/stata/commands/cqreg/options.do",
           "anchor": "\"wlsiter(0)\" \"iterate(0)\" \"iterate(-2)\""
+        },
+        {
+          "path": "tests/stata/commands/cqreg/iteration_budget.do",
+          "anchor": "iterate(20) maxiter(200)"
         }
-      ]
+      ],
+      "route": "plugin",
+      "target": "qreg",
+      "invocation": "`iterate()`"
     },
     "trace": {
       "kind": "differential",
@@ -1191,6 +1421,19 @@
           "anchor": "\"wlsiter(3)\" \"iterate(50)\" \"trace\" \"wlsiter(2) iterate(1000) trace\""
         }
       ]
+    },
+    "compat": {
+      "kind": "differential",
+      "reason": "Check solver output, replay, scaled cluster scores and predictions. Legacy callers use qreg directly.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cqreg/reference_solver.do",
+          "anchor": "compat(qreg)"
+        }
+      ],
+      "route": "Stata",
+      "target": "qreg",
+      "invocation": "`compat(qreg)`"
     }
   },
   "ctools": {
@@ -1343,6 +1586,23 @@
           "anchor": "MERGE-03 debug"
         }
       ]
+    },
+    "compat": {
+      "kind": "differential",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cmerge/reference_pairs.do",
+          "anchor": "gen(source) compat(merge)"
+        },
+        {
+          "path": "tests/stata/commands/cmerge/alias_keys.do",
+          "anchor": "same-source and incompatible alias keys"
+        }
+      ],
+      "route": "Stata",
+      "target": "merge",
+      "invocation": "`compat(merge)`",
+      "reason": "Compare duplicate pairs, alias keys, link identity and incompatible keys."
     }
   },
   "creghdfe": {
@@ -1478,13 +1738,16 @@
     },
     "technique": {
       "kind": "differential",
-      "reason": "MAP results agree with reghdfe; unsupported LSMR/LSQR requests are explicitly rejected with r(198). Invalid names retain r(9)/r(3498). LSMR remains available with individual().",
+      "reason": "MAP runs in the plugin. Explicit LSMR and LSQR requests use the installed estimator.",
       "evidence": [
         {
           "path": "tests/stata/commands/creghdfe/options_reghdfe.do",
           "anchor": "HDFE-15 solver options"
         }
-      ]
+      ],
+      "route": "mixed",
+      "target": "reghdfe",
+      "invocation": "`technique()`"
     },
     "transform": {
       "kind": "differential",
@@ -1567,44 +1830,85 @@
       ]
     },
     "nopartialout": {
-      "kind": "unsupported",
-      "reason": "reghdfe hands over its Mata HDFE object; creghdfe has none; r(198) with a message.",
+      "kind": "contract",
+      "reason": "The compiled path rejects this request. The original exposes working Mata state for staged fits.",
       "evidence": [
         {
           "path": "tests/stata/commands/creghdfe/options_reghdfe.do",
           "anchor": "HDFE-18 programming options refused"
+        },
+        {
+          "path": "tests/stata/commands/creghdfe/reference_programming.do",
+          "anchor": "nopartialout compat(reghdfe)"
         }
-      ]
+      ],
+      "route": "Stata",
+      "target": "reghdfe",
+      "invocation": "`nopartialout compat(reghdfe)`"
     },
     "noregress": {
-      "kind": "unsupported",
-      "reason": "reghdfe hands over its Mata HDFE object; creghdfe has none; r(198) with a message.",
+      "kind": "contract",
+      "reason": "The compiled path rejects this request. The original exposes working Mata state for staged fits.",
       "evidence": [
         {
           "path": "tests/stata/commands/creghdfe/options_reghdfe.do",
           "anchor": "HDFE-18 programming options refused"
+        },
+        {
+          "path": "tests/stata/commands/creghdfe/reference_programming.do",
+          "anchor": "noregress compat(reghdfe)"
         }
-      ]
+      ],
+      "route": "Stata",
+      "target": "reghdfe",
+      "invocation": "`noregress compat(reghdfe)`"
     },
     "keepmata": {
-      "kind": "unsupported",
-      "reason": "reghdfe hands over its Mata HDFE object; creghdfe has none; r(198) with a message.",
+      "kind": "contract",
+      "reason": "The compiled path rejects this request. The original exposes working Mata state for staged fits.",
       "evidence": [
         {
           "path": "tests/stata/commands/creghdfe/options_reghdfe.do",
           "anchor": "HDFE-18 programming options refused"
+        },
+        {
+          "path": "tests/stata/commands/creghdfe/reference_programming.do",
+          "anchor": "keepmata compat(reghdfe)"
         }
-      ]
+      ],
+      "route": "Stata",
+      "target": "reghdfe",
+      "invocation": "`keepmata compat(reghdfe)`"
     },
     "varlist_is_touse": {
-      "kind": "unsupported",
-      "reason": "reghdfe hands over its Mata HDFE object; creghdfe has none; r(198) with a message.",
+      "kind": "contract",
+      "reason": "The compiled path rejects this request. The original exposes working Mata state for staged fits.",
       "evidence": [
         {
           "path": "tests/stata/commands/creghdfe/options_reghdfe.do",
           "anchor": "HDFE-18 programming options refused"
+        },
+        {
+          "path": "tests/stata/commands/creghdfe/reference_programming.do",
+          "anchor": "varlist_is_touse compat(reghdfe)"
         }
-      ]
+      ],
+      "route": "Stata",
+      "target": "reghdfe",
+      "invocation": "`varlist_is_touse compat(reghdfe)`"
+    },
+    "compat": {
+      "kind": "differential",
+      "evidence": [
+        {
+          "path": "tests/stata/shared/hdfe/extended_designs.do",
+          "anchor": "ten native effects, expanded effects and reference replay"
+        }
+      ],
+      "route": "Stata",
+      "target": "reghdfe",
+      "invocation": "`compat(reghdfe)`",
+      "reason": "Eleven expanded effects use the installed estimator. Sample, estimation results, replay and prediction are checked."
     }
   },
   "crangestat": {
@@ -1705,6 +2009,19 @@
           "anchor": "_crs_cmp RSTAT-04 nocheck"
         }
       ]
+    },
+    "compat": {
+      "kind": "differential",
+      "reason": "Check callback count and RNG state with repeated intervals, exclusions and nocheck.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/crangestat/callback_reuse.do",
+          "anchor": "compat(rangestat)"
+        }
+      ],
+      "route": "Mata",
+      "target": "rangestat",
+      "invocation": "`compat(rangestat)`"
     }
   },
   "cwinsor": {
@@ -1840,7 +2157,7 @@
     },
     "compat": {
       "kind": "differential",
-      "reason": "Default names, source preservation, output storage and metadata, grouped exclusions and endpoint no-ops are checked against winsor2 and gstats winsor.",
+      "reason": "Suffix collisions protect both variables. Interior reversed cuts and prefix abbreviations are checked before writing.",
       "evidence": [
         {
           "path": "tests/stata/commands/cwinsor/reference_modes.do",
@@ -1857,8 +2174,15 @@
         {
           "path": "tests/stata/commands/cwinsor/reference_modes.do",
           "anchor": "winsor2 no-op, reversed cuts and output validation"
+        },
+        {
+          "path": "tests/stata/commands/cwinsor/output_policy.do",
+          "anchor": "default suffix collisions"
         }
-      ]
+      ],
+      "route": "plugin",
+      "target": "winsor2, gstats winsor",
+      "invocation": "`compat(winsor2)` or `compat(gstats)`"
     }
   },
   "crangejoin": {
@@ -1893,6 +2217,19 @@
           "anchor": "[rollback] snapshot and fast together refused"
         }
       ]
+    },
+    "compat": {
+      "kind": "differential",
+      "reason": "Compare original pair order, bounds and payload names on small fixtures.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/crangejoin/reference_mode.do",
+          "anchor": "compat(rangejoin)"
+        }
+      ],
+      "route": "Stata",
+      "target": "rangejoin",
+      "invocation": "`compat(rangejoin)`"
     }
   },
   "cinterpolate": {
@@ -1912,13 +2249,20 @@
     },
     "compat": {
       "kind": "differential",
-      "reason": "Duplicate anchors, groups and qualifiers are compared with cipolate while the distinct-anchor default remains finite.",
+      "reason": "The original cubic method selects interleaved groups with position-dependent qualifiers in input order.",
       "evidence": [
         {
           "path": "tests/stata/commands/cinterpolate/reference_mode.do",
           "anchor": "cipolate exact mode with ties, groups and qualifiers; distinct default retained"
+        },
+        {
+          "path": "tests/stata/commands/cinterpolate/grouped_reference.do",
+          "anchor": "cubic compat(cipolate)"
         }
-      ]
+      ],
+      "route": "Stata",
+      "target": "cipolate",
+      "invocation": "`compat(cipolate)`"
     }
   },
   "cineq": {
@@ -2119,6 +2463,32 @@
           "anchor": "_cx_rc \"graph() type\""
         }
       ]
+    },
+    "compat": {
+      "kind": "differential",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cineq/by_alias.do",
+          "anchor": "assert r(N) == 11"
+        }
+      ],
+      "route": "plugin",
+      "target": "ineqdeco, ineqdec0",
+      "invocation": "`compat(ineqdeco)` or `compat(ineqdec0)`",
+      "reason": "The group sample, levels and decomposition terms match for `by()`, including nonpositive incomes in the second mode."
+    },
+    "subgroupsaving": {
+      "kind": "contract",
+      "reason": "Check subgroup keys, statistics and counts at the matrix limit and beyond.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cineq/detail_and_capacity.do",
+          "anchor": "subgroupsaving("
+        }
+      ],
+      "route": "plugin",
+      "target": "ineqdeco and ineqdec0",
+      "invocation": "`subgroupsaving(file, nomatrix)`"
     }
   },
   "cdistinct": {
@@ -2151,6 +2521,19 @@
           "anchor": "sort() orders rows, and its errors, as distinct does"
         }
       ]
+    },
+    "compat": {
+      "kind": "differential",
+      "reason": "Check the last reported counts under restricted ranges and empty-data return codes.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cdistinct/reference_sample.do",
+          "anchor": "compat(distinct)"
+        }
+      ],
+      "route": "Stata",
+      "target": "distinct",
+      "invocation": "`compat(distinct)`"
     }
   },
   "chdfe": {
@@ -2435,18 +2818,64 @@
           "anchor": "PSM-05 spline nknots()"
         }
       ]
+    },
+    "compat": {
+      "kind": "differential",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cpsmatch/donor_ties.do",
+          "anchor": "compat(psmatch2)"
+        }
+      ],
+      "route": "Stata",
+      "target": "psmatch2",
+      "invocation": "`compat(psmatch2)`",
+      "reason": "Donor multiplicity, ATT, standard errors and generated variables match with tied distances."
+    },
+    "strict": {
+      "kind": "contract",
+      "reason": "Reject treatment codes outside the binary domain in the selected sample before changing data.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cpsmatch/support_rules.do",
+          "anchor": "strict refuses nonbinary"
+        }
+      ],
+      "route": "validation",
+      "target": "psmatch2",
+      "invocation": "`strict`"
     }
   },
   "csample": {
     "pduplicates": {
       "kind": "contract",
-      "reason": "sample's undocumented tie-avoidance setting: csample draws without ties, so it is accepted and has no effect; output and return codes, including an invalid value, are compared with sample.",
+      "reason": "Only `compat(sample)` forwards this setting. The partial shuffle has no uniform ties.",
       "evidence": [
         {
           "path": "tests/stata/commands/csample/parity.do",
           "anchor": "pduplicates(.5) by(g)"
+        },
+        {
+          "path": "tests/stata/shared/reference_draws.do",
+          "anchor": "pduplicates(.01)"
         }
-      ]
+      ],
+      "route": "mixed",
+      "target": "sample",
+      "invocation": "`pduplicates()`"
+    },
+    "compat": {
+      "kind": "differential",
+      "evidence": [
+        {
+          "path": "tests/stata/shared/reference_draws.do",
+          "anchor": "assert c(rngstate)"
+        }
+      ],
+      "route": "Stata",
+      "target": "sample",
+      "invocation": "`compat(sample)`",
+      "reason": "Ordered IDs, multiplicities, sorted keys and the subsequent generator state agree."
     }
   },
   "csort": {
@@ -2462,13 +2891,33 @@
     },
     "compat": {
       "kind": "contract",
-      "reason": "Caller scalar, macro and matrix results survive sorting, already-sorted paths and errors; default diagnostics remain available.",
+      "reason": "Incoming restricted summaries survive invalid keys and native range sorting.",
       "evidence": [
         {
           "path": "tests/stata/commands/csort/reference_mode.do",
           "anchor": "sort return preservation and default diagnostics"
+        },
+        {
+          "path": "tests/stata/commands/csort/summary_results.do",
+          "anchor": "assert r(N) == 22"
         }
-      ]
+      ],
+      "route": "mixed",
+      "target": "sort",
+      "invocation": "`compat(sort)`"
+    },
+    "unstable": {
+      "kind": "differential",
+      "reason": "Reproduce native tie permutations and sort markers with a fixed sort seed.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/csort/native_ties.do",
+          "anchor": "compat(sort) unstable"
+        }
+      ],
+      "route": "Stata",
+      "target": "sort",
+      "invocation": "`compat(sort) unstable`"
     }
   },
   "cjoinby": {
@@ -2503,6 +2952,19 @@
           "anchor": "snapshot and fast together refused"
         }
       ]
+    },
+    "compat": {
+      "kind": "differential",
+      "reason": "Compare inferred keys, empty using datasets, row order and all four unmatched policies.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cjoinby/reference_order.do",
+          "anchor": "compat(joinby)"
+        }
+      ],
+      "route": "Stata",
+      "target": "joinby",
+      "invocation": "`compat(joinby)`"
     }
   },
   "creshape": {
@@ -2564,13 +3026,20 @@
     },
     "favor": {
       "kind": "contract",
-      "reason": "favor() selects reshape's method; creshape records the value for reshape and rejects other values, which the suite checks.",
+      "reason": "The plugin records the preference. `compat(reshape)` applies it, including on reversal.",
       "evidence": [
         {
           "path": "tests/stata/commands/creshape/parity.do",
           "anchor": "favor() is recorded and checked"
+        },
+        {
+          "path": "tests/stata/commands/creshape/memory_mode.do",
+          "anchor": "assert \"`r(cmd)'\" == \"creshape\""
         }
-      ]
+      ],
+      "route": "mixed",
+      "target": "reshape",
+      "invocation": "`favor(memory)`"
     },
     "verbose": {
       "kind": "contract",
@@ -2591,6 +3060,23 @@
           "anchor": "threads(1) equals the default"
         }
       ]
+    },
+    "compat": {
+      "kind": "differential",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/creshape/memory_mode.do",
+          "anchor": "wide, compat(reshape)"
+        },
+        {
+          "path": "tests/stata/commands/creshape/round_trip.do",
+          "anchor": "compat(reshape)"
+        }
+      ],
+      "route": "Stata",
+      "target": "reshape",
+      "invocation": "`compat(reshape)`",
+      "reason": "Check stored preferences, reversals, rejected qualifiers, state and error codes."
     }
   },
   "cfuzzyjoin": {
@@ -2661,6 +3147,53 @@
           "anchor": "link debug file equals reclink's"
         }
       ]
+    },
+    "compat": {
+      "kind": "differential",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cfuzzyjoin/duplicate_pairs.do",
+          "anchor": "compat(reclink)"
+        },
+        {
+          "path": "tests/stata/commands/cfuzzyjoin/reference_controls.do",
+          "anchor": "compat(strgroup)"
+        },
+        {
+          "path": "tests/stata/commands/cfuzzyjoin/reference_controls.do",
+          "anchor": "compat(matchit)"
+        }
+      ],
+      "route": "Stata",
+      "target": "reclink, matchit and strgroup",
+      "invocation": "`compat(reclink)`, `compat(matchit)` or `compat(strgroup)`",
+      "reason": "Check duplicate pairs, retained progress data and partitions with blanks."
+    },
+    "longtext": {
+      "kind": "contract",
+      "reason": "Use bytes past the reference prefix and the normal string limit, including multibyte suffixes.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cfuzzyjoin/long_text.do",
+          "anchor": "threshold(.000001) longtext"
+        }
+      ],
+      "route": "plugin",
+      "target": "strgroup",
+      "invocation": "`group, longtext`"
+    },
+    "strictweights": {
+      "kind": "contract",
+      "reason": "Reject incomplete weight files with the input intact. The default reports distinct imputed grams.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cfuzzyjoin/reference_controls.do",
+          "anchor": "strictweights"
+        }
+      ],
+      "route": "plugin",
+      "target": "matchit",
+      "invocation": "`match, strictweights`"
     }
   },
   "csql": {
@@ -3049,6 +3582,83 @@
           "anchor": "cegen unique suffix: observation-order ties and no tied-rank label"
         }
       ]
+    },
+    "compat": {
+      "kind": "differential",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cegen/reference_expressions.do",
+          "anchor": "assert ref == actual"
+        },
+        {
+          "path": "tests/stata/commands/cegen/ordering.do",
+          "anchor": "compat(egen)"
+        }
+      ],
+      "route": "Stata",
+      "target": "egen",
+      "invocation": "`compat(egen)`",
+      "reason": "The original handles grouped subscripts, running sums, tied ranks and cancellation."
+    }
+  },
+  "ccollapse": {
+    "compat": {
+      "kind": "differential",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/ccollapse/reference_percentiles.do",
+          "anchor": "by(g) compat(collapse)"
+        }
+      ],
+      "route": "Stata",
+      "target": "collapse",
+      "invocation": "`compat(collapse)`",
+      "reason": "Exact ranks and values match at decimal weight boundaries."
+    }
+  },
+  "cgeonear": {
+    "compat": {
+      "kind": "differential",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cgeonear/strl_reference.do",
+          "anchor": "compat(geonear)"
+        }
+      ],
+      "route": "Stata",
+      "target": "geonear",
+      "invocation": "`compat(geonear)`",
+      "reason": "Both output layouts preserve `strL` neighbor IDs, labels and long suffixes."
+    }
+  },
+  "ctsfill": {
+    "compat": {
+      "kind": "differential",
+      "reason": "Compare empty panels, full expansion order and generated row markers.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/ctsfill/reference_limits.do",
+          "anchor": "compat(tsfill)"
+        }
+      ],
+      "route": "Stata",
+      "target": "tsfill",
+      "invocation": "`compat(tsfill)`"
+    }
+  },
+  "civreghdfe_p": {
+    "compat": {
+      "kind": "differential",
+      "reason": "Compare weighted partial residuals with the original projection on held-out rows.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/civreghdfe/reference_controls.do",
+          "anchor": "residuals compat(ivreg2)"
+        }
+      ],
+      "route": "mixed",
+      "target": "ivreg2",
+      "invocation": "`residuals compat(ivreg2)`"
     }
   }
 }

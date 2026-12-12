@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "cdistinct##syntax"}{...}
 {viewerjumpto "Description" "cdistinct##description"}{...}
 {viewerjumpto "Options" "cdistinct##options"}{...}
@@ -17,7 +17,7 @@
 {p 8 12 2}{cmd:cdistinct} [{varlist}] {ifin}
 [{cmd:,} {opt miss:ing} {opt a:bbrev(#)} {opt j:oint}
 {opt min:imum(#)} {opt max:imum(#)} {opt sort(specification)}
-{opt w:idth(#)} {opt verbose} {opt threads(#)}]
+{opt w:idth(#)} {opt compat(distinct)} {opt verbose} {opt threads(#)}]
 
 {pstd}{cmd:by:} is allowed. {it:specification} is one of {opt a:lpha},
 {opt di:stinct}, or {opt t:otal}, optionally with {opt de:scending}.
@@ -41,6 +41,9 @@ versions of {cmd:distinct}.
 {pstd}{cmd:cdistinct} counts distinct values exactly, {cmd:strL} values of any
 length and binary ones included: values the plugin cannot read (over 2,045
 bytes, or binary) are counted through their ranks in Stata's sort order.
+
+{pstd}Above 2,147,483,647 observations in memory, {cmd:cdistinct} calls
+the installed {cmd:distinct}, even with a smaller selection.
 
 {marker options}{...}
 {title:Options}
@@ -110,6 +113,9 @@ the case in which no observation satisfies {cmd:if} and {cmd:in}.
 
 {marker remarks}{...}
 {title:Remarks}
+
+{pstd}
+{opt compat(distinct)} uses installed {cmd:distinct} for its sorting, observation ranges and empty-data errors. Use a marker with {cmd:if} to fix the sample.
 
 {pstd}{cmd:cdistinct} follows {cmd:distinct} 1.4.3. SSC distributes an older
 version, 1.2.1, with a different table and different defaults; see
@@ -185,10 +191,9 @@ it displays a different table, uses different defaults for {cmd:abbrev()} and
 not reimplement {cmd:distinctgen}, the package's companion command.
 
 {pstd}
-{cmd:cdistinct} follows this version even if another version of {cmd:distinct}
-is installed. {cmd:which distinct} shows the version installed on your
-machine. {help ctools##acknowledgments:help ctools} lists the pinned versions
-of all ctools commands.
+{cmd:which distinct} shows the version installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:cdistinct} at

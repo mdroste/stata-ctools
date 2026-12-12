@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! original: Stata's sample (sample.ado 2.4.0, January 20, 2021)
 *! original: see help csample for details
 
@@ -17,13 +17,6 @@ program define csample, byable(onecall)
         exit
     }
 
-    * Check observation limit (Stata plugin API limitation)
-    if _N > 2147483647 {
-        di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
-        di as error "This is a limitation of Stata's plugin API"
-        exit 920
-    }
-
     * sample # [, count] as in sample, where count makes # a number of
     * observations; count(#) is the older ctools form of the same thing.
     * pduplicates() sets how many uniforms sample draws to avoid ties; the
@@ -34,7 +27,7 @@ program define csample, byable(onecall)
     local 0 `"`cmdline'"'
     if `paren' {
         syntax [anything(name=percent)] [if] [in], [Count(numlist integer max=1 >=0) ///
-            BY(varlist) Verbose THReads(integer 0) PDUPlicates(real 1e-4)]
+            BY(varlist) Verbose THReads(integer 0) PDUPlicates(real 1e-4) COMPAT(string)]
         if "`percent'" != "" {
             di as error "csample: cannot specify both # and count()"
             exit 198
@@ -42,7 +35,7 @@ program define csample, byable(onecall)
     }
     else {
         syntax [anything(name=percent)] [if] [in], [Count ///
-            BY(varlist) Verbose THReads(integer 0) PDUPlicates(real 1e-4)]
+            BY(varlist) Verbose THReads(integer 0) PDUPlicates(real 1e-4) COMPAT(string)]
         if "`percent'" == "" {
             di as error "csample: must specify # or count(#)"
             exit 198
@@ -54,6 +47,28 @@ program define csample, byable(onecall)
             local percent
         }
     }
+    * Delegate before drawing a seed or creating a single temporary variable.
+    if "`compat'" != "" {
+        if "`compat'" != "sample" error 198
+        if !inrange(`threads', 0, 256) error 198
+        local size `percent'
+        if "`count'" != "" {
+            local size `count'
+            local draw count
+        }
+        if "`by'" != "" local groups by(`by')
+        if _by() local prefix by `_byvars':
+        version `=_caller()', missing: `prefix' sample `size' `if' `in', `draw' `groups' pduplicates(`pduplicates')
+        exit
+    }
+
+    * Check observation limit (Stata plugin API limitation)
+    if _N > 2147483647 {
+        di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
+        di as error "This is a limitation of Stata's plugin API"
+        exit 920
+    }
+
     * verbose: wall-clock stamps around the plugin call (shown by
     * _csample_timing)
     local __timing = "`verbose'" != ""
@@ -244,8 +259,16 @@ program define csample, byable(onecall)
     * Pass keep_idx so C code knows which variable to write to
     if `__timing' quietly _ctools_clock __ct_call
     nobreak {
-    plugin call ctools_plugin `allvars' `touse', ///
+    capture noisily plugin call ctools_plugin `allvars' `touse', ///
         "csample `threads_opt' `keep_idx' `nby' `by_indices' `opts'"
+    if _rc {
+        local rc = _rc
+        foreach field in nobs kept compacted dropped ngroups threads threads_max openmp_enabled ///
+            time_load time_sort time_sample time_store time_total time_parse time_compact time_cleanup {
+            capture scalar drop _csample_`field'
+        }
+        exit `rc'
+    }
     if `__timing' quietly _ctools_clock __ct_post
 
     * Drop observations where __keep == 0
@@ -309,7 +332,8 @@ end
 * sample under version # (6 or earlier), without the ctools-only options
 program define _csample_version6
     gettoken c 0 : 0
-    syntax [anything(everything)] [, Verbose THReads(integer 0) *]
+    syntax [anything(everything)] [, Verbose THReads(integer 0) COMPAT(string) *]
+    if !inlist("`compat'", "", "sample") error 198
     if `"`options'"' != "" local options `", `options'"'
     version `c', missing: sample `anything' `options'
 end

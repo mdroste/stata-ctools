@@ -1,17 +1,10 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! original: Stata's export delimited (export_delimited.ado 1.0.9, June 13, 2020)
 *! original: Stata's export excel (export_excel.ado 1.1.1, July 30, 2018)
 *! original: see help cexport for details
 
 program define cexport, rclass
     version 14.1
-
-    * Check observation limit (Stata plugin API limitation)
-    if _N > 2147483647 {
-        di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
-        di as error "This is a limitation of Stata's plugin API"
-        exit 920
-    }
 
     * Parse the subcommand
     gettoken subcmd 0 : 0, parse(" ,")
@@ -20,6 +13,14 @@ program define cexport, rclass
     if inlist("`subcmd'", "exc", "exce") local subcmd "excel"
 
     if "`subcmd'" == "sasxport" & _caller()<16 local subcmd "sasxport5"
+    * Even an in range can have endpoints outside the SPI's signed index.
+    * Some Stata writers preserve or copy the data. Never opt into that
+    * expense implicitly, even for a request the plugin cannot run.
+    if _N > 2147483647 & "`subcmd'" != "excel" {
+        version `=_caller()': _cexport_large `subcmd' `macval(0)'
+        return add
+        exit
+    }
     if "`subcmd'" == "shp" {
         _cio_shp_export `0'
         return add
@@ -46,7 +47,7 @@ program define cexport, rclass
 
     if "`subcmd'" == "excel" {
         * Dispatch to Excel export handler
-        cexport_excel `macval(0)'
+        version `=_caller()': cexport_excel `macval(0)'
         return add
         exit
     }
@@ -555,6 +556,42 @@ program define cexport, rclass
     local __ct_elapsed99 = 0
 end
 
+program define _cexport_large, rclass
+    version 14.1
+    gettoken kind 0 : 0, parse(" ,")
+    local supported = inlist("`kind'", "delimited", "dbase", "sasxport5", "sasxport8", "spss", "shp")
+    if "`kind'" == "sas" {
+        capture which export_sas
+        local supported = !_rc
+    }
+    if !`supported' {
+        di as error "cexport `kind': the plugin cannot index more than 2,147,483,647 observations"
+        exit 920
+    }
+    syntax anything(everything equalok) [, COMPAT(string) *]
+    if "`compat'" == "" {
+        di as error "cexport: the plugin cannot index more than 2,147,483,647 observations"
+        di as error "specify compat(export) to use Stata's writer, subject to its format and memory limits"
+        exit 920
+    }
+    if "`compat'" != "export" error 198
+    if "`kind'" == "sasxport5" {
+        * Native may remove output files on an empty selection. Keep the
+        * no-overwrite guarantee even when the plugin cannot index the data.
+        local submitted : copy local anything
+        local args : copy local options
+        syntax [anything] [using/] [if] [in] [, REPLACE COMPAT(string) *]
+        if "`replace'" != "" & `: length local if' {
+            di as error "cannot replace XPORT5 files for a conditional export above 2,147,483,647 observations"
+            exit 920
+        }
+        local anything : copy local submitted
+        local options : copy local args
+    }
+    version `=_caller()': export `kind' `macval(anything)', `macval(options)'
+    return add
+end
+
 /*******************************************************************************
  * cexport_excel: Export to Excel (.xlsx) files
  *
@@ -570,19 +607,45 @@ end
 program define cexport_excel, rclass
     version 14.1
 
-    * Check observation limit (Stata plugin API limitation)
-    if _N > 2147483647 {
-        di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
-        di as error "This is a limitation of Stata's plugin API"
-        exit 920
-    }
-
     * Support both "using filename" and just "filename" (like export excel does)
     * Abbreviations as export excel takes them (sh(), date(), miss())
     syntax [anything] [using/] [if] [in], [SHeet(string asis) FIRSTrow(string) ///
         REPLACE DATAfmt DATEstring(string) NOLabel Verbose ///
         CELL(string) MISSing(string) KEEPCELLfmt THReads(integer 0) ///
-        SHEETMODify SHEETREPlace LOCALE(string)]
+        SHEETMODify SHEETREPlace LOCALE(string) COMPAT(string)]
+    if "`compat'" != "" {
+        if "`compat'" != "export" error 198
+        * An apparently successful native edit can leave an unreadable
+        * BIFF5 file or omit the edit to a chart. Only create a new book
+        * or explicitly replace the entire file through this route.
+        if "`replace'" == "" {
+            local target `"`macval(using)'"'
+            if `: length local target' == 0 {
+                gettoken target rest : anything
+                if `: length local rest' error 198
+            }
+            _ctools_home target `"`macval(target)'"'
+            mata: st_local("target", st_local("target") + (strpos(pathbasename(st_local("target")), ".") ? "" : ".xlsx"))
+            capture confirm new file `"`macval(target)'"'
+            if _rc {
+                di as error "compat(export) cannot edit an existing workbook. Use cexport excel without compat() for worksheet edits."
+                exit 602
+            }
+        }
+        * Use the original syntax, including quoted sheet names. Do not
+        * pre-evaluate qualifiers or create a marker in the exported data.
+        syntax anything(everything equalok) [, COMPAT(string) *]
+        version `=_caller()': export excel `macval(anything)', `macval(options)'
+        return add
+        exit
+    }
+    if _N > 2147483647 {
+        di as error "cexport excel: specify compat(export) above 2,147,483,647 observations"
+        exit 920
+    }
+    if `: length local locale' {
+        di as text "note: cexport excel writes Unicode independent of locale(). For Stata's locale handling specify compat(export)."
+    }
     if `: length local datestring' {
         if !regexm(`"`macval(datestring)'"', "^%-?(t[cdwmyqhCb]|d)") {
             di as error "datestring() requires a Stata date or time display format"
@@ -965,6 +1028,10 @@ program define cexport_excel, rclass
                 if inlist(substr("`custom'", 1, 1), "H", "h", "a") | inlist(substr("`custom'", 1, 2), "MM", "mm") local is_date = 4
                 if strpos("`custom'", "s") local is_date = 2
             }
+            if substr("`fmt'",1,3) == "%-t" | inlist("`unit'", "b", "g") | `is_date' == 2 | ("`unit'" == "C" & "`excel_engine'" == "cexport_xls") {
+                local representation = cond("`unit'" == "g", "a plain number", "an Excel date or time")
+                di as text "note: `origvar' (`fmt') is written as `representation'. Stata's export excel uses a different representation."
+            }
         }
         if `isnum' & !`is_date' & "`keepcellfmt'" == "" {
             local is_date = 6
@@ -1023,7 +1090,7 @@ program define cexport_excel, rclass
         exit 603
     }
     if `export_rc' {
-        di as error "Error exporting XLSX data (rc=`export_rc')"
+        di as error "Error exporting Excel data (rc=`export_rc')"
         exit `export_rc'
     }
 
@@ -1124,29 +1191,43 @@ program define _cio_export, rclass
     local syntax_opts "REPLACE"
     if "`kind'"=="spss" local syntax_opts "`syntax_opts' NOVALLabels"
     * export sasxport5 takes val() for vallabfile()
-    if "`kind'"=="sasxport5" local syntax_opts "`syntax_opts' REName VALlabfile(string)"
-    if "`kind'"=="sasxport8" local syntax_opts "`syntax_opts' VALLabfile"
+    if "`kind'"=="sasxport5" local syntax_opts "`syntax_opts' REName VALlabfile(string) COMPAT(string)"
+    if "`kind'"=="sasxport8" local syntax_opts "`syntax_opts' VALLabfile COMPAT(string)"
     if "`kind'"=="dbase" local syntax_opts "`syntax_opts' VERsion(string) DATAFmt ORIGDBFDATE"
     capture syntax [varlist] [if] [in] using/ [, `syntax_opts']
     if _rc {
         local 0 `"using `macval(0)'"'
         syntax [if] [in] using/ [, `syntax_opts']
     }
-    * Stata answers an if one observation at a time. Without one the plugin
-    * takes every observation in range; an if is marked and passed last, as a
-    * sample marker the plugin reads in parallel. The plugin reports the count.
+    if !inlist("`compat'", "", "export") {
+        di as error "specify compat(export)"
+        exit 198
+    }
+    * A positional filename leaves varlist empty. Capture the source schema
+    * before creating any marker, which must never become an output column.
+    if "`varlist'" == "" unab varlist : _all
     local touse ""
     local __cio_select "skipif"
-    if `"`if'"' != "" {
+    if "`kind'" == "dbase" {
+        local source_k = c(k)
+        if "`in'" != "" & `: length local if' {
+            mata: _cio_dbf_condition()
+        }
+    }
+    if "`compat'" == "export" & "`kind'" == "sasxport8" & (`: length local if' | "`in'" != "") {
+        * Native XPORT8 marks out missing and string variables on this path.
+        marksample touse
+        local __cio_select "touse"
+    }
+    else if `: length local if' {
         marksample touse, novarlist
         local __cio_select "touse"
     }
-    if "`varlist'" == "" unab varlist : _all
     * dBase limits, checked as export dbase does: the variable count of the
     * selection and of the dataset, names, string widths, then the
     * observation width of the selection (c(width) after keeping it).
     if "`kind'"=="dbase" {
-        if `: word count `varlist'' > 255 | c(k) > 255 {
+        if `: word count `varlist'' > 255 | `source_k' > 255 {
             di as error "too many variables specified"
             di as error "    Number of variables must be less than 255."
             exit 103
@@ -1274,7 +1355,18 @@ program define _cio_export, rclass
     * the date of the period's first day. Keep source metadata and convert
     * only the values passed to the writer; version 5 transport retains Stata
     * units.
-    if inlist("`kind'","spss","sasxport8","sas") {
+    local operation export
+    * Older writers replace an existing file with an empty XPORT5 dataset.
+    * Require a writer that checks the sample before opening any destination.
+    if "`kind'"=="sasxport5" & (`: length local if' | _N==0) local operation exportxpt5
+    if inlist("`kind'","spss","sasxport8","sas") & c(k) + `__cio_nvar' > c(maxvar) {
+        * No room to guarantee one slot per conversion. Keep the original
+        * variables and convert in the writer. An old plugin rejects this
+        * operation instead of interpreting raw periods as ordinary dates.
+        local operation exportdates
+        mata: _cio_leap_ends()
+    }
+    else if inlist("`kind'","spss","sasxport8","sas") {
         local exportvars ""
         foreach v of local varlist {
             local fmt : format `v'
@@ -1310,7 +1402,7 @@ program define _cio_export, rclass
     _ctools_load
     capture program ctools_plugin, plugin using("`__ctools_plugin'")
     if _rc != 0 & _rc != 110 exit 601
-    capture noisily plugin call ctools_plugin `exportvars' `touse' `in', "cio export `kind' `__cio_select'"
+    capture noisily plugin call ctools_plugin `exportvars' `touse' `in', "cio `operation' `kind' `__cio_select'"
     * A write-protected destination (plugin r(608)) gives native's code and text
     if _rc == 608 {
         if inlist("`kind'","spss","sasxport8") {
@@ -1325,12 +1417,87 @@ program define _cio_export, rclass
         exit cond(inlist("`kind'","spss","sasxport8","dbase"),602,608)
     }
     if _rc exit _rc
+    if "`kind'"=="sasxport5" & `__cio_N' == 0 {
+        if "`compat'" == "export" error 2000
+        di as text "no observations selected; no XPORT file or label files written"
+        return scalar N = 0
+        return scalar k = `__cio_nvar'
+        exit
+    }
     return local filename : copy local using
     return scalar N = `__cio_N'
     return scalar k = `__cio_nvar'
     di as text `"file `macval(using)' saved"'
 end
 mata:
+/* The dBase reference applies in before if. For positional expressions,
+   use the normalized numeric range from syntax. Leave quoted tokens and
+   longer names alone. Only variable subscripts, never matrix elements,
+   refer to the restricted dataset. The marker is still made in one pass. */
+void _cio_dbf_condition()
+{
+    transmorphic t
+    string scalar expr, offset, n, index
+    string rowvector a
+    real rowvector range
+    real scalar j, k, b, level
+    expr = st_local("if")
+    if (!strpos(expr, "_n") & !strpos(expr, "_N") & !strpos(expr, "[")) return
+    range = strtoreal(tokens(subinstr(substr(st_local("in"), 4, .), "/", " ")))
+    if (cols(range)==1) range = range, range
+    if (range[1]==1 & range[2]==st_nobs()) return
+    offset = strtrim(strofreal(range[1] - 1, "%21.0f"))
+    n = strtrim(strofreal(range[2] - range[1] + 1, "%21.0f"))
+    t = tokeninit("", (" ",char(9),"(",")","[","]",",","&","|","!","=","<",">","+","-","*","/","^","~"), (char(34)*2,char(96)+char(34)*2+char(39)))
+    tokenset(t, expr)
+    a = tokengetall(t)
+    for (j = cols(a); j > 0; j--) {
+        if (a[j] == "_n") a[j] = "(_n-" + offset + ")"
+        else if (a[j] == "_N") a[j] = n
+        else if (a[j] == "[" & j > 1) {
+            b = j - 1
+            while (b > 1 & strtrim(a[b]) == "") b--
+            if (missing(_st_varindex(a[b], 1))) continue
+            level = 1
+            for (k = j+1; k <= cols(a); k++) {
+                if (a[k] == "[") level++
+                if (a[k] == "]") level--
+                if (!level) break
+                /* The bounds test and the subscript must see the same
+                   index. Never evaluate a random draw twice. */
+                if (a[k] == "(") {
+                    b = k-1
+                    while (b > j & strtrim(a[b])=="") b--
+                    if (anyof(("uniform","runiform","runiformint","rbeta","rbinomial",
+                        "rcauchy","rchi2","rexponential","rgamma","rhypergeometric",
+                        "rigaussian","rlaplace","rlogistic","rnbinomial","rnormal",
+                        "rpoisson","rt","rweibull","rweibullph"), a[b])) {
+                        errprintf("dBase with if and in requires deterministic observation subscripts\n")
+                        exit(198)
+                    }
+                }
+            }
+            if (k > cols(a) | k == j+1) continue
+            index = invtokens(a[|j+1 \ k-1|], "")
+            a[j] = "[cond(inrange(int(" + index + "),1," + n + ")," + offset + "+int("
+            a[k] = "),0)]"
+        }
+    }
+    st_local("if", invtokens(a, ""))
+}
+
+/* Ask Stata for its leap calendar. Each increase in the difference
+   between the two clock scales at a month boundary ends a leap second. */
+void _cio_leap_ends()
+{
+    real colvector d, delta, ends
+    d = dofm(ym(1972,1)::ym(year(date(c("current_date"), "DMY"))+1,1))
+    ends = Cofd(d)
+    delta = ends - cofd(d)
+    ends = select(ends, delta :> (0 \ delta[1..rows(delta)-1]))
+    st_local("__cio_leaps", invtokens(strtrim(strofreal(ends', "%21.0f"))))
+}
+
 void _cio_label_metadata(real scalar j,string scalar set) {
     real colvector values
     string colvector text

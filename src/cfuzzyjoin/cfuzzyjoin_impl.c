@@ -11,6 +11,7 @@
     _cfuzzyjoin_*, which the ado file reads.
 */
 
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,8 +39,9 @@ static int strl_has_long(int idx)
 {
     const ST_int in1 = SF_in1(), in2 = SF_in2();
     int found = 0;
-    for (ST_int obs = in1; obs >= 1 && obs <= in2; obs++)
+    for (int64_t row = in1; row >= 1 && row <= in2; row++)
     {
+        const ST_int obs = (ST_int)row;
         if (SF_var_is_binary(idx, obs))
             return 0;
         if (SF_sdatalen(idx, obs) > CFJ_STR_MAXLEN)
@@ -48,8 +50,7 @@ static int strl_has_long(int idx)
     return found;
 }
 
-/* Fill a stand-in column with complete strL text. Only match opts into
- * long values; link/group retain their existing input contract. */
+/* Fill a stand-in column with complete strL text. */
 static stata_retcode load_strl_cut(ctools_filtered_data *fd, size_t j, int idx, int allow_long)
 {
     stata_variable *v = &fd->data.vars[j];
@@ -70,7 +71,7 @@ static stata_retcode load_strl_cut(ctools_filtered_data *fd, size_t j, int idx, 
     {
         const ST_int obs = fd->obs_map ? (ST_int)fd->obs_map[i] : SF_in1() + (ST_int)i;
         ST_int len = SF_sdatalen(idx, obs);
-        if (len < 0)
+        if (len < 0 || len == INT_MAX)
         {
             rc = STATA_ERR_STATA_READ;
             break;
@@ -93,7 +94,7 @@ static stata_retcode load_strl_cut(ctools_filtered_data *fd, size_t j, int idx, 
             break;
         }
         if (!allow_long && (size_t)len > CFJ_STR_MAXLEN) {
-            SF_error("cfuzzyjoin: strL text longer than 2045 bytes is not supported; shorten the matching variable explicitly\n");
+            SF_error("cfuzzyjoin: strL text longer than 2045 bytes is not supported; use group, longtext for long grouping strings or shorten the identifier\n");
             rc = STATA_ERR_INVALID_INPUT;
             break;
         }
@@ -126,7 +127,7 @@ stata_retcode cfj_load(ctools_filtered_data *fd, int first, int count, int flags
 
     /* strL variables with values the loader does not read (over 2,045
      * bytes): the loader reads a stand-in variable in their place, then
-     * they are checked here and rejected rather than silently truncated */
+     * load_strl_cut reads their full bytes for the supported roles */
     unsigned char cut[4096];
     int ncut = 0, standin = 0;
     for (int j = 0; j < count; j++)

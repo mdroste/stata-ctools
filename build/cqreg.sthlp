@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "cqreg##syntax"}{...}
 {viewerjumpto "Description" "cqreg##description"}{...}
 {viewerjumpto "Options" "cqreg##options"}{...}
@@ -49,7 +49,9 @@
 {syntab:Optimization}
 {synopt:{opt tol:erance(#)}}convergence tolerance in normalized response units; default is {cmd:tolerance(1e-12)}{p_end}
 {synopt:{opt max:iter(#)}}maximum iterations; default is {cmd:maxiter(200)}{p_end}
-{synopt:{opt wls:iter(#)}, {opt iter:ate(#)}, {opt trace}}{cmd:qreg}'s options, checked as in {cmd:qreg}; see {help cqreg##qregopts:below}{p_end}
+{synopt:{opt iter:ate(#)}}set the same per-solve limit as {opt maxiter()}{p_end}
+{synopt:{opt compat(qreg)}}use Stata's solver, iteration trace and inference{p_end}
+{synopt:{opt wls:iter(#)}, {opt trace}}{cmd:qreg}'s options, checked as in {cmd:qreg}; see {help cqreg##qregopts:below}{p_end}
 {synopt:{opt nopreprocess(#)}}# > 0 turns off the preprocessing of large samples; default is {cmd:nopreprocess(0)}{p_end}
 {synoptline}
 {p 4 6 2}
@@ -88,6 +90,10 @@ report different coefficients with the same quantile loss, stored in
 {cmd:e(sum_adev)}. {cmd:cqreg} checks for alternative solutions and reports
 those it finds; see {help cqreg##methods:Methods and formulas} for the limits
 of this check.
+
+{pstd}
+Above 2,147,483,647 observations in memory, {cmd:cqreg} uses {cmd:qreg}
+with its own syntax, solver and inference, even for a smaller selection.
 
 
 {marker options}{...}
@@ -217,8 +223,8 @@ variables and estimate again.
 {phang}
 {opt maxiter(#)} sets the maximum number of iterations of the interior-point
 algorithm. The default is 200. If the algorithm fails to converge or cannot
-calculate finite estimates, {cmd:cqreg} returns error 430 without storing new
-estimates.
+calculate finite estimates, {cmd:cqreg} leaves previous estimates in place. Solver
+nonconvergence gives error 498 with {opt iterate()} and 430 otherwise.
 
 {phang}
 {opt nopreprocess(#)} with # > 0 turns off the preprocessing that {cmd:cqreg}
@@ -231,19 +237,25 @@ values are not allowed.
 
 {marker qregopts}{...}
 {phang}
-{opt wlsiter(#)}, {opt iterate(#)} and {opt trace} are {cmd:qreg}'s options
-for its simplex solver: the weighted least-squares iterations of its starting
-values, its iteration limit, and a trace of the coefficients at each iteration.
-{cmd:cqreg} checks them as {cmd:qreg} does ({it:#} must be a positive integer;
-error 198 otherwise). The interior-point solver uses neither starting values
-nor {opt iterate()} (its limit is {opt maxiter()}); with a unique solution the
-estimates are the same. {opt trace} shows the iteration log line and the
-coefficients at the solution.
+{opt iterate(#)} sets the same positive limit as {opt maxiter(#)}. Different
+limits give error 198. Each preprocessing solve, retry and auxiliary fit
+has its own limit. The interior-point solver and {cmd:qreg}'s simplex
+solver count different steps.
 
 {phang}
-Under {cmd:version 12} or earlier, {cmd:qreg} reports its old standard errors
-(and accepts {opt aweight}s); {cmd:cqreg} reports those of {cmd:qreg} in
-version 13 and later, with a note.
+{opt wlsiter(#)} must be positive and has no effect on the interior-point
+start. {opt trace} shows the final log line and coefficients.
+
+{phang}
+Use {opt compat(qreg)} with {cmd:qreg} syntax for weighted least-squares
+starts, the full iteration trace and the original-unit cluster threshold
+in {cmd:vce(excluster id)}. The resulting estimates belong to {cmd:qreg}.
+Use {cmd:qreg} for replay. Under {cmd:version 12} or earlier, the original
+command handles historical standard errors and {opt aweight}s automatically.
+
+{pstd}
+Use {cmd:bayes: qreg} and {cmd:mfp: qreg} directly. These prefixes
+check the command name before the estimator reads its options.
 
 {marker prediction}{...}
 {title:Prediction}
@@ -477,10 +489,9 @@ help file.
 {p2colreset}{...}
 
 {pstd}
-{cmd:cqreg} follows {cmd:qreg} as it behaves in this Stata release.
-{cmd:which qreg} shows the version of {cmd:qreg.ado} in your Stata.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+{cmd:which qreg} shows the version installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:cqreg} at

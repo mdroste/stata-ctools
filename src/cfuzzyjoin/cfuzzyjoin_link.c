@@ -318,7 +318,46 @@ typedef struct
 typedef struct
 {
     double minscore, minbigram, biscale;
+    double exact_add;
 } params;
+
+static double match_add(const params *par, double b)
+{
+    return .5 * (b * b) +
+           (b > par->minbigram ? par->biscale * pow(b - par->minbigram, 1.0 / 3.0) : 0.0);
+}
+
+/* Score ceiling when the first comparison is in reclink's full-penalty
+ * branch (b < minbigram - .2, neither value missing). Further penalties
+ * can only decrease the score for nonnegative weights. Bound M in the
+ * original field order, rounding to float after every addition as below.
+ *
+ * A repeated master bigram can make b exceed one. The count is at most
+ * mlen - 1, so b <= 2 even then (the prefix adjustment moves it towards
+ * one). Thus both .5*b^2 and the cube root are bounded by two. */
+static float weak_first_ceiling(const varspec *spec, int k, const params *par)
+{
+    const double cutoff = par->minbigram - .2;
+    if (spec[0].req || !(cutoff > 0 && par->minbigram <= 1 && par->biscale >= 0))
+        return INFINITY;
+    const float penalty = (float)spec[0].wnm;
+    if (!(penalty > 0 && isfinite(penalty)))
+        return INFINITY;
+    float M = 0;
+    for (int i = 0; i < k; i++)
+    {
+        const varspec *s = &spec[i];
+        if (!(s->wm >= 0 && s->wnm >= 0))
+            return INFINITY;
+        double add = 1;
+        if (i == 0)
+            add = .5 * (cutoff * cutoff);
+        else if (!s->req)
+            add = s->kind == KIND_BIGRAM ? 2.0 + par->biscale * 2.0 : par->exact_add;
+        M = (float)((double)M + s->wm * add);
+    }
+    return isfinite(M) ? (float)((double)M / ((double)M + (double)penalty)) : INFINITY;
+}
 
 static inline uint16_t bigram_code(const unsigned char *s)
 {
@@ -338,21 +377,38 @@ static int contains(const char *hay, size_t lh, const char *needle, size_t ln)
     return 0;
 }
 
+/* Keep the small insertion sort for ordinary names. Long strL values
+ * can contain millions of bigrams in arbitrary order. */
+static int compare_bigram(const void *a, const void *b)
+{
+    return (int)*(const uint16_t *)a - (int)*(const uint16_t *)b;
+}
+
 /* bigram1: the master string ms (mlen bytes, its bigram counts in mcnt)
  * against the using string us */
 static float bigram_score(const char *ms, size_t mlen, const uint16_t *mcnt, const char *us,
                           size_t slen, const uint16_t *ucode, size_t nucode)
 {
+    if (slen == UINT16_MAX) slen = strlen(us);
     if (slen == 0)
         return 0.0f;
-    if (slen == mlen && !memcmp(ms, us, mlen))
+    if (slen == mlen && ms[0] == us[0] && !memcmp(ms, us, mlen))
         return 1.0f;
     float gen = 0.0f;
     if (mlen > 2)
     {
         uint32_t c = 0;
-        for (size_t j = 0; j < nucode; j++)
-            c += mcnt[ucode[j]];
+        if (mlen <= UINT16_MAX)
+        {
+            for (size_t j = 0; j < nucode; j++)
+                c += mcnt[ucode[j]];
+        }
+        else
+        {
+            const uint32_t *wide = (const uint32_t *)(const void *)mcnt;
+            for (size_t j = 0; j < nucode; j++)
+                c += wide[ucode[j]];
+        }
         gen = (float)c;
         /* gen*2/(slen+mlen-2), read by Stata as gen*(2/(slen+mlen-2)) */
         gen = (float)((double)gen * (2.0 / ((double)slen + (double)mlen - 2.0)));
@@ -365,12 +421,10 @@ static float bigram_score(const char *ms, size_t mlen, const uint16_t *mcnt, con
             gen = (float)((double)(mlen < slen ? mlen : slen) / ((double)mlen + (double)slen - 1.0));
     }
     int wink = 0;
-    for (size_t i = 1; i <= 4; i++)
-    {
-        size_t a = i < slen ? i : slen, b = i < mlen ? i : mlen;
-        if (a == b && !memcmp(us, ms, a))
-            wink++;
-    }
+    /* Equal strings returned above. The matching prefixes are exactly
+     * the initial run of equal, non-NUL bytes, capped at four. */
+    while (wink < 4 && ms[wink] && ms[wink] == us[wink])
+        wink++;
     /* gen + wink*(1-gen)/10, read as gen + wink*((1-gen)/10) */
     gen = (float)((double)gen + (double)wink * ((1.0 - (double)gen) / 10.0));
     return gen;
@@ -420,10 +474,12 @@ typedef struct
     const params *par;
     int k;
     const ubigrams *ub; /* per variable (bigram ones) */
+    uint16_t *const *length; /* using string lengths by variable and combination */
     const int *bslot;   /* bigram table slot of each variable, -1 */
+    float weak_ceiling;
 } ctx;
 
-static float pair_score(const ctx *c, const mprep *mp, size_t mrow, uint32_t comb)
+static float pair_score(const ctx *c, const mprep *mp, size_t mrow, uint32_t comb, float top)
 {
     const size_t urow = c->comb_rep[comb];
     float M = 0.0f, NM = 0.0f;
@@ -446,7 +502,7 @@ static float pair_score(const ctx *c, const mprep *mp, size_t mrow, uint32_t com
                     const int b = c->bslot[i];
                     const char *us = sval(uv, urow);
                     const ubigrams *ub = &c->ub[i];
-                    bi = bigram_score(mp->mstr[b], mp->mlen[b], mp->mcnt[b], us, strlen(us),
+                    bi = bigram_score(mp->mstr[b], mp->mlen[b], mp->mcnt[b], us, c->length[i][comb],
                                       ub->code + ub->start[comb],
                                       cfj_bigram_count(ub, comb));
                 }
@@ -454,7 +510,11 @@ static float pair_score(const ctx *c, const mprep *mp, size_t mrow, uint32_t com
                     bi = same_value(mv, mrow, uv, urow) ? 1.0f : 0.0f;
                 const double b = (double)bi;
                 const double mb = c->par->minbigram;
-                double add = .5 * (b * b) + (b > mb ? c->par->biscale * pow(b - mb, 1.0 / 3.0) : 0.0);
+                /* A tie at top must be kept, a tie at minscore cannot be. */
+                if (i == 0 && !umiss && b < mb - .2 &&
+                    (c->weak_ceiling < top || c->weak_ceiling <= c->par->minscore))
+                    return -INFINITY;
+                double add = b == 1.0 ? c->par->exact_add : match_add(c->par, b);
                 M = (float)((double)M + sp->wm * add);
                 if (!umiss)
                 {
@@ -527,7 +587,7 @@ ST_retcode cfj_link_master(const char *args)
     cfj_opt_text(args, "id", idname, sizeof(idname));
     if (SF_nvars() < 2)
         return fail(198);
-    stata_retcode rc = cfj_load(&lk.mfd, 1, SF_nvars(), CTOOLS_LOAD_SKIP_IF);
+    stata_retcode rc = cfj_load(&lk.mfd, 1, SF_nvars(), CTOOLS_LOAD_SKIP_IF | CFJ_LOAD_LONG);
     if (rc)
         return fail(ctools_stata_rc(rc));
     lk.nm = lk.mfd.data.nobs;
@@ -683,6 +743,7 @@ ST_retcode cfj_link_using(const char *args)
     par.minscore = strtod(tx1, NULL);
     par.minbigram = strtod(tx2, NULL);
     par.biscale = strtod(tx3, NULL);
+    par.exact_add = match_add(&par, 1.0);
 
     /* per-variable specification */
     varspec spec[64];
@@ -719,9 +780,15 @@ ST_retcode cfj_link_using(const char *args)
     }
 
     const double t0 = ctools_timer_seconds();
-    stata_retcode rc = cfj_load(&lk.ufd, 1, 1 + k + p, CTOOLS_LOAD_SKIP_IF);
+    stata_retcode rc = cfj_load(&lk.ufd, 1, 1 + k + p, CTOOLS_LOAD_SKIP_IF | CFJ_LOAD_LONG);
     if (rc)
         return fail(ctools_stata_rc(rc));
+    /* Only keys and payloads have a full-text output route. */
+    if (is_str(&lk.ufd.data.vars[0]) && lk.ufd.data.vars[0].str_maxlen > 2045)
+    {
+        SF_error("cfuzzyjoin link: idusing() exceeds 2045 bytes\n");
+        return fail(198);
+    }
     const size_t nu = lk.ufd.data.nobs, nm = lk.nm;
     lk.p = p;
     for (int i = 0; i < k; i++)
@@ -921,9 +988,10 @@ ST_retcode cfj_link_using(const char *args)
     /* Bigrams of the using strings, per combination */
     ubigrams ub[64];
     memset(ub, 0, sizeof(ub));
+    uint16_t *length[64] = {0}; /* UINT16_MAX means read the full length */
     int bslot[64], nbig = 0;
     for (int i = 0; i < k; i++)
-        bslot[i] = spec[i].kind == KIND_BIGRAM ? nbig++ : -1;
+        bslot[i] = spec[i].kind == KIND_BIGRAM && !spec[i].req ? nbig++ : -1;
     for (int i = 0; i < k && !rc; i++)
     {
         if (bslot[i] < 0)
@@ -935,7 +1003,8 @@ ST_retcode cfj_link_using(const char *args)
             break;
         }
         ub[i].start = (size_t *)calloc(ncomb + 1, sizeof(size_t));
-        if (!ub[i].start)
+        length[i] = (uint16_t *)malloc((ncomb ? ncomb : 1) * sizeof(uint16_t));
+        if (!ub[i].start || !length[i])
         {
             rc = STATA_ERR_MEMORY;
             break;
@@ -944,6 +1013,7 @@ ST_retcode cfj_link_using(const char *args)
         for (size_t c = 0; c < ncomb; c++)
         {
             size_t l = strlen(sval(uv, crow[c]));
+            length[i][c] = l < UINT16_MAX ? (uint16_t)l : UINT16_MAX;
             if (!cfj_bigram_add(&total, l > 1 ? l - 1 : 0))
             {
                 rc = STATA_ERR_MEMORY;
@@ -961,14 +1031,16 @@ ST_retcode cfj_link_using(const char *args)
         for (size_t c = 0; c < ncomb; c++)
         {
             const unsigned char *s = (const unsigned char *)sval(uv, crow[c]);
-            size_t l = strlen((const char *)s);
+            size_t l = length[i][c];
+            if (l == UINT16_MAX) l = strlen((const char *)s);
             size_t from = at;
             for (size_t j = 0; j + 1 < l; j++)
                 ub[i].code[at++] = bigram_code(s + j);
             /* distinct codes: sort the run, drop repeats */
             size_t nrun = at - from;
             uint16_t *run = ub[i].code + from;
-            for (size_t a = 1; a < nrun; a++)
+            if (nrun > 128) qsort(run, nrun, sizeof(*run), compare_bigram);
+            else for (size_t a = 1; a < nrun; a++)
             {
                 uint16_t v = run[a];
                 size_t b = a;
@@ -998,7 +1070,9 @@ ST_retcode cfj_link_using(const char *args)
     cx.par = &par;
     cx.k = k;
     cx.ub = ub;
+    cx.length = length;
     cx.bslot = bslot;
+    cx.weak_ceiling = weak_first_ceiling(spec, k, &par);
 
     const int threads = ctools_get_max_threads();
     int team = threads;
@@ -1045,7 +1119,9 @@ ST_retcode cfj_link_using(const char *args)
                 if (bslot[v] < 0)
                     continue;
                 const int b = bslot[v];
-                mp.mcnt[b] = (uint16_t *)calloc(65536, sizeof(uint16_t));
+                const size_t width = lk.mfd.data.vars[1 + v].str_maxlen > UINT16_MAX
+                                         ? sizeof(uint32_t) : sizeof(uint16_t);
+                mp.mcnt[b] = (uint16_t *)calloc(65536, width);
                 mp.mstr[b] = (char *)malloc(lk.mfd.data.vars[1 + v].str_maxlen + 2048);
                 ok = mp.mcnt[b] != NULL && mp.mstr[b] != NULL;
             }
@@ -1132,14 +1208,23 @@ ST_retcode cfj_link_using(const char *args)
                     const unsigned char *s = (const unsigned char *)mp.mstr[b];
                     size_t l = mp.mlen[b];
                     uint16_t *t = mp.mcnt[b];
-                    for (size_t j = 0; j + 1 < l; j++)
-                        t[bigram_code(s + j)]++;
+                    if (l <= UINT16_MAX)
+                    {
+                        for (size_t j = 0; j + 1 < l; j++)
+                            t[bigram_code(s + j)]++;
+                    }
+                    else
+                    {
+                        uint32_t *wide = (uint32_t *)(void *)t;
+                        for (size_t j = 0; j + 1 < l; j++)
+                            wide[bigram_code(s + j)]++;
+                    }
                 }
                 float top = -1.0f;
                 size_t nbest = 0;
                 for (size_t q = 0; q < nc; q++)
                 {
-                    float s = pair_score(&cx, &mp, i, cand[q]);
+                    float s = pair_score(&cx, &mp, i, cand[q], top);
                     if (s > top)
                     {
                         top = s;
@@ -1155,8 +1240,17 @@ ST_retcode cfj_link_using(const char *args)
                     const unsigned char *s = (const unsigned char *)mp.mstr[bslot[v]];
                     size_t l = mp.mlen[bslot[v]];
                     uint16_t *t = mp.mcnt[bslot[v]];
-                    for (size_t j = 0; j + 1 < l; j++)
-                        t[bigram_code(s + j)] = 0;
+                    if (l <= UINT16_MAX)
+                    {
+                        for (size_t j = 0; j + 1 < l; j++)
+                            t[bigram_code(s + j)] = 0;
+                    }
+                    else
+                    {
+                        uint32_t *wide = (uint32_t *)(void *)t;
+                        for (size_t j = 0; j + 1 < l; j++)
+                            wide[bigram_code(s + j)] = 0;
+                    }
                 }
                 if (!((double)top > par.minscore))
                     continue;
@@ -1215,7 +1309,7 @@ ST_retcode cfj_link_using(const char *args)
         if (!rc)
         {
             lk.first = (uint32_t *)malloc((nm + 1) * sizeof(uint32_t));
-            size_t total = 0;
+            uint64_t total = 0;
             for (size_t i = 0; i < nm; i++)
             {
                 size_t e = nent[i + 1];
@@ -1223,7 +1317,10 @@ ST_retcode cfj_link_using(const char *args)
                     nmatched++;
                 total += e ? e : 1;
             }
-            lk.out = (entry *)malloc((total ? total : 1) * sizeof(entry));
+            if (!cfj_rows_fit(total))
+                SF_error("cfuzzyjoin link: output exceeds the plugin observation limit\n");
+            else
+                lk.out = (entry *)malloc((total ? (size_t)total : 1) * sizeof(entry));
             if (!lk.first || !lk.out)
                 rc = STATA_ERR_MEMORY;
             else
@@ -1303,6 +1400,7 @@ ST_retcode cfj_link_using(const char *args)
     {
         free(ub[i].start);
         free(ub[i].code);
+        free(length[i]);
     }
     for (int o = 0; o < norb; o++)
         vindex_free(&orb[o]);

@@ -37,6 +37,14 @@ retains additional variables; `keepids` retains category IDs as `__ID1__`,
 `__ID2__`, etc., and cluster IDs as `__CL1__`, etc. Failed calls restore the
 original data.
 
+A successful `clear` call replaces the Mata associative array
+`varlist_cache`. Each input term maps to a space-separated string of its
+actual output names in column order, including the leading blank used by
+`hdfe`. For example, after `chdfe y i.a, absorb(id) clear`, use
+`mata: asarray(varlist_cache, "i.a")` to find the transformed indicators.
+Use `tokens()` to split the result. A missing key returns the empty string.
+Failed calls and `generate()` leave the previous map intact.
+
 ## Fixed effects and sample
 
 `absorb()` accepts categorical variables, `i.var`, and interactions such as

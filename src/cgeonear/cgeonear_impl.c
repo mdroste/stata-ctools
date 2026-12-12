@@ -70,6 +70,7 @@ static int read_cfg(const char *args, cgeo_cfg *c, int *timing)
     c->miles = ctools_parse_bool_option(args, "miles");
     c->missing = SV_missval;
     *timing = ctools_parse_bool_option(args, "verbose");
+    c->diagnostics = *timing;
     int k = 0, limit = -1;
     if (ctools_parse_int_option(args, "nearcount", &k) != CTOOLS_PARSE_OK || k < 0)
         return 198;
@@ -232,6 +233,8 @@ static ST_retcode phase_compute(const char *args)
     SF_scal_save("__cgeonear_threads", (double)threads);
     if (timing)
     {
+        SF_scal_save("__cgeonear_tied_bases", (double)res.tied_bases);
+        SF_scal_save("__cgeonear_failed_pairs", (double)res.failed_pairs);
         SF_scal_save("__cgeonear_time_index", t1 - t0);
         SF_scal_save("__cgeonear_time_search", t2 - t1);
         CTOOLS_SAVE_THREAD_INFO("__cgeonear");

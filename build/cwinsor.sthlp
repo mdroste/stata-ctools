@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "cwinsor##syntax"}{...}
 {viewerjumpto "Description" "cwinsor##description"}{...}
 {viewerjumpto "Options" "cwinsor##options"}{...}
@@ -25,7 +25,7 @@
 
 {synoptset 24 tabbed}{...}
 {synopthdr}
-{synopt:{opt compat(winsor2|gstats)}}select explicit reference output policies{p_end}
+{synopt:{opt compat(winsor2|gstats)}}create new variables by default (see {help cwinsor##description:output and sample rules}){p_end}
 {synoptline}
 {syntab:Percentile options}
 {synopt:{opt c:uts(# #)}}lower and upper percentile cutoffs{p_end}
@@ -41,9 +41,9 @@
 
 {syntab:Output options}
 {synopt:{opt s:uffix(string)}}generate new variables with suffix{p_end}
-{synopt:{opt p:refix(string)}}generate new variables with prefix{p_end}
+{synopt:{opt pr:efix(name)}}generate new variables with a prefix. Also accepts {cmd:p(name)}{p_end}
 {synopt:{opt gen:erate(namelist)}}generate the named variables, one per source{p_end}
-{synopt:{opt replace}}replace existing variables (default); with new variables, overwrite existing ones{p_end}
+{synopt:{opt replace}}change sources in place or allow named targets to be overwritten{p_end}
 {synopt:{opt l:abel}}add the cuts to the variable labels, as {cmd:winsor2} does{p_end}
 
 {syntab:Data recovery}
@@ -80,10 +80,41 @@ versions of {cmd:winsor2} and {cmd:gstats winsor}.
 {* ctools-credit:end}{...}
 
 {pstd}
-Without {opt prefix()}, {opt suffix()} or {opt generate()}, the command changes
-the source variables. New variables inherit the source variable label, or its name when
-unlabeled. New variables are missing outside {cmd:if}/{cmd:in}; in-place changes
-leave observations outside that sample unchanged.
+{bf:Output and sample rules.} {cmd:cwinsor x} displays a note and changes
+{cmd:x} in place. Without an explicit output name, the rules are as follows.
+
+{p2colset 5 25 27 2}{...}
+{p2col:Mode}Target and storage{p_end}
+{p2line}
+{p2col:No {opt compat()}}Changes {cmd:x} with or without {opt replace}.
+Integer storage may be promoted. Excluded values are retained.{p_end}
+{p2col:{opt compat(winsor2)}}Creates {cmd:x_w} ({cmd:x_tr} with {opt trim}).
+Grouped winsorization uses Stata's default numeric type. Otherwise the new
+variable keeps the source type. {opt replace} changes {cmd:x} in place,
+subject to the exception below.{p_end}
+{p2col:{opt compat(gstats)}}Creates {cmd:x_w} ({cmd:x_tr} with {opt trim})
+in the source type. {opt replace} changes {cmd:x} in place and retains
+excluded values.{p_end}
+{p2line}
+{p2colreset}{...}
+
+{pstd}
+{bf:Warning.} With {cmd:compat(winsor2) by()} and {opt replace},
+winsorization sets values excluded by {cmd:if} or {cmd:in} to system
+missing ({cmd:.}). It does the same for extended missing values
+({cmd:.a} through {cmd:.z}), even inside the sample.
+{opt trim} preserves both. Omit {opt replace} to keep the source intact.
+
+{pstd}
+New variables are system missing outside the sample. Within the sample,
+{opt compat(gstats)} preserves extended missing values in new variables.
+The other modes store all missing values as system missing. New variables
+inherit the source variable's label, or its name if unlabeled.
+
+{pstd}
+{cmd:cwinsor} exits with error 920 if the dataset has more than
+2,147,483,647 observations, even when {cmd:if} or {cmd:in} selects a smaller
+sample.
 
 
 {marker options}{...}
@@ -96,8 +127,9 @@ leave observations outside that sample unchanged.
 For example, {cmd:cuts(5 95)} winsorizes at the 5th and 95th percentiles. This
 option takes precedence over {opt p()} and {opt q()}. Cutoffs must lie between
 0 and 100, the lower first. Use 0 or 100 to leave that tail unchanged. A
-reversed pair such as {cmd:cuts(99 1)} causes error 198, as in
-{cmd:gstats winsor} ({cmd:winsor2} exits with error 111).
+reversed pair such as {cmd:cuts(99 1)} causes error 198 by default and
+error 111 with {opt compat(winsor2)}. In that mode {cmd:cuts(0 100)}
+and {cmd:cuts(100 0)} leave the data unchanged and create no targets.
 
 {phang}
 {opt p(#)} specifies the lower percentile cutoff. The default is 1, meaning values
@@ -137,11 +169,18 @@ replacing the original variables. For example, {cmd:suffix(_w)} creates new
 variables {it:varname}_w containing the winsorized values.
 
 {phang}
-{opt prefix(string)} generates new variables with the specified prefix instead of
+{opt prefix(name)} generates new variables with the specified prefix instead of
 replacing the original variables. For example, {cmd:prefix(w_)} creates new
 variables w_{it:varname} containing the winsorized values. With {opt suffix()}
 too, as in {cmd:gstats winsor}, the new variables are
 {it:prefix}{it:varname}{it:suffix}.
+
+{pmore}
+Supply a name such as {cmd:w_}. With the default settings or
+{opt compat(gstats)}, a numeric argument such as {cmd:prefix(5)} sets
+the lower percentile just like {cmd:p(5)}. It supplies no output name,
+so {cmd:cwinsor x, prefix(5)} changes {cmd:x} in place.
+{opt compat(winsor2)} rejects {opt prefix()} and {cmd:p(name)}.
 
 {phang}
 {opt generate(namelist)} generates the named variables, the {it:i}th holding
@@ -150,15 +189,24 @@ It takes as many names as {it:varlist} has variables and cannot be combined with
 {opt suffix()} or {opt prefix()}.
 
 {phang}
-{opt replace} replaces the original variables with winsorized values. This is the
-default behavior when none of {opt suffix()}, {opt prefix()} and {opt generate()}
-is specified. With {opt suffix()}, {opt prefix()}, or {opt generate()},
-{opt replace} allows the new variables to overwrite existing ones, as in
-{cmd:gstats winsor}; without {opt replace}, an existing variable causes error
-110. An overwritten variable keeps its position in the dataset and otherwise
-matches what a new variable would get: values, storage type, label, and
-format, and missing outside the sample. A target may not be another source
-variable. A source variable may be its own target (for example,
+{opt replace} changes the source variables in place when no output names
+are specified. With {cmd:compat(winsor2) by()} and no {opt trim}, this
+also sets excluded values and extended missings to system missing ({cmd:.}).
+
+{pmore}
+With {opt suffix()}, {opt prefix()}, or {opt generate()}, {opt replace}
+allows named targets to overwrite existing variables. {opt compat(winsor2)}
+disallows this combination. Without {opt replace}, an existing target causes
+error 110 (111 with {opt compat(winsor2)}).
+An existing numeric target keeps its position in the dataset and receives
+the same label and format as a new target. Values outside the sample become
+missing. By default, the target takes the storage type of a new output.
+With {opt compat(gstats)}, it keeps its previous storage type, so an
+integer target can lose fractions.
+
+{pmore}
+A target may not be another source variable. A source may be its own
+target (for example,
 {cmd:generate(x) replace} for {cmd:x}) and is then winsorized in place, but
 not with {cmd:if}, {cmd:in}, or weights.
 
@@ -168,11 +216,14 @@ unlabeled), as {cmd:winsor2} writes them: {it:label}{cmd:-Winsor(p}{it:#}{cmd:,p
 or {cmd:-Trim(...)} with {opt trim}, with a 0 before a lower percentile below 1
 (for example {cmd:-Winsor(p0.5,p99)}). {cmd:winsor2} adds one more 0 for
 each further variable in {it:varlist} ({cmd:p00.5} for the second); {cmd:cwinsor}
-writes every label as {cmd:winsor2} writes the first.
+normally writes every label as {cmd:winsor2} writes the first.
+{opt compat(winsor2)} reproduces the additional zeros.
+{opt compat(gstats)} uses {cmd: - Winsor (p1, p99)} or
+{cmd: - Trimmed (p1, p99)} instead.
 
 {pstd}
-With {opt prefix()}, {opt generate()}, or weights (which only
-{cmd:gstats winsor} has), a new variable takes the display format of its
+With {opt compat(gstats)}, {opt prefix()}, {opt generate()}, or weights,
+a new variable takes the display format of its
 source variable, as in {cmd:gstats winsor}. Otherwise, it takes the default
 format of its storage type, as in {cmd:winsor2}.
 
@@ -248,6 +299,7 @@ unchanged. Unlike {cmd:gstats winsor}, {cmd:cwinsor} can replace the
 variables in place with weights, which is the default.
 
 {pstd}
+Without {opt compat(gstats)}, new variables follow these rules.
 New variables without {opt by()} retain the source storage type. With
 {opt by()}, unweighted winsorization using {opt suffix()} alone uses Stata's
 numeric default. With {opt generate()}, {opt prefix()}, or weights, double
@@ -256,32 +308,37 @@ retains the source type, except grouped long sources use double with
 {opt generate()}, {opt prefix()}, or weights.
 
 {pstd}
-In-place trimming retains the source type. In-place winsorization without
-{opt by()} promotes byte/int to float and long to double for fractional
-cutoffs. With weights and {opt by()}, in-place integer variables become
+In-place trimming retains the source type. Except with {opt compat(gstats)},
+in-place winsorization without {opt by()} promotes byte/int to float and
+long to double for fractional cutoffs. With weights and {opt by()},
+in-place integer variables become
 double. Ungrouped new integer outputs keep their integer type; recast the
 source to double first to retain fractional cutoffs.
 
 {pstd}
-Without weights and with {opt by()}, cutoffs are truncated for integer
-sources and rounded for float sources, as in {cmd:winsor2}. New variables
-are system missing where the source is missing.
+With {opt by()} and no weights, cutoffs are truncated for integer sources
+and rounded for float sources, as in {cmd:winsor2}. {opt compat(gstats)}
+uses the full-precision cutoffs before storing the results.
 
 
 {pstd}
 {opt compat(winsor2)} creates {cmd:_w} (or {cmd:_tr} with {opt trim}) targets
 when neither output names nor {opt replace} are specified. It rejects
 {opt suffix()} with {opt replace}, treats {cmd:cuts(0 100)} as a successful
-no-op, and accepts reversed cuts. With {opt by()} and {opt replace},
-winsorization clears excluded rows as {cmd:winsor2} does; trimming retains
-them. The excluded-row replacement uses a snapshot for rollback unless
-{opt fast} was requested. Weights, {opt prefix()} and {opt generate()} are
+no-op, and rejects reversed interior cuts such as {cmd:cuts(90 10)} with
+error 111. {cmd:cuts(100 0)} remains a no-op. A prefix, including {cmd:p(name)},
+is invalid in this mode. Grouped winsorization with {opt replace} and
+{cmd:if} or {cmd:in} uses a snapshot for rollback unless {opt fast} was
+requested. A successful run still sets excluded values to {cmd:.} as
+described under {help cwinsor##description:Description}.
+Weights, {opt prefix()}, {opt generate()} and {opt nomissing} are
 not part of this mode. Grouped percentile boundaries follow {cmd:egen}
 exactly, including its floating-point expression order.
 
 {pstd}
-{opt compat(gstats)} uses the same default suffixes and preserves source
-storage types and display formats in generated outputs, with or without
+{opt compat(gstats)} accepts {cmd:pr(name)} and {cmd:p(name)} as abbreviations
+of {opt prefix(name)}. It uses the same default suffixes and preserves source
+storage types and display formats in new variables, with or without
 {opt by()} or weights. Integer outputs therefore truncate fractional
 cutoffs. Both modes use the compiled percentile engine. Without
 {opt compat()}, the established ctools output defaults remain unchanged.
@@ -292,7 +349,7 @@ is not reproduced, including in this mode.
 {marker examples}{...}
 {title:Examples}
 
-{pstd}Basic winsorization at 1st and 99th percentiles (default):{p_end}
+{pstd}Change {cmd:price} in place at the 1st and 99th percentiles{p_end}
 {phang2}{cmd:. sysuse auto, clear}{p_end}
 {phang2}{cmd:. cwinsor price}{p_end}
 
@@ -308,6 +365,10 @@ is not reproduced, including in this mode.
 
 {pstd}Winsorize by groups:{p_end}
 {phang2}{cmd:. cwinsor price, by(foreign) generate(price_group)}{p_end}
+
+{pstd}Keep {cmd:price} intact and write grouped results to {cmd:price_sample}.
+Observations with missing {cmd:rep78} have missing {cmd:price_sample}.{p_end}
+{phang2}{cmd:. cwinsor price if rep78 < ., by(foreign) compat(winsor2) suffix(_sample)}{p_end}
 
 {pstd}Generate new variables instead of replacing:{p_end}
 {phang2}{cmd:. cwinsor price mpg, suffix(_w)}{p_end}
@@ -347,6 +408,10 @@ is not reproduced, including in this mode.
 {synopt:{cmd:r(maxJ)}}observations in the largest group{p_end}
 {synopt:{cmd:r(cutlow)}}lower percentile{p_end}
 {synopt:{cmd:r(cuthigh)}}upper percentile{p_end}
+
+{pstd}
+With {opt compat(winsor2)}, {cmd:cuts(0 100)} and {cmd:cuts(100 0)}
+return success with all five scalars set to missing.
 
 {pstd}
 When the {opt verbose} option is specified, timing information is displayed
@@ -399,10 +464,9 @@ which may have a newer development version.{p_end}
 {p2colreset}{...}
 
 {pstd}
-{cmd:cwinsor} follows these versions even if others are installed. {cmd:which}
-shows the version of each command installed on your machine.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+Use {cmd:which} to check the installed versions of the original ado-files.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:cwinsor} at

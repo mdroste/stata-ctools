@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "csplit##syntax"}{...}
 {viewerjumpto "Description" "csplit##description"}{...}
 {viewerjumpto "Options" "csplit##options"}{...}
@@ -39,6 +39,9 @@ See {help csplit##acknowledgments:Acknowledgments} for the authors and
 versions of {cmd:split}.
 {* ctools-credit:end}{...}
 
+{pstd}With {cmd:strL} input or more than 2,147,483,647 observations
+in memory, {cmd:csplit} calls Stata's {cmd:split}.
+
 {marker options}{...}
 
 {title:Options}
@@ -54,13 +57,16 @@ string are removed before splitting, and no other spaces are removed.
 
 {pstd}{opt notrim} retains outer spaces and requires explicit parse() strings.
 
-{pstd}{opt limit(#)} creates at most # fields; the remaining unsplit text is discarded.
+{pstd}{opt limit(#)} creates at most {it:#} output variables and discards
+the remaining fields. Specify a positive integer. The dataset must have
+room for the new variables under {help maxvar}.
 
-{pstd}{opt destring} converts the new variables to numeric with Stata's
+{pstd}{opt destring} converts the new variables to numeric using the rules of
 {help destring}. The options {opt force}, {opt float}, {opt ignore()}, and
-{opt percent} are passed to {cmd:destring} and are allowed only with
-{opt destring}; see {help destring}. Without {opt force}, a variable that
-contains nonnumeric values stays a string.
+{opt percent} require {opt destring}. Without {opt force}, a variable that
+contains nonnumeric values stays a string. For fixed-width input,
+{help cdestring} normally converts the fields together. If this would
+exceed {help maxvar}, Stata's {cmd:destring} converts them one at a time.
 
 {pstd}{opt threads(#)} sets the maximum number of threads (1–256).
 {cmd:threads(0)}, the default, uses the {help ctools##threads:ctools setting}.
@@ -127,10 +133,9 @@ Michael Blasnik for ideas contributed to an earlier jointly written program
 {p2colreset}{...}
 
 {pstd}
-{cmd:csplit} follows {cmd:split} as it behaves in this Stata release.
-{cmd:which split} shows the version of {cmd:split.ado} in your Stata.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+{cmd:which split} shows the version installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:csplit} at

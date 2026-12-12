@@ -32,20 +32,20 @@ list
 cfuzzyjoin link varlist using filename, idmaster(varname) idusing(varname) gen(newvar) ///
     [wmatch(numlist) wnomatch(numlist) orblock(varlist|none) required(varlist) ///
      exactstr(varlist) exclude(filename) minscore(#) minbigram(#) uvarlist(varlist) ///
-     uprefix(string) _merge(newvar) debug(filename) verbose threads(#)]
+     uprefix(string) _merge(newvar) debug(filename) compat(reclink) verbose threads(#)]
 
 * similarity join of two datasets (matchit)
 cfuzzyjoin match idmaster txtmaster using filename, idusing(varname) txtusing(varname) ///
     [similmethod(simfunc) score(jaccard|simple|minsimple) weights(simple|root|log) ///
      wgtfile(filename) threshold(#) stopwordsauto swthreshold(#) diagnose ///
-     generate(newvar) override time verbose threads(#)]
+     generate(newvar) override time flag(#) keepmata strictweights compat(matchit) verbose threads(#)]
 
 * similarity of two columns (matchit without using)
-cfuzzyjoin match varname1 varname2 [, similmethod() score() weights() wgtfile() generate(newvar)]
+cfuzzyjoin match varname1 varname2 [, similmethod() score() weights() wgtfile() generate(newvar) compat(matchit)]
 
 * groups of similar strings (strgroup)
 [by varlist:] cfuzzyjoin group varname [if] [in], generate(newvar) threshold(#) ///
-    [normalize(shorter|longer|none) first noclean verbose threads(#)]
+    [normalize(shorter|longer|none) first noclean longtext compat(strgroup) verbose threads(#)]
 ```
 
 ## link: record linkage
@@ -75,7 +75,16 @@ The result keeps every master observation and adds:
 
 The result is sorted by `idusing()`, with the unmatched master observations
 last, as `reclink` leaves it. A master record that ties between several using
-records appears once for each.
+records appears once for each. When ties expand the output, the command
+reports the master and result row counts.
+
+Use `compat(reclink)` on `link` to reproduce the installed `reclink`'s
+sort-dependent pairing. For example, two master records and three using
+records with the same name produce six rows by default and three under
+`reclink`'s many-to-many merge. The option runs `reclink` with its speed,
+order, file handling and results. It checks for an existing `debug()` file
+first. The ctools timing options and returned counts apply only to the
+compiled mode.
 
 `debug(filename)` saves the matched identifiers and scores, sorted by
 `idmaster()`. A filename without an extension gets `.dta`. Existing files
@@ -140,6 +149,10 @@ strings get a missing group.
 
 ## Examples
 
+These are independent templates. The first two use your own datasets
+with the indicated variables. The last two require the named columns
+in memory. For a sequence that creates its inputs, see `help cfuzzyjoin`.
+
 ```stata
 * Link two lists of firms on name, address and ZIP code
 use firms_a, clear
@@ -186,13 +199,18 @@ Results do not depend on the number of threads.
     candidates; `reclink` exits with a syntax error.
   - `wnomatch()` weights must be numbers.
   - `cfuzzyjoin link` stores results in `r()`.
-- **match**: the using filename may omit `.dta`. Grams missing from
-  `wgtfile()` get frequency 1, also with `using` (`matchit` then exits with a
-  Mata error). `diagnose` lists the grams both datasets have. Only the
-  built-in similarity, score and weight functions are available; `matchit`
-  also calls user-written Mata functions. `flag()` and `keepmata` are accepted
-  and have no effect. If `txtusing()` has the name of the score variable, the
-  score is named `similscore1`; `matchit` does not finish in that case.
+- **match** accepts a filename without `.dta`. If a weighted join needs
+  grams absent from `wgtfile()`, each gets frequency 1. The command reports
+  the number of distinct imputations in `r(N_imputed)`. Add `strictweights`
+  to reject an incomplete file before publishing results. This requires
+  `weights()` and `wgtfile()` on a compiled join without `stopwordsauto`.
+  The latter augments the frequencies from the data. The compiled method
+  renames colliding output names and ranks common grams under `diagnose`.
+  With `compat(matchit)` the installed command handles progress (`flag()`),
+  timestamps, `diagnose` and `keepmata`. Retained data objects follow that
+  version. The wrapper releases its callback pointers on success and on
+  error so a later `clear all` can unload the code. The compiled method prints start and end times
+  under `time`. Choose distinct output names before calling the original.
 - **group**: blanks are trimmed unless `noclean`, as `strgroup`'s help file
   describes; `strgroup` 1.0.4 never trims (its `noclean` has no effect). Blank
   strings get a missing group. There is no 10,000-observation limit (`force`
@@ -203,7 +221,13 @@ Results do not depend on the number of threads.
   be grouped differently.
 
 `cfuzzyjoin match` reads and returns complete text `strL` values, including
-strings beyond 2,045 bytes. `link` and `group` retain the 2,045-byte limit.
+strings beyond 2,045 bytes. `link` uses full text for blocking and scoring,
+including repeated bigrams beyond 65,535 bytes. Keep `idusing()` within
+2,045 bytes. Specify `longtext` on `group` to compare strings longer than
+2,045 bytes. The default rejects them because edit-distance costs can grow
+rapidly with length. Use `by:` or `first` where partitions make sense.
+`compat(strgroup)` runs the installed original with its cleaning, truncation,
+duplicate and `force` rules. It cannot be combined with `longtext`.
 Binary matching strings are not supported. Custom `simf_`, `score_` and
 `weight_` Mata callbacks, including custom token wrappers, use the installed
 `matchit`; built-in methods continue to use the compiled path.

@@ -346,7 +346,8 @@ int ctools_command_begin(const ctools_command_descriptor *cmd, const char *args)
         else if (!strcmp(op, "clear")) preserve = 1;
         break;
     case CTOOLS_CMD_CIO:
-        if (!strcmp(op, "scan")) next_phase = 1;
+        if (!strcmp(op, "scan") || !strcmp(op, "scanrange") ||
+            !strcmp(op, "scanfirsttab")) next_phase = 1;
         else if (!strcmp(op, "column") || !strcmp(op, "label") ||
                  !strcmp(op, "blob") || !strcmp(op, "textnumbers") ||
                  !strcmp(op, "load")) { required = 1; next_phase = 1; }

@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! C-accelerated collapse: make a dataset of summary statistics
 *! original: Stata's collapse (collapse.ado 6.2.2, June 28, 2020)
 *! original: see help ccollapse for details
@@ -6,16 +6,14 @@
 program define ccollapse
     local caller = _caller()
     version 14.1
-    local original_frame ""
     if c(stata_version)>=16 local original_frame "`c(frame)'"
-    local ccollapse_stage ""
-    local ccollapse_labels ""
     capture noisily version `caller': _ccollapse_impl `macval(0)'
     local rc = _rc
-    if "`original_frame'"!="" frame change `original_frame'
-    if "`ccollapse_stage'"!="" capture frame drop `ccollapse_stage'
-    if "`ccollapse_labels'"!="" capture mata: mata drop `ccollapse_labels'
+    * A successful commit already switched back and released both handles.
     if `rc' {
+        if "`original_frame'"!="" frame change `original_frame'
+        if "`ccollapse_stage'"!="" capture frame drop `ccollapse_stage'
+        if "`ccollapse_labels'"!="" capture mata: mata drop `ccollapse_labels'
         capture _ctools_load
         if !_rc {
             capture program ctools_plugin, plugin using("`__ctools_plugin'")
@@ -35,6 +33,24 @@ program define _ccollapse_impl
         exit
     }
 
+    * clist, qualifiers, weights and options are collapse's. frame() is in
+    * its syntax, undocumented and unused; it is accepted here the same way.
+    syntax [anything(name=clist id=clist equalok)] [if] [in] [aw fw iw pw] ///
+        [, BY(varlist) CW FAST CLABEL frame(name) Verbose THReads(integer 0) COMPAT(string)]
+    if !inrange(`threads', 0, 256) {
+        di as error "threads() must be between 0 and 256"
+        exit 198
+    }
+    if "`weight'" != "" local wgt `"[`weight'`exp']"'
+    local command `"`clist' `if' `in' `wgt'"'
+    if "`compat'" != "" {
+        if "`compat'" != "collapse" error 198
+        * Keep the reference summation order, including weighted percentile ties.
+        if "`by'" != "" local by by(`by')
+        if "`frame'" != "" local frame frame(`frame')
+        version `=_caller()': collapse `command', `by' `cw' `fast' `clabel' `frame'
+        exit
+    }
     * Check observation limit (Stata plugin API limitation)
     if _N > 2147483647 {
         di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
@@ -42,21 +58,10 @@ program define _ccollapse_impl
         exit 920
     }
 
-    * clist, qualifiers, weights and options are collapse's. frame() is in
-    * its syntax, undocumented and unused; it is accepted here the same way.
-    syntax [anything(name=clist id=clist equalok)] [if] [in] [aw fw iw pw] ///
-        [, BY(varlist) CW FAST CLABEL frame(name) Verbose THReads(integer 0)]
     * verbose: wall-clock stamps around the plugin calls (shown by
     * _ccollapse_timing)
     local __timing = "`verbose'" != ""
     if `__timing' quietly _ctools_clock __ct_start
-    if !inrange(`threads', 0, 256) {
-        di as error "threads() must be between 0 and 256"
-        exit 198
-    }
-    local wgt
-    if "`weight'" != "" local wgt `"[`weight'`exp']"'
-    local command `"`clist' `if' `in' `wgt'"'
     local clist : subinstr local clist "[]" "", all
 
     * ---------------------------------------------------------------------

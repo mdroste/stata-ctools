@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! Remove absorbed fixed effects from a list of variables
 *! original: hdfe 3.2.9 (February 21, 2016; SSC distribution of August 6, 2016) by Sergio Correia
 *! original: see help chdfe for details
@@ -352,6 +352,7 @@ program define chdfe, eclass
             local destinations `destinations' `dest'
             local ++k
             local outlabel_`k' `label'
+            if "`clear'"!="" local cache_keys `cache_keys' `term'
         }
     }
     if !`k' exit 102
@@ -475,8 +476,16 @@ program define chdfe, eclass
     }
     local rc = _rc
     if "`clear'"!="" {
-        if `rc' restore
-        else restore, not
+        * Commit the complete map and the final outputs together. A failed
+        * expansion leaves the old map describing the restored data.
+        nobreak {
+            if !`rc' {
+                capture noisily mata: varlist_cache = _chdfe_varlist_cache()
+                local rc = _rc
+            }
+            if `rc' restore
+            else restore, not
+        }
     }
     if `rc' {
         if "`clear'"=="" {
@@ -513,6 +522,27 @@ program define chdfe, eclass
             `__t_load' `__t_columns' `__t_project' `__t_store' `__t_results' `__t_cleanup' ///
             `__t_total' `__threads' `__openmp'
     }
+end
+
+* hdfe keeps the leading blank in each expansion, including plain names.
+capture mata: mata drop _chdfe_varlist_cache()
+mata:
+transmorphic scalar _chdfe_varlist_cache()
+{
+    transmorphic scalar map
+    string rowvector key, name
+    real scalar i
+
+    key = tokens(st_local("cache_keys"))
+    name = tokens(st_local("destinations"))
+    assert(cols(key) == cols(name))
+    map = asarray_create()
+    asarray_notfound(map, "")
+    for (i=1; i<=cols(key); i++) {
+        asarray(map, key[i], asarray(map, key[i]) + " " + name[i])
+    }
+    return(map)
+}
 end
 
 * verbose: the timing breakdown (_ctools_timing). The C rows are the plugin's

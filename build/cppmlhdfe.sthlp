@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "cppmlhdfe##syntax"}{...}
 {viewerjumpto "Description" "cppmlhdfe##description"}{...}
 {viewerjumpto "Options" "cppmlhdfe##options"}{...}
@@ -30,6 +30,7 @@
 {synopt:{opt groupvar(newvar)}}save the first mobility-group identifier{p_end}
 {synoptline}
 {syntab:Model}
+{synopt:{opt compat(ppmlhdfe)}}run the installed {cmd:ppmlhdfe} for the entire fit{p_end}
 {synopt:{opt a:bsorb(varlist)}}categorical interactions and heterogeneous slopes; optional{p_end}
 {synopt:{opt exp:osure(varname)}}exposure variable (enters as log offset){p_end}
 {synopt:{opt off:set(varname)}}offset variable (enters linearly in the linear predictor){p_end}
@@ -85,6 +86,11 @@ time-series notation are allowed. {cmd:e(sample)} identifies the observations
 retained after missing values are excluded, singleton groups are removed
 repeatedly, and separated observations are removed.
 
+{pstd}
+The compiled path requires at most 2,147,483,647 observations in
+memory (error 920), even for a smaller selection. Use {opt compat(ppmlhdfe)}
+to run the original command subject to its own limits.
+
 
 {marker options}{...}
 {title:Options}
@@ -95,11 +101,19 @@ repeatedly, and separated observations are removed.
 {dlgtab:Model}
 
 {phang}
+{opt compat(ppmlhdfe)} runs the installed {cmd:ppmlhdfe} and requires
+its dependencies. Use this option for more than ten expanded terms, for
+example {cmd:cppmlhdfe y x, absorb(h1-h11) compat(ppmlhdfe)}. Use reference
+estimation options for these calls. The reference command controls speed,
+saved results, prediction and replay. {cmd:e(cmd)} is {cmd:ppmlhdfe} and
+{cmd:e(ctools_cmd)} is {cmd:cppmlhdfe}.
+
+{phang}
 {opt absorb(varlist)} specifies one or more categorical variables whose effects
 are to be absorbed (partialled out). Numeric and string categories are allowed.
 Examples include {cmd:g#h}, {cmd:g#c.z}, {cmd:g##c.z}, and
 {cmd:g##c.(z t)}, which may also be written {cmd:g##(c.z c.t)} as in
-{cmd:ppmlhdfe}. Up to ten expanded FE terms are supported. Omitting
+{cmd:ppmlhdfe}. The compiled estimator supports up to ten expanded FE terms. Omitting
 {cmd:absorb()} estimates a model with a constant and no absorbed effects.
 Save individual effects with {cmd:absorb(firm_fe=firm year_fe=year)} or
 {cmd:absorb(firm year, savefe)}. The latter uses names {cmd:__hdfe1__}, etc.,
@@ -142,7 +156,7 @@ means {cmd:robust}; one beginning with {cmd:conl}, in any case, means {opt conle
 
 {marker conley}{...}
 {phang}
-{opt vce(conley} {it:#}{cmd:,} {opt lat:itude(varname)} {opt lon:gitude(varname)} [{it:conleyopts}]{opt )}
+{cmd:vce(conley} {it:#}{cmd:,} {opt lat:itude(varname)} {opt lon:gitude(varname)} [{it:conleyopts}]{cmd:)}
 computes Conley (1999) standard errors, robust to heteroskedasticity, to
 spatial correlation between observations up to {it:#} kilometers apart, and
 optionally to serial correlation within each panel unit. This is a
@@ -157,9 +171,9 @@ and {cmd:e(df)} is that of {opt vce(robust)}. The cutoff may also be given
 as {opt distcutoff(#)}. {it:conleyopts} are
 
 {p2colset 12 34 36 2}{...}
-{p2col:{opt t:ime(varname)}}time variable, in its own units; spatial correlation is counted within a period. Default: the {helpb tsset}/{helpb xtset} time variable, if any, in periods of its delta (below){p_end}
+{p2col:{opt t:ime(varname)}}time variable, in its own units; spatial correlation is counted within a period. Default: the {helpb tsset} or {helpb xtset} time variable, if any, in periods of its delta (below){p_end}
 {p2col:{opt p:anel(varname)}}panel unit for serial correlation (also {opt id()}). Default: the {helpb xtset} panel variable, if any{p_end}
-{p2col:{opt notime} {opt nopanel}}ignore the {helpb tsset}/{helpb xtset} variables{p_end}
+{p2col:{opt notime} {opt nopanel}}ignore the {helpb tsset} or {helpb xtset} variables{p_end}
 {p2col:{opt lag:cutoff(#)}}serial correlation within a unit up to {it:#} periods apart (default 0){p_end}
 {p2col:{opt bart:lett}}Bartlett (conical) spatial kernel, 1 - d/{it:#}, instead of the uniform one{p_end}
 {p2col:{opt acr:eg}}{cmd:acreg}'s conventions instead of {cmd:ols_spatial_HAC}'s (below){p_end}
@@ -185,13 +199,13 @@ get weight 1 (with {opt hac}, 1 - |t1 - t2|/({opt lagcutoff()} + 1)), or, with
 {opt lagcutoff(0)}, only those of the same period; and V takes the lower
 triangle of {cmd:acreg}'s product. Without a panel variable each observation
 is its own unit.
-With the {helpb tsset}/{helpb xtset} time variable (no {opt time()}) the
+With the {helpb tsset} or {helpb xtset} time variable (no {opt time()}) the
 time values are divided by its delta, so that {opt lagcutoff()} and
 {opt lagdistcutoff()} count periods (weekly dates with {cmd:delta(7)}:
 {cmd:lagcutoff(2)} is two weeks); with {opt time()} they are in the units of
 that variable, as in both references. Longitudes are not wrapped at
-{c +-}180: two points on either side of the date line are as far apart as
-their longitudes say (as in both references).
+±180°. As in both references, the distance calculation uses the full
+difference in longitude across the date line.
 
 {pmore}
 The PPML covariance uses the fitted model's scores with the spatial and
@@ -203,12 +217,11 @@ location, so they are correlated with each other, as on the expanded data.
 Unlike multiway clustering, no eigenvalue adjustment is made: with the
 uniform kernel the covariance need not be positive semidefinite.
 {opt vce(conley)} cannot be combined with {opt fevce(bootstrap)} or
-{marker wild_bootstrap}{...}
 {opt wildbootstrap()}.
 
 {marker bootstrap}{...}
 {phang}
-{opt vce(bootstrap} [{cmd:,} {it:bootopts}]{opt )} computes bootstrap standard
+{cmd:vce(bootstrap} [{cmd:,} {it:bootopts}]{cmd:)} computes bootstrap standard
 errors (a pairs bootstrap: observations or clusters are resampled with
 replacement). {cmd:ppmlhdfe} has no such option. The results are those
 {cmd:vce(bootstrap)} posts after official estimation commands, so
@@ -244,7 +257,7 @@ a model without regressors.
 
 {marker fe_bootstrap}{...}
 {phang}
-{opt fevce(bootstrap} [{cmd:,} {it:feopts}]{opt )} computes bootstrap standard
+{cmd:fevce(bootstrap} [{cmd:,} {it:feopts}]{cmd:)} computes bootstrap standard
 errors of the fixed effects that {opt absorb()} saves ({opt savefe} or
 {it:newvar}{cmd:=}) and of the sum of fixed effects {opt d()}, by the same
 pairs bootstrap. Each replicate recovers its fixed effects as the fit does
@@ -282,6 +295,7 @@ replay) and sets {cmd:e(fe_norm_warning)} to 1. The normalization concerns
 the intercepts: a slope is identified within its level, and is estimable
 where the replicate's slope variable varies.
 
+{marker wild_bootstrap}{...}
 {phang}
 {opt wildbootstrap}[{opt (wildopts)}] adds score bootstrap p-values for the
 coefficients (Kline and Santos 2012, the wild bootstrap of ML estimates as
@@ -293,8 +307,8 @@ under the null on the estimation sample (the regressor leaves the model and
 enters the offset), and each replicate perturbs the efficient score
 contributions of the clusters by the bootstrap weights and studentizes them,
 recentered by each cluster's share of the observations. It needs
-{opt vce(robust)} (one weight per observation) or {opt vce(cluster}
-{it:clustvar}{opt )} with one variable. {it:wildopts} are those of
+{opt vce(robust)} (one weight per observation) or
+{opt vce(cluster clustvar)} with one variable. {it:wildopts} are those of
 {helpb creghdfe}'s {opt wildbootstrap()}: {opt reps(#)} (999), {opt seed(#)},
 {opt weighttype()}, {opt coefs()}, {opt ptype()}, {opt noenumerate},
 {opt level(#)}, {opt bootcluster()} and {opt nodots}, and {opt ci}: also the
@@ -313,6 +327,10 @@ fweights differ. {opt wildbootstrap()} may be combined with
 {pstd}
 Inference uses normal critical values and Wald chi-squared tests, as in
 {cmd:ppmlhdfe}. The normalized constant and its covariance are included in {cmd:e(b)} and {cmd:e(V)}.
+Each cluster dimension requires at least two retained groups (error 459).
+Omitted slopes with constant outcomes have the {cmd:o.} marker.
+The saved effect sum uses the refitted predictor underlying the likelihood
+to avoid loss of precision with very small fitted means.
 
 {dlgtab:IRLS Convergence}
 
@@ -328,6 +346,9 @@ on the standardized response with a common weight normalization. Default is
 {phang}
 {opt irlsmaxiter(#)} specifies the maximum number of IRLS iterations.
 Default is 10000. {cmd:maxiterations()} is an alias.
+A dot sets either limit to 2,147,483,646. {cmd:iterate(.)} sets the
+fixed-effect projection limit separately. The same upper bound applies
+to finite positive integer limits.
 
 {phang}
 {opt separation(fe simplex relu)} is the default. The command first checks for
@@ -406,7 +427,10 @@ part ({cmd:conj}, {cmd:stee}, {cmd:CIM}), and {cmd:off} means {cmd:none}.
 The partialling options that {cmd:ppmlhdfe} passes to {cmd:reghdfe} do not
 change the estimates. {cmd:algorithm()} and {cmd:slopemethod()} are accepted
 and unused, as in {cmd:ppmlhdfe}; {cmd:rre(varname)} is accepted; and
-{cmd:prune} is accepted but does not post {cmd:e(pruned)}. {cmd:condition}
+the compiled solver leaves {cmd:prune} inactive. Use
+{cmd:absorb(g h) keepsingletons prune compat(ppmlhdfe)} for degree-one
+pruning with the installed estimator and its dependencies, including
+{cmd:e(pruned)} and {cmd:e(num_pruned)}. {cmd:condition}
 requires two absorbed effects and posts {cmd:e(finite_condition)} = -1, as in
 {cmd:ppmlhdfe}. {cmd:precondition} and {cmd:residuals()} are not allowed, as
 in {cmd:ppmlhdfe}. {cmd:groupvar(newvar)} saves the first mobility-group identifier from the
@@ -555,7 +579,7 @@ as {cmd:[aw=2*w]} are allowed and are evaluated in double precision.
 {synopt:{cmd:e(conley_lagdist)}, {cmd:e(conley_hac)}}{opt lagdistcutoff()} and {opt hac} (if {cmd:vce(conley, acreg)}){p_end}
 {synopt:{cmd:e(conley_pairs)}}pairs with nonzero weight, ordered, each observation with itself included (if {cmd:vce(conley)}){p_end}
 {synopt:{cmd:e(conley_periods)}, {cmd:e(conley_units)}}periods and panel units (if {cmd:vce(conley)}){p_end}
-{synopt:{cmd:e(conley_tdelta)}}the delta the {helpb tsset}/{helpb xtset} times were divided by, if not 1 (if {cmd:vce(conley)}){p_end}
+{synopt:{cmd:e(conley_tdelta)}}the delta the {helpb tsset} or {helpb xtset} times were divided by, if not 1 (if {cmd:vce(conley)}){p_end}
 
 {p2col 5 24 28 2: Macros}{p_end}
 {synopt:{cmd:e(cmd)}}{cmd:cppmlhdfe}{p_end}
@@ -664,10 +688,9 @@ which may have a newer development version.{p_end}
 {p2colreset}{...}
 
 {pstd}
-{cmd:cppmlhdfe} follows this version even if another version of {cmd:ppmlhdfe}
-is installed. {cmd:which ppmlhdfe} shows the version installed on your
-machine. {help ctools##acknowledgments:help ctools} lists the pinned versions
-of all ctools commands.
+{cmd:which ppmlhdfe} shows the version installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:cppmlhdfe} at

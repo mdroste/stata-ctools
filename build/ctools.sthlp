@@ -1,9 +1,10 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "ctools##syntax"}{...}
 {viewerjumpto "Description" "ctools##description"}{...}
 {viewerjumpto "Options" "ctools##options"}{...}
 {viewerjumpto "Threads" "ctools##threads"}{...}
+{viewerjumpto "Data size limits" "ctools##limits"}{...}
 {viewerjumpto "Commands" "ctools##commands"}{...}
 {viewerjumpto "Examples" "ctools##examples"}{...}
 {viewerjumpto "Acknowledgments" "ctools##acknowledgments"}{...}
@@ -18,17 +19,13 @@
 
 {p 8 17 2}
 {cmdab:ctools}
-[{cmd:,} {opt version} {opt env:ironment_check}]
+[{cmd:,} {opt version} {opt env:ironment_check}
+{opt thr:eads(#|default)} [{opt perm:anently}] {opt verbose}]
 
 {p 8 17 2}
 {cmdab:ctools}{cmd:,}
 {opt update}
 [{opt force}]
-
-{p 8 17 2}
-{cmdab:ctools}{cmd:,}
-{opt thr:eads(#|default)}
-[{opt perm:anently}]
 
 
 {marker description}{...}
@@ -42,7 +39,8 @@ The commands and their help files are listed below.
 {pstd}
 Run {cmd:ctools} without options to list the commands. Use
 {cmd:ctools, version} to report the installed ado and plugin versions.
-The {opt verbose} option is accepted but does not change the output.
+Except with {opt update}, {cmd:ctools} accepts {opt verbose} without
+changing the output.
 
 
 {marker options}{...}
@@ -52,52 +50,66 @@ The {opt verbose} option is accepted but does not change the output.
 {opt version} displays the ado and plugin versions, the plugin revision and
 the plugin protocol. It stores them in {cmd:r(version)},
 {cmd:r(plugin_version)}, {cmd:r(plugin_revision)}, and
-{cmd:r(plugin_protocol)}. If the plugin and the ado-files come from different
-ctools releases, ctools commands exit with an error; reinstall ctools and
-restart Stata.
+{cmd:r(plugin_protocol)}.
+
+{pmore}
+Install the ado-files and plugins from the same release. The loader checks
+the protocol. A difference in release numbers alone does not cause an error.
+If the plugin loads but the identity request fails or the protocol is missing
+or incompatible, the loader returns error 9. Reinstall ctools and restart
+Stata. Some commands can run without the plugin. For example, {help cdecode}
+can use Stata's {cmd:decode}.
 
 {phang}
-{opt environment_check} loads the ctools C plugin and reports whether it was
-successfully loaded. This is useful for diagnosing installation issues.
+{opt environment_check} loads the plugin, reports and stores the same
+information as {opt version}, and reports the {help ctools##threads:thread settings}.
 Plugins are included for macOS (ARM and Intel), Windows, and Linux.
-{opt environment_check} also reports the thread settings described
-{help ctools##threads:below}.
 
 {phang}
-{opt threads(#)} sets the number of threads ctools commands use for the rest of
-the Stata session when they are called without their own {opt threads()}
-option. {it:#} is an integer from 1 through 256. {opt threads(default)} removes
-the session setting. The setting is stored in the global macro
-{cmd:CTOOLS_THREADS}.
+{opt threads(#)} sets the session thread limit in the global macro
+{cmd:CTOOLS_THREADS}. Specify an integer from 1 through 256.
+{opt threads(default)} clears the session setting.
 
 {phang}
 {opt permanently}, specified with {opt threads()}, also saves the setting for
 future Stata sessions, or with {opt threads(default)} removes the saved
-setting. The setting is saved in a small per-user file outside the ado
-directories, so it survives updates and reinstalls of ctools; its location is
-shown by {cmd:ctools, environment_check}.
+setting. The per-user settings file survives updates and reinstalls of
+ctools. Use {cmd:ctools, environment_check} to see its location.
 
 {phang}
-{opt update} asks GitHub for the latest ctools release (drafts and prereleases
-are skipped) and installs it with {cmd:net install} when it is newer than the
-installed version. When ctools is up to date, or the installed version is
-newer than the latest release (a development version installed from the
-repository), nothing is installed. Restart Stata after updating, because a
-loaded plugin is replaced only when Stata restarts.
+{opt update} checks GitHub for the latest release, excluding drafts and
+prereleases. It runs {cmd:net install} only if the release is newer than
+the installed ado version or you specify {opt force}. You can combine
+{opt update} only with {opt force}.
 
 {pmore}
-After installing a release, {cmd:ctools, update} uninstalls earlier ctools
-installs from GitHub, so {cmd:ado dir} lists ctools only once; files that the
-new release also contains are kept. A copy of ctools installed from elsewhere,
-such as SSC or a local folder, is not removed.
+On Windows, restart Stata and run {cmd:ctools, update} before any other
+ctools command. If installation is needed and the plugin is already loaded,
+the update stops with error 498 before replacing any files.
 
 {pmore}
-{cmd:ctools, update} stores {cmd:r(version)} (the installed version),
-{cmd:r(latest_version)}, and {cmd:r(updated)} (1 if a release was installed).
-If GitHub cannot be reached or the installation fails, {cmd:ctools, update}
-exits with the return code of {cmd:copy} or {cmd:net install}. If GitHub's
-reply names no release, it exits with error 672. GitHub limits the number of
-requests from one IP address; a refused check may work again within an hour.
+On all platforms, restart Stata after installation to load the new plugin.
+If the first {cmd:ctools.ado} on the ado-path still reports a different
+version, the command returns error 498 {it:after} installation. Check the
+path in the message and use {cmd:which ctools, all} to locate other copies.
+Make sure the new version comes first on the ado-path.
+
+{pmore}
+On success, {cmd:r(version)} contains the ado version {it:before} the
+update and {cmd:r(latest_version)} contains the release found on GitHub.
+The scalar {cmd:r(updated)} is 1 if the command installed the release and
+0 if it skipped installation.
+
+{pmore}
+If the new release has a package record, the updater tries to remove older
+ctools records from the same GitHub repository. Files listed by the new
+release are kept. Records from other sources, such as SSC, are left alone.
+
+{pmore}
+If the release check or installation fails, the command returns the error
+code from {cmd:copy} or {cmd:net install}. A reply without a valid release
+tag gives error 672. GitHub limits requests from each IP address. If it
+refuses a check, try again later.
 
 {phang}
 {opt force}, specified with {opt update}, installs the latest release even
@@ -109,35 +121,79 @@ installation or to return from a development version to the release.
 {title:Threads}
 
 {pstd}
-By default, ctools uses one thread per CPU it is allowed to run on, but at most
-16. The first of the following that is set determines the thread limit:
+The thread setting is an upper bound. Actual use varies by command and
+phase. For example, {help cbsample} can use several threads to prepare
+the data but draws the sample on one thread. The first applicable setting
+in this list determines the requested limit.
 
-{p 8 12 2}1. the {opt threads(#)} option of the command;{p_end}
-{p 8 12 2}2. the session setting, {cmd:ctools, threads(#)};{p_end}
-{p 8 12 2}3. the environment variable {cmd:CTOOLS_NUM_THREADS}, intended for
-administrators and batch job scripts;{p_end}
-{p 8 12 2}4. the saved setting, {cmd:ctools, threads(#) permanently};{p_end}
-{p 8 12 2}5. the environment variable {cmd:OMP_NUM_THREADS} (its first value);{p_end}
-{p 8 12 2}6. the number of usable CPUs, at most 16.{p_end}
+{p 8 12 2}1. A positive {opt threads(#)} on the command{p_end}
+{p 8 12 2}2. The session setting, {cmd:ctools, threads(#)}{p_end}
+{p 8 12 2}3. The environment variable {cmd:CTOOLS_NUM_THREADS}{p_end}
+{p 8 12 2}4. The saved setting, {cmd:ctools, threads(#) permanently}{p_end}
+{p 8 12 2}5. The first value of the environment variable {cmd:OMP_NUM_THREADS}{p_end}
+{p 8 12 2}6. The automatic limit of 16 threads{p_end}
 
 {pstd}
-In every case ctools uses no more threads than there are CPUs it may run on,
-and respects {cmd:OMP_THREAD_LIMIT}. On Linux, the usable CPUs follow the
+In every case the effective limit cannot exceed the number of usable CPUs,
+{cmd:OMP_THREAD_LIMIT} if set, or 256. On Linux, the usable CPUs follow the
 process's CPU affinity (for example {cmd:taskset}, Slurm or PBS allocations)
 and container CPU limits. To use more than 16 threads on a large machine, set
 a higher value with any of the methods above.
 
 {pstd}
-{cmd:ctools, threads()} and {cmd:ctools, environment_check} store
-{cmd:r(threads)} (threads used by commands without {opt threads()}),
-{cmd:r(threads_default)}, {cmd:r(threads_cap)}, {cmd:r(threads_limit)}
-(the largest number of threads any setting can request), {cmd:r(cpus_detected)},
-{cmd:r(cpus_available)}, and the locals {cmd:r(threads_source)},
-{cmd:r(threads_session)}, {cmd:r(threads_saved)}, and {cmd:r(threads_file)}.
-If global {cmd:CTOOLS_THREADS} holds an invalid value, ctools commands exit
-with an error until it is cleared. In that case, {cmd:r(threads)} is missing,
-{cmd:r(threads_session)} is {cmd:invalid}, and {cmd:r(threads_default)} is the
-count that will apply once the global is cleared.
+Setting or clearing the thread limit with {opt threads()} stores the
+following results, as does {cmd:ctools, environment_check}.
+
+{synoptset 25 tabbed}{...}
+{synopthdr:Scalars}
+{synoptline}
+{synopt:{cmd:r(threads)}}effective limit without a per-command setting{p_end}
+{synopt:{cmd:r(threads_default)}}limit without a command or session setting{p_end}
+{synopt:{cmd:r(threads_cap)}}automatic limit (16){p_end}
+{synopt:{cmd:r(threads_limit)}}highest effective limit on this system{p_end}
+{synopt:{cmd:r(cpus_detected)}}CPUs detected{p_end}
+{synopt:{cmd:r(cpus_available)}}CPUs available to the process{p_end}
+{synoptline}
+
+{synopthdr:Macros}
+{synoptline}
+{synopt:{cmd:r(threads_source)}}source of the effective limit{p_end}
+{synopt:{cmd:r(threads_session)}}session setting{p_end}
+{synopt:{cmd:r(threads_saved)}}saved per-user setting{p_end}
+{synopt:{cmd:r(threads_file)}}path to the settings file{p_end}
+{synoptline}
+{p2colreset}{...}
+
+{pstd}
+If {cmd:CTOOLS_THREADS} is invalid, plugin calls that consult it fail with
+error 198. A positive {opt threads(#)} can bypass that lookup. Calls
+handled entirely by Stata do not use the plugin setting.
+{cmd:ctools, environment_check} reports {cmd:r(threads_session)} as
+{cmd:invalid} and {cmd:r(threads)} as missing. Run
+{cmd:ctools, threads(default)} to clear the global and restore the limit
+in {cmd:r(threads_default)}.
+
+
+{marker limits}{...}
+{title:Data size limits}
+
+{pstd}
+Stata's plugin interface can address at most 2,147,483,647 observations.
+Commands that check the size of the dataset before applying {cmd:if} or
+{cmd:in} require the entire input to fit. On larger datasets, {help cdecode},
+{help creplace}, {help ctsfill}, {help csort}, {help csplit}, {help creshape}
+and {help cqreg} can use Stata's own commands. {help cdistinct} requires
+the installed {cmd:distinct}. {help cencode} can call {cmd:encode}
+with one source variable and {opt generate()}.
+{help cdestring} uses {cmd:destring} on these datasets when neither
+{cmd:if} nor {cmd:in} is specified.
+
+{pstd}
+Check the size of the result separately. The plugin in {help ctsfill}
+stops if filling the gaps would exceed the row limit. New variables from
+{help csplit} must fit within {cmd:c(maxvar)}. For {help cbinscatter}
+and {help cineq}, check how many rows and columns the result matrices
+need against Stata's matrix limit.
 
 {marker commands}{...}
 {title:Available Commands}
@@ -167,7 +223,6 @@ count that will apply once the global is cleared.
 {p2col:{help cwinsor}}Winsorize variables{p_end}
 {p2col:{help crangestat}}Range statistics of variables{p_end}
 {p2col:{help cineq}}Inequality and distributional statistics{p_end}
-
 {p2col:{help cinterpolate}}Linear and cubic interpolation{p_end}
 {p2col:{help ctsfill}}Fill in gaps in time-series and panel data{p_end}
 {p2col:{help csplit}}Split strings into fields{p_end}
@@ -193,25 +248,36 @@ count that will apply once the global is cleared.
 {marker examples}{...}
 {title:Examples}
 
+{pstd}
+Run these lines together in a do-file. They replace the data in memory
+and use temporary files for the lookup table and the delimited text.
+
+{phang}{cmd:. tempfile lookup csv}{p_end}
 {phang}{cmd:. sysuse auto, clear}{p_end}
 {phang}{cmd:. csort price}{p_end}
 {phang}{cmd:. csort foreign rep78 mpg, verbose}{p_end}
 {phang}{cmd:. collapse (mean) mean_price = price, by(foreign)}{p_end}
-{phang}{cmd:. save lookup}{p_end}
+{phang}{cmd:. save "`lookup'"}{p_end}
 {phang}{cmd:. sysuse auto, clear}{p_end}
-{phang}{cmd:. cmerge m:1 foreign using lookup}{p_end}
-{phang}{cmd:. cexport delimited using auto.csv, replace}{p_end}
-{phang}{cmd:. cimport delimited using auto.csv, clear}{p_end}
+{phang}{cmd:. cmerge m:1 foreign using "`lookup'"}{p_end}
+{phang}{cmd:. cexport delimited using "`csv'"}{p_end}
+{phang}{cmd:. cimport delimited using "`csv'", clear}{p_end}
 {phang}{cmd:. sysuse nlsw88, clear}{p_end}
 {phang}{cmd:. creghdfe wage hours ttl_exp, absorb(industry occupation)}{p_end}
 
-{pstd}Thread settings:{p_end}
+{pstd}Inspect the thread settings, set a session limit, then clear it.{p_end}
 {phang}{cmd:. ctools, environment_check}{p_end}
 {phang}{cmd:. ctools, threads(8)}{p_end}
+{phang}{cmd:. ctools, threads(default)}{p_end}
+
+{pstd}The following alternatives change the setting for future sessions.
+The first saves a limit. The second removes the saved setting.{p_end}
 {phang}{cmd:. ctools, threads(32) permanently}{p_end}
 {phang}{cmd:. ctools, threads(default) permanently}{p_end}
 
-{pstd}Updating:{p_end}
+{pstd}To update, start a fresh Stata session and choose one command.
+The second installs the latest release even over a newer development
+version. Restart Stata after installation.{p_end}
 {phang}{cmd:. ctools, update}{p_end}
 {phang}{cmd:. ctools, update force}{p_end}
 
@@ -228,11 +294,11 @@ Michael Droste{break}
 {title:Acknowledgments}
 
 {pstd}
-ctools reimplements existing Stata commands in C. Each ctools command takes
-its syntax and results from the command it replaces, and is pinned to one
-version of that command. {cmd:csql} is a new command rather than a
-reimplementation of a Stata command. The Acknowledgments section of each
-command's help file has details and references.
+The pinned versions identify the commands used for comparison. Some ctools
+commands draw on several originals. When ctools passes a request to another
+command, it uses the version installed on your machine. {cmd:csql} is a new
+command. See each command's help for differences in syntax and results,
+credits and references.
 
 {pstd}
 {ul:Community-contributed commands}
@@ -383,7 +449,7 @@ DuckDB inside Stata and does much of what {cmd:csql} does.{p_end}
 {psee}
 Online: {help cimport}, {help cexport}, {help csql}, {help csort}, {help cmerge}, {help cencode},
 {help cdecode}, {help cdestring}, {help csample}, {help cbsample}, {help cwinsor},
-{help cegen},
+{help cegen}, {help cineq},
 {help crangestat}, {help creghdfe}, {help civreghdfe}, {help cqreg}, {help cpsmatch},
 {help cbinscatter}, {help cppmlhdfe}, {help cinterpolate}, {help csplit},
 {help crangejoin}, {help cgeonear}, {help cjoinby}, {help creshape}, {help cfuzzyjoin}, {help cdistinct}, {help chdfe},

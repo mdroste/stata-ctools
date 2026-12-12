@@ -1414,6 +1414,44 @@ static ST_retcode ci_fetch(const char *args)
     return rc;
 }
 
+/* Explicit long export. Stream from the retained subgroup table into an
+ * otherwise empty frame. Its first columns are the original keys, followed
+ * by N through lgmean and the requested statistics (no hidden columns). */
+static ST_retcode ci_store_subgroups(void)
+{
+    const size_t nby = ci_state.nby;
+    const size_t cols = (size_t)SF_nvars();
+    if (!ci_state.sub || !ci_state.S || ci_state.subkeys.nvars != 1 ||
+        cols < nby + 8 || cols > nby + 8 + ci_state.K ||
+        (size_t)SF_nobs() != ci_state.nfine)
+        return 198;
+
+    for (size_t j = 0; j < cols; j++)
+    {
+        const stata_variable *key = j < nby  ? &ci_state.keys.vars[j]
+                                  : j == nby ? &ci_state.subkeys.vars[0]
+                                             : NULL;
+        const int str = key && key->type == STATA_TYPE_STRING;
+        const ST_int var = (ST_int)(j + 1);
+        if ((SF_var_is_string(var) != 0) != str)
+            return 198;
+        for (size_t f = 0; f < ci_state.nfine; f++)
+        {
+            const double *row = ci_state.S + f * (9 + ci_state.K);
+            const size_t index = j < nby ? (size_t)row[0] - 1 : f;
+            const ST_int obs = (ST_int)(f + 1);
+            ST_retcode rc;
+            if (str)
+                rc = SF_sstore(var, obs, key->data.str[index] ? key->data.str[index] : "");
+            else
+                rc = SF_vstore(var, obs, key ? key->data.dbl[index] : row[j - nby + 1]);
+            if (rc)
+                return rc;
+        }
+    }
+    return SF_macro_save("_cineq_subgroups_stored", "1");
+}
+
 static ST_retcode ci_store(const char *args)
 {
     if (!ci_state.ready)
@@ -1421,6 +1459,8 @@ static ST_retcode ci_store(const char *args)
         ctools_error(CINEQ_MODULE, "nothing to store");
         return 198;
     }
+    if (ctools_parse_bool_option(args, "subgroups"))
+        return ci_store_subgroups();
     const int boot = ctools_parse_bool_option(args, "boot") && ci_state.boot;
     const size_t G = ci_state.G, KD = ci_state.K + ci_state.D, nby = ci_state.nby;
     const size_t nout = nby + 2 + KD * (boot ? 4 : 1);

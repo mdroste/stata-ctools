@@ -191,7 +191,7 @@ int cio_read_xpf(cio_dataset *dataset, const char *path);
 int cio_scan(cio_dataset *dataset, const char *kind);
 ssize_t cio_write_cb(const void *data, size_t len, void *ctx);
 int cio_xport_names(int nvar, char (*names)[301], char (*sets)[301], int rename);
-int cio_do_export(const char *kind, const char *selection);
+int cio_do_export(const char *kind, const char *selection, int rawdates);
 unsigned cio_dbf_u16(const unsigned char *p);
 uint32_t cio_dbf_u32(const unsigned char *p);
 void cio_dbf_p16(unsigned char *p, unsigned v);

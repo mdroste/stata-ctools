@@ -383,10 +383,7 @@ static void cimport_sanitize_varname(const char *input, int len, char *output) {
  * Type Inference
  * ============================================================================ */
 
-static CImportNumericSubtype cimport_determine_numeric_subtype(CImportColumnInfo *col, bool use_double_for_decimals) {
-    /* As native import does, a column with non-integers is double only when
-     * one of its integer values (every value beyond 2^53 is one) leaves the
-     * long range; non-integers alone keep float storage. */
+static CImportNumericSubtype cimport_determine_numeric_subtype(CImportColumnInfo *col, bool past_sample) {
     double low = col->is_integer ? col->min_value : col->int_min_value;
     double high = col->is_integer ? col->max_value : col->int_max_value;
     if (low < -2147483647.0 || high > 2147483620.0) {
@@ -394,8 +391,11 @@ static CImportNumericSubtype cimport_determine_numeric_subtype(CImportColumnInfo
     }
 
     if (!col->is_integer) {
-        /* The caller's numeric type preference applies to non-integers. */
-        if (use_double_for_decimals) {
+        /* Native can promote an initially long column to double on a
+         * later fraction. Once rows can fall outside the initial sample,
+         * protect integers beyond the consecutive float range in either
+         * order. Extrema are already available from the parallel scan. */
+        if (past_sample && (low < -16777216.0 || high > 16777216.0)) {
             return CIMPORT_NUM_DOUBLE;
         }
         return CIMPORT_NUM_FLOAT;
@@ -760,7 +760,8 @@ static void cimport_infer_column_types(CImportContext *ctx) {
             colinfo->num_subtype = force == CIMPORT_FORCE_NUMERIC && is_string && decoded_len <= 5
                 ? by_width[decoded_len] : CIMPORT_NUM_BYTE;
         } else {
-            colinfo->num_subtype = cimport_determine_numeric_subtype(colinfo, false);
+            colinfo->num_subtype = cimport_determine_numeric_subtype(
+                colinfo, total_data_rows > (size_t)(513 - ctx->has_header));
         }
     }
 }
@@ -1476,7 +1477,13 @@ static CImportContext *cimport_parse_csv(const char *filename, char delimiter, b
             unsigned char b = (unsigned char)ctx->file_data[i];
             whitespace = b == ' ' || b == '\t' || b == '\r' || b == '\n';
         }
+        /* Both decodings preserve the separators. Stata on macOS reports
+         * UTF-8 for whitespace-only input, as it does for an empty file. */
+#ifdef __APPLE__
+        if (whitespace) source_encoding = "UTF-8";
+#else
         if (whitespace) source_encoding = "ISO-8859-1";
+#endif
     }
     const char *reported_encoding = source_encoding;
     /* Validate user-supplied names against Java's charsets before iconv,

@@ -31,9 +31,9 @@ This includes the reshape settings stored with the data, so `reshape` and
 
 ```stata
 creshape long stubnames, i(varlist) [j(varname [values]) string atwl(chars) ///
-    favor(speed|memory) verbose threads(#)]
+    favor(speed|memory) compat(reshape) verbose threads(#)]
 creshape wide stubnames, i(varlist) [j(varname [values]) string atwl(chars) ///
-    favor(speed|memory) verbose threads(#)]
+    favor(speed|memory) compat(reshape) verbose threads(#)]
 
 creshape long [, verbose threads(#)]     // back to long, settings from the data
 creshape wide [, verbose threads(#)]     // back to wide, settings from the data
@@ -58,7 +58,8 @@ form: `inc@r` stands for `inc80r`, `inc81r`, … and for `incr` in long form.
 | `j(varname [values])` | The variable holding the sub-observation: new in `creshape long`, existing in `creshape wide`. `values` restricts the values used; without `j()` the variable is `_j` |
 | `string` | `j` holds strings |
 | `atwl(chars)` | Text that replaces `@` in the names of the long form. `reshape` takes it only in `reshape xij`; `creshape` also takes it in the basic syntax |
-| `favor(speed\|memory)` | Accepted so that `reshape` commands run unchanged. It is recorded in `_dta[ReS_favor]` for a later `reshape`; `creshape` has one method |
+| `favor(speed\|memory)` | Record the choice in `_dta[ReS_favor]` for Stata's `reshape`. The plugin keeps its fast method |
+| `compat(reshape)` | Use Stata's `reshape`, including the saved preference on reversals. `r(cmd)` identifies this route as `reshape` |
 | `verbose` | Display a timing breakdown after the reshape table |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 
@@ -146,6 +147,12 @@ example), the original data are restored, including their sort order,
 
 ## Differences from reshape
 
+`compat(reshape)` forwards the call before ctools declares stubs or holds
+the estimation sample. Use it when scripts rely on native errors, sorting
+or stored settings after a failed command. Check large suffixes and gaps
+in `j()` before requesting `favor(speed) compat(reshape)`. The installed
+speed method can lose information in these cases.
+
 - **`strL` and very wide strings.** A dataset with a `strL` variable, a
   `str2045` variable, or a string variable whose values would take more than
   2 GB is reshaped by `reshape`.
@@ -207,6 +214,11 @@ jobs were running; `creshape` is the best of three runs, `reshape` one run.
 
 `creshape` builds the output without a separate Stata call for each variable.
 
-**Memory.** While it runs, `creshape` holds the original data in the plugin
+**Memory.** The default plugin path holds the original data in the plugin
 (8 bytes per numeric value, the declared width plus one per string) next to
-the reshaped data in Stata.
+the reshaped data in Stata. For Stata's file-backed method, specify
+`favor(memory) compat(reshape)`. Use `creshape wide, compat(reshape)` or
+`creshape long, compat(reshape)` to reuse that preference. The installed
+command uses its own memory and temporary-file rules and can take longer
+or use more memory on some datasets. Without `compat(reshape)`, a saved
+preference alone does not switch methods.

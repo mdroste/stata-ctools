@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "cgeonear##syntax"}{...}
 {viewerjumpto "Description" "cgeonear##description"}{...}
 {viewerjumpto "Options for nearest neighbors" "cgeonear##options_near"}{...}
@@ -56,6 +56,7 @@ distances
 {synopt:{opt f(#)}}custom ellipsoid; reciprocal of the flattening parameter {it:#}{p_end}
 
 {syntab:Compatibility}
+{synopt:{opt compat(geonear)}}run the installed {cmd:geonear} for nearest neighbors, including {cmd:strL} IDs{p_end}
 {synopt:{opt o:ps(#)}}accepted for {cmd:geonear}; has no effect{p_end}
 {synopt:{opt re:port(#)}}accepted for {cmd:geonear}; has no effect{p_end}
 {synopt:{opt ma:xbases(str)}}accepted for {cmd:geonear}; has no effect{p_end}
@@ -148,6 +149,15 @@ two datasets, or to find the nearest ones, use the nearest-neighbor form.
 {marker options_near}{...}
 
 {title:Options for nearest neighbors}
+
+{phang}
+{opt compat(geonear)} runs the installed {cmd:geonear} at its usual speed
+with its ordering, tie rules, progress reports and metadata handling.
+This supports {cmd:strL} neighbor identifiers in either form, including
+values longer than 2,045 bytes. For {cmd:strL} base identifiers specify
+{opt long}. Wide output requires numeric or fixed-string base identifiers.
+In this mode give only {cmd:geonear} options and omit {opt threads()} and
+{opt verbose}.
 
 {dlgtab:Main}
 
@@ -261,6 +271,12 @@ radius of {it:#} km; the default is 6371, the earth's mean radius.
 
 {title:Remarks}
 
+{pstd}In both forms, the plugin accepts at most 2,147,483,647 observations
+in memory, even with {cmd:if} or {cmd:in} in the distance form. In long
+form the result can contain at most 2,147,483,646 base-neighbor pairs.
+Exceeding either limit gives error 920. Use {opt limit()} to cap the
+number of pairs per base location.
+
 {pstd}After a nearest-neighbor search, {cmd:cgeonear} shows the number of
 unique base and neighbor locations, the threads used, the number of geodetic
 distances computed and the run time.
@@ -276,7 +292,7 @@ observations in the sample where the variables before it are nonmissing, and
 the undocumented option {opt maxiter(#)} (default 25) sets the maximum
 number of Vincenty iterations.
 
-{pstd}Where the nearest-neighbor form differs from {cmd:geonear} 2.0.3:
+{pstd}Where the compiled nearest-neighbor form differs from {cmd:geonear} 2.0.3:
 
 {phang2}o In wide form, a variable named {cmd:_merge} is allowed. (An
 existing variable with the name of a result variable keeps its values, as in
@@ -300,8 +316,8 @@ wide form.{p_end}
 {phang2}o {cmd:strL} identifiers are not supported (error 106 for a wide-form
 base identifier, as in {cmd:geonear}; error 109 otherwise), and
 {opt f()} must exceed 1.{p_end}
-{phang2}o {cmd:r()} is cleared; {cmd:geonear} leaves the results of the last
-command it ran internally.{p_end}
+{phang2}o Use {opt compat(geonear)} for the original region ordering
+and treatment of failed distances.{p_end}
 
 {pstd}As in {cmd:geonear}, the long-form result keeps the data label and the
 notes and characteristics of the base data, along with all metadata of
@@ -311,12 +327,13 @@ are appended unless the same note is already there, and its other dataset
 characteristics are added when the data have none of that name. In wide form,
 only the dataset notes and characteristics of {it:nborfile} are added.
 
-{pstd}Neither {cmd:geonear} nor {cmd:geodist} is required.
+{pstd}Only {opt compat(geonear)} requires an installed {cmd:geonear}.
 
 {pstd}
 In wide form, result names already present in the master data retain their
 values, types, labels, formats and positions, as in {cmd:geonear}. Only
-absent result columns are added.
+absent result columns are added. A note and {cmd:r(skipped)} identify
+the retained columns so their old values can be distinguished from new results.
 
 
 {marker examples}{...}
@@ -378,6 +395,13 @@ the Detroit Metro Airport, on the ellipsoid and on a sphere:{p_end}
 
 {title:Stored results}
 
+{pstd}In the compiled nearest-neighbor form, {opt verbose} checks one
+additional candidate where needed. {cmd:r(tied_bases)} counts distinct
+bases with an exact distance tie at the selection boundary.
+{cmd:r(failed_pairs)} counts returned pairs with a nonconvergent
+ellipsoid calculation. Repeated base observations count once.
+{cmd:r(skipped)} lists wide output names retained from the master data.
+
 {pstd}The distance form with no coordinate in a variable stores the following
 in {cmd:r()}:
 
@@ -432,10 +456,9 @@ using file it follows {cmd:geonear}, and with four coordinates {cmd:geodist}.
 {p2colreset}{...}
 
 {pstd}
-{cmd:cgeonear} follows these versions even if others are installed.
-{cmd:which} shows the version of each command installed on your machine.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+Use {cmd:which} to check the installed versions of the original ado-files.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:cgeonear} at

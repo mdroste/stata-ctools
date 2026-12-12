@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "ctsfill##syntax"}{...}
 {viewerjumpto "Description" "ctsfill##description"}{...}
 {viewerjumpto "Options" "ctsfill##options"}{...}
@@ -15,7 +15,7 @@
 
 {title:Syntax}
 
-{p 8 12 2}{cmd:ctsfill} [{cmd:,} {opt f:ull} {opt g:enerate(newvar)} {opt threads(#)} {opt verbose}]
+{p 8 12 2}{cmd:ctsfill} [{cmd:,} {opt f:ull} {opt g:enerate(newvar)} {opt compat(tsfill)} {opt threads(#)} {opt verbose}]
 
 {p 8 12 2}{cmd:ctsfill, restore}
 
@@ -40,11 +40,15 @@ See {help ctsfill##acknowledgments:Acknowledgments} for the authors and
 versions of {cmd:tsfill}.
 {* ctools-credit:end}{...}
 
-{pstd}{cmd:ctsfill} accepts and rejects what {cmd:tsfill} does, with its
-messages and return codes: it takes no {it:varlist}, {cmd:if} or {cmd:in}; a
-time value repeated within a panel is error 451, as is a missing time value
+{pstd}{cmd:ctsfill} takes no {it:varlist}, {cmd:if} or {cmd:in}. A time
+value repeated within a panel is error 451, as is a missing time value
 with {opt full}. Missing time values are otherwise allowed (they are not
 filled around), and missing panel values form panels of their own.
+
+{pstd}If the input already has more than 2,147,483,647 observations,
+{cmd:ctsfill} calls Stata's {cmd:tsfill}. If the plugin determines that
+filling the gaps would bring the total above that limit, {cmd:ctsfill}
+exits with error 901 before adding observations.
 
 {marker options}{...}
 
@@ -93,6 +97,9 @@ observations it added:
 {marker remarks}{...}
 {title:Remarks}
 
+{pstd}
+{opt compat(tsfill)} uses Stata's {cmd:tsfill} for the original ordering, empty-panel errors and expansion beyond the plugin row limit. Use it only on a fill request.
+
 {pstd}The plugin works out the added observations from the panel and time
 variables and, on long data, copies every observation and writes the whole
 result at once, without Stata's {cmd:expand} and sorts. Wide, short data
@@ -100,9 +107,7 @@ result at once, without Stata's {cmd:expand} and sorts. Wide, short data
 or {cmd:str2045} variables (which a plugin cannot write), get the added
 observations at the end and are then sorted by Stata. When a panel's times
 are not on the grid of the delta (possible when the data change after
-{cmd:tsset}), {cmd:ctsfill} runs {cmd:tsfill} itself, whose arithmetic for
-such times it does not reproduce; so it does for data of more than
-2,147,483,647 observations.
+{cmd:tsset}), {cmd:ctsfill} calls Stata's {cmd:tsfill}.
 
 {pstd}When nothing is to be added, {cmd:ctsfill} only sorts by panel and time,
 as {cmd:tsfill} does (data already sorted that way are left alone), so
@@ -149,10 +154,9 @@ option is a ctools extension.
 {p2colreset}{...}
 
 {pstd}
-{cmd:ctsfill} follows {cmd:tsfill} as it behaves in this Stata release.
-{cmd:which tsfill} shows the version of {cmd:tsfill.ado} in your Stata.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+{cmd:which tsfill} shows the version installed on your machine.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:ctsfill} at

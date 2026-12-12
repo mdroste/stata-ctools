@@ -160,8 +160,21 @@ ST_retcode civreghdfe_read_input(civreghdfe_input *input)
     if (SF_scal_use("__civreghdfe_dof_continuous", &dval) == 0)
         input->dof_continuous = dval != 0;
     input->map = 0;
-    if (SF_scal_use("__civreghdfe_map", &dval) == 0)
+    input->transform = 0;
+    input->acceleration = 1;
+    if (SF_scal_use("__civreghdfe_map", &dval) == 0) {
         input->map = dval != 0;
+        /* The legacy values 0 (automatic) and 1 (standard MAP) require
+         * no more scalar reads. Only a requested variant sends codes. */
+        if (dval == 2) {
+            if ((rc = read_required("__civreghdfe_transform", &dval))) return rc;
+            if (!(dval >= 0 && dval <= 2 && (ST_int)dval == dval)) return 198;
+            input->transform = (ST_int)dval;
+            if ((rc = read_required("__civreghdfe_accel", &dval))) return rc;
+            if (!(dval >= 0 && dval <= 3 && (ST_int)dval == dval)) return 198;
+            input->acceleration = (ST_int)dval;
+        }
+    }
     input->conley_nvars = 0;
     if (SF_scal_use("__civreghdfe_conley_nvars", &dval) == 0 && dval > 0) {
         if (dval > 4 || vce_type != 1) {

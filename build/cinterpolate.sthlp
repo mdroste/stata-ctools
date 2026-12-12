@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "cinterpolate##syntax"}{...}
 {viewerjumpto "Description" "cinterpolate##description"}{...}
 {viewerjumpto "Options" "cinterpolate##options"}{...}
@@ -22,7 +22,7 @@
 by local cubic interpolation, as Nicholas J. Cox's {help cipolate} (SSC) does.
 Neither {cmd:ipolate} nor {cmd:cipolate} is required for the compiled modes. Missing values of
 {it:yvar} between known points are filled in. Within each group, nonmissing
-y values at the same x are averaged. {it:newvar} is stored as {cmd:double}. It
+y values at the same x are averaged. The compiled modes store {it:newvar} as {cmd:double}. It
 is missing where {it:xvar} is missing, outside {cmd:if}/{cmd:in}, and, without
 {opt epolate}, outside the range of the known x values.
 
@@ -31,6 +31,10 @@ is missing where {it:xvar} is missing, outside {cmd:if}/{cmd:in}, and, without
 See {help cinterpolate##acknowledgments:Acknowledgments} for the authors and
 versions of {cmd:ipolate} and {cmd:cipolate}.
 {* ctools-credit:end}{...}
+
+{pstd}Without {opt compat(cipolate)}, {cmd:cinterpolate} exits with error
+920 if the dataset has more than 2,147,483,647 observations, even when
+{cmd:if} or {cmd:in} selects a smaller sample.
 
 {marker options}{...}
 
@@ -73,7 +77,13 @@ values in the new variable in {cmd:r(N)} and reports it as
 {opt compat(cipolate)}, with {opt cubic}, runs the installed {cmd:cipolate}
 to reproduce its exact anchor selection and intermediate rounding. Duplicate
 x anchors can leave interpolated y values missing in that command. This
-mode requires {cmd:cipolate} and uses its speed. The default compiled cubic
+mode requires {cmd:cipolate}, uses its speed and stores the result in Stata's
+default numeric type. The original keeps extended missing outcomes and
+counts only system missing values in {cmd:r(N)}. Both {cmd:ipolate} and
+{cmd:cipolate} accept {opt by()}. With {opt by(g)}, positional selections such as
+{cmd:if _n <= 20} and {cmd:in 1/15} refer to the original order, which is
+restored after interpolation. An explicit {cmd:by g:} prefix keeps its
+usual restrictions on {cmd:in}. The default compiled cubic
 mode continues to select distinct anchors and can return a finite result
 for those cases. {opt epolate} cannot be combined with this mode.
 
@@ -146,10 +156,9 @@ follows {cmd:cipolate}, written by Nicholas J. Cox (Durham University).
 {p2colreset}{...}
 
 {pstd}
-{cmd:cinterpolate} follows these versions even if others are installed.
-{cmd:which} shows the version of each command installed on your machine.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+Use {cmd:which} to check the installed versions of the original ado-files.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:cinterpolate} at

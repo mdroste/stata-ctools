@@ -1,16 +1,9 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! original: psmatch2 4.1.0 (June 11, 2026) by Edwin Leuven and Barbara Sianesi
 *! original: see help cpsmatch for details
 
 program define cpsmatch, rclass sortpreserve
     version 14.1
-
-    * Check observation limit (Stata plugin API limitation)
-    if _N > 2147483647 {
-        di as error "ctools does not support datasets exceeding 2^31 (2.147 billion) observations"
-        di as error "This is a limitation of Stata's plugin API"
-        exit 920
-    }
 
     capture noisily syntax varlist(min=1 numeric fv) [if] [in], ///
         [OUTcome(varlist numeric) Pscore(varname numeric) ///
@@ -20,13 +13,14 @@ program define cpsmatch, rclass sortpreserve
          MAHALanobis(varlist numeric fv) W(string) ///
          Common TRIM(real 100) NOREPlacement Ties Descending ///
          ATE AI(integer 0) SAMPLEVar ALTVariance DEBUG WARNings ///
-         Verbose THReads(integer 0)]
+         Verbose THReads(integer 0) COMPAT(string) STRICT]
     if _rc == 109 {
         exit 2000
     }
     else if _rc != 0 {
         exit _rc
     }
+    if _N > 2147483647 & "`compat'" != "psmatch2" exit 920
     * The if is evaluated now, before any helper replaces the r() or e()
     * results it may name; the matching sample is completed below.
     marksample touse
@@ -162,6 +156,36 @@ program define cpsmatch, rclass sortpreserve
         local seen `seen' `v'
     }
 
+    * Validate codes before the score model or any changes to the data.
+    * A separate pass is reserved for an explicit strict request.
+    if "`strict'" != "" {
+        quietly count if `touse' & !inlist(`depvar', 0, 1)
+        if r(N) {
+            di as error r(N) " nonbinary treatment values. Recode `depvar' to 0 and 1 first."
+            exit 459
+        }
+    }
+
+    * Exact replication uses the installed command's donor multiplicities.
+    * Keep the collision checks above and retain the original estimation
+    * results and data on failure, just as on the compiled path.
+    if "`compat'" != "" {
+        if "`compat'" != "psmatch2" error 198
+        local spec `varlist' if `touse'
+        _parse comma lhs rhs : 0
+        local 0 `"`macval(rhs)'"'
+        syntax , COMPAT(string) [THReads(integer 0) Verbose Probit STRICT *]
+        if !inrange(`threads', 0, 256) error 198
+        tempname previous_estimates
+        _estimates hold `previous_estimates', copy restore nullok
+        preserve
+        version `=_caller()': psmatch2 `spec', `macval(options)'
+        return add
+        _estimates unhold `previous_estimates', not
+        restore, not
+        exit
+    }
+
     * Verbose timing
     local __do_timing = ("`verbose'" != "")
     if `__do_timing' {
@@ -286,6 +310,13 @@ program define cpsmatch, rclass sortpreserve
         quietly gen double _pscore = `pscore'
         label variable _pscore "cpsmatch: Propensity Score"
     }
+    if "`verbose'" != "" {
+        local missing_scores 0
+        if "`score'" != "" {
+            quietly count if `touse' & missing(_pscore)
+            local missing_scores = r(N)
+        }
+    }
     if "`score'" != "" markout `touse' _pscore
     * odds: match on the log odds; common support still uses the score. A
     * row without log odds (a score of 0 or 1, or with index one outside
@@ -302,6 +333,16 @@ program define cpsmatch, rclass sortpreserve
         local __oddsdrop = r(N)
     }
 
+    if "`verbose'" != "" {
+        quietly count if `touse' & `depvar' < 0
+        local negative_codes = r(N)
+        quietly count if `touse' & `depvar' > 0 & `depvar' != 1
+        local other_codes = r(N)
+        di as txt "Dropped for missing score: " as res `missing_scores'
+        di as txt "Dropped for undefined log odds: " as res `__oddsdrop'
+        di as txt "Negative treatment codes in sample: " as res `negative_codes'
+        di as txt "Positive treatment codes other than one: " as res `other_codes'
+    }
     * The plugin makes _treated and _support itself (common support
     * included) when nothing reads them before matching: no smoothing, no
     * trim() and no Mata engine. They are then created without filling, as
@@ -1081,6 +1122,12 @@ program define cpsmatch, rclass sortpreserve
         }
     }
     return scalar N = `nobs'
+    return scalar n_undefined_odds = `__oddsdrop'
+    if "`verbose'" != "" {
+        return scalar n_missing_score = `missing_scores'
+        return scalar n_negative_treatment = `negative_codes'
+        return scalar n_other_treatment = `other_codes'
+    }
     return scalar n_treated = `n_treated'
     return scalar n_controls = `n_controls'
     return scalar n_matched = `n_treated_on'

@@ -1,4 +1,4 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! SQL queries on Stata data and on Parquet, CSV, JSON and .dta files, through DuckDB (ctools)
 
 program define csql, rclass

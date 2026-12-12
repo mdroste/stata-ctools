@@ -2080,11 +2080,17 @@ static ST_retcode do_iv_regression(void)
         }
         /* gathered: the loaded columns go back while the solver runs */
         civ_release_gathered(&filtered, var_fe_start_idx, keep_raw, &gather_rows, &free_pool);
-        /* a solver option of reghdfe's given: its default iteration, on the
-           rows; otherwise with what was prepared, if anything */
-        projection = input.map ? partial_out_columns_options(state, part_data, N, n_part, 0, 1)
+        /* Explicit MAP projects all IV blocks with the requested sweep. */
+        projection = input.map ? partial_out_columns_options(state, part_data, N, n_part,
+                                                             input.transform, input.acceleration)
                                : partial_out_columns_prepared(state, part_data, N, n_part,
                                                               num_threads, prepared);
+        if (input.map && (input.transform || input.acceleration != 1) && !projection.status) {
+            /* An older plugin accepts map=2 as default MAP. Acknowledge
+             * the variant before the wrapper can publish those results. */
+            iv_rc = ctools_scal_save("__civreghdfe_map_applied", 1.0);
+            if (iv_rc) goto iv_cleanup;
+        }
         if (prepared) {
             /* its memory goes back after the command */
             ctools_release_later_call(civ_release_prepared, prepared);

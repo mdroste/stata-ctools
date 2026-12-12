@@ -362,6 +362,11 @@ int cgeo_search_all(const cgeo_cfg *c, const cgeo_index *x, const double *lat, c
     if (threads < 1)
         threads = 1;
     const size_t k = c->k;
+    /* A boundary tie is observable only with one extra candidate. Keep
+     * exactly k candidates on the ordinary search path. */
+    cgeo_cfg search = *c;
+    if (c->diagnostics && k)
+        search.k++;
     const size_t nchunks = (nb + CGEO_CHUNK - 1) / CGEO_CHUNK;
     ctools_order_pair_t *order = malloc((nb ? nb : 1) * sizeof(*order));
     size_t *counts = NULL;
@@ -408,12 +413,12 @@ int cgeo_search_all(const cgeo_cfg *c, const cgeo_index *x, const double *lat, c
         }
     }
     double within_bound2 = c->wide ? -1 : chord_bound2(c, c->within);
-    size_t total_evals = 0;
+    size_t total_evals = 0, tied_bases = 0, failed_pairs = 0;
     atomic_int oom = 0;
     ctools_cancel_team team = {0};
-#pragma omp parallel num_threads(threads) reduction(+ : total_evals)
+#pragma omp parallel num_threads(threads) reduction(+ : total_evals, tied_bases, failed_pairs)
     {
-        cgeo_cand *heap = malloc((k ? k : 1) * sizeof(*heap));
+        cgeo_cand *heap = malloc((search.k ? search.k : 1) * sizeof(*heap));
         cand_vec vec = {0};
         if (!heap)
             oom = 1;
@@ -431,7 +436,7 @@ int cgeo_search_all(const cgeo_cfg *c, const cgeo_index *x, const double *lat, c
                 cgeo_point q;
                 prep_point(c, lat[b], lon[b], (uint32_t)b, &q);
                 vec.n = 0;
-                size_t ev = search_one(&x->tree, c, &q, self ? self[b] : CGEO_NONE, heap, &hn, &vec,
+                size_t ev = search_one(&x->tree, &search, &q, self ? self[b] : CGEO_NONE, heap, &hn, &vec,
                                        within_bound2);
                 if (ev == SIZE_MAX)
                 {
@@ -442,6 +447,13 @@ int cgeo_search_all(const cgeo_cfg *c, const cgeo_index *x, const double *lat, c
                 if (c->wide)
                 {
                     cand_sort(heap, hn);
+                    if (c->diagnostics)
+                    {
+                        if (k && hn > k && heap[k - 1].key == heap[k].key)
+                            tied_bases++;
+                        for (size_t j = 0; j < k && j < hn; j++)
+                            failed_pairs += isnan(heap[j].key) != 0;
+                    }
                     for (size_t j = 0; j < k; j++)
                     {
                         out->loc[b * k + j] = j < hn ? heap[j].loc : CGEO_NONE;
@@ -461,6 +473,13 @@ int cgeo_search_all(const cgeo_cfg *c, const cgeo_index *x, const double *lat, c
                     m = nw;
                 if (m > c->limit)
                     m = c->limit;
+                if (c->diagnostics)
+                {
+                    if (m && vec.n > m && vec.v[m - 1].key == vec.v[m].key)
+                        tied_bases++;
+                    for (size_t j = 0; j < m; j++)
+                        failed_pairs += isnan(vec.v[j].key) != 0;
+                }
                 counts[b] = m;
                 for (size_t j = 0; j < m && !oom; j++)
                     if (vec_push(&kept, vec.v[j]))
@@ -476,6 +495,8 @@ int cgeo_search_all(const cgeo_cfg *c, const cgeo_index *x, const double *lat, c
         ctools_cancel_wait(&team);
     }
     out->evals = total_evals;
+    out->tied_bases = tied_bases;
+    out->failed_pairs = failed_pairs;
     if (ctools_cancel_requested())
     {
         rc = 1;

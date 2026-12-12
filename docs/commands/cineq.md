@@ -11,14 +11,22 @@ Stephen P. Jenkins computes, under the same names; `nonpositive` follows
 `ineqdec0`. `cineq` is pinned to `ineqdeco` and `ineqdec0` 2.2.0 (March 2024).
 See [Attribution](../ATTRIBUTION.md#cineq) for details and references.
 
+**Migrating a decomposition.** Replace `ineqdeco income, by(g)` with
+`cineq income, bygroup(g)` or `cineq income, by(g) compat(ineqdeco)`.
+Both exclude missing group keys and report within- and between-group terms.
+For `ineqdec0` use `compat(ineqdec0)` to retain zero and negative incomes.
+Plain `cineq income, by(g)` gives separate estimates and includes a group
+for missing keys.
+
 ## Syntax
 
 ```stata
 cineq varname [if] [in] [weight] [, stats(statlist) welfare lorenz(#) glorenz(#)
     shares(#) sgini(numlist) sumdist(#) sources(varlist) graph(type[, twoway_options])
-    nonpositive summarize by(varlist) bygroup(varname)
+    nonpositive summarize by(varlist) bygroup(varname) compat(name)
     reps(#) seed(#) cluster(varname) strata(varlist) level(#) percentile
-    saving(filename[, replace]) clear frame(name[, replace]) noprint format(%fmt)
+    saving(filename[, replace]) subgroupsaving(filename[, replace nomatrix])
+    clear frame(name[, replace]) noprint format(%fmt)
     threads(#) verbose]
 ```
 
@@ -38,13 +46,15 @@ frequency weight r(401).
 | `sources(varlist)` | Decompose the Gini and each S-Gini by income source (the sources must add up to the income variable): Lerman–Yitzhaki shares, own indices, concentration indices, Gini correlations, contributions, shares of the index and elasticities, as `descogini`; and Shorrocks's cov(source, total)/var(total), as `ineqfac`. In `r(sources)`. Not with `reps()` or `bygroup()`. |
 | `graph(type[, twoway_options])` | Draw the Lorenz curve (`lorenz`, default), generalized Lorenz curve (`glorenz`) or Pen's parade (`pen`) of each group or subgroup (at most 20) from the ordinates at every percent; the data in memory are not changed. |
 | `nonpositive` | Keep incomes of zero and below, as `ineqdec0`; statistics not defined for them are missing. |
-| `summarize` | Also display observations, sum of weights, mean, standard deviation, minimum, percentiles 5 to 95 and maximum. |
-| `by(varlist)` | Every statistic separately for each group, numeric or string; missing values form groups. |
+| `summarize`, `s`, `su` | Display the selected groups' summary statistics. With either `compat()` mode, use Stata's weighted `summarize, detail` on the selected sample and each decomposition subgroup. |
+| `compat(ineqdeco)`, `compat(ineqdec0)` | Interpret `by(g)` as `bygroup(g)`. Give one variable in one option. `ineqdec0` selects `nonpositive`, which `ineqdeco` disallows. Both use the compiled engine. |
+| `by(varlist)` | By default, every statistic separately for each group, numeric or string; missing values form groups. |
 | `bygroup(varname)` | Decompose GE and Atkinson indices (as `ineqdeco`) and the Gini coefficient (within, between, overlap) by subgroups. Missing values are left out. |
 | `reps(#)`, `seed(#)` | Bootstrap standard errors and confidence intervals with `#` replications; without `seed()` the seed comes from Stata's generator. |
 | `cluster(varname)`, `strata(varlist)` | Resample clusters, within strata. |
 | `level(#)`, `percentile` | Confidence level; percentile instead of normal intervals. |
 | `clear`, `saving()`, `frame()` | Keep the results as a dataset with one observation per group: by() variables, `N`, `sumw`, one variable per statistic and decomposition term, and `_se`, `_lb`, `_ub` with `reps()`. |
+| `subgroupsaving(filename[, replace nomatrix])` | Write a row per decomposition subgroup using a temporary results frame (Stata 16 or later). Use `nomatrix` to avoid allocating a tall subgroup matrix or posting per-level scalars. |
 | `noprint`, `format(%fmt)` | No tables; display format of every statistic. |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
 | `verbose` | Display a timing breakdown after the results. |
@@ -72,6 +82,25 @@ In names a decimal point becomes `_` and a minus sign `m`: `ge(-1)` is
 `gem1`, `p99.9` is `p99_9`.
 
 ## Saved results
+
+The pooled matrices and subgroup table have separate limits. When the
+subgroup table alone exceeds Stata's matrix limit, pooled estimates and
+decompositions remain available. `r(N_subgroups)` counts all subgroup rows.
+`r(subgroup_matrix)` is zero when `r(subgroups)`, `r(levels)` and individual
+subgroup scalars are omitted. The pooled matrices must still fit unless
+a dataset destination is given. With `sources()` the matrices must fit.
+
+`subgroupsaving()` includes the original grouping variables, `N`, `sumw`,
+`v`, `mean`, `lambda`, `theta`, `lgmean` and the requested statistics.
+`r(subgroup_file)` gives the path. Use a separate filename for pooled
+results. The key names must differ from the output statistics. For many
+levels, `nomatrix` avoids a large Stata allocation even below the row limit.
+
+```stata
+cineq income [aw=w], bygroup(region) stats(gini) ///
+    subgroupsaving(regions, nomatrix) noprint
+display r(gini)
+```
 
 Without `by()`, every statistic computed is a scalar under its name, among
 them all of `ineqdeco`'s: `r(mean)`, `r(Var)`, `r(sd)`, `r(sumw)`, `r(N)`,

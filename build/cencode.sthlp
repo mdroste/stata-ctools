@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.3 20261203}{...}
+{* *! version 1.6.0 20261212}{...}
 {viewerjumpto "Syntax" "cencode##syntax"}{...}
 {viewerjumpto "Description" "cencode##description"}{...}
 {viewerjumpto "Options" "cencode##options"}{...}
@@ -59,6 +59,12 @@ text, the smallest is used. Empty strings and observations outside
 {cmd:if}/{cmd:in} receive numeric missing values, including with {opt replace}.
 Strings such as {cmd:"."} and {cmd:".a"} are encoded as text.
 
+{pstd}
+Above 2,147,483,647 observations, specify one string variable and
+{opt generate()}. {cmd:cencode} uses {cmd:encode} for this case.
+Each value label can contain at most 65,536 entries. Encoding more than
+65,536 distinct nonempty strings into a new label gives error 134.
+
 
 {marker options}{...}
 {title:Options}
@@ -104,8 +110,7 @@ error. By default, new strings are added to the existing label.
 The encoded variables are stored as {cmd:long}. {cmd:cencode} uses
 Stata's {cmd:encode} for {cmd:strL} inputs holding values longer than 2,045
 bytes or binary data, and for existing value labels containing long text,
-extended missing values, or codes outside the {cmd:long} range. The
-value-label limit is 65,536 entries.
+extended missing values, or codes outside the {cmd:long} range.
 
 {pstd}
 Output names must be distinct new variables. If a multi-variable conversion
@@ -174,9 +179,9 @@ ctools.
 {p2colreset}{...}
 
 {pstd}
-{cmd:cencode} follows {cmd:encode} as it behaves in this Stata release.
-{help ctools##acknowledgments:help ctools} lists the pinned versions of all
-ctools commands.
+Use {cmd:about} to check your Stata release.
+{help ctools##acknowledgments:help ctools} lists the reference versions for
+the package.
 
 {pstd}
 Please report bugs and questions about {cmd:cencode} at

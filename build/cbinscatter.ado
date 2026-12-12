@@ -1,10 +1,31 @@
-*! version 1.5.3 20261203 github.com/mdroste/stata-ctools
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
 *! original: binscatter 7.02 (November 24, 2013) by Michael Stepner
 *! original: binsreg 2.2 (August 20, 2026) by Matias D. Cattaneo, Richard K. Crump, Max H. Farrell, and Yingjie Feng
 *! original: see help cbinscatter for details
 
 program define cbinscatter, eclass
     version 14.1
+    * binsreg takes positional controls and a different grammar for
+    * absorb(), nbins(), etc. Dispatch before parsing classic syntax.
+    if strpos(`"`macval(0)'"', "compat") {
+        _parse comma spec rhs : 0
+        local original `"`macval(0)'"'
+        local 0 `"`macval(rhs)'"'
+        syntax [, COMPAT(string) *]
+        if "`compat'" == "binsreg" {
+            di as txt "note: compat(binsreg) runs your installed binsreg. Sample and selection rules may differ from version 2.2."
+            version `=_caller()': binsreg `macval(spec)', `macval(options)'
+            exit
+        }
+        if "`compat'" == "binscatter7" {
+            * Exact tie order, sampling RNG stream, cutpoints and legacy errors.
+            * Leave the protected file-target mode (compat(binscatter)) distinct.
+            version `=_caller()': binscatter `macval(spec)', `macval(options)'
+            exit
+        }
+        if !inlist("`compat'", "", "binscatter") error 198
+        local 0 `"`macval(original)'"'
+    }
     local before
     capture unab before : _all
     capture noisily _cbinscatter_impl `macval(0)'
@@ -45,7 +66,7 @@ program define _cbinscatter_impl, eclass
         [REPORTreg] ///
         [NOgraph] ///
         [Verbose] ///
-        [METHod(string)] ///
+        [METHod(string) COMPAT(string)] ///
         [THReads(integer 0)] ///
         /* Graph options */ ///
         [TITLE(string asis)] ///
@@ -251,33 +272,9 @@ program define _cbinscatter_impl, eclass
         if regexm(`"`savegraph'"', "\.[a-zA-Z0-9]+$") confirm new file `"`savegraph'"'
         else confirm new file `"`savegraph'.gph"'
     }
-    * savedata() without an extension writes binscatter's <name>.csv and
-    * <name>.do (method(classic)) besides the bins in <name>.dta; a name with
-    * an extension is the .dta file alone
-    local save_csv = 0
-    if "`savedata'" != "" {
-        local __base = subinstr(`"`savedata'"', "\", "/", .)
-        local __cut = strpos(reverse(`"`__base'"'), "/")
-        if `__cut' local __base = substr(`"`__base'"', strlen(`"`__base'"') - `__cut' + 2, .)
-        local save_csv = !strpos(`"`__base'"', ".") & `method_num' == 0
-    }
-    * As in binscatter, savedata() does not overwrite a file without replace
-    if "`savedata'" != "" & "`savereplace'" == "" {
-        local __savefile `"`savedata'"'
-        * save adds .dta to a file name without an extension (r() is left
-        * alone: the if qualifier is not marked yet)
-        if !strpos(`"`__base'"', ".") {
-            local __savefile `"`__savefile'.dta"'
-        }
-        if `save_csv' {
-            confirm new file `"`savedata'.csv"'
-            confirm new file `"`savedata'.do"'
-        }
-        capture confirm new file `"`__savefile'"'
-        if _rc == 602 {
-            di as error `"file `__savefile' already exists; specify replace"'
-            exit 602
-        }
+    if "`compat'" == "binscatter" & `method_num' error 198
+    if `"`savedata'"' != "" {
+        _cbinscatter_targets `"`macval(savedata)'"', compat(`compat') binsreg(`method_num') `savereplace'
     }
     if "`nograph'" != "" {
         local check_gropts `"`options'"'
@@ -796,18 +793,19 @@ program define _cbinscatter_impl, eclass
     * cleared; before Stata 16 they are preserved (on disk above
     * c(max_preservemem)) and restored.
     if "`savedata'" != "" {
-        if c(stata_version) >= 16 {
-            tempname binframe
-            frame create `binframe'
-            frame `binframe': _cbinscatter_savebins `"`savedata'"'
-            frame drop `binframe'
+        if `save_dta' {
+            if c(stata_version) >= 16 {
+                tempname binframe
+                frame create `binframe'
+                frame `binframe': _cbinscatter_savebins `"`savedata'"' `savereplace'
+                frame drop `binframe'
+            }
+            else {
+                preserve
+                _cbinscatter_savebins `"`savedata'"' `savereplace'
+                restore
+            }
         }
-        else {
-            preserve
-            _cbinscatter_savebins `"`savedata'"'
-            restore
-        }
-        di as text "(bin data saved to " as result "`savedata'" as text ")"
         if `save_csv' {
             local bykeys
             forvalues g = 1/`actual_num_groups' {
@@ -1209,11 +1207,63 @@ program define _cbinscatter_check_gropts
     }
 end
 
+* Resolve every savedata() destination before fitting. In binscatter
+* mode the supplied name is always a stem, including its extension.
+program define _cbinscatter_targets
+    version 14.1
+    syntax anything(name=path), binsreg(integer) [COMPAT(string) REPLACE]
+    gettoken stem : path
+    mata: st_local("base", pathbasename(st_local("stem")))
+    local bare = !strpos(`"`base'"', ".")
+    local csv = "`compat'" == "binscatter" | (`bare' & !`binsreg')
+    local dta = "`compat'" != "binscatter"
+    if `csv' {
+        if "`replace'" == "" {
+            confirm new file `"`macval(stem)'.csv"'
+            confirm new file `"`macval(stem)'.do"'
+        }
+        di as txt `"(bin output files: `macval(stem)'.csv, `macval(stem)'.do)"'
+    }
+    if `dta' {
+        local target `"`macval(stem)'"'
+        if `bare' local target `"`macval(stem)'.dta"'
+        if "`replace'" == "" confirm new file `"`macval(target)'"'
+        if regexm(lower(`"`base'"'), "\.(csv|do)$") {
+            di as err "savedata() writes a Stata dataset. Specify .dta or use compat(binscatter) for a CSV and do-file."
+            exit 198
+        }
+        * A literal .dta path explicitly targets that dataset. Other
+        * implicit or nonstandard paths must never clobber unrelated files.
+        if "`replace'" != "" & !regexm(lower(`"`base'"'), "\.dta$") {
+            capture confirm file `"`macval(target)'"'
+            if !_rc {
+                tempname held
+                _return hold `held'
+                capture quietly describe using `"`macval(target)'"', varlist
+                local own 0
+                if !_rc {
+                    local own = `"`r(datalabel)'"' == "cbinscatter bin data" & ///
+                        inlist("`r(varlist)'", "by_group bin_id x_mean y_mean n_obs", ///
+                        "y_index depvar by_group bin_id x_mean y_mean n_obs")
+                }
+                _return restore `held'
+                if !`own' {
+                    di as err `"refusing to overwrite `macval(target)'. Specify an explicit .dta target or compat(binscatter)."'
+                    exit 602
+                }
+            }
+        }
+        di as txt `"(bin dataset: `macval(target)')"'
+    }
+    c_local save_csv `csv'
+    c_local save_dta `dta'
+end
+
 * Replace the current dataset with the bins in matrix __cbinscatter_bins and
 * save them.
 program define _cbinscatter_savebins
     version 14.1
-    args savedata
+    args savedata replace
     quietly {
         clear
         svmat __cbinscatter_bins, names(col)
@@ -1224,7 +1274,8 @@ program define _cbinscatter_savebins
         rename c5 n_obs
         * Drop empty rows
         drop if missing(bin_id)
-        save `"`savedata'"', replace
+        label data "cbinscatter bin data"
+        save `"`savedata'"', `replace'
     }
 end
 
@@ -1446,7 +1497,7 @@ program define _cbinscatter_multi, eclass
     syntax varlist(min=3 numeric) [aw fw pw iw] [if] [in], ///
         [Nquantiles(integer 20) Controls(varlist fv ts) Absorb(varlist) BY(varname) ///
          LINEtype(string) DISCrete GENxq(name) SAVEdata(string) REPLACE ///
-         REPORTreg NOgraph Verbose METHod(passthru) THReads(passthru) ///
+         REPORTreg NOgraph Verbose METHod(string) THReads(passthru) COMPAT(string) ///
          TITLE(string asis) YTItle(string asis) XTItle(string asis) LEGEND(string asis) ///
          COLors(string) Msymbols(string) MLAbels(string asis) ///
          MEDians noAddmean rd(numlist ascending) xq(varname numeric) ///
@@ -1466,6 +1517,15 @@ program define _cbinscatter_multi, eclass
     _cbinscatter_legacy, xvar(`xvar') nquantiles(`nquantiles') nbins(`nbins') ///
         genxq(`genxq') `create_xq' xq(`xq') x_q(`x_q') msymbols(`msymbols') ///
         symbols(`symbols') linetype(`linetype') unique(`unique')
+
+    * Parse method() just as in the single-outcome call, including a
+    * quoted name. Resolve files before marking the common sample.
+    local binsreg = inlist(lower("`method'"), "binsreg", "b", "conditional")
+    if "`compat'" == "binscatter" & `binsreg' error 198
+    if `"`savedata'"' != "" {
+        _cbinscatter_targets `"`macval(savedata)'"', compat(`compat') binsreg(`binsreg') `replace'
+    }
+    if "`method'" != "" local method method(`method')
 
     * The common sample: the qualifiers, every y and x, and what each run
     * marks out itself (controls, absorbed and by variables, weights)
@@ -1488,30 +1548,6 @@ program define _cbinscatter_multi, eclass
     if r(N) == 0 {
         di as error "no observations"
         exit 3301
-    }
-
-    * savedata() holds every y's bins: as binscatter refuses an existing
-    * file without replace. Without an extension, binscatter's .csv and .do
-    * are written too (method(classic)).
-    local save_csv = 0
-    if `"`savedata'"' != "" {
-        local __base = subinstr(`"`savedata'"', "\", "/", .)
-        local __cut = strpos(reverse(`"`__base'"'), "/")
-        if `__cut' local __base = substr(`"`__base'"', strlen(`"`__base'"') - `__cut' + 2, .)
-        local save_csv = !strpos(`"`__base'"', ".") & !regexm(lower(`"`method'"'), "\((binsreg|b|conditional)\)$")
-    }
-    if `"`savedata'"' != "" & "`replace'" == "" {
-        local __savefile `"`savedata'"'
-        if !strpos(`"`__base'"', ".") local __savefile `"`__savefile'.dta"'
-        if `save_csv' {
-            confirm new file `"`savedata'.csv"'
-            confirm new file `"`savedata'.do"'
-        }
-        capture confirm new file `"`__savefile'"'
-        if _rc == 602 {
-            di as error `"file `__savefile' already exists; specify replace"'
-            exit 602
-        }
     }
 
     * savegraph() without replace refuses an existing file, as binscatter does
@@ -1739,29 +1775,31 @@ program define _cbinscatter_multi, eclass
     * savedata() after the graph, as binscatter: a graph error leaves no
     * file written (or replaced) by a failed command
     if `"`savedata'"' != "" {
-        tempname allbins
-        forval j = 1/`ynum' {
-            tempname bj
-            matrix `bj' = J(rowsof(`bins`j''), 1, `j'), `bins`j''
-            if `j' == 1 matrix `allbins' = `bj'
-            else matrix `allbins' = `allbins' \ `bj'
-        }
-        preserve
-        quietly {
-            clear
-            svmat `allbins'
-            rename (`allbins'1 `allbins'2 `allbins'3 `allbins'4 `allbins'5 `allbins'6) ///
-                (y_index by_group bin_id x_mean y_mean n_obs)
-            drop if missing(bin_id)
-            generate str32 depvar = ""
+        if `save_dta' {
+            tempname allbins
             forval j = 1/`ynum' {
-                replace depvar = "`: word `j' of `yvars''" if y_index == `j'
+                tempname bj
+                matrix `bj' = J(rowsof(`bins`j''), 1, `j'), `bins`j''
+                if `j' == 1 matrix `allbins' = `bj'
+                else matrix `allbins' = `allbins' \ `bj'
             }
-            order depvar, after(y_index)
-            save `"`savedata'"', replace
+            preserve
+            quietly {
+                clear
+                svmat `allbins'
+                rename (`allbins'1 `allbins'2 `allbins'3 `allbins'4 `allbins'5 `allbins'6) ///
+                    (y_index by_group bin_id x_mean y_mean n_obs)
+                drop if missing(bin_id)
+                generate str32 depvar = ""
+                forval j = 1/`ynum' {
+                    replace depvar = "`: word `j' of `yvars''" if y_index == `j'
+                }
+                order depvar, after(y_index)
+                label data "cbinscatter bin data"
+                save `"`savedata'"', `replace'
+            }
+            restore
         }
-        restore
-        di as text "(bin data saved to " as result `"`savedata'"' as text ")"
         if `save_csv' {
             local bykeys
             local coefs_list
@@ -1847,8 +1885,7 @@ program define _cbinscatter_multi, eclass
         local __stata `"`__stata' "Post-plugin results" `=`__ct_graph' - `__ct_loop' - `__s_setup' - `__s_call''"'
         if "`nograph'" == "" local __stata `"`__stata' "Graph" `=`__ct_graphed' - `__ct_graph''"'
         local __stata `"`__stata' "ereturn posting" `=`__ct_end' - `__ct_graphed''"'
-        local __binsreg = regexm(lower(`"`method'"'), "\((binsreg|b|conditional)\)$")
-        local __info `""Y variables" "`ynum'" "Method" "`=cond(`__binsreg', "binsreg", "classic")'""'
+        local __info `""Y variables" "`ynum'" "Method" "`=cond(`binsreg', "binsreg", "classic")'""'
         local __info `"`__info' "Bins" "`=cond(`discrete_used', "discrete", "`nq'")'" "Observations" "`N'""'
         if "`by'" != "" local __info `"`__info' "By groups" "`ngroups'""'
         local __info `"`__info' "Plugin calls" "`ynum'""'

@@ -8,6 +8,16 @@ rule, and the weights, stored results and several options of `gstats winsor`.
 `gstats winsor` from `gtools` 1.10.1 (December 5, 2022; `gstats.ado` 0.5.0).
 See [Attribution](../ATTRIBUTION.md#cwinsor).
 
+**When replacing `winsor2` or `gstats winsor`**, specify the matching
+`compat()` mode to create new variables. Plain `cwinsor x` changes `x`
+in place and displays a note before doing so.
+
+```stata
+cwinsor x, compat(winsor2)       // creates x_w
+cwinsor x, compat(gstats) trim   // creates x_tr
+cwinsor x, replace               // changes x
+```
+
 ## Overview
 
 Values below the lower cutoff are replaced with that cutoff and values above
@@ -15,17 +25,29 @@ the upper cutoff with the upper cutoff; with `trim`, those values become
 missing. The default cutoffs are the 1st and 99th percentiles, computed from
 the nonmissing observations of each variable and, with `by()`, of each group.
 
-Without `suffix()`, `prefix()` or `generate()`, `cwinsor` changes the source
-variables in place. New variables take the source variable's label, or its
-name when it has none. New variables are missing outside `if`/`in`; in-place
-changes leave the observations outside that sample unchanged.
+For a source variable `x` with no explicit output name, the mode determines
+which variable changes.
+
+| Mode | Without `replace` | With `replace` |
+| --- | --- | --- |
+| No `compat()` | Change `x` in place | Change `x` in place |
+| `compat(winsor2)` | Create `x_w` (`x_tr` with `trim`) | Change `x` in place, subject to the warning below |
+| `compat(gstats)` | Create `x_w` (`x_tr` with `trim`) in the source type | Change `x` in place |
+
+**Warning.** With `compat(winsor2) by() replace`, winsorization sets values
+excluded by `if` or `in` to system missing (`.`). It also converts extended
+missing values (`.a` through `.z`) to `.`, even inside the sample.
+`trim` preserves both. Other in-place operations retain excluded values.
+
+New variables are missing outside the sample. They take the source variable's
+label, or its name when it has none.
 
 ## Syntax
 
 ```stata
 cwinsor varlist [if] [in] [weight] [, cuts(# #) p(#) q(#) trim by(varlist) nomissing ///
     suffix(string) prefix(string) generate(namelist) replace label ///
-    snapshot fast threads(#) verbose]
+    compat(name) snapshot fast threads(#) verbose]
 ```
 
 `aweight`s, `fweight`s, `iweight`s and `pweight`s are allowed, as in
@@ -35,17 +57,18 @@ cwinsor varlist [if] [in] [weight] [, cuts(# #) p(#) q(#) trim by(varlist) nomis
 
 | Option | Description |
 |--------|-------------|
-| `cuts(# #)` | Lower and upper percentiles, from 0 to 100, the lower first; 0 or 100 leaves that tail unchanged. Takes precedence over `p()` and `q()`. A reversed pair exits with error 198 |
+| `compat(winsor2)`, `compat(gstats)` | Use the corresponding default suffix, sample and storage policies described below |
+| `cuts(# #)` | Lower and upper percentiles, from 0 to 100, the lower first; 0 or 100 leaves that tail unchanged. Takes precedence over `p()` and `q()`. A reversed pair exits with error 198 by default |
 | `p(#)` | Lower percentile (default 1). `p()` is also the abbreviation of `prefix()`, as in `gstats winsor`: a number is the percentile, a name the prefix |
 | `q(#)` | Upper percentile (default 99); may equal, but not be less than, the lower one |
 | `trim` | Set values outside the cutoffs to missing instead of to the cutoffs |
 | `by(varlist)` | Compute the cutoffs separately within each group |
 | `nomissing` | With `by()`, leave out observations with a missing value of any `by()` variable: they are neither used nor changed (new variables are missing there). Without it, missing values form groups of their own |
 | `suffix(string)` | Create new variables named *varname* followed by `string` |
-| `prefix(string)` | Create new variables named `string` followed by *varname*; with `suffix()` too, *prefix* *varname* *suffix* |
+| `prefix(name)` | Prepend `name` to each source name. Also accepts `pr(name)` or `p(name)`. With `suffix()` too, the result is *prefix* *varname* *suffix* |
 | `generate(namelist)` | Create the named variables, one per source variable; cannot be combined with `suffix()` or `prefix()` |
-| `replace` | Without new variables, replace the source variables (the default). With `suffix()`, `prefix()` or `generate()`, allow the new variables to overwrite existing ones; otherwise an existing variable exits with error 110 |
-| `label` | Append the cuts to the target's variable label, as `winsor2` writes them, such as `-Winsor(p1,p99)` or `-Trim(...)` |
+| `replace` | Change the sources in place or allow named targets to overwrite existing variables. With `compat(winsor2)`, only in-place replacement is allowed. See the [sample warning](#overview). |
+| `label` | Append `-Winsor(p1,p99)` or `-Trim(...)`. With `compat(gstats)` append ` - Winsor (p1, p99)` or ` - Trimmed (p1, p99)`. |
 | `snapshot` | Restore the data after a failure from a `preserve` snapshot (written to disk above `c(max_preservemem)`) |
 | `fast` | Keep no copy for recovery; a failure or Break can leave changed values or partly filled new variables. Cannot be combined with `snapshot` |
 | `threads(#)` | Maximum threads; `0` uses the ctools setting |
@@ -61,10 +84,18 @@ unchanged:
 | `hashmethod()` | None; must be `0`, `1`, `2`, `default`, `biject` or `spooky` (otherwise error 111) |
 | `oncollision()` | None; must be `fallback` or `error` (otherwise error 198) |
 
-An overwritten variable (with `replace` and new variables) keeps its position
-in the dataset and otherwise gets what a new variable would get: values,
-storage type, label, format, and missing values outside the sample. A target
-may not be another source variable. A source variable may be its own target
+Use a name such as `prefix(w_)`. By default and with `compat(gstats)`,
+`prefix(5)` sets the lower percentile like `p(5)`. It supplies no output
+name, so `cwinsor x, prefix(5)` changes `x` in place.
+`compat(winsor2)` rejects both `prefix()` and `p(name)`.
+
+An overwritten numeric target keeps its position in the dataset and receives
+the label and format of a new output. Values outside the sample become
+missing. By default, the target takes the storage type of a new output.
+With `compat(gstats)` it keeps its previous storage type, so an integer
+target can lose fractions.
+
+A target may not be another source variable. A source may be its own target
 (for example `generate(x) replace` for `x`) and is then winsorized in place,
 but not with `if`, `in` or weights.
 
@@ -85,6 +116,9 @@ cwinsor price, trim generate(price_trim)
 
 * Winsorize within groups
 cwinsor price, by(foreign) generate(price_group)
+
+* Preserve price, including when rep78 is missing
+cwinsor price if rep78 < ., by(foreign) compat(winsor2) suffix(_sample)
 
 * New variables
 sysuse auto, clear
@@ -111,7 +145,8 @@ cutoff is (x[h] + x[h+1])/2; otherwise it is x[ceil(h)]. The endpoints are the
 minimum and maximum. Without `by()`, the cutoffs pass through Stata local
 macros, which can round them. With `by()`, each group's cutoffs are first
 stored in the source's type, as `winsor2` stores them: truncated for `byte`,
-`int` and `long`, rounded for `float`.
+`int` and `long`, rounded for `float`. With `compat(gstats)`, the cutoffs
+retain full precision before the results are stored.
 
 **With weights**, the cutoffs follow `gstats winsor`: weights are normalized
 to sum to the number n of nonmissing values. Find the first cumulative total
@@ -125,7 +160,8 @@ exit with error 401.
 
 ## What the result looks like
 
-New outputs use these storage types:
+With `compat(gstats)`, new variables keep the source storage type and display
+format. The following rules apply to new variables in the other modes.
 
 | Operation | Storage type |
 | --- | --- |
@@ -134,16 +170,20 @@ New outputs use these storage types:
 | Grouped winsorization with `generate()`, `prefix()`, or weights | Double and long sources use double; other sources use Stata's default numeric type |
 | Trimming with `by()` | Source type, except long sources use double with `generate()`, `prefix()`, or weights |
 
-In-place trimming retains the source type. In-place winsorization without
-`by()` promotes byte/int to float and long to double when cutoffs are
-fractional. With weights and `by()`, in-place integer variables become double.
+In-place trimming retains the source type. Except with `compat(gstats)`,
+in-place winsorization without `by()` promotes byte/int to float and long to
+double when cutoffs are fractional. With weights and `by()`, in-place
+integer variables become double.
 Ungrouped new integer outputs retain their integer type; recast the source to
 double first if you need to retain fractional cutoffs.
 
-New variables keep the source display format with `prefix()`, `generate()`,
-or weights. Other new variables use the storage type's default format.
+New variables keep the source display format with `compat(gstats)`,
+`prefix()`, `generate()`, or weights. Other new variables use the storage
+type's default format.
 
-New variables are system missing (`.`) where the source value is missing.
+New variables are system missing (`.`) outside the sample. Within the
+sample, `compat(gstats)` preserves extended missing values in new variables.
+The other modes store all missing values as `.`.
 
 **If something fails.** By default, `cwinsor` restores the data after an
 error or Break. In place, it keeps a copy of the values it changes until it
@@ -163,19 +203,22 @@ finishes. When `replace` is combined with `generate()`, `suffix()` or
 | `r(cutlow)` | Lower percentile |
 | `r(cuthigh)` | Upper percentile |
 
+With `compat(winsor2)`, `cuts(0 100)` and `cuts(100 0)` leave the data
+unchanged, create no targets and return all five scalars as missing.
+
 With `verbose`, the timings are displayed but not stored.
 
 ## Differences from winsor2
 
-- Without `suffix()`, `prefix()` or `generate()`, `cwinsor` replaces the
-  variables in place; `winsor2` creates `x_w`.
+- Plain `cwinsor x` changes `x` in place. Use `compat(winsor2)` to create
+  `x_w` by default.
 - Weights, `prefix()`, `generate()` and `nomissing` come from
   `gstats winsor`; see the next section for how they differ from it.
-- `label` writes every variable's label the way `winsor2` writes the first
-  one's. `winsor2` adds one more 0 for each further variable (`p00.5` for the
-  second, where the first gets `p0.5`).
-- A reversed `cuts()` pair exits with error 198, as in `gstats winsor`;
-  `winsor2` fails with error 111.
+- By default `label` formats every lower percentile below 1 as it does
+  the first. `compat(winsor2)` reproduces the additional leading zero for
+  each successive variable (`p0.5` for the first, `p00.5` for the second).
+- A reversed interior pair such as `cuts(99 1)` gives error 198 by default
+  and error 111 with `compat(winsor2)`.
 
 ## Differences from gstats winsor
 
@@ -214,13 +257,17 @@ with 4 processors for the Stata commands, 12 threads for ctools, on an Apple M4 
 ## Explicit reference behavior
 
 `compat(winsor2)` selects native default suffixes (`_w` or `_tr`), rejects
-suffix with replace, treats `cuts(0 100)` as a no-op, and clears excluded
-rows during grouped replacement as winsor2 does. It does not accept weights,
-prefix, generate or nomissing. The uncommon excluded-row replacement uses
-a snapshot for rollback unless `fast` is specified.
+`suffix()` with `replace` and treats `cuts(0 100)` as a no-op. It does not accept weights,
+prefix (including `p(name)`), generate or nomissing. Reversed interior
+cuts such as `cuts(90 10)` fail with error 111. The endpoint pair
+`cuts(100 0)` remains a no-op. With `by() replace` and `if` or `in`,
+winsorization uses a snapshot for recovery unless `fast` is specified.
+A successful run still sets excluded values to `.` as described in the
+[overview](#overview).
 
 `compat(gstats)` selects the same default suffixes and retains source types
-and formats in generated outputs, including grouped integer sources. Both
+and formats in new variables, including grouped integer sources.
+`pr(name)` and `p(name)` abbreviate `prefix(name)`. Both
 modes use the compiled engine. Established ctools defaults remain in place
 without `compat()`. The documented weighted `cuts(0 100)` zeroing bug in
 gstats is excluded from compatibility mode.

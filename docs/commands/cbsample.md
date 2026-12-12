@@ -1,7 +1,6 @@
 # cbsample
 
-Draw a bootstrap sample with replacement. `cbsample` has the syntax and
-results of Stata's `bsample`.
+Draw a bootstrap sample with replacement using the syntax of Stata's `bsample`.
 
 `cbsample` is pinned to `bsample.ado` 2.0.8 (January 17, 2025). See
 [Attribution](../ATTRIBUTION.md#cbsample).
@@ -18,39 +17,59 @@ unequal size, the number of observations can differ from the original.
 With `weight()`, the data are kept and the draw counts are stored in a
 variable instead.
 
+Choose a new name for `idcluster()`. A successful draw replaces an existing
+variable of that name. With `compat(bsample)`, a failed draw can also drop it.
+Use `preserve` first if you need the original data.
+
 ## Syntax
 
 ```stata
 cbsample [exp] [if] [in] [, strata(varlist) cluster(varlist) idcluster(newvar) ///
-    weight(varname) threads(#) verbose]
+    weight(varname) compat(bsample) threads(#) verbose]
 ```
 
-`exp` is the number of draws within each stratum, such as `50` or `_N/2`. It
-is evaluated in the sample, or within each stratum with `strata()`, where `_N`
-is the number of observations in the stratum. It must be a constant integer
-(otherwise error 198) and between 1 and the number of sampling units in each
-stratum (otherwise error 498). As with `bsample`, a sample or stratum with a
-single cluster exits with error 460 ("singleton cluster detected").
+`exp` gives the number of draws. It must be a constant integer within each
+stratum (error 198), between 1 and the number of eligible sampling units
+there (error 498). A sample or stratum with a single cluster gives error 460.
+
+- Without `strata()`, `_N` counts every observation in memory. With 74 rows,
+  `cbsample _N/2 in 1/50` draws 37 observations from the first 50. To draw 25,
+  [count the eligible observations first](#examples). A subscript such as
+  `x[1]` uses the order with eligible rows first, sorted by cluster if specified.
+- With `strata()`, `_N` counts eligible observations within the current
+  stratum. The number of draws can differ across strata.
+
+In both cases `_N` counts observations even when sampling clusters.
+If `_N` is odd, `_N/2` fails the integer requirement.
 
 ## Options
 
 | Option | Description |
 |--------|-------------|
 | `strata(varlist)` | Resample independently within each stratum. Missing strata are excluded; cluster values reused across strata are separate units |
-| `cluster(varlist)` | Resample whole clusters instead of observations |
+| `cluster(varlist)` | Resample whole clusters. Missing cluster IDs form a group |
 | `idcluster(newvar)` | Number each drawn copy of a cluster, so a cluster drawn twice becomes two clusters; requires `cluster()`, cannot be combined with `weight()`. An existing variable of that name is replaced |
 | `weight(varname)` | Keep all observations and overwrite this existing numeric variable with the number of times each was drawn (0 if not drawn) |
-| `threads(#)` | Maximum threads; `0` uses the ctools setting |
+| `compat(bsample)` | Use `bsample` for its exact draws, multiplicities, ordering and subsequent RNG state. |
+| `threads(#)` | Thread limit for preparation. The default `0` uses the ctools setting. The draw uses one thread. |
 | `verbose` | Display a timing breakdown |
 
 `strata()` and `cluster()` variables may be `strL` (including binary values).
+On nonempty data, an empty unstratified selection gives error 198.
+With `strata()`, an empty selection gives zero observations or, with
+`weight()`, zero draw counts for every observation.
 
 With `idcluster()`, the copies are numbered 1, 2, … in cluster order,
 continuing across strata in stratum order; under `version 13` or earlier the
 numbering restarts in each stratum. When a stratum draws fewer clusters than
 it has, the copies are numbered in random order. The data are sorted by
-strata, the new variable and the original observation order. The expanded
-sample may have at most 2,147,483,647 observations.
+strata, the new variable and the original observation order.
+
+For plugin draws, the entire input dataset must fit within 2,147,483,647
+observations (error 920). Before expanding a draw, `cbsample` checks
+Stata's `c(max_N_theory)` (error 901). With `idcluster()` the expanded
+sample must also fit within the plugin limit. Calls to `bsample` use
+Stata's own limits.
 
 ## Examples
 
@@ -62,6 +81,14 @@ cbsample
 * 50 draws
 sysuse auto, clear
 cbsample 50
+
+* Draw half of the first 50 observations
+sysuse auto, clear
+generate double bsweight = 0
+count in 1/50
+local draws = floor(r(N)/2)
+cbsample `draws' in 1/50, weight(bsweight)
+assert _cbsample_total_weight == 25
 
 * Store draw counts instead of resampling
 sysuse auto, clear
@@ -81,6 +108,7 @@ cbsample, cluster(idcode) weight(bsweight)
 
 * Cluster bootstrap for a panel estimator
 webuse nlswork, clear
+confirm new variable newid
 cbsample, cluster(idcode) idcluster(newid)
 xtset newid year
 ```
@@ -89,6 +117,10 @@ xtset newid year
 options.
 
 ## If something fails
+
+By default, an existing `idcluster()` variable survives a noninteger size
+(error 198) or a singleton cluster (error 460). With `compat(bsample)`,
+Stata's `bsample` can drop that variable before reporting either error.
 
 Without `weight()`, `cbsample` drops and repeats observations in place and
 keeps no copy of the dataset, like `bsample`. Break takes effect only after
@@ -107,7 +139,7 @@ first if you cannot reload the data.
 | `_cbsample_n_selected` | Number of distinct observations drawn at least once |
 | `_cbsample_total_weight` | Sum of the draw counts; the size of the expanded sample |
 | `_cbsample_nobs` | Number of eligible observations |
-| `_cbsample_threads` | Number of threads used |
+| `_cbsample_threads` | Threads used for the draw (1) |
 | `_cbsample_nclusters` | Number of clusters (with `cluster()`) |
 | `_cbsample_nstrata` | Number of strata (with `strata()`) |
 
@@ -117,6 +149,14 @@ first if you cannot reload the data.
   Under `version 7` or earlier, `cbsample` calls `bsample`'s old algorithm
   (`bsample_7`), so old scripts reproduce their resamples; `threads()` and
   `verbose` are then ignored.
+- With `weight()` the fast path stores frequencies without a final sort.
+  Without `weight()` it drops zero counts and expands the remaining rows.
+  With `idcluster()` it sorts the copies by stratum, new cluster ID and
+  original position. `bsample` can permute rows even with `weight()`.
+- Use `compat(bsample)` for the reference row order, draw and subsequent
+  random stream from the same initial state. This calls `bsample` under
+  the caller's version. The plugin's scalars are unchanged and `threads()`
+  and `verbose` are ignored.
 
 ## Performance
 
