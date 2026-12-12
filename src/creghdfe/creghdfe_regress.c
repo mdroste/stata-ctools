@@ -2243,7 +2243,8 @@ ST_retcode creghdfe_full_regression(int retain)
                 }
             }
             ST_int rank_V = 0;
-            if (ctools_invsym(Vs, K_keep, Vinv, &rank_V) == 0 && rank_V == K_keep) {
+            ST_int inv_rc = ctools_invsym(Vs, K_keep, Vinv, &rank_V);
+            if (inv_rc == 0 && rank_V == K_keep) {
                 ST_double w = 0.0;
                 for (i = 0; i < K_keep; i++)
                     for (j = 0; j < K_keep; j++)
@@ -2251,6 +2252,10 @@ ST_retcode creghdfe_full_regression(int retain)
                 if (isfinite(w)) F_wald = w / K_keep;
             }
             free(Vs); free(Vinv); free(bs);
+            if (inv_rc) {
+                output_rc = inv_rc == STATA_ERR_MEMORY ? 920 : 198;
+                goto cleanup;
+            }
         }
         if ((output_rc = ctools_scal_save("__creghdfe_F", F_wald))) {
             free(resid); resid = NULL;
