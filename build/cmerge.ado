@@ -1017,6 +1017,45 @@ program define _cmerge_impl, rclass
         exit
     }
 
+    * sorted, as merge: each dataset must carry a sort marker that begins
+    * with the keys, even when its rows are in key order. merge checks the
+    * master, then (for 1:1 and 1:m) the master's keys are unique, then the
+    * using file's marker as saved (a subset load may not keep it)
+    if "`sorted'" != "" & !`merge_by_n' & !`using_sorted' & `master_sorted' {
+        quietly describe using `"`using'"', varlist short
+        local __usort `"`r(sortlist)'"'
+        local using_sorted = 1
+        local i = 1
+        foreach k of local keyvars {
+            local s : word `i' of `__usort'
+            if "`k'" != "`s'" {
+                local using_sorted = 0
+                continue, break
+            }
+            local ++i
+        }
+    }
+    if "`sorted'" != "" & !`merge_by_n' & (!`master_sorted' | !`using_sorted') {
+        if `__use_frames' {
+            frame change `__master_frame'
+            frame drop `__using_frame'
+        }
+        else restore
+        if !`master_sorted' {
+            di as error "master data not sorted"
+            exit 5
+        }
+        if inlist(`merge_code', 0, 2) & _N > 1 {
+            capture isid `keyvars', missok
+            if _rc {
+                di as error "cmerge: key variables do not uniquely identify observations in master"
+                exit 459
+            }
+        }
+        di as error "using data not sorted"
+        exit 5
+    }
+
     * Get variable indices in the reduced using dataset using Mata
     local using_key_indices ""
     local using_keepusing_indices ""
@@ -1859,6 +1898,13 @@ program define _cmerge_native, rclass
     if "`keep'" != "" {
         local keep_list : subinstr local keep_codes " " ",", all
         quietly keep if inlist(`mvar', `keep_list')
+        * merge itself never adds the using-only rows a keep() without 2
+        * excludes (its option nokeep), so a 1:1 result keeps the sort marker
+        * on the keys; here they were added, which cleared it, and dropped
+        if "`mtype'" == "1:1" & `"`anything'"' != "_n" & !`preserve_order' ///
+            & !`: list posof "2" in keep_codes' {
+            sort `anything'
+        }
     }
     if "`nogenerate'" != "" drop `mvar'
     if `drop_merge_label' capture label drop _merge

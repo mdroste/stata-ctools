@@ -14,6 +14,10 @@ program p2_labels
     replace source = char(34)+"plain quotes"+char(34) in 6
     mata: st_sstore(7,"source",invtokens(J(1,2045,"x"),""))
     cencode source, gen(code)
+    encode source, gen(expected)
+    assert code == expected
+    mata: st_local("same", strofreal(_asd_same_vl("code", "expected")))
+    assert `same'
     decode code, gen(roundtrip)
     assert source == roundtrip
     macro drop AUDIT_WORD

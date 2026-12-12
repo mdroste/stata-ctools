@@ -1,16 +1,12 @@
-/* Regression contracts for the S2 functionality gaps closed on 4 Nov 2026.
-   Each check compares with the
-   command ctools replaces. */
+* crangestat against rangestat on the same data, check by check
 do tests/stata/lib/validate_setup.do
 set seed 20261105
-* -------------------------------------------------------------------------
 * RSTAT-01/02/03: variable interval bounds, (cov), (corr), (reg) and a
 * user-written Mata function, against rangestat
-* -------------------------------------------------------------------------
 capture mata: mata drop colsum_and_rows()
 mata: real rowvector colsum_and_rows(real matrix X) return((colsum(X), rows(X)))
-capture program drop nov04_rs
-program nov04_rs
+capture program drop _crs_vs_rangestat
+program _crs_vs_rangestat
     syntax anything(equalok), opts(string) [ifin(string)]
     preserve
     rangestat `anything' `ifin', `opts' local(rvars)
@@ -46,11 +42,10 @@ foreach spec in ///
     gettoken bar spec : spec, parse("|")
     gettoken opts spec : spec, parse("|")
     gettoken bar ifin : spec, parse("|")
-    capture noisily nov04_rs `stats', opts(`opts') ifin(`ifin')
+    capture noisily _crs_vs_rangestat `stats', opts(`opts') ifin(`ifin')
     if _rc local fails `"`fails' [`stats' | `opts']"'
 }
 if `"`fails'"' != "" test_fail "RSTAT-01/02/03 crangestat bounds and flexible statistics" `"`fails'"'
 else test_pass "RSTAT-01/02/03 crangestat bounds and flexible statistics"
 print_summary "bounds_and_statistics"
-if $TESTS_FAILED > 0 exit 9
     global CTOOLS_TEST_COMPLETE "checks"

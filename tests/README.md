@@ -3,10 +3,14 @@
 ```text
 tests/
   stata/
-    commands/<command>/   one file per test of that command (parity, options, errors, ...)
-    shared/               tests that span commands or a shared subsystem
+    commands/<command>/   everything that tests one command (parity, options, errors, ...)
+    commands/ctools/      the package itself: loader, update, threads, version
+    shared/               one behaviour tested across unrelated commands
+    shared/hdfe/          creghdfe, civreghdfe and cppmlhdfe tested together
+    shared/io/            cimport and cexport tested together
     harness/              tests that the comparison helpers reject wrong results
     lib/                  what tests load: setup, comparisons, helpers
+    lib/manual/           cases run by hand against a fault-injection plugin
   c/                      C tests by area, run without Stata
   repo/                   release, packaging, documentation and inventory checks
   harness/                Python: Stata launcher, C compiler driver, fixture makers
@@ -54,7 +58,7 @@ Timing comparisons live in [`benchmarks/`](../benchmarks); see the
    python3 scripts/fetch_test_data.py
    ```
 
-Some tests compile a small plugin while they run (`shared/io_formats`,
+Some tests compile a small plugin while they run (`shared/io/formats`,
 `shared/strl_transfer`), so a C compiler must be on the path. The `csql` tests
 need a DuckDB library (`CSQL_DUCKDB`, or `csql, install`).
 
@@ -78,10 +82,15 @@ return code, an unfinished file, any failed or skipped check, or, if it counts
 checks, none that passed. `--stata-shuffle SEED` runs them in a random order,
 to find a test that depends on another.
 
+Set `CTOOLS_TEST_FINGERPRINT` to a file path to have every Stata check write
+one line there, `P|case|name` (`F` failed, `S` skipped). Two such files show
+whether a change to the tests runs the same checks as before, not just the
+same number.
+
 ## Write a Stata test
 
-Add a `.do` file under `commands/<command>/` or `shared/`; there is no list to
-update. Name it for what it checks, never for a date, an audit or a priority.
+Add a `.do` file under `commands/<command>/`, or under `shared/` when one file
+tests the same behaviour across several commands; there is no list to update. Name it for what it checks, never for a date, an audit or a priority.
 The usual topics are `parity`, `options`, `errors`, `rollback`, `metadata` and
 `numerics`. A fix for a bug goes into the topic it concerns, with a comment
 saying what went wrong.
@@ -97,9 +106,11 @@ print_summary "my_topic"
 global CTOOLS_TEST_COMPLETE "checks"
 ```
 
-- The last line says how the test reports: `"checks"` (at least one
-  `test_pass` must be recorded) or `"asserts"` (it stops at its first failed
-  `assert`).
+- Every check reports through `test_pass` or `test_fail` under a name that
+  says what it checks, and the file goes on after a failure; wrap a bare
+  `assert` in `capture` and report its result. The last line,
+  `global CTOOLS_TEST_COMPLETE "checks"`, says the file ran to its end (at
+  least one `test_pass` must be recorded).
 - A test stands alone: its own data, seed and helpers. The seeds check
   (`python3 -m tests.repo.checks seeds`) enforces the seed.
 - Compare with the original command where there is one. `assert_same_*` helpers
@@ -168,10 +179,10 @@ the do-file from the repository root in Stata.
 
 | Checks | Build the plugin with | Then run, with |
 |---|---|---|
-| Break during HDFE | `python3 tests/harness/hdfe_cancel_plugin.py --output temp/cancel/ctools_plugin.c` in place of `src/ctools_plugin.c` | `tests/stata/lib/hdfe_cancel.do`, `CTOOLS_TEST_CANCEL_PLUGIN=1` |
-| Interpolation, split and range-join rollback | a serial build including `tests/c/support/publication_fault.h` after the normal headers of `cinterpolate_impl.c`, `csplit_impl.c`, `crangejoin_impl.c` | `tests/stata/lib/newcommands_publication.do`, `CTOOLS_TEST_PUBLICATION_PLUGIN=1` |
-| `cdestring` staged outputs | the same header in `cdestring_impl.c` | `tests/stata/lib/destring_publication.do`, same variable |
-| `cencode`/`cdecode` rollback | the same header in `cencode_impl.c`, `cdecode_impl.c` | `tests/stata/lib/labels_publication.do`, same variable |
+| Break during HDFE | `python3 tests/harness/hdfe_cancel_plugin.py --output temp/cancel/ctools_plugin.c` in place of `src/ctools_plugin.c` | `tests/stata/lib/manual/hdfe_cancel.do`, `CTOOLS_TEST_CANCEL_PLUGIN=1` |
+| Interpolation, split and range-join rollback | a serial build including `tests/c/support/publication_fault.h` after the normal headers of `cinterpolate_impl.c`, `csplit_impl.c`, `crangejoin_impl.c` | `tests/stata/lib/manual/newcommands_publication.do`, `CTOOLS_TEST_PUBLICATION_PLUGIN=1` |
+| `cdestring` staged outputs | the same header in `cdestring_impl.c` | `tests/stata/lib/manual/destring_publication.do`, same variable |
+| `cencode`/`cdecode` rollback | the same header in `cencode_impl.c`, `cdecode_impl.c` | `tests/stata/lib/manual/labels_publication.do`, same variable |
 
 Malformed Parquet files need no special plugin: generate a corpus with
 
@@ -180,7 +191,7 @@ python3 -c "from pathlib import Path; from tests.harness.parquet_native_fixtures
 ```
 
 set `CTOOLS_PARQUET_CORPUS` to its absolute path and run
-`tests/stata/lib/parquet_malformed.do`.
+`tests/stata/lib/manual/parquet_malformed.do`.
 
 
 ## Documentation checks

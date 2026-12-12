@@ -4,14 +4,16 @@
 /*******************************************************************************
  * test_error_match - Compare error codes between Stata native and ctools commands
  *
- * This helper runs both commands (expected to fail) and verifies they return
- * the same error code. Used for "intentional failure" validation tests.
+ * Runs both commands, which are expected to fail, and checks that they return
+ * the same error code. When both succeed nothing has been compared, so that is
+ * a failure unless allowsuccess says the input is meant to be accepted (then
+ * compare the results with a value check as well).
  *
- * Syntax: test_error_match, stata_cmd(string) ctools_cmd(string) testname(string)
+ * Syntax: test_error_match, stata_cmd() ctools_cmd() testname() [allowsuccess]
  ******************************************************************************/
 capture program drop test_error_match
 program define test_error_match
-    syntax, stata_cmd(string asis) ctools_cmd(string asis) testname(string)
+    syntax, stata_cmd(string asis) ctools_cmd(string asis) testname(string) [allowsuccess]
 
     * Each command must see the same input, including successful edge cases.
     preserve
@@ -25,7 +27,10 @@ program define test_error_match
     restore
 
     * Compare error codes
-    if `stata_rc' == `ctools_rc' {
+    if `stata_rc' == 0 & `ctools_rc' == 0 & "`allowsuccess'" == "" {
+        test_fail "[error] `testname'" "both commands succeeded, so no error was compared"
+    }
+    else if `stata_rc' == `ctools_rc' {
         test_pass "[error] `testname' (rc=`stata_rc')"
     }
     else {

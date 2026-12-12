@@ -7,18 +7,11 @@
 * ML; the bounds are checked through its p-value just inside and outside.
 
 do "tests/stata/lib/validate_setup.do"
+do "tests/stata/lib/bootstrap_reference.do"
 
 quietly {
 
 noi di as text "Running cppmlhdfe wildbootstrap() checks..."
-
-capture program drop _pw_bt
-program define _pw_bt, rclass
-    syntax, coef(string) [value(real 0) opts(string)]
-    capture noisily boottest (`coef' = `value'), nograph noci `opts'
-    return scalar p = cond(_rc, ., r(p))
-    return scalar reps = cond(_rc, ., r(reps))
-end
 
 capture program drop _pw_data
 program define _pw_data
@@ -41,7 +34,6 @@ if _rc {
     test_skip "wildbootstrap() against boottest" "boottest is not installed"
 }
 else {
-    print_section "p-values against boottest after poisson"
 
     * label | cppmlhdfe model | poisson model | options for both
     local d1 "clusters|absorb(id) vce(cluster cl)|i.id, vce(cluster cl)|weighttype(rademacher)"
@@ -62,9 +54,9 @@ else {
         cppmlhdfe y x1 x2, `cmodel' wildbootstrap(reps(199) seed(61) `opts' nodots)
         matrix P = e(wb_p)
         poisson y x1 x2 `pmodel'
-        _pw_bt, coef(x1) opts(reps(199) seed(61) `opts')
+        bsref_boottest, coef(x1) opts(reps(199) seed(61) `opts')
         local p1 = r(p)
-        _pw_bt, coef(x2) opts(reps(199) seed(61) `opts')
+        bsref_boottest, coef(x2) opts(reps(199) seed(61) `opts')
         if abs(`p1' - P[1, 1]) < 1e-12 & abs(r(p) - P[1, 2]) < 1e-12 ///
             test_pass "`label': p-values equal boottest's"
         else test_fail "`label'" "p `=P[1,1]' `=P[1,2]' vs `p1' `r(p)'"
@@ -84,9 +76,9 @@ else {
     matrix P = e(wb_p)
     expand fw
     poisson y x1 x2 i.id, vce(cluster cl)
-    _pw_bt, coef(x1) opts(reps(199) seed(62))
+    bsref_boottest, coef(x1) opts(reps(199) seed(62))
     local p1 = r(p)
-    _pw_bt, coef(x2) opts(reps(199) seed(62))
+    bsref_boottest, coef(x2) opts(reps(199) seed(62))
     if abs(`p1' - P[1, 1]) < 1e-12 & abs(r(p) - P[1, 2]) < 1e-12 ///
         test_pass "fweights: p-values equal boottest's on the expanded data"
     else test_fail "fweights" "p `=P[1,1]' `=P[1,2]' vs `p1' `r(p)'"
@@ -102,7 +94,7 @@ else {
     local reps = e(wb_reps)
     local enum = e(wb_enumerated)
     poisson y x1 x2 i.id, vce(cluster cl)
-    _pw_bt, coef(x1) opts(reps(999))
+    bsref_boottest, coef(x1) opts(reps(999))
     if `enum' == 1 & `reps' == 256 & r(reps) == 256 & `same' & abs(r(p) - P[1, 1]) < 1e-12 ///
         test_pass "enumeration: 256 sign vectors, RNG state unchanged, p equals boottest's"
     else test_fail "enumeration" "enum `enum' reps `reps'/`r(reps)' same `same' p `=P[1,1]' vs `r(p)'"
@@ -118,16 +110,16 @@ else {
     foreach side in 1 2 {
         local x = CI[1, `side']
         local dir = cond(`side' == 1, 1, -1)
-        _pw_bt, coef(x1) value(`=string(`x' + `dir' * 1e-3 * `se', "%21.17g")') opts(reps(199) seed(64))
+        bsref_boottest, coef(x1) value(`=string(`x' + `dir' * 1e-3 * `se', "%21.17g")') opts(reps(199) seed(64))
         local pin = r(p)
-        _pw_bt, coef(x1) value(`=string(`x' - `dir' * 1e-3 * `se', "%21.17g")') opts(reps(199) seed(64))
-        if !(`pin' > 0.05 & r(p) <= 0.05) local bad `bad' side`side'=`pin'/`r(p)'
+        bsref_boottest, coef(x1) value(`=string(`x' - `dir' * 1e-3 * `se', "%21.17g")') opts(reps(199) seed(64))
+        * a failed boottest call returns p = ., which must not count as inside
+        if !(`pin' < . & `pin' > 0.05 & r(p) <= 0.05) local bad `bad' side`side'=`pin'/`r(p)'
     }
     if "`bad'" == "" test_pass "ci: the bounds are where boottest's p-value crosses the level"
     else test_fail "ci bounds" "`bad'"
 }
 
-print_section "Outputs, modes and errors"
 
 _pw_data
 cppmlhdfe y x1 x2, absorb(id) vce(cluster cl)

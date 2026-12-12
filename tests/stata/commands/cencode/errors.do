@@ -36,5 +36,4 @@ capture noisily {
 if _rc test_fail "A15 encoding failure and empty data contracts" "r(`=_rc')"
 else test_pass "A15 encoding failure and empty data contracts"
 print_summary "errors"
-if $TESTS_FAILED > 0 exit 9
     global CTOOLS_TEST_COMPLETE "checks"

@@ -40,12 +40,23 @@ static ST_retcode scalar(char *k, double *v) {
         *v = 1;
     return 0;
 }
-static ST_retcode save(char *k, double v) { return ++scalar_calls == scalar_at ? 459 : 0; }
+static ST_retcode save(char *k, double v) {
+    if (++scalar_calls == scalar_at)
+        return 459;
+    output_record(k, 0, 0, v);
+    return 0;
+}
 static ST_retcode store(ST_int v, ST_int i, double x) {
-    return ++store_calls == store_at ? 459 : 0;
+    if (++store_calls == store_at)
+        return 459;
+    output_record("", v, i, x);
+    return 0;
 }
 static ST_retcode mat(char *k, ST_int i, ST_int j, double x) {
-    return ++matrix_calls == matrix_at ? 459 : 0;
+    if (++matrix_calls == matrix_at)
+        return 459;
+    output_record(k, i, j, x);
+    return 0;
 }
 static ST_boolean missing(double x) { return x >= 8.98846567431158e307; }
 int ctools_get_max_threads(void) { return 1; }
@@ -145,6 +156,7 @@ int main(int argc, char **argv) {
     int rc = do_ppml_regression(0, NULL);
     cleanup_ppml_state();
     int first_rc = rc, first_calls = calls;
+    unsigned long long first_digest = output_digest;
     assert(alive == 0);
     fail_at = 0;
     store_at = scalar_at = matrix_at = 0;
@@ -153,7 +165,7 @@ int main(int argc, char **argv) {
     assert(alive == 0);
     rc = first_rc;
     calls = first_calls;
-    printf("rc=%d allocations=%d alive=%d\n", rc, calls, alive);
+    printf("rc=%d allocations=%d alive=%d digest=%016llx\n", rc, calls, alive, first_digest);
     leftovers();
     assert(alive == 0);
     return 0;

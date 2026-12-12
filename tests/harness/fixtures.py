@@ -12,6 +12,7 @@ from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from tests import ROOT
+from tests.harness.native import replace_once
 
 
 def multichunk():
@@ -252,6 +253,83 @@ def delimited_fixtures(directory):
         )
 
 
+NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+PACKAGE_RELS = "http://schemas.openxmlformats.org/package/2006/relationships"
+OFFICE_RELS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+SPREADSHEET_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml."
+
+
+def xlsx_package(sheets, related=(), types=None):
+    """[Content_Types].xml, _rels/.rels, xl/workbook.xml and its relationships for
+    worksheets xl/worksheets/sheet1.xml... named sheets (escaped), and for the
+    parts in related ("styles", "sharedStrings"), which the content types list
+    unless types names others."""
+    n = len(sheets)
+    overrides = "".join(
+        f'<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="{SPREADSHEET_TYPE}worksheet+xml"/>'
+        for i in range(1, n + 1)
+    ) + "".join(
+        f'<Override PartName="/xl/{part}.xml" ContentType="{SPREADSHEET_TYPE}{part}+xml"/>'
+        for part in (related if types is None else types)
+    )
+    return {
+        "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        f'<Override PartName="/xl/workbook.xml" ContentType="{SPREADSHEET_TYPE}sheet.main+xml"/>'
+        + overrides + "</Types>",
+        "_rels/.rels": f'<Relationships xmlns="{PACKAGE_RELS}"><Relationship Id="rId1" '
+        f'Type="{OFFICE_RELS}/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+        "xl/workbook.xml": f'<workbook xmlns="{NS}" xmlns:r="{OFFICE_RELS}"><sheets>'
+        + "".join(f'<sheet name="{name}" sheetId="{i}" r:id="rId{i}"/>' for i, name in enumerate(sheets, 1))
+        + "</sheets></workbook>",
+        "xl/_rels/workbook.xml.rels": f'<Relationships xmlns="{PACKAGE_RELS}">'
+        + "".join(
+            f'<Relationship Id="rId{i}" Type="{OFFICE_RELS}/worksheet" Target="worksheets/sheet{i}.xml"/>'
+            for i in range(1, n + 1)
+        )
+        + "".join(
+            f'<Relationship Id="rId{n + k}" Type="{OFFICE_RELS}/{part}" Target="{part}.xml"/>'
+            for k, part in enumerate(related, 1)
+        )
+        + "</Relationships>",
+    }
+
+
+def biff_record(kind, body=b""):
+    return struct.pack("<HH", kind, len(body)) + body
+
+
+def biff_bof(kind):
+    return biff_record(0x809, struct.pack("<4H2I", 0x600, kind, 0xDBB, 1997, 0x41, 6))
+
+
+def ole_workbook(stream):
+    """An OLE compound file whose one stream, Workbook, holds the BIFF8 stream."""
+    size = max(4096, (len(stream) + 511) // 512 * 512)
+    n = size // 512
+    header = bytearray(512)
+    header[:8] = bytes.fromhex("d0cf11e0a1b11ae1")
+    struct.pack_into("<HHHHH", header, 24, 0x3E, 3, 0xFFFE, 9, 6)
+    struct.pack_into("<IIIII", header, 40, 0, 1, n, 0, 4096)
+    struct.pack_into("<4I", header, 60, 0xFFFFFFFE, 0, 0xFFFFFFFE, 0)
+    struct.pack_into("<109I", header, 76, n + 1, *([0xFFFFFFFF] * 108))
+
+    def entry(name, kind, start, length, child=0xFFFFFFFF):
+        out = bytearray(128)
+        encoded = (name + "\0").encode("utf-16le")
+        out[: len(encoded)] = encoded
+        struct.pack_into("<HBBIII", out, 64, len(encoded), kind, 1, 0xFFFFFFFF, 0xFFFFFFFF, child)
+        struct.pack_into("<IQ", out, 116, start, length)
+        return out
+
+    ole_directory = entry("Root Entry", 5, 0xFFFFFFFE, 0, 1) + entry("Workbook", 2, 0, size) + bytes(256)
+    fat = [i + 1 for i in range(n)]
+    fat[-1] = 0xFFFFFFFE
+    fat += [0xFFFFFFFE, 0xFFFFFFFD] + [0xFFFFFFFF] * (128 - n - 2)
+    return bytes(header) + stream.ljust(size, b"\0") + ole_directory + struct.pack("<128I", *fat)
+
+
 def excel_fixtures(directory: Path):
     builtin = list(range(14, 23)) + list(range(27, 37)) + list(range(45, 48)) + list(range(50, 59))
     custom = ["yyyy-mm-dd", "yyyy-mm-dd hh:mm:ss", "[h]:mm:ss", "hh:mm:ss", '0.00 "days"']
@@ -264,14 +342,8 @@ def excel_fixtures(directory: Path):
             out = chr(65 + digit) + out
         return out
 
-    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-    types = "http://schemas.openxmlformats.org/package/2006/content-types"
-    parts = {
-        "[Content_Types].xml": f'<Types xmlns="{types}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>',
-        "_rels/.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
-        "xl/workbook.xml": f'<workbook xmlns="{ns}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Formats" sheetId="1" r:id="rId1"/></sheets></workbook>',
-        "xl/_rels/workbook.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>',
-    }
+    ns = NS
+    parts = xlsx_package(["Formats"], ["styles"])
     numfmts = "".join(
         f'<numFmt numFmtId="{165+i}" formatCode="{escape(code, {chr(34):"&quot;"})}"/>'
         for i, code in enumerate(custom)
@@ -309,12 +381,7 @@ def excel_fixtures(directory: Path):
             book.writestr(name, text)
 
     # Independent BIFF8/OLE container with the same values and format IDs.
-    def record(kind, body=b""):
-        return struct.pack("<HH", kind, len(body)) + body
-
-    def bof(kind):
-        return record(0x809, struct.pack("<4H2I", 0x600, kind, 0xDBB, 1997, 0x41, 6))
-
+    record, bof = biff_record, biff_bof
     sheet = bof(0x10) + record(0x200, struct.pack("<IIHHH", 0, 5, 0, len(formats), 0))
     for j, fmt in enumerate(formats):
         sheet += record(0xFD, struct.pack("<HHHI", 0, j, 0, j))
@@ -338,32 +405,7 @@ def excel_fixtures(directory: Path):
     offset = len(globals_) + len(bound) + 4
     bound = record(0x85, struct.pack("<IBBBB", offset, 0, 0, len("Formats"), 0) + b"Formats")
     stream = globals_ + bound + record(0x0A) + sheet
-    size = max(4096, (len(stream) + 511) // 512 * 512)
-    n = size // 512
-    header = bytearray(512)
-    header[:8] = bytes.fromhex("d0cf11e0a1b11ae1")
-    struct.pack_into("<HHHHH", header, 24, 0x3E, 3, 0xFFFE, 9, 6)
-    struct.pack_into("<IIIII", header, 40, 0, 1, n, 0, 4096)
-    struct.pack_into("<4I", header, 60, 0xFFFFFFFE, 0, 0xFFFFFFFE, 0)
-    struct.pack_into("<109I", header, 76, n + 1, *([0xFFFFFFFF] * 108))
-
-    def entry(name, kind, start, length, child=0xFFFFFFFF):
-        out = bytearray(128)
-        encoded = (name + "\0").encode("utf-16le")
-        out[: len(encoded)] = encoded
-        struct.pack_into("<HBBIII", out, 64, len(encoded), kind, 1, 0xFFFFFFFF, 0xFFFFFFFF, child)
-        struct.pack_into("<IQ", out, 116, start, length)
-        return out
-
-    ole_directory = (
-        entry("Root Entry", 5, 0xFFFFFFFE, 0, 1) + entry("Workbook", 2, 0, size) + bytes(256)
-    )
-    fat = [i + 1 for i in range(n)]
-    fat[-1] = 0xFFFFFFFE
-    fat += [0xFFFFFFFE, 0xFFFFFFFD] + [0xFFFFFFFF] * (128 - n - 2)
-    (directory / "display_formats.xls").write_bytes(
-        bytes(header) + stream.ljust(size, b"\0") + ole_directory + struct.pack("<128I", *fat)
-    )
+    (directory / "display_formats.xls").write_bytes(ole_workbook(stream))
 
     # A1:D10 without the optional cell and row positions (r attributes), as
     # some writers save it, and a workbook with no styles part.
@@ -381,20 +423,12 @@ def excel_fixtures(directory: Path):
             + "</row>"
             for i in range(1, 11)
         )
-        book = {**parts, "xl/workbook.xml": parts["xl/workbook.xml"].replace('name="Formats"', 'name="Sheet1"')}
+        book = xlsx_package(["Sheet1"], ["styles"] if styled else [])
+        if styled:
+            book["xl/styles.xml"] = parts["xl/styles.xml"]
         book["xl/worksheets/sheet1.xml"] = (
             f'<worksheet xmlns="{ns}"><dimension ref="A1:D10"/><sheetData>{body}</sheetData></worksheet>'
         )
-        if not styled:
-            book["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(
-                '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>',
-                "",
-            )
-            book["xl/_rels/workbook.xml.rels"] = parts["xl/_rels/workbook.xml.rels"].replace(
-                '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>',
-                "",
-            )
-            del book["xl/styles.xml"]
         with ZipFile(directory / f"positions_{name}.xlsx", "w", compression=ZIP_DEFLATED) as out:
             for part, text in book.items():
                 out.writestr(part, text)
@@ -403,12 +437,7 @@ def excel_fixtures(directory: Path):
 
 def xls_sheet_fixtures(directory: Path):
     """BIFF8 workbooks with a chart substream inside a worksheet and a chart sheet first."""
-
-    def record(kind, body=b""):
-        return struct.pack("<HH", kind, len(body)) + body
-
-    def bof(kind):
-        return record(0x809, struct.pack("<4H2I", 0x600, kind, 0xDBB, 1997, 0x41, 6))
+    record, bof = biff_record, biff_bof
 
     def number(row, col, value):
         return record(0x203, struct.pack("<HHHd", row, col, 0, value))
@@ -444,28 +473,7 @@ def xls_sheet_fixtures(directory: Path):
             fixed.append(struct.pack("<HHI", 0x85, len(bound) - 4, offset + len(stream)) + bound[8:])
             stream += body
         stream = globals_ + b"".join(fixed) + record(0x0A) + stream
-        size = max(4096, (len(stream) + 511) // 512 * 512)
-        n = size // 512
-        header = bytearray(512)
-        header[:8] = bytes.fromhex("d0cf11e0a1b11ae1")
-        struct.pack_into("<HHHHH", header, 24, 0x3E, 3, 0xFFFE, 9, 6)
-        struct.pack_into("<IIIII", header, 40, 0, 1, n, 0, 4096)
-        struct.pack_into("<4I", header, 60, 0xFFFFFFFE, 0, 0xFFFFFFFE, 0)
-        struct.pack_into("<109I", header, 76, n + 1, *([0xFFFFFFFF] * 108))
-
-        def entry(name, kind, start, length, child=0xFFFFFFFF):
-            out = bytearray(128)
-            encoded = (name + "\0").encode("utf-16le")
-            out[: len(encoded)] = encoded
-            struct.pack_into("<HBBIII", out, 64, len(encoded), kind, 1, 0xFFFFFFFF, 0xFFFFFFFF, child)
-            struct.pack_into("<IQ", out, 116, start, length)
-            return out
-
-        ole_directory = entry("Root Entry", 5, 0xFFFFFFFE, 0, 1) + entry("Workbook", 2, 0, size) + bytes(256)
-        fat = [i + 1 for i in range(n)]
-        fat[-1] = 0xFFFFFFFE
-        fat += [0xFFFFFFFE, 0xFFFFFFFD] + [0xFFFFFFFF] * (128 - n - 2)
-        return bytes(header) + stream.ljust(size, b"\0") + ole_directory + struct.pack("<128I", *fat)
+        return ole_workbook(stream)
 
     def label(row, col, text):
         return record(0x204, struct.pack("<HHHHB", row, col, 0, len(text), 0) + text.encode("latin-1"))
@@ -491,8 +499,6 @@ def xls_sheet_fixtures(directory: Path):
         workbook([("Chart1", 2, chart), ("Data", 0, sheet(data)), ("Other", 0, sheet(other))])
     )
 
-
-NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 
 
 CASES = [
@@ -520,13 +526,13 @@ def formula_fixtures(directory: Path):
             'sheetId="1" r:id="rId1"/></sheets><calcPr calcId="124519" '
             f'fullCalcOnLoad="{1 if kind == "simple" else 0}"/></workbook>'
         )
-        parts["xl/_rels/workbook.xml.rels"] = parts["xl/_rels/workbook.xml.rels"].replace(
+        parts["xl/_rels/workbook.xml.rels"] = replace_once(parts["xl/_rels/workbook.xml.rels"],
             "</Relationships>",
             '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/'
             'officeDocument/2006/relationships/calcChain" Target="calcChain.xml"/>'
             "</Relationships>",
         )
-        parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(
+        parts["[Content_Types].xml"] = replace_once(parts["[Content_Types].xml"],
             "</Types>",
             '<Override PartName="/xl/calcChain.xml" ContentType="application/'
             'vnd.openxmlformats-officedocument.spreadsheetml.calcChain+xml"/></Types>',
@@ -607,30 +613,9 @@ def compare_formula_outputs(directory: Path):
 
 def integrity_fixtures(p):
     p.mkdir(exist_ok=True)
-    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-    rel = "http://schemas.openxmlformats.org/package/2006/relationships"
-    orel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    ns = NS
     files = {
-        "[Content_Types].xml": (
-            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-            '<Default Extension="xml" ContentType="application/xml"/>'
-            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
-            '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
-            "</Types>"
-        ),
-        "_rels/.rels": (
-            f'<Relationships xmlns="{rel}"><Relationship Id="rId1" '
-            f'Type="{orel}/officeDocument" Target="xl/workbook.xml"/></Relationships>'
-        ),
-        "xl/workbook.xml": (
-            f'<workbook xmlns="{ns}" xmlns:r="{orel}"><sheets>'
-            '<sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>'
-        ),
-        "xl/_rels/workbook.xml.rels": (
-            f'<Relationships xmlns="{rel}"><Relationship Id="rId1" '
-            f'Type="{orel}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'
-        ),
+        **xlsx_package(["Sheet1"]),
         "xl/worksheets/sheet1.xml": (
             f'<worksheet xmlns="{ns}"><dimension ref="A1:A2"/><sheetData>'
             '<row r="1"><c r="A1"><v>123</v></c></row>'
@@ -651,11 +636,14 @@ def integrity_fixtures(p):
     b = bytearray((p / "bitflip.xlsx").read_bytes())
     b[b.index(b"<v>123</v>") + 3] ^= 8
     (p / "bitflip.xlsx").write_bytes(b)
+    # The flipped bit must break the member's CRC, or the fixture tests nothing
     try:
         with zipfile.ZipFile(p / "bitflip.xlsx") as z:
             z.read("xl/worksheets/sheet1.xml")
     except zipfile.BadZipFile as error:
-        print(error)  # Expected CRC failure
+        assert "CRC" in str(error), error
+    else:
+        raise AssertionError("bitflip.xlsx: the flipped bit left the CRC intact")
 
     truncated = dict(files)
     truncated["xl/worksheets/sheet1.xml"] = (
@@ -694,9 +682,7 @@ def injection_fixtures(directory):
         "a," + ",".join(csv_cell(p) for p in payloads) + "\n1,2,3,4\n5,6,7,8\n"
     )
     (directory / "inj_header.tsv").write_text("a\t" + payloads[0] + "\n1\t2\n")
-    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-    rns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-    pns = "http://schemas.openxmlformats.org/package/2006/relationships"
+    ns = NS
     header = "".join(
         f'<c r="{col}1" t="inlineStr"><is><t>{escape(text)}</t></is></c>'
         for col, text in zip("ABC", payloads)
@@ -704,18 +690,7 @@ def injection_fixtures(directory):
     values = "".join(f'<c r="{col}2"><v>{i}</v></c>' for i, col in enumerate("ABC", 1))
     sheet = escape(payloads[1], {'"': "&quot;"})
     parts = {
-        "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-        '<Default Extension="xml" ContentType="application/xml"/>'
-        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
-        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
-        "</Types>",
-        "_rels/.rels": f'<Relationships xmlns="{pns}"><Relationship Id="rId1" '
-        f'Type="{rns}/officeDocument" Target="xl/workbook.xml"/></Relationships>',
-        "xl/workbook.xml": f'<workbook xmlns="{ns}" xmlns:r="{rns}"><sheets>'
-        f'<sheet name="{sheet}" sheetId="1" r:id="rId1"/></sheets></workbook>',
-        "xl/_rels/workbook.xml.rels": f'<Relationships xmlns="{pns}"><Relationship Id="rId1" '
-        f'Type="{rns}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+        **xlsx_package([sheet]),
         "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{ns}"><dimension ref="A1:C2"/><sheetData>'
         f'<row r="1">{header}</row><row r="2">{values}</row></sheetData></worksheet>',
     }
@@ -747,19 +722,16 @@ def injection_fixtures(directory):
 def regression_fixtures(folder):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-    rns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-    pns = "http://schemas.openxmlformats.org/package/2006/relationships"
-    book = f'<workbook xmlns="{ns}" xmlns:r="{rns}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>'
-    rels = f'<Relationships xmlns="{pns}"><Relationship Id="rId1" Type="{rns}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{rns}/sharedStrings" Target="sharedStrings.xml"/></Relationships>'
+    ns = NS
+    package = xlsx_package(["Sheet1"], ["sharedStrings"])
     base = {
-        "xl/workbook.xml": book,
-        "xl/_rels/workbook.xml.rels": rels,
-        "_rels/.rels": f'<Relationships xmlns="{pns}"><Relationship Id="rId1" Type="{rns}/officeDocument" Target="xl/workbook.xml"/></Relationships>',
-        "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>',
+        key: package[key]
+        for key in ("xl/workbook.xml", "xl/_rels/workbook.xml.rels", "_rels/.rels", "[Content_Types].xml")
+    }
+    base.update({
         "xl/sharedStrings.xml": f'<sst xmlns="{ns}"><si><t>first</t></si></sst>',
         "xl/styles.xml": f'<styleSheet xmlns="{ns}"><cellXfs count="1"><xf numFmtId="0"/></cellXfs></styleSheet>',
-    }
+    })
     cell = '<c r="A1" t="s"><v>0</v></c>'
 
     def write(name, text=cell, **parts):
@@ -807,39 +779,14 @@ def excel_import_fixtures(directory):
     error values, empty values, formulas without a result) at the edges of the
     used range, and numeric or date-styled header cells."""
     directory = Path(directory)
-    rns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-    pns = "http://schemas.openxmlformats.org/package/2006/relationships"
     styles = (
         f'<styleSheet xmlns="{NS}"><numFmts count="1"><numFmt numFmtId="165" formatCode="hh:mm:ss"/></numFmts>'
         '<cellXfs count="4"><xf numFmtId="0"/><xf numFmtId="2"/><xf numFmtId="14"/><xf numFmtId="22"/></cellXfs></styleSheet>'
     )
 
     def book(name, sheets):
-        types = "".join(
-            f'<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
-            for i in range(1, len(sheets) + 1)
-        )
-        parts = {
-            "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-            '<Default Extension="xml" ContentType="application/xml"/>'
-            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
-            + types + "</Types>",
-            "_rels/.rels": f'<Relationships xmlns="{pns}"><Relationship Id="rId1" Type="{rns}/officeDocument" Target="xl/workbook.xml"/></Relationships>',
-            "xl/workbook.xml": f'<workbook xmlns="{NS}" xmlns:r="{rns}"><sheets>'
-            + "".join(
-                f'<sheet name="{escape(title, {chr(34): "&quot;"})}" sheetId="{i}" r:id="rId{i}"/>'
-                for i, (title, _) in enumerate(sheets, 1)
-            )
-            + "</sheets></workbook>",
-            "xl/_rels/workbook.xml.rels": f'<Relationships xmlns="{pns}">'
-            + "".join(
-                f'<Relationship Id="rId{i}" Type="{rns}/worksheet" Target="worksheets/sheet{i}.xml"/>'
-                for i in range(1, len(sheets) + 1)
-            )
-            + f'<Relationship Id="rId{len(sheets) + 1}" Type="{rns}/styles" Target="styles.xml"/></Relationships>',
-            "xl/styles.xml": styles,
-        }
+        titles = [escape(title, {chr(34): "&quot;"}) for title, _ in sheets]
+        parts = {**xlsx_package(titles, ["styles"], types=()), "xl/styles.xml": styles}
         for i, (_, rows) in enumerate(sheets, 1):
             parts[f"xl/worksheets/sheet{i}.xml"] = f'<worksheet xmlns="{NS}"><sheetData>{rows}</sheetData></worksheet>'
         with ZipFile(directory / name, "w", ZIP_DEFLATED) as archive:
@@ -936,17 +883,7 @@ def excel_import_fixtures(directory):
             sheet_rows += "</row>"
         numfmt_xml = "".join(f'<numFmt numFmtId="{i}" formatCode="{escape(code, {chr(34): "&quot;"})}"/>' for i, code in numfmts)
         parts = {
-            "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-            '<Default Extension="xml" ContentType="application/xml"/>'
-            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
-            '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
-            '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
-            '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>',
-            "_rels/.rels": f'<Relationships xmlns="{pns}"><Relationship Id="rId1" Type="{rns}/officeDocument" Target="xl/workbook.xml"/></Relationships>',
-            "xl/workbook.xml": f'<workbook xmlns="{NS}" xmlns:r="{rns}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>',
-            "xl/_rels/workbook.xml.rels": f'<Relationships xmlns="{pns}"><Relationship Id="rId1" Type="{rns}/worksheet" Target="worksheets/sheet1.xml"/>'
-            f'<Relationship Id="rId2" Type="{rns}/styles" Target="styles.xml"/><Relationship Id="rId3" Type="{rns}/sharedStrings" Target="sharedStrings.xml"/></Relationships>',
+            **xlsx_package(["Sheet1"], ["styles", "sharedStrings"]),
             "xl/styles.xml": f'<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="{NS}">'
             + (f'<numFmts count="{len(numfmts)}">{numfmt_xml}</numFmts>' if numfmts else "")
             + "<cellXfs>" + "".join(f'<xf numFmtId="{x}"/>' for x in xfs) + "</cellXfs></styleSheet>",
@@ -958,7 +895,7 @@ def excel_import_fixtures(directory):
             for key, part in parts.items():
                 data = part.encode("utf-8")
                 if encoding and key in ("xl/worksheets/sheet1.xml", "xl/sharedStrings.xml"):
-                    part = part.replace('encoding="UTF-8"', 'encoding="UTF-16"')
+                    part = replace_once(part, 'encoding="UTF-8"', 'encoding="UTF-16"')
                     data = (b"\xff\xfe" if encoding == "utf-16-le" else b"") + part.encode(encoding)
                 archive.writestr(key, data)
 

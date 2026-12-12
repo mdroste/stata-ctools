@@ -1,89 +1,8 @@
 * Reference tests compare with Stata's joinby (official).
 do "tests/stata/lib/validate_setup.do"
-capture confirm file "tests/stata/lib/rollback_helpers.do"
-if !_rc do "tests/stata/lib/rollback_helpers.do"
-else do "rollback_helpers.do"
+do "tests/stata/lib/rollback_helpers.do"
+do "tests/stata/lib/cjoinby_helpers.do"
 which joinby
-
-* _cjoinby_parity: run joinby and cjoinby on the same master and using data
-* and compare return codes and, when both succeed, everything joinby leaves:
-* the observations (joinby's order within ties depends on the sort seed, so
-* both results are compared in the order of all variables), variable order,
-* storage types, formats, variable and value labels, value-label definitions,
-* notes and other characteristics, the data label, the sort marker and
-* c(changed) (_ctools_rb_state). A sort marker must also hold in cjoinby's
-* own order.
-capture program drop _cjoinby_parity
-program define _cjoinby_parity
-    syntax, master(string) using(string) testname(string) [keys(string) ///
-        opts(string asis) copts(string asis)]
-    tempfile ref
-    quietly use `"`master'"', clear
-    capture joinby `keys' using `"`using'"', `opts'
-    local rc_native = _rc
-    if !`rc_native' {
-        _ctools_rb_state
-        local st_native `"`r(state)'"'
-        local all
-        foreach v of varlist _all {
-            local all `all' `v'
-        }
-        sort `all'
-        quietly save `"`ref'"'
-    }
-    quietly use `"`master'"', clear
-    capture cjoinby `keys' using `"`using'"', `opts' `copts'
-    local rc_ctools = _rc
-    if `rc_native' != `rc_ctools' {
-        test_fail "`testname'" "joinby r(`rc_native'), cjoinby r(`rc_ctools')"
-        exit
-    }
-    if `rc_native' {
-        test_pass "`testname'"
-        exit
-    }
-    _ctools_rb_state
-    local st_ctools `"`r(state)'"'
-    mata: st_local("same", strofreal(st_local("st_native") == st_local("st_ctools")))
-    if !`same' {
-        mata: _cjoinby_first_difference(st_local("st_native"), st_local("st_ctools"))
-        test_fail "`testname'" `"state differs: joinby [`macval(d_native)'] cjoinby [`macval(d_ctools)']"'
-        exit
-    }
-    local sortedby : sortedby
-    if "`sortedby'" != "" & _N > 0 {
-        tempvar pos
-        quietly generate long `pos' = _n
-        sort `sortedby', stable
-        capture assert `pos' == _n
-        if _rc {
-            test_fail "`testname'" "the data are not in the order of the sort marker (`sortedby')"
-            exit
-        }
-        drop `pos'
-    }
-    sort `all'
-    capture cf _all using `"`ref'"', all
-    if _rc test_fail "`testname'" "observations differ from joinby (cf r(`=_rc'))"
-    else test_pass "`testname'"
-end
-
-capture mata: mata drop _cjoinby_first_difference()
-mata:
-/* Where two state strings first differ, with some context, in locals
-   d_native and d_ctools */
-void _cjoinby_first_difference(string scalar a, string scalar b)
-{
-    real scalar i, n
-
-    n = min((strlen(a), strlen(b)))
-    for (i = 1; i <= n; i++) {
-        if (substr(a, i, 1) != substr(b, i, 1)) break
-    }
-    st_local("d_native", substr(a, max((1, i - 60)), 140))
-    st_local("d_ctools", substr(b, max((1, i - 60)), 140))
-}
-end
 
 * _cjoinby_data <file> <n> <seed> <m|u> <keytype>: a master (m) or using (u)
 * dataset with duplicated and missing keys, two variables both datasets have
@@ -174,9 +93,6 @@ end
 
 tempfile m u ref out
 
-* ------------------------------------------------------------------------
-print_section "Parity with joinby: key types and options"
-* ------------------------------------------------------------------------
 foreach keytype in int double sparse string two mixed {
     local keys id
     if inlist("`keytype'", "two", "mixed") local keys g id
@@ -213,11 +129,8 @@ quietly {
     rename uid other
     save `ref', replace
 }
-_cjoinby_parity, master(`m') using(`ref') testname("no common variables (r(198))")
+_cjoinby_parity, master(`m') using(`ref') rc(198) testname("no common variables (r(198))")
 
-* ------------------------------------------------------------------------
-print_section "Parity with joinby: sorted masters"
-* ------------------------------------------------------------------------
 * joinby is a sortpreserve program: the result of a sorted master is sorted
 * the same way, with the using-only observations placed by their values of
 * the sort variables.
@@ -247,9 +160,6 @@ foreach sortvars in "id" "id mid" "ms id" "shs" {
     }
 }
 
-* ------------------------------------------------------------------------
-print_section "Order of the observations"
-* ------------------------------------------------------------------------
 * cjoinby's own contract: each master observation is followed by its
 * pairings in the using data's order; using-only observations follow, by key.
 _cjoinby_data `m' 200 7707 m int
@@ -290,9 +200,6 @@ quietly {
 if `same' test_pass "threads(1), (2), (4) and (8) agree row for row"
 else test_fail "threads(1), (2), (4) and (8) agree row for row" "results differ"
 
-* ------------------------------------------------------------------------
-print_section "Storage types"
-* ------------------------------------------------------------------------
 foreach mt in byte int long float double {
     foreach ut in byte int long float double {
         quietly {
@@ -375,9 +282,6 @@ quietly {
 _cjoinby_parity, master(`m') using(`u') keys(id) opts(unmatched(both)) ///
     testname("float master key against double using key")
 
-* ------------------------------------------------------------------------
-print_section "Many variables"
-* ------------------------------------------------------------------------
 * Hundreds of shared and new variables of mixed types: the per-variable
 * bookkeeping (storage types, payload positions, metadata) must scale and
 * keep every variable in its place.
@@ -418,9 +322,6 @@ foreach how in "" "update" "update replace" {
         testname("300 variables on each side `how'")
 }
 
-* ------------------------------------------------------------------------
-print_section "strL variables"
-* ------------------------------------------------------------------------
 quietly {
     clear
     set seed 911
@@ -496,12 +397,9 @@ quietly {
     gen str5 id = "k" + string(_n)
     save `ref', replace
 }
-_cjoinby_parity, master(`m') using(`u') keys(id) testname("strL key in the master (r(106))")
-_cjoinby_parity, master(`ref') using(`u') keys(id) testname("strL key in the using data (r(106))")
+_cjoinby_parity, master(`m') using(`u') keys(id) rc(106) testname("strL key in the master (r(106))")
+_cjoinby_parity, master(`ref') using(`u') keys(id) rc(106) testname("strL key in the using data (r(106))")
 
-* ------------------------------------------------------------------------
-print_section "Wide strings (column transport)"
-* ------------------------------------------------------------------------
 quietly {
     clear
     set seed 77
@@ -537,9 +435,6 @@ quietly {
 }
 _cjoinby_parity, master(`m') using(`u') keys(id) opts(unmatched(both)) testname("str2045 key")
 
-* ------------------------------------------------------------------------
-print_section "Empty data and results"
-* ------------------------------------------------------------------------
 _cjoinby_data `m' 30 1212 m int
 _cjoinby_data `u' 20 3434 u int
 quietly {
@@ -595,27 +490,25 @@ quietly {
 if `ok' test_pass "using data without observations"
 else test_fail "using data without observations" "unexpected result"
 
-* ------------------------------------------------------------------------
-print_section "Errors"
-* ------------------------------------------------------------------------
 _cjoinby_data `m' 30 1212 m int
 _cjoinby_data `u' 20 3434 u int
-_cjoinby_parity, master(`m') using(`u') keys(mx) testname("key not in the using data (r(111))")
-_cjoinby_parity, master(`m') using(`u') keys(nosuchvar) testname("key not in the master (r(111))")
+_cjoinby_parity, master(`m') using(`u') keys(mx) rc(111) testname("key not in the using data (r(111))")
+_cjoinby_parity, master(`m') using(`u') keys(nosuchvar) rc(111) testname("key not in the master (r(111))")
 _cjoinby_parity, master(`m') using(`u') keys(id) opts(unmatched(sometimes)) ///
-    testname("invalid unmatched() (r(198))")
+    rc(198) testname("invalid unmatched() (r(198))")
 _cjoinby_parity, master(`m') using(`u') keys(id) opts(_merge(uid)) ///
-    testname("_merge() names a using variable (r(110))")
+    rc(110) testname("_merge() names a using variable (r(110))")
+* joinby passes _merge() to merge in Stata 6 syntax, which stops with r(198)
 _cjoinby_parity, master(`m') using(`u') keys(id) opts(_merge(mid) unmatched(both)) ///
-    testname("_merge() names a master variable (r(110))")
-_cjoinby_parity, master(`m') using(`m'_absent) keys(id) testname("using file not found (r(601))")
+    rc(198) testname("_merge() names a master variable (r(198))")
+_cjoinby_parity, master(`m') using(`m'_absent) keys(id) rc(601) testname("using file not found (r(601))")
 quietly {
     use `m', clear
     gen byte _merge = 1
     save `ref', replace
 }
 _cjoinby_parity, master(`ref') using(`u') keys(id) opts(unmatched(both)) ///
-    testname("_merge already defined (r(110))")
+    rc(110) testname("_merge already defined (r(110))")
 _cjoinby_parity, master(`ref') using(`u') keys(id) ///
     testname("a master _merge is no obstacle without unmatched()")
 quietly {
@@ -623,7 +516,7 @@ quietly {
     tostring id, replace force
     save `ref', replace
 }
-_cjoinby_parity, master(`ref') using(`u') keys(id) testname("string key against numeric key (r(106))")
+_cjoinby_parity, master(`ref') using(`u') keys(id) rc(106) testname("string key against numeric key (r(106))")
 * replace needs update; a failed call leaves the master as it was (joinby
 * leaves a half-merged dataset here, so only the return code is compared)
 quietly use `m', clear
@@ -654,15 +547,16 @@ if `rc' == 920 & !_rc & "`left'" == "" test_pass "output past the observation li
 else test_fail "output past the observation limit (r(920)), master unchanged" "r(`rc'), cf r(`=_rc'), globals `left'"
 quietly use `m', clear
 capture cjoinby id using `u', snapshot fast
-if _rc == 198 test_pass "snapshot and fast together refused"
-else test_fail "snapshot and fast together refused" "r(`=_rc')"
+local rc = _rc
+capture cf _all using `m', all
+if `rc' == 198 & !_rc test_pass "snapshot and fast together refused"
+else test_fail "snapshot and fast together refused" "r(`rc'), cf r(`=_rc')"
 capture cjoinby id using `u', threads(-1)
-if _rc == 198 test_pass "threads(-1) refused"
-else test_fail "threads(-1) refused" "r(`=_rc')"
+local rc = _rc
+capture cf _all using `m', all
+if `rc' == 198 & !_rc test_pass "threads(-1) refused"
+else test_fail "threads(-1) refused" "r(`rc'), cf r(`=_rc')"
 
-* ------------------------------------------------------------------------
-print_section "Value label __MERGE"
-* ------------------------------------------------------------------------
 * joinby defines __MERGE even without a _merge variable, replaces its own
 * earlier definition and leaves a user's __MERGE alone
 quietly {
@@ -681,9 +575,6 @@ quietly {
 _cjoinby_parity, master(`ref') using(`u') keys(id) opts(unmatched(both)) ///
     testname("joinby's own __MERGE is replaced")
 
-* ------------------------------------------------------------------------
-print_section "Stored results, options and file names"
-* ------------------------------------------------------------------------
 quietly {
     use `m', clear
     joinby id using `u', unmatched(both)
@@ -726,9 +617,6 @@ if !`rc' & !_rc test_pass "using file name with spaces, without .dta"
 else test_fail "using file name with spaces, without .dta" "r(`rc'), cf r(`=_rc')"
 capture erase "`spaced'.dta"
 
-* ------------------------------------------------------------------------
-print_section "Large joins"
-* ------------------------------------------------------------------------
 * Enough observations for every parallel kernel: direct and hashed lookups,
 * numeric and string keys, expanding and filtering joins.
 foreach kind in direct hashed string composite {
@@ -778,9 +666,6 @@ foreach kind in direct hashed string composite {
         testname("large join, `kind' keys, sorted master")
 }
 
-* ------------------------------------------------------------------------
-print_section "Rollback of Failed Joins"
-* ------------------------------------------------------------------------
 * A failed or interrupted cjoinby leaves the master as it was without a
 * snapshot of the dataset (Stata 16 or later); option snapshot preserves it
 * instead and option fast undoes nothing (see tests/stata/lib/rollback_helpers.do).
@@ -878,9 +763,6 @@ local left : all globals "CTOOLS_cjoinby*"
 if `rc' == 110 & !_rc & "`left'" == "" test_pass "[rollback] error before any change"
 else test_fail "[rollback] error before any change" "r(`rc'), cf r(`=_rc'), globals `left'"
 
-* ------------------------------------------------------------------------
-print_section "Without frames (Stata 14 and 15)"
-* ------------------------------------------------------------------------
 * Before Stata 16 the using data can only be read in place of the preserved
 * master. The hook $CTOOLS_cjoinby_noframes runs that path here.
 global CTOOLS_cjoinby_noframes 1
@@ -901,7 +783,7 @@ foreach keytype in int string two {
             testname("no frames, sorted master, `keytype' keys, `spec'")
     }
 }
-_cjoinby_parity, master(`m') using(`u') keys(mx) testname("no frames, key not in the using data (r(111))")
+_cjoinby_parity, master(`m') using(`u') keys(mx) rc(111) testname("no frames, key not in the using data (r(111))")
 quietly use `rb_copy', clear
 foreach fault in schema store post strl {
     local rc = cond("`fault'" == "store", 920, 1)
@@ -911,9 +793,6 @@ foreach fault in schema store post strl {
 }
 global CTOOLS_cjoinby_noframes
 
-* ------------------------------------------------------------------------
-print_section "e(sample)"
-* ------------------------------------------------------------------------
 * joinby moves e(sample) with each master observation (0 on using-only
 * ones); stored samples (_est_*) are joined like any master variable.
 do "tests/stata/lib/esample_helpers.do"

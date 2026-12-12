@@ -25,4 +25,4 @@ else test_pass "A18-A29: sample_by"
 print_summary "by_groups"
 
 * Reached only after the complete component script.
-    global CTOOLS_TEST_COMPLETE "checks"
+global CTOOLS_TEST_COMPLETE "checks"

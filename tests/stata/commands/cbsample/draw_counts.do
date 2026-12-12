@@ -1,4 +1,5 @@
-/* Regression contracts for SEP22_ASTRA_AUDIT.md. No network data required. */
+* cbsample's draw counts with a size, strata and clusters, and cluster
+* labels repeated across strata as separate sampling units.
 do tests/stata/lib/validate_setup.do
 
 set seed 922
@@ -35,7 +36,6 @@ capture noisily {
 if _rc test_fail "S08 bootstrap draw counts" "r(`=_rc')"
 else test_pass "S08 bootstrap draw counts"
 print_summary "draw_counts"
-if $TESTS_FAILED > 0 exit 9
 
 * Reached only after the complete component script.
     global CTOOLS_TEST_COMPLETE "checks"

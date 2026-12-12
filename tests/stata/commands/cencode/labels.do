@@ -1,20 +1,25 @@
 * Exact code and byte comparisons for the cencode label data handoff.
-capture do "tests/stata/lib/validate_setup.do"
-if _rc do "validate_setup.do"
+do "tests/stata/lib/validate_setup.do"
 
 capture program drop check_label_parity
 program define check_label_parity
-    syntax [, SUBSET(string) THREADS(integer 8)]
+    syntax [, SUBSET(string) THREADS(integer 8) SEQuential]
     capture drop got expected decoded_got decoded_expected
     capture label drop got expected
-    cencode x `subset', gen(got) threads(`threads')
-    encode x `subset', gen(expected)
-    assert got == expected
-    decode got, gen(decoded_got)
-    decode expected, gen(decoded_expected)
-    assert decoded_got == decoded_expected
-    mata: st_vlload("got", gc=., gt=""); st_vlload("expected", ec=., et=""); assert(gc==ec); assert(gt==et)
-    test_pass "exact codes, complete label maps and decoded bytes"
+    capture noisily {
+        cencode x `subset', gen(got) threads(`threads')
+        encode x `subset', gen(expected)
+        assert got == expected
+        decode got, gen(decoded_got)
+        decode expected, gen(decoded_expected)
+        assert decoded_got == decoded_expected
+        mata: st_local("same", strofreal(_asd_same_vl("got", "expected")))
+        assert `same'
+        * codes follow the sorted order of distinct values, one per row
+        if "`sequential'" != "" assert got == _n
+    }
+    if _rc test_fail "exact codes, complete label maps and decoded bytes" "r(`=_rc')"
+    else test_pass "exact codes, complete label maps and decoded bytes"
 end
 
 mata:
@@ -63,7 +68,8 @@ quietly {
         check_label_parity, threads(`threads')
         check_label_parity, threads(`threads') subset("if mod(_n,3)==0 in 12/269")
     }
-    assert "$CTOOLS_LABEL_SENTINEL" == "must remain literal"
+    if "$CTOOLS_LABEL_SENTINEL" == "must remain literal" test_pass "label text with a dollar sign leaves the global as it was"
+    else test_fail "label text with a dollar sign leaves the global as it was" "global changed"
     macro drop CTOOLS_LABEL_SENTINEL
 
     * Label counts at small sizes, former expression boundaries, and the limit.
@@ -71,24 +77,17 @@ quietly {
         clear
         set obs `categories'
         gen str20 x = "category" + string(_n,"%05.0f")
-        check_label_parity
-        assert got == _n
+        check_label_parity, sequential
     }
 
-    * Empty and entirely excluded samples create no labels.
+    * Empty and entirely excluded samples: all codes missing; the value label
+    * is created (or not) as encode creates it.
     clear
     set obs 100
     gen str1 x = ""
-    cencode x, gen(got)
-    assert missing(got)
-    mata: assert(st_vlexists("got"))
-    test_pass "all empty labels"
-    drop got
+    noisily assert_same_encode x, testname("all empty labels")
     replace x = "x"
-    cencode x if 0, gen(got)
-    assert missing(got)
-    mata: assert(st_vlexists("got"))
-    test_pass "empty selection"
+    noisily assert_same_encode x, testname("empty selection") if2("0")
 
     * Bad framing must fail before installing any part of the label map.
     * Ado-loaded Mata functions are private to their ado. Load the same source
@@ -103,13 +102,12 @@ quietly {
         mata: encode_bad_fixture(st_local("bad"), strtoreal(st_local("kind")))
         capture mata: _cencode_apply_labels(st_local("bad"), "bad_labels", 2)
         local reader_rc = _rc
-        assert `reader_rc' == 610
-        mata: assert(!st_vlexists("bad_labels"))
-        test_pass "reject malformed label data before mutation"
+        mata: st_local("absent", strofreal(!st_vlexists("bad_labels")))
+        if `reader_rc' == 610 & `absent' test_pass "reject malformed label data before mutation"
+        else test_fail "reject malformed label data before mutation" "kind `kind': r(`reader_rc'), label installed: `=!`absent''"
     }
 }
 print_summary "encode_labels"
-if $TESTS_FAILED exit 9
 di "ENCODE_LABELS_COMPLETE"
 
     global CTOOLS_TEST_COMPLETE "checks"

@@ -255,7 +255,7 @@ and protocol.
 `creghdfe`, `cppmlhdfe` and `civreghdfe` offer a pairs bootstrap of the
 coefficients (`vce(bootstrap)`) and of the saved fixed effects
 (`fevce(bootstrap)`), and a wild bootstrap of the coefficients
-(`wildbootstrap()`). `tests/stata/shared/bootstrap_conventions.do` checks the conventions of Stata's
+(`wildbootstrap()`). `tests/stata/shared/hdfe/bootstrap_conventions.do` checks the conventions of Stata's
 `bootstrap` and of boottest that they follow.
 
 ### Where the code lives
@@ -520,15 +520,15 @@ the same draws:
 
 | Test under `tests/stata/` | Reference |
 |------|-----------|
-| `shared/bootstrap_conventions` | Stata only: the Mata `bsample` emulation and the prefix's conventions |
-| `shared/bootstrap_helpers` | `_ctools_hdfe_boot` parsing, seeds, and uniforms that reproduce `bsample` and its final RNG state |
+| `shared/hdfe/bootstrap_conventions` | Stata only: the Mata `bsample` emulation and the prefix's conventions |
+| `shared/hdfe/bootstrap_helpers` | `_ctools_hdfe_boot` parsing, seeds, and uniforms that reproduce `bsample` and its final RNG state |
 | `commands/creghdfe/bootstrap`, `commands/cppmlhdfe/bootstrap` | `bootstrap _b:` around reghdfe or cppmlhdfe with `draws(stata)` and the same seed: summaries, N_reps, N_misreps, final RNG state |
 | `commands/civreghdfe/bootstrap` | ivreghdfe on each replicate's expanded data (ivreghdfe cannot run under the prefix), with copy ids for clustered GMM2S |
 | `commands/*/bootstrap_fixed_effects` | the command or reghdfe with `absorb(fe=...)` on each expanded replicate |
-| `shared/wild_draws` | boottest's per-replicate statistics and p-value from the `wilddraw` weights, for every weight type and enumeration |
+| `shared/hdfe/wild_bootstrap_draws` | boottest's per-replicate statistics and p-value from the `wilddraw` weights, for every weight type and enumeration |
 | `commands/*/wild_bootstrap` | boottest 4.5.5 p-values (after reghdfe/areg, after poisson with dummies, after ivreg2 with dummies), bounds through boottest's p just inside and outside, and Mata oracles where boottest cannot run |
 | `commands/civreghdfe/savefe` | reghdfe and ivreghdfe saved effects |
-| `shared/bootstrap_options` | `saving()` against the prefix's file and `bstat`; strata and fweighted `draws(stata)` against the prefix (and the RNG state); `_bsdraws()`; `ci` bounds against reghdfe, ppmlhdfe and civreghdfe on the same draws; slopes against reghdfe and ppmlhdfe, and the wild bootstrap against the slopes as regressors; civreghdfe `partial()` against the model without it |
+| `shared/hdfe/bootstrap_options` | `saving()` against the prefix's file and `bstat`; strata and fweighted `draws(stata)` against the prefix (and the RNG state); `_bsdraws()`; `ci` bounds against reghdfe, ppmlhdfe and civreghdfe on the same draws; slopes against reghdfe and ppmlhdfe, and the wild bootstrap against the slopes as regressors; civreghdfe `partial()` against the model without it |
 
 `tests/stata/lib/bootstrap_reference.do` holds the oracles:
 

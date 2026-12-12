@@ -8,9 +8,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from itertools import product
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import patch
 
 from scripts import package_contract
 from scripts import stage_package as packaging
@@ -19,7 +18,15 @@ from scripts.stage_package import stage
 from tests import ROOT
 from tests.harness import stata
 from tests.harness.native import unit
-from tests.harness.stata import stata_command
+
+
+def github_condition(condition, values, cancelled=False):
+    """A workflow job's if: condition evaluated for the given expression values."""
+    expression = condition.replace("always()", "True").replace("!cancelled()", repr(not cancelled))
+    for key, value in values.items():
+        expression = expression.replace(key, repr(value))
+    expression = " ".join(expression.replace("&&", "and").replace("||", "or").split())
+    return eval(expression, {"__builtins__": {}}, {})
 
 
 def release_workflow_contract():
@@ -29,39 +36,23 @@ def release_workflow_contract():
         condition = re.search(r"    if: (.*?)\n    needs:", block, re.S).group(1)
         condition = condition.removeprefix(">-").strip()
         assert "needs.package.result" in condition
-        for event in ("push", "pull_request", "workflow_dispatch", "release"):
-            for ref in ("refs/heads/main", "refs/heads/dev", "refs/tags/v1.0.0"):
-                for requested in (False, True):
-                    for status in ("success", "failure", "skipped", "cancelled"):
-                        for cancelled in (False, True):
-                            expression = condition.replace("always()", "True")
-                            expression = expression.replace("!cancelled()", repr(not cancelled))
-                            for key, value in {
-                                "needs.package.result": status,
-                                "github.event_name": event,
-                                "github.ref": ref,
-                                "inputs.publish_plugins": requested,
-                            }.items():
-                                expression = expression.replace(key, repr(value))
-                            expression = " ".join(
-                                expression.replace("&&", "and").replace("||", "or").split()
-                            )
-                            publish = (
-                                event == "release"
-                                if job == "release"
-                                else event == "workflow_dispatch"
-                                and requested
-                                and ref == "refs/heads/main"
-                            )
-                            allowed = publish and status == "success" and not cancelled
-                            assert eval(expression, {"__builtins__": {}}, {}) == allowed, (
-                                job,
-                                event,
-                                ref,
-                                requested,
-                                status,
-                                cancelled,
-                            )
+        for event, ref, requested, status, cancelled in product(
+            ("push", "pull_request", "workflow_dispatch", "release"),
+            ("refs/heads/main", "refs/heads/dev", "refs/tags/v1.0.0"),
+            (False, True),
+            ("success", "failure", "skipped", "cancelled"),
+            (False, True),
+        ):
+            values = {"needs.package.result": status, "github.event_name": event, "github.ref": ref,
+                      "inputs.publish_plugins": requested}
+            publish = (
+                event == "release"
+                if job == "release"
+                else event == "workflow_dispatch" and requested and ref == "refs/heads/main"
+            )
+            allowed = publish and status == "success" and not cancelled
+            assert github_condition(condition, values, cancelled) == allowed, (
+                job, event, ref, requested, status, cancelled)
     dispatch = source.split("  workflow_dispatch:\n")[1].split("  release:\n")[0]
     assert "publish_plugins:" in dispatch
     assert "type: boolean" in dispatch and "default: false" in dispatch
@@ -92,18 +83,6 @@ def release_workflow_contract():
     assert "make linux-docker BUILD_REVISION=" in linux_block
     assert "make linux-docker-load" in linux_block
     assert "run: make linux BUILD_REVISION" not in linux_block
-    with patch.dict(os.environ, {"CTOOLS_STATA_EXECUTABLE": "/test path/Stata"}):
-        assert stata_command("driver.do")[0] == "/test path/Stata"
-        assert stata_command("driver.do")[-1] == str(Path("driver.do").resolve())
-    with patch(
-        "tests.harness.stata.os",
-        SimpleNamespace(
-            name="nt", environ={"CTOOLS_STATA_EXECUTABLE": "C:/Program Files/Stata/StataMP.exe"}
-        ),
-    ):
-        command = stata_command("driver.do")
-        assert command[0] == "C:/Program Files/Stata/StataMP.exe"
-        assert command[1:3] == ["/e", "do"]
     print("PASS publication requires explicit action and successful checks; pushes only build")
 
 
@@ -184,20 +163,17 @@ def release_cleanup():
             ["python3", "scripts/clean_build.py", str(build), str(source)],
             cwd=ROOT,
             capture_output=True,
+            text=True,
         )
-        assert result.returncode != 0
+        # The unlink's own error (a directory cannot be unlinked), not some other failure
+        assert result.returncode == 1, (result.returncode, result.stderr)
+        assert re.search(r"(IsADirectoryError|PermissionError): .*bad\.o", result.stderr), result.stderr
     print("PASS MSYS/POSIX recipe cleanup, generic plugin, and error propagation")
 
 
-def package_must_reject(call):
-    try:
-        call()
-    except ValueError:
-        return
-    raise AssertionError("invalid release input was accepted")
-
-
 def package_packages():
+    import pytest
+
     with tempfile.TemporaryDirectory(prefix="ctools-package-test-") as tmp:
         directory = Path(tmp)
         source = directory / "source"
@@ -245,24 +221,29 @@ def package_packages():
         errors = packaging.check_package(staged)
         assert any("net install takes at most" in error for error in errors), errors
         (source / "ctools_linux.plugin").unlink()
-        package_must_reject(
-            lambda: packaging.stage(
-                source, directory / "bad", list(packaging.PLATFORMS), "test-only"
-            )
-        )
+        with pytest.raises(ValueError):
+            packaging.stage(source, directory / "bad", list(packaging.PLATFORMS), "test-only")
         assert not (directory / "bad").exists()
         (source / "cppmlhdfe_p.ado").unlink()
-        package_must_reject(
-            lambda: packaging.stage(source, directory / "bad-helper", ["mac_arm"], "test-only")
-        )
+        with pytest.raises(ValueError):
+            packaging.stage(source, directory / "bad-helper", ["mac_arm"], "test-only")
     print("PASS single/all-platform manifests, helper completeness, and atomic staging")
 
 
-def package_inventory():
+def public_commands():
+    """The public commands: build/<name>.sthlp other than the package's own help files."""
     public = {p.stem for p in (ROOT / "build").glob("*.sthlp")} - {"ctools", "ctools_licenses"}
+    # 34 help files in December 2026; an empty or truncated build/ must not pass every check
+    assert len(public) >= 25, f"only {len(public)} public commands in build/"
+    return public
+
+
+def package_inventory():
+    public = public_commands()
     registered = {p.name for p in (ROOT / "tests/stata/commands").iterdir() if p.is_dir()}
     stata.cases()
-    assert public == registered, (public - registered, registered - public)
+    # commands/ctools tests the package itself (loader, update, threads)
+    assert public | {"ctools"} == registered, (public - registered, registered - public)
     manifest = (ROOT / "build/ctools.pkg").read_text().splitlines()
     for name in public:
         assert (ROOT / "src" / name).is_dir(), name
@@ -287,14 +268,16 @@ def package_stata_contract():
     assert newer.search('mata: st_local("d", pathgetparent(st_local("using")))')
     assert newer.search("mata: st_framecurrent()") and not newer.search("pathbasename(p)")
     errors = []
-    for path in sorted((ROOT / "build").glob("*.ado")):
+    adofiles = sorted((ROOT / "build").glob("*.ado"))
+    assert len(adofiles) >= 25, f"only {len(adofiles)} ado files in build/"
+    for path in adofiles:
         for number, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
             code = line.split("//")[0]
             if not code.lstrip().startswith("*") and newer.search(code):
                 errors.append(f"{path.name}:{number}: needs Stata 16: {code.strip()}")
     # Every public command stops at Stata's plugin limit of 2^31-1 observations;
     # cimport checks the row count it scanned.
-    public = {p.stem for p in (ROOT / "build").glob("*.sthlp")} - {"ctools", "ctools_licenses"}
+    public = public_commands()
     for name in sorted(public):
         source = (ROOT / "build" / f"{name}.ado").read_text()
         guard = "`nobs' > " if name == "cimport" else "_N > "
@@ -313,7 +296,7 @@ def package_stata_contract():
     # The package's ado files carry the loader as a subprogram
     # (scripts/ado_helpers.py): each copy has the same stamp.
     carriers = 0
-    for path in sorted((ROOT / "build").glob("*.ado")):
+    for path in adofiles:
         text = path.read_text(errors="replace")
         if re.search(r"(?m)^\s*program\s+define\s+_ctools_load\b", text):
             carriers += 1
@@ -364,6 +347,8 @@ def package_licenses():
 
 def package_helpers():
     """scripts/ado_helpers.py inlines exactly the helpers a file needs, once."""
+    import pytest
+
     from scripts import ado_helpers
 
     helpers = {
@@ -383,10 +368,13 @@ def package_helpers():
         "program define u\nend\n"
     )
     clash = host + "program define _t_b_sub\nend\n"
-    package_must_reject_exit(lambda: ado_helpers.inline("build/t.ado", clash, helpers))
-    package_must_reject_exit(lambda: ado_helpers.inline("build/_t_a.ado", host, helpers))
+    with pytest.raises(SystemExit):
+        ado_helpers.inline("build/t.ado", clash, helpers)
+    with pytest.raises(SystemExit):
+        ado_helpers.inline("build/_t_a.ado", host, helpers)
     # Shipped files: no helper file in build/, and every block is current.
     files = {f"build/{p.name}": p.read_text() for p in (ROOT / "build").glob("*.ado")}
+    assert len(files) >= 25, f"only {len(files)} ado files in build/"
     current = dict(files)
     ado_helpers.inline_all(current)
     stale = sorted(name for name in files if current[name] != files[name])
@@ -407,14 +395,6 @@ def package_helpers():
     print(f"PASS helper inlining: closure, idempotence, clashes; {carried} files carry helpers")
 
 
-def package_must_reject_exit(call):
-    try:
-        call()
-    except SystemExit:
-        return
-    raise AssertionError("invalid helper layout was accepted")
-
-
 def package_description():
     """The package description lists every public command."""
     listed = set()
@@ -422,7 +402,7 @@ def package_description():
         match = re.match(r"d   (\S+)\s+- ", line)
         if match:
             listed.update(match[1].split("/"))
-    public = {p.stem for p in (ROOT / "build").glob("*.sthlp")} - {"ctools", "ctools_licenses"}
+    public = public_commands()
     missing = sorted(public - listed)
     assert not missing, f"ctools.pkg description omits {missing}"
     print(f"PASS package description lists {len(public)} commands")
@@ -446,6 +426,8 @@ def docs_main(argv=None):
         text=True,
     ).stdout.split()
     files = [name for name in files if (ROOT / name).exists()]
+    # 67 files in December 2026; no list (git missing, wrong folder) is a failure, not a pass
+    assert len(files) >= 20, f"only {len(files)} files under docs/: {files}"
     errors = []
     for name in files:
         if docs_DATED.search(name):
@@ -786,21 +768,18 @@ def main(argv):
         return seeds_main(argv[1:])
     if argv[0] == "options":
         from tests import options
+        from tests.repo.check_runner import options_main
 
         parser = argparse.ArgumentParser(description="Check the public option inventory")
         parser.add_argument("--write", action="store_true")
-        args = parser.parse_args(argv[1:])
+        if not parser.parse_args(argv[1:]).write:
+            return options_main()
         rows = options.records()
         gaps = [f"{r['command']}.{r['option']}" for r in rows if r["status"] == "gap"]
         if gaps:
             raise SystemExit("Options without coverage: " + ", ".join(gaps))
-        document = ROOT / "docs/OPTION_COVERAGE.md"
-        expected = options.report(rows)
-        if args.write:
-            document.write_text(expected)
-        elif document.read_text() != expected:
-            raise SystemExit("Option inventory is stale; run python -m tests.repo.checks options --write")
-        print(f"{len(rows)} public options checked; no coverage gaps")
+        (ROOT / "docs/OPTION_COVERAGE.md").write_text(options.report(rows))
+        print(f"{len(rows)} public options written to docs/OPTION_COVERAGE.md")
         return
     if argv[0] == "package":
         from scripts.package_contract import check_package

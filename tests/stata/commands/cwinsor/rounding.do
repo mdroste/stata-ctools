@@ -1,11 +1,6 @@
 * Exact winsor2 cutoff expansion, output storage, selection, and phase cleanup.
 version 16
-clear all
-set more off
-adopath ++ build
-local candidate : environment CTOOLS_TEST_PLUGIN_DIR
-if `"`candidate'"' != "" adopath ++ `"`candidate'"'
-local cases=0
+do "tests/stata/lib/validate_setup.do"
 foreach storage in float double {
     foreach sign in -1 1 {
         foreach scale in 1 1e-20 1e20 {
@@ -28,10 +23,13 @@ foreach storage in float double {
                         quietly winsor2 x y `sample', cuts(`cuts') `trim' suffix(_expected)
                         foreach threads in 1 8 {
                             quietly cwinsor x y `sample', cuts(`cuts') `trim' suffix(_actual) threads(`threads')
-                            assert x_actual==x_expected & y_actual==y_expected
-                            assert "`: type x_actual'"=="`: type x_expected'"
+                            capture noisily {
+                                assert x_actual==x_expected & y_actual==y_expected
+                                assert "`: type x_actual'"=="`: type x_expected'"
+                            }
+                            if _rc test_fail "winsor2 values and storage `storage' sign `sign' scale `scale' [`sample'] `trim' cuts(`cuts') threads(`threads')" "r(`=_rc')"
+                            else test_pass "winsor2 values and storage `storage' sign `sign' scale `scale' [`sample'] `trim' cuts(`cuts') threads(`threads')"
                             drop x_actual y_actual
-                            local ++cases
                         }
                         drop x_expected y_expected
                         preserve
@@ -44,9 +42,10 @@ foreach storage in float double {
                         preserve
                         quietly cwinsor x y `sample', cuts(`cuts') `trim' replace
                         quietly merge 1:1 id using `expected', nogen
-                        assert x==x_expected & y==y_expected
+                        capture assert x==x_expected & y==y_expected
+                        if _rc test_fail "winsor2 replace `storage' sign `sign' scale `scale' [`sample'] `trim' cuts(`cuts')" "r(`=_rc')"
+                        else test_pass "winsor2 replace `storage' sign `sign' scale `scale' [`sample'] `trim' cuts(`cuts')"
                         restore
-                        local ++cases
                     }
                 }
             }
@@ -63,8 +62,9 @@ replace x=-2.3202905654907227 in 3
 gen g=1
 winsor2 x, by(g) suffix(_expected)
 cwinsor x, by(g) suffix(_actual)
-assert x_actual==x_expected
-local ++cases
+capture assert x_actual==x_expected
+if _rc test_fail "single by-group uses the grouped cutoffs" "r(`=_rc')"
+else test_pass "single by-group uses the grouped cutoffs"
 * Integer sources whose cutoff is a midpoint: in place, winsor2's replace
 * promotes the storage; with by(), its cutoffs take the source's type.
 foreach storage in byte int long float double {
@@ -80,10 +80,13 @@ foreach storage in byte int long float double {
                 gen long id = _n
                 quietly winsor2 x, cuts(`cuts') `trim' `by' suffix(_expected)
                 quietly cwinsor x, cuts(`cuts') `trim' `by' suffix(_actual)
-                assert x_actual == x_expected
-                assert "`: type x_actual'" == "`: type x_expected'"
+                capture noisily {
+                    assert x_actual == x_expected
+                    assert "`: type x_actual'" == "`: type x_expected'"
+                }
+                if _rc test_fail "midpoint cutoffs `storage' cuts(`cuts') `trim' `by'" "r(`=_rc')"
+                else test_pass "midpoint cutoffs `storage' cuts(`cuts') `trim' `by'"
                 drop x_actual x_expected
-                local ++cases
                 preserve
                 quietly winsor2 x, cuts(`cuts') `trim' `by' replace
                 local expected_type : type x
@@ -92,10 +95,12 @@ foreach storage in byte int long float double {
                 quietly save `expected', replace
                 restore
                 quietly cwinsor x, cuts(`cuts') `trim' `by' replace
-                assert "`: type x'" == "`expected_type'"
+                capture assert "`: type x'" == "`expected_type'"
+                local rc = _rc
                 quietly merge 1:1 id using `expected', nogen
-                assert x == x_expected
-                local ++cases
+                capture assert x == x_expected
+                if `rc' | _rc test_fail "midpoint replace promotes like winsor2 `storage' cuts(`cuts') `trim' `by'" "storage or values differ"
+                else test_pass "midpoint replace promotes like winsor2 `storage' cuts(`cuts') `trim' `by'"
             }
         }
     }
@@ -113,24 +118,12 @@ tempfile expected
 quietly save `expected', replace
 restore
 quietly cwinsor x if h, replace
-assert "`: type x'" == "`expected_type'"
-quietly merge 1:1 id using `expected', nogen
-assert x == x_expected
-local ++cases
-* A failure after the promotion restores the original storage and values.
-clear
-set obs 200
-gen int x = _n
-tempfile original
-quietly save `original'
-global CTOOLS_cwinsor_fault "post"
-capture cwinsor x, replace
+capture assert "`: type x'" == "`expected_type'"
 local rc = _rc
-global CTOOLS_cwinsor_fault
-assert `rc' == 1
-assert "`: type x'" == "int"
-cf _all using `original', all
-local ++cases
+quietly merge 1:1 id using `expected', nogen
+capture assert x == x_expected
+if `rc' | _rc test_fail "replace with if promotes like winsor2" "storage or values differ"
+else test_pass "replace with if promotes like winsor2"
 * Egen's grouped percentile uses an exact boundary test, unlike _pctile.
 * A single by group must still use the grouped rule. The same boundary
 * exercises clipping and the strict inequality used for trimming.
@@ -143,15 +136,17 @@ foreach groups in 1 2 {
             gen `storage' x = cond(mod(_n-1,3000)<999,0,1000)
             winsor2 x, by(g) cuts(33.3 99) suffix(_ref) `trim'
             cwinsor x, by(g) cuts(33.3 99) suffix(_ct) `trim'
-            assert x_ref == x_ct
+            capture assert x_ref == x_ct
+            if _rc test_fail "egen boundary `groups' groups `storage' `trim' by(g)" "r(`=_rc')"
+            else test_pass "egen boundary `groups' groups `storage' `trim' by(g)"
             drop x_ref x_ct
             winsor2 x, cuts(33.3 99) suffix(_ref) `trim'
             cwinsor x, cuts(33.3 99) suffix(_ct) `trim'
-            assert x_ref == x_ct
-            local ++cases
+            capture assert x_ref == x_ct
+            if _rc test_fail "egen boundary `groups' groups `storage' `trim' no by()" "r(`=_rc')"
+            else test_pass "egen boundary `groups' groups `storage' `trim' no by()"
         }
     }
 }
-noi di "WINSOR_ROUNDING_CASES=`cases'"
-noi di "WINSOR_ROUNDING_COMPLETE"
-    global CTOOLS_TEST_COMPLETE "asserts"
+print_summary "cwinsor rounding"
+global CTOOLS_TEST_COMPLETE "checks"

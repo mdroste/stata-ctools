@@ -2,8 +2,7 @@
 * order skip the sort; many by-groups of ten thousand rows or more share the
 * threads group by group (one group alone takes a team of its own); min and
 * max scan narrow windows and use a sparse table in wide ones.
-capture do "tests/stata/lib/validate_setup.do"
-if _rc do "validate_setup.do"
+do "tests/stata/lib/validate_setup.do"
 quietly {
     local all (count) a1=x (mean) a2=x (sum) a3=x (sd) a4=x (min) a5=x (max) a6=x
     local all `all' (median) a7=x (first) a8=x (last) a9=x (firstnm) a10=x (lastnm) a11=x

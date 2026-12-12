@@ -199,6 +199,29 @@ void s2iv_firstdiff(string scalar a, string scalar b)
 }
 end
 
+* s2iv_blocks <log1> <log2> <blocks>: c_local __fails the from markers of
+* the blocks (from|to pairs) that are empty in log1 or differ in log2,
+* showing each one's first differing line
+capture program drop s2iv_blocks
+program define s2iv_blocks
+    gettoken f1 0 : 0
+    gettoken f2 blocks : 0
+    local fails
+    foreach blk of local blocks {
+        gettoken from to : blk, parse("|")
+        local to : subinstr local to "|" ""
+        s2iv_block `"`f1'"' `"`from'"' `"`to'"'
+        local t1 `"`r(text)'"'
+        local n1 = r(n)
+        s2iv_block `"`f2'"' `"`from'"' `"`to'"'
+        if `n1' == 0 | `"`r(text)'"' != `"`t1'"' {
+            local fails `"`fails' [`from']"'
+            mata: s2iv_firstdiff(st_local("t1"), st_global("r(text)"))
+        }
+    }
+    c_local __fails `"`fails'"'
+end
+
 * s2iv_disp: the displayed blocks (from|to pairs) of ref() and ct() are
 * the same lines
 capture program drop s2iv_disp
@@ -213,21 +236,9 @@ program define s2iv_disp
         test_fail "`testname'" "rc ref=`rc1' ct=`rc2'"
         exit
     }
-    local diffs
-    foreach blk of local blocks {
-        gettoken from to : blk, parse("|")
-        local to : subinstr local to "|" ""
-        s2iv_block `"`f1'"' `"`from'"' `"`to'"'
-        local t1 `"`r(text)'"'
-        local n1 = r(n)
-        s2iv_block `"`f2'"' `"`from'"' `"`to'"'
-        if `n1' == 0 | `"`r(text)'"' != `"`t1'"' {
-            local diffs `"`diffs' [`from']"'
-            mata: s2iv_firstdiff(st_local("t1"), st_global("r(text)"))
-        }
-    }
-    if `"`diffs'"' == "" test_pass "`testname'"
-    else test_fail "`testname'" `"blocks differ:`diffs'"'
+    s2iv_blocks `"`f1'"' `"`f2'"' `blocks'
+    if `"`__fails'"' == "" test_pass "`testname'"
+    else test_fail "`testname'" `"blocks differ:`__fails'"'
 end
 
 * s3_pre <vars> : <command> drops the variables (saved effects of an
@@ -257,10 +268,8 @@ local ffblock `""Summary results for first-stage regressions|Number of excluded 
 
 capture noisily {
 
-* ---------------------------------------------------------------------
 * IV-25/IV-35: e(first), Anderson-Rubin, Stock-Wright and the ffirst
 * display, against ivreg2 and ivreghdfe
-* ---------------------------------------------------------------------
 s2iv_ts
 foreach v in "" "robust" "cluster(cl)" "bw(3)" "robust bw(4) kernel(parzen)" "liml" "gmm2s robust" ///
     "cue robust" "partial(w)" "noconstant robust" "dofminus(2) robust" "sdofminus(3)" "robust small" {
@@ -299,9 +308,7 @@ foreach wt in "[aw=wt]" "[pw=wt]" {
         scalars(`ivstats' `ffstats') mats(first) testname("IV-25 ffirst absorb weights `wt'")
 }
 
-* ---------------------------------------------------------------------
 * IV-35: first displays each first stage with ivreg2's F and SW lines
-* ---------------------------------------------------------------------
 s2iv_ts
 foreach v in "" "robust" "cluster(cl)" "bw(2)" {
     s2iv_disp, ref(ivreg2 y w (x x2 = z1 z2 z3 z4), first `v') ///
@@ -315,9 +322,7 @@ s2iv_disp, ref(ivreghdfe y w (x x2 = z1 z2 z3 z4), absorb(id) first cluster(id))
     blocks(`"First-stage regressions|Summary results"' `ffblock') ///
     testname("IV-35 first display absorb cluster")
 
-* ---------------------------------------------------------------------
 * IV-05: sfirst, savesfirst, savesfprefix()
-* ---------------------------------------------------------------------
 s2iv_ts
 foreach v in "" "robust" "cluster(cl)" "bw(3) robust" "partial(w)" "dofminus(1)" {
     s2iv_disp, ref(ivreg2 y w (x x2 = z1 z2 z3 z4), sfirst `v') ///
@@ -351,9 +356,7 @@ capture estimates describe _ivreg2_sfirst_y
 if _rc & "`e(sfirsteq)'" == "" test_pass "IV-05 sfirst alone leaves no stored system"
 else test_fail "IV-05 sfirst alone leaves no stored system" "rc=`=_rc'"
 
-* ---------------------------------------------------------------------
 * IV-07: Tukey-Hamming, Daniell and Tent kernels (with every VCE)
-* ---------------------------------------------------------------------
 s2iv_ts
 foreach k in thamm dan ten tukey-hamming danielle tent {
     foreach v in "" "robust" "cluster(t)" "gmm2s" "liml robust" {
@@ -381,9 +384,7 @@ foreach k in daniell tukey hamming {
     else test_fail "IV-07 kernel(`k') accepted as ivreg2" "rc=`=_rc' ref=`rc_ref'"
 }
 
-* ---------------------------------------------------------------------
 * IV-06: bw(auto), Newey-West (1994)
-* ---------------------------------------------------------------------
 s2iv_ts
 foreach v in "robust" "" "kernel(par) robust" "kernel(qs) robust" "gmm2s" "kernel(qs) gmm2s robust" ///
     "cue robust" "partial(w) robust" "noconstant robust" "cluster(t)" "kernel(thamm) robust" {
@@ -420,9 +421,7 @@ capture civreghdfe y w (x = z1 z2 z3), bw(auto) robust
 if _rc == `rc_ref' & _rc == 198 test_pass "IV-06 bw(auto) refused for panel data"
 else test_fail "IV-06 bw(auto) refused for panel data" "rc=`=_rc' ref=`rc_ref'"
 
-* ---------------------------------------------------------------------
 * IV-04: center
-* ---------------------------------------------------------------------
 s2iv_ts
 foreach v in "robust" "gmm2s robust" "cue robust" "liml robust" "fuller(1) robust" "kclass(.5) robust" ///
     "cluster(cl)" "gmm2s cluster(cl)" "robust bw(3)" "gmm2s robust bw(3) kernel(qs)" "gmm2s bw(3)" ///
@@ -447,9 +446,7 @@ foreach v in "gmm2s robust" "gmm2s cluster(id)" "cluster(cl cl2)" "cue cluster(i
         scalars(`ivstats' `ffstats' center) mats(first) testname("IV-04 center absorb `v'")
 }
 
-* ---------------------------------------------------------------------
 * IV-08: smatrix(), wmatrix() (the gmmw model)
-* ---------------------------------------------------------------------
 s2iv_ts
 quietly ivreg2 y w (x = z1 z2 z3), robust
 matrix S1 = e(S)
@@ -498,9 +495,7 @@ foreach v in "cluster(id)" "gmm2s cluster(id)" "" {
     }
 }
 
-* ---------------------------------------------------------------------
 * IV-10: orthog() on included (and excluded) instruments
-* ---------------------------------------------------------------------
 s2iv_ts
 foreach o in "w" "w2" "w z3" "w w2" "z4" {
     foreach v in "" "robust" "gmm2s robust" "cluster(cl)" "liml" "bw(2) robust" {
@@ -522,9 +517,7 @@ capture civreghdfe y w (x = z1 z2 z3 z4), absorb(id) orthog(nosuchvar)
 if _rc test_pass "IV-10 orthog() of a non-instrument refused"
 else test_fail "IV-10 orthog() of a non-instrument refused" "accepted"
 
-* ---------------------------------------------------------------------
 * IV-01: replay
-* ---------------------------------------------------------------------
 s2iv_ts
 foreach v in "robust" "cluster(cl) liml" "bw(2)" {
     s2iv_disp, ref(ivreg2 y w (x x2 = z1 z2 z3 z4), `v') ///
@@ -535,22 +528,11 @@ foreach v in "robust" "cluster(cl) liml" "bw(2)" {
     s2iv_log `"`r1'"' : ivreg2, first ffirst rf sfirst level(90) eform(exp)
     quietly civreghdfe y w (x x2 = z1 z2 z3 z4), `v' savefirst saverf savesfirst
     s2iv_log `"`r2'"' : civreghdfe, first ffirst rf sfirst level(90) eform(exp)
-    local fails
-    foreach blk in `"^Reduced-form regression|^First-stage regressions"' `"^First-stage regressions|^System of"' ///
-        `"^System of first-stage|^Summary results"' `ffblock' `"^Estimates|^Instrumented:"' {
-        gettoken from to : blk, parse("|")
-        local to : subinstr local to "|" ""
-        s2iv_block `"`r1'"' `"`from'"' `"`to'"'
-        local t1 `"`r(text)'"'
-        local n1 = r(n)
-        s2iv_block `"`r2'"' `"`from'"' `"`to'"'
-        if `n1' == 0 | `"`r(text)'"' != `"`t1'"' {
-            local fails `"`fails' [`from']"'
-            mata: s2iv_firstdiff(st_local("t1"), st_global("r(text)"))
-        }
-    }
-    if `"`fails'"' == "" test_pass "IV-01 replay first ffirst rf sfirst level() eform() `v'"
-    else test_fail "IV-01 replay first ffirst rf sfirst level() eform() `v'" `"`fails'"'
+    s2iv_blocks `"`r1'"' `"`r2'"' `"^Reduced-form regression|^First-stage regressions"' ///
+        `"^First-stage regressions|^System of"' `"^System of first-stage|^Summary results"' `ffblock' ///
+        `"^Estimates|^Instrumented:"'
+    if `"`__fails'"' == "" test_pass "IV-01 replay first ffirst rf sfirst level() eform() `v'"
+    else test_fail "IV-01 replay first ffirst rf sfirst level() eform() `v'" `"`__fails'"'
     * replay of the results equals the estimation display
     quietly civreghdfe y w (x x2 = z1 z2 z3 z4), `v'
     s2iv_log `"`r1'"' : civreghdfe y w (x x2 = z1 z2 z3 z4), `v'
@@ -617,21 +599,9 @@ tempfile r1 r2
 s2iv_log `"`r1'"' : ivreghdfe, first ffirst sfirst
 quietly civreghdfe y w (x x2 = z1 z2 z3 z4), absorb(id) cluster(id) savefirst saverf savesfirst
 s2iv_log `"`r2'"' : civreghdfe, first ffirst sfirst
-local fails
-foreach blk in `"^First-stage regressions|^System of"' `"^System of first-stage|^Summary results"' `ffblock' {
-    gettoken from to : blk, parse("|")
-    local to : subinstr local to "|" ""
-    s2iv_block `"`r1'"' `"`from'"' `"`to'"'
-    local t1 `"`r(text)'"'
-    local n1 = r(n)
-    s2iv_block `"`r2'"' `"`from'"' `"`to'"'
-    if `n1' == 0 | `"`r(text)'"' != `"`t1'"' {
-        local fails `"`fails' [`from']"'
-        mata: s2iv_firstdiff(st_local("t1"), st_global("r(text)"))
-    }
-}
-if `"`fails'"' == "" test_pass "IV-01 replay absorb first ffirst sfirst"
-else test_fail "IV-01 replay absorb first ffirst sfirst" `"`fails'"'
+s2iv_blocks `"`r1'"' `"`r2'"' `"^First-stage regressions|^System of"' `"^System of first-stage|^Summary results"' `ffblock'
+if `"`__fails'"' == "" test_pass "IV-01 replay absorb first ffirst sfirst"
+else test_fail "IV-01 replay absorb first ffirst sfirst" `"`__fails'"'
 
 /* IV-02: heterogeneous slopes in absorb(), against ivreghdfe (reghdfe's
    slopes): e(b), e(V), the absorbed degrees of freedom, the statistics,
@@ -880,12 +850,15 @@ foreach o in "technique(lsmr)" "acceleration(sd) transform(cim)" "transform(kac)
     s2iv_cmp, ref(ivreghdfe y w (x = z1 z2 z3), absorb(id fe2) `o') ct(civreghdfe y w (x = z1 z2 z3), absorb(id fe2) `o') ///
         scalars(N df_a j idstat) testname("IV-18 `o'")
 }
+* (an unknown solver name: ivreghdfe stops at an internal assert of
+* reghdfe's, r(9); civreghdfe refuses the option, r(198), the code Stata
+* gives an invalid option. Both must refuse with exactly these codes.)
 foreach o in "technique(xyz)" "transform(foo)" "acceleration(bar)" {
     capture civreghdfe y w (x = z1 z2 z3), absorb(id fe2) `o'
     local rc1 = _rc
     capture ivreghdfe y w (x = z1 z2 z3), absorb(id fe2) `o'
-    if `rc1' == 198 & _rc != 0 test_pass "IV-18 invalid `o' refused"
-    else test_fail "IV-18 invalid `o' refused" "rc `rc1' vs `=_rc'"
+    if `rc1' == 198 & _rc == 9 test_pass "IV-18 invalid `o' refused"
+    else test_fail "IV-18 invalid `o' refused" "rc `rc1' vs ivreghdfe `=_rc' (expected 198 and 9)"
 }
 quietly ivreghdfe y w (x = z1 z2 z3), absorb(id fe2) groupvar(s3g_ref)
 quietly civreghdfe y w (x = z1 z2 z3), absorb(id fe2) groupvar(s3g_ct)
@@ -1037,5 +1010,4 @@ if _rc test_fail "condition numbers with a year-like regressor match ivreg2" "r(
 else test_pass "condition numbers with a year-like regressor match ivreg2"
 
 print_summary s2_iv
-if $TESTS_FAILED > 0 exit 9
     global CTOOLS_TEST_COMPLETE "checks"

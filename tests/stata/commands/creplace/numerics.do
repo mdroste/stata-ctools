@@ -1,7 +1,6 @@
 do "tests/stata/lib/validate_setup.do"
+do "tests/stata/lib/logged_output.do"
 do "tests/stata/lib/creplace_compare.do"
-local candidate : environment CTOOLS_CREPLACE_ADO
-if `"`candidate'"' != "" adopath ++ `"`candidate'"'
 quietly ctools, threads(4)
 set seed 692143
 quietly set obs 1000001
@@ -9,12 +8,7 @@ quietly gen double y = (runiform() - 0.5) * 1000
 quietly gen double z = (runiform() - 0.5) * 100
 quietly gen double x = 0
 quietly gen byte flag = mod(_n, 3)
-local row 0
-foreach missing in . .a .b .c .d .e .f .g .h .i .j .k .l .m .n .o .p .q .r .s .t .u .v .w .x .y .z {
-    local ++row
-    quietly replace y = `missing' in `row'
-    quietly replace z = `missing' in `row'
-}
+_cr_missing_rows y z
 foreach expr in "0.1" ".1" "1." "0.10000000000000001" "1.0000000000000002" "1.9999999999999998" "9007199254740993" "1e-300" "1e300" "1e309" "1e-400" "01.250" ".1e+2" "y * 1.1 + .25" "x + y / 1.5" "y < 0.1" {
     _cr_compare "x = `expr'"
 }
@@ -40,8 +34,9 @@ quietly summarize y
 tempname saved_mean
 scalar `saved_mean' = r(mean)
 quietly creplace x = y * 1.1 + 0.1
-assert r(mean) == scalar(`saved_mean')
-test_pass "decimal binding preserves r()"
+capture assert r(mean) == scalar(`saved_mean')
+if _rc test_fail "decimal binding preserves r()" "r(`=_rc')"
+else test_pass "decimal binding preserves r()"
 
 * Values immediately around integer/float boundaries and unusual finite overflow.
 quietly replace y = (runiform() - 0.5) * 10^(floor(runiform() * 600) - 300)
@@ -74,34 +69,25 @@ quietly gen double x = 0
 quietly gen double reference = 0
 tempname literal
 scalar `literal' = 0.1
-local __cr_scalars "`literal'"
-local __cr_vars "x y"
-local __cr_target "1"
-local __cr_type "double"
-local __cr_if ""
 _ctools_load
-local plugin `"`__ctools_plugin'"'
-if `"`candidate'"' != "" local plugin "temp/creplace/probe.plugin"
-program _cr_numeric_plugin, plugin using("`plugin'")
+program _cr_numeric_plugin, plugin using("`__ctools_plugin'")
 foreach expr in "sqrt(abs(y))" "floor(y)" "ceil(y)" "int(y)" "sign(y)" "missing(y)" "min(y, 1)" "max(y, 1)" "inrange(y, 0, 1)" "cond(y, 1, 2)" "y * `literal' + `literal'" {
     quietly replace reference = `expr'
-    local __cr_expr "`expr'"
-    local __cr_done 0
-    plugin call _cr_numeric_plugin x y, "creplace"
-    assert `__cr_done' == 1
-    assert x == reference
-    test_pass "C numeric path: `expr'"
+    capture noisily {
+        _cr_direct _cr_numeric_plugin x y, target(1) expr(`expr') scalars(`literal')
+        assert x == reference
+    }
+    if _rc test_fail "C numeric path: `expr'" "r(`=_rc')"
+    else test_pass "C numeric path: `expr'"
 }
 * A filtered partial final tile and target references must see pre-write values.
-local __cr_if "inrange(_n, 257, 1026) & !missing(y)"
-local __cr_expr "x + y / `literal'"
 quietly replace reference = x + y / `literal' if inrange(_n, 257, 1026) & !missing(y)
-local __cr_done 0
-plugin call _cr_numeric_plugin x y, "creplace"
-assert `__cr_done' == 1
-assert x == reference
-test_pass "C filtered partial tile with self reference"
-global CTOOLS_TEST_COMPLETE "asserts"
-di "CREPLACE_NUMERIC_OK passed=$TESTS_PASSED"
-di "CREPLACE_NUMERIC_OK"
-exit
+capture noisily {
+    _cr_direct _cr_numeric_plugin x y, target(1) expr(x + y / `literal') ///
+        where(inrange(_n, 257, 1026) & !missing(y)) scalars(`literal')
+    assert x == reference
+}
+if _rc test_fail "C filtered partial tile with self reference" "r(`=_rc')"
+else test_pass "C filtered partial tile with self reference"
+print_summary "creplace numerics"
+global CTOOLS_TEST_COMPLETE "checks"

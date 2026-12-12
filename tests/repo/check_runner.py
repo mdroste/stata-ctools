@@ -15,6 +15,7 @@ import tempfile
 import unittest
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from benchmarks import bench as benchmark
@@ -254,34 +255,31 @@ class performance_CommandTimingEvidence(unittest.TestCase):
             self.assertFalse((out / "summary.csv").exists())
 
 
-def options_reject(fn):
-    try:
-        fn()
-    except ValueError:
-        return
-    raise AssertionError("invalid coverage accepted")
-
-
 def options_main(argv=None):
+    import pytest  # only the test run has pytest; CI build jobs do not
     rows = coverage.records()
-    assert rows and not [r for r in rows if r["status"] == "gap"]
+    gaps = [f"{r['command']}.{r['option']}" for r in rows if r["status"] == "gap"]
+    assert rows and not gaps, "Options without coverage: " + ", ".join(gaps)
     # Transaction wrappers must not hide their implementation's public syntax.
     assert {"cencode", "cdecode", "cmerge", "cwinsor", "crangestat", "creghdfe"} <= {
         r["command"] for r in rows
     }
     assert any(r["command"] == "cencode" and r["option"] == "replace" for r in rows)
-    assert (coverage.ROOT / "docs/OPTION_COVERAGE.md").read_text() == coverage.report(rows)
+    assert (coverage.ROOT / "docs/OPTION_COVERAGE.md").read_text() == coverage.report(rows), (
+        "Option inventory is stale; run python -m tests.repo.checks options --write")
     cases = [(0, CASES[0]), (1, CASES[1])]
     complete = "\n".join(
         f"OPTION_CASE={i} VARIANT={v} FAILED=0 RC=0" for i, _ in cases for v in (1, 2, 3)
     )
     assert len(validate_cases(complete, cases)) == 6
-    options_reject(lambda: validate_cases(complete.split("\n", 1)[1], cases))
-    options_reject(lambda: validate_cases(complete + "\n" + complete, cases))
-    options_reject(
-        lambda: validate_cases(complete + "\nOPTION_CASE=99 VARIANT=1 FAILED=0 RC=0", cases)
-    )
-    options_reject(lambda: validate_cases(complete.replace("FAILED=0", "FAILED=2", 1), cases))
+    with pytest.raises(ValueError):
+        validate_cases(complete.split("\n", 1)[1], cases)
+    with pytest.raises(ValueError):
+        validate_cases(complete + "\n" + complete, cases)
+    with pytest.raises(ValueError):
+        validate_cases(complete + "\nOPTION_CASE=99 VARIANT=1 FAILED=0 RC=0", cases)
+    with pytest.raises(ValueError):
+        validate_cases(complete.replace("FAILED=0", "FAILED=2", 1), cases)
     failed = validate_cases(complete.replace("FAILED=0 RC=0", "FAILED=1 RC=198", 1), cases)
     assert failed[(0, 1)] == dict(failed=1, rc=198)
     driver = source(cases, Path("/tmp/option coverage.log"))
@@ -303,10 +301,7 @@ def options_main(argv=None):
             ignore=shutil.ignore_patterns("*.log", "__pycache__"),
         )
         path = root / "build/csort.ado"
-        path.write_text(
-            path.read_text().replace("syntax ", "syntax ", 1)
-            + "\nprogram define csort\nsyntax, NEWcoverageoption\nend\n"
-        )
+        path.write_text(path.read_text() + "\nprogram define csort\nsyntax, NEWcoverageoption\nend\n")
         with patch.object(coverage, "ROOT", root):
             gaps = [r for r in coverage.records() if r["status"] == "gap"]
             assert [(r["command"], r["option"]) for r in gaps] == [("csort", "newcoverageoption")]
@@ -314,21 +309,15 @@ def options_main(argv=None):
             data = json.loads(evidence.read_text())
             data["ctools"]["version"]["evidence"][0]["anchor"] = "ABSENT_TEST_ASSERTION_1234"
             evidence.write_text(json.dumps(data))
-            options_reject(coverage.records)
+            with pytest.raises(ValueError):
+                coverage.records()
     print(
         "PASS option inventory mutations, stale evidence, incomplete/duplicate results, and failed-case retention"
     )
 
 
-def reject(fn):
-    try:
-        fn()
-    except ValueError:
-        return
-    raise AssertionError("invalid input accepted")
-
-
 def check_io_cleanup(root):
+    import pytest  # only the test run has pytest; CI build jobs do not
     for fail in (False, True):
         try:
             with launcher.io_workspace() as workspace:
@@ -392,7 +381,8 @@ def check_io_cleanup(root):
             benchmark, "launch_driver", fake_launch
         ):
             if mode in ("launch_failure", "mismatch"):
-                reject(benchmark.io_main)
+                with pytest.raises(ValueError):
+                    benchmark.io_main()
                 assert not (out / "comparisons.txt").exists()
             else:
                 benchmark.io_main()
@@ -409,6 +399,7 @@ def check_io_cleanup(root):
 
 
 def check_dataset_cleanup(root):
+    import pytest  # only the test run has pytest; CI build jobs do not
     build = root / "build"
     for command in ("cinterpolate", "csplit", "crangejoin"):
         (build / (command + ".ado")).write_text("fake frozen ado")
@@ -475,9 +466,11 @@ def check_dataset_cleanup(root):
             ), patch.dict(os.environ, {"CTOOLS_STATA_EXECUTABLE": "mock-stata"}):
                 if mode == "summary_failure":
                     with patch.object(runner, summary_name, side_effect=ValueError("bad summary")):
-                        reject(run)
+                        with pytest.raises(ValueError):
+                            run()
                 elif mode == "launch_failure":
-                    reject(run)
+                    with pytest.raises(ValueError):
+                        run()
                 else:
                     run()
             assert (out / "unrelated.dta").read_bytes() == b"preserve me"
@@ -507,6 +500,7 @@ def test_performance():
 
 
 def test_runner():
+    import pytest  # only the test run has pytest; CI build jobs do not
     optimized = subprocess.run(
         [sys.executable, "-O", "-c", "import tests"],
         cwd=launcher.ROOT, capture_output=True, text=True,
@@ -549,14 +543,15 @@ def test_runner():
             ), contextlib.redirect_stdout(io.StringIO()):
                 native_harness.run_test(Path(tmp), "sanitizer_recipe", "int main(void) { return 0; }")
             assert "-fsanitize=" + sanitizers in compile_call.call_args.args[0]
-    assert "shared/memory_safety" in available
+    assert "shared/strl_across_commands" in available
     for marker in (
         "",
         "\nCTOOLS_LAUNCH=stale RC=0\n",
         "\nCTOOLS_LAUNCH=now RC=198\n",
         "\nCTOOLS_LAUNCH=now RC=0\nCTOOLS_LAUNCH=now RC=0\n",
     ):
-        reject(lambda: launcher.validate_completion(marker, "now"))
+        with pytest.raises(ValueError):
+            launcher.validate_completion(marker, "now")
     launcher.validate_completion("\nCTOOLS_LAUNCH=now RC=0\n", "now")
     expected = {"csort": True, "cmerge": True}
     log = "\n".join(
@@ -574,7 +569,8 @@ def test_runner():
         log.split("\n", 1)[0],
         log + "\n" + log,
     ):
-        reject(lambda: launcher.validate_results(bad, expected))
+        with pytest.raises(ValueError):
+            launcher.validate_results(bad, expected)
     # Assertion-only cases need no test_pass counter, but any recorded failure
     # or skip is still a failure. Previously counted=False ignored both.
     assertion_only = "TEST_RESULT raw PASSED=0 FAILED=0 SKIPPED=0 RC=0 COMPLETE=asserts"
@@ -583,7 +579,8 @@ def test_runner():
         assertion_only.replace("FAILED=0", "FAILED=1"),
         assertion_only.replace("SKIPPED=0", "SKIPPED=1"),
     ):
-        reject(lambda: launcher.validate_results(bad, {"raw": False}))
+        with pytest.raises(ValueError):
+            launcher.validate_results(bad, {"raw": False})
     with tempfile.TemporaryDirectory(prefix="ctools runner spaces ") as tmp:
         root = Path(tmp)
         folder = root / "tests/stata/commands/csort"
@@ -592,14 +589,21 @@ def test_runner():
         (root / "build").mkdir()
         (root / "build/csort.sthlp").touch()
         with patch.object(launcher, "ROOT", root):
-            reject(launcher.cases)  # A public command without any tests.
+            with pytest.raises(ValueError):  # A public command without any tests.
+                launcher.cases()
             path = folder / "parity.do"
             path.write_text("clear\n")
-            reject(launcher.cases)  # A test that can never finish.
+            with pytest.raises(ValueError):  # A test that can never finish.
+                launcher.cases()
             path.write_text('global CTOOLS_TEST_COMPLETE "nonsense"\n')
-            reject(launcher.cases)  # An unknown kind of completion.
+            with pytest.raises(ValueError):  # An unknown kind of completion.
+                launcher.cases()
+            path.write_text('global CTOOLS_TEST_COMPLETE "asserts"\n')
+            with pytest.raises(ValueError):  # Bare asserts report no checks.
+                launcher.cases()
             path.write_text('global CTOOLS_TEST_COMPLETE "checks"\nglobal CTOOLS_TEST_COMPLETE "asserts"\n')
-            reject(launcher.cases)  # Two kinds in one test.
+            with pytest.raises(ValueError):  # Two kinds in one test.
+                launcher.cases()
             path.write_text('global CTOOLS_TEST_COMPLETE "checks"\n')
             (root / "tests/stata/lib/helper.do").write_text("clear\n")
             assert set(launcher.cases()) == {"commands/csort/parity"}
@@ -608,21 +612,26 @@ def test_runner():
         driver.write_text(
             f'log using "{logpath}", text replace\nlocal rc = 0\nlog close\nexit, clear\n'
         )
+        # A configured executable runs the driver directly, in batch mode;
+        # otherwise the local shell alias, which Windows does not have.
+        resolved = str(Path("driver.do").resolve())
+        for name, batch in (("nt", ["/e", "do"]), ("posix", ["-q", "-b", "do"])):
+            configured = {"CTOOLS_STATA_EXECUTABLE": "/test path/Stata"}
+            with patch.object(launcher, "os", SimpleNamespace(name=name, environ=configured)):
+                assert launcher.stata_command("driver.do") == ["/test path/Stata", *batch, resolved]
+            with patch.object(launcher, "os", SimpleNamespace(name=name, environ={})):
+                if name == "nt":
+                    with pytest.raises(ValueError):
+                        launcher.stata_command("driver.do")
+                else:
+                    alias = ["/bin/zsh", "-lic", "stata -q -b do " + shlex.quote(resolved)]
+                    assert launcher.stata_command("driver.do") == alias
         launched = []
         executable = "C:/Program Files/Stata/StataMP-64.exe" if os.name == "nt" else "/opt/stata/stata-mp"
 
         def fake_run(argv, **kwargs):
-            if argv[0] == executable:
-                # A configured executable is run directly, in batch mode
-                batch = ["/e", "do"] if os.name == "nt" else ["-q", "-b", "do"]
-                assert argv[1:-1] == batch, argv
-                path = Path(argv[-1])
-            else:
-                # Otherwise the local shell alias (not available on Windows)
-                assert os.name != "nt" and argv[:2] == ["/bin/zsh", "-lic"], argv
-                command = shlex.split(argv[2])
-                assert command[:4] == ["stata", "-q", "-b", "do"]
-                path = Path(command[4])
+            path = Path(argv[-1] if argv[0] == executable else shlex.split(argv[2])[4])
+            assert argv == launcher.stata_command(path), argv
             launched.append(path)
             text = path.read_text()
             assert text.rstrip().endswith("exit, clear")
@@ -637,12 +646,14 @@ def test_runner():
                 launcher.launch_driver(driver, logpath, cwd=root)
             with patch.dict(os.environ, unset, clear=True):
                 if os.name == "nt":
-                    reject(lambda: launcher.launch_driver(driver, logpath, cwd=root))
+                    with pytest.raises(ValueError):
+                        launcher.launch_driver(driver, logpath, cwd=root)
                 else:
                     launcher.launch_driver(driver, logpath, cwd=root)
         assert launched and not any(path.exists() for path in launched)
         driver.write_text("local rc = 0\n")
-        reject(lambda: launcher.launch_driver(driver, logpath))
+        with pytest.raises(ValueError):
+            launcher.launch_driver(driver, logpath)
         # The cleanup checks create their own build fixture.
         (root / "build/csort.sthlp").unlink()
         (root / "build").rmdir()

@@ -29,7 +29,6 @@ capture noisily {
 if _rc test_fail "S07 literal labels and long strings" "r(`=_rc')"
 else test_pass "S07 literal labels and long strings"
 print_summary "metadata"
-if $TESTS_FAILED > 0 exit 9
 
 * Reached only after the complete component script.
     global CTOOLS_TEST_COMPLETE "checks"

@@ -27,15 +27,22 @@ forvalues scenario = 0/3 {
         }
         save "`reference'", replace
         foreach threads in 1 4 {
-            cimport delimited using "`csv'", clear varnames(1) `opts' threads(`threads')
-            cf _all using "`reference'", all
-            local actual
-            foreach v of local names {
-                local t : type `v'
-                local actual `actual' `t'
+            capture noisily {
+                cimport delimited using "`csv'", clear varnames(1) `opts' threads(`threads')
+                cf _all using "`reference'", all
+                local actual
+                foreach v of local names {
+                    local t : type `v'
+                    local actual `actual' `t'
+                }
+                assert "`actual'" == "`types'"
             }
-            assert "`actual'" == "`types'"
+            local shown = cond("`opts'" == "", "default options", "`opts'")
+            local name "cimport numbers, scenario `scenario', `shown', threads(`threads') match import delimited"
+            if _rc test_fail "`name'" "r(`=_rc')"
+            else test_pass "`name'"
         }
     }
 }
-global CTOOLS_TEST_COMPLETE "asserts"
+print_summary "cimport ordinary numbers"
+global CTOOLS_TEST_COMPLETE "checks"

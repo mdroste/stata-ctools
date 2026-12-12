@@ -3,8 +3,7 @@
 * weighted formulas against collapse and summarize, detail on the kept rows of
 * sampled windows; excludeby() of a unique variable against excludeself; unit
 * weights against no weights; and the results for one thread against several.
-capture do "tests/stata/lib/validate_setup.do"
-if _rc do "validate_setup.do"
+do "tests/stata/lib/validate_setup.do"
 
 capture mata: mata drop _crx_pct()
 capture mata: mata drop _crx_ref()
@@ -322,8 +321,8 @@ program define _crx_run
     else test_fail "`label'" "differs from the reference: `bad'"
 end
 
+* excludeby() and weights against the reference
 quietly {
-    print_section "excludeby() and weights against the reference"
     local w0 ""
     local w1 "[aw=w]"
     local w2 "[fw=w]"
@@ -373,7 +372,6 @@ quietly {
 }
 
 quietly {
-    print_section "excludeby() of a unique variable is excludeself"
     local base (count) a1=x (mean) a2=x (sum) a3=x (min) a4=x (max) a5=x
     local base `base' (median) a8=x (iqr) a9=x (first) a10=x (last) a11=x
     local base `base' (firstnm) a12=x (lastnm) a13=x (p10) a14=x (p90) a15=x
@@ -397,7 +395,6 @@ quietly {
         }
     }
 
-    print_section "Unit weights are no weights"
     _crx_data 3000 91 3
     crangestat `all', interval(t -3 3) by(g) excludeby(firm)
     rename a* u*
@@ -418,7 +415,6 @@ quietly {
         else test_fail "[`wt'=1] is unweighted" "statistics `bad'"
     }
 
-    print_section "Threads"
     foreach wexp in "" "[aw=w]" {
         _crx_data 40000 5 2
         crangestat `all' `wexp', interval(t -2 2) by(g) excludeby(firm) threads(1)
@@ -435,7 +431,6 @@ quietly {
 }
 
 quietly {
-    print_section "Weighted formulas against collapse and summarize"
     _crx_data 400 2024 2
     local sampled 0
     foreach wt in aw fw iw pw {
@@ -502,7 +497,6 @@ quietly {
 }
 
 quietly {
-    print_section "Peer statistics as in the motivating example"
     * firm-level panel: market-year cells, several establishments per firm
     clear
     set seed 4
@@ -540,7 +534,6 @@ quietly {
 }
 
 quietly {
-    print_section "Missing classes, strL classes, casewise, flexible statistics"
     * rows with a missing class share it; .b is a class of its own
     clear
     input double(t x) long firm
@@ -559,14 +552,9 @@ quietly {
     _crx_data 600 12 2
     gen strL lfirm = sfirm
     replace lfirm = lfirm + 3000 * "z" if mod(firm, 3) == 0
-    gen str2045 dummy = ""
-    drop dummy
-    crangestat (mean) a=x (median) b=x, interval(t -2 2) by(g) excludeby(lfirm)
-    egen long lclass = group(lfirm), missing
-    crangestat (mean) a2=x (median) b2=x, interval(t -2 2) by(g) excludeby(lclass)
-    capture assert a == a2 & b == b2
-    if _rc test_fail "strL excludeby()" "differs from its class numbers"
-    else test_pass "strL excludeby()"
+    * every statistic against the reference, whose classes are the groups of
+    * the full strL values
+    _crx_run "strL excludeby()" 0 0 lfirm "interval(t -2 2) by(g) excludeby(lfirm)" ""
 
     * casewise with weights: complete rows of x and y, the weight's zeros out
     _crx_data 800 31 2
@@ -604,7 +592,6 @@ quietly {
 }
 
 quietly {
-    print_section "Errors"
     _crx_data 100 3 1
     gen double wfrac = w + .5
     gen double wneg = w - 1

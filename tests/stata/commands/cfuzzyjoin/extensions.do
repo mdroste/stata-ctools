@@ -27,29 +27,35 @@ real scalar weight_cttest(real scalar n) {
     return(1/(1+n))
 }
 end
-foreach opts in "sim(cttest)" "score(cttest)" "weights(cttest)" "sim(cttest) score(cttest) weights(cttest)" {
-    quietly matchit a b, gen(ref) `opts'
-    quietly cfuzzyjoin match a b, gen(actual) `opts' threads(2)
-    assert actual == ref
-    drop ref actual
+capture noisily {
+    foreach opts in "sim(cttest)" "score(cttest)" "weights(cttest)" "sim(cttest) score(cttest) weights(cttest)" {
+        quietly matchit a b, gen(ref) `opts'
+        quietly cfuzzyjoin match a b, gen(actual) `opts' threads(2)
+        assert actual == ref
+        drop ref actual
+    }
+    capture matchit a b, gen(ref) score(no_such_callback)
+    local rc = _rc
+    capture cfuzzyjoin match a b, gen(actual) score(no_such_callback)
+    assert _rc == `rc' & `rc'
 }
-capture matchit a b, gen(ref) score(no_such_callback)
-local rc = _rc
-capture cfuzzyjoin match a b, gen(actual) score(no_such_callback)
-assert _rc == `rc'
-test_pass "Mata similarity, weight and scoring callbacks and missing-function errors"
+if _rc test_fail "Mata similarity, weight and scoring callbacks and missing-function errors" "r(`=_rc')"
+else test_pass "Mata similarity, weight and scoring callbacks and missing-function errors"
 
 clear
 set obs 3
 gen strL a = "a" * 2050
 gen strL b = cond(_n==1,a,cond(_n==2,"b" * 2050,"a" * 2049 + "z"))
-foreach opts in "" "sim(token)" "sim(ngram,3) score(simple)" {
-    quietly matchit a b, gen(ref) `opts'
-    quietly cfuzzyjoin match a b, gen(actual) `opts'
-    assert reldif(actual,ref) < 1e-14
-    drop ref actual
+capture noisily {
+    foreach opts in "" "sim(token)" "sim(ngram,3) score(simple)" {
+        quietly matchit a b, gen(ref) `opts'
+        quietly cfuzzyjoin match a b, gen(actual) `opts'
+        assert reldif(actual,ref) < 1e-14
+        drop ref actual
+    }
 }
-test_pass "column matching reads complete strL strings beyond 2045 bytes"
+if _rc test_fail "column matching reads complete strL strings beyond 2045 bytes" "r(`=_rc')"
+else test_pass "column matching reads complete strL strings beyond 2045 bytes"
 
 tempfile master using expected
 gen long id = _n

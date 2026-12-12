@@ -158,6 +158,7 @@ program define civreghdfe, eclass byable(recall)
         NOCOLLIN ///
         DOFadjustments(string) KEEPSINgletons SFIRST ///
         CIVRERUN CIVCOLLIN(string) CIVECOLLIN(string) CIVDUPS(string) CIVNOFV ///
+        CIVINSTD(string) CIVINEXOG(string) CIVEXEXOG(string) ///
         NORETURN NOWILDtable CIVAUX ///
         PSD0 PSDA SW Tvar(varname) Ivar(varname) BVCLEAN FVALL FVSEP USEQR ///
         TEChnique(string) TRAnsform(string) ACCELeration(string) PREConditioner(string) ///
@@ -1092,6 +1093,20 @@ program define civreghdfe, eclass byable(recall)
         }
     }
 
+    * ivreg2 posts e(instd), e(inexog) and e(exexog) as typed (expanded):
+    * duplicates, collinear and reclassified terms included. The second
+    * pass after a collinearity gets the first pass's lists.
+    if "`civrerun'" != "" {
+        local __post_instd `civinstd'
+        local __post_inexog `civinexog'
+        local __post_exexog `civexexog'
+    }
+    else {
+        local __post_instd `endogvars_names_all'
+        local __post_inexog `exogvars_names_all'
+        local __post_exexog `instruments_names_all'
+    }
+
     * Single fvrevar call for all variable groups
     local endogvars_expanded ""
     local endogvars_coef ""
@@ -1122,23 +1137,36 @@ program define civreghdfe, eclass byable(recall)
         * A term listed twice is used once; an endogenous term that is also
         * an included exogenous regressor is exogenous, and an excluded
         * instrument that is also a regressor is not an excluded instrument,
-        * as in ivreg2 (whose duplicates warning lists them)
-        local __dups
+        * as in ivreg2 (whose duplicates warning lists them, in its order:
+        * repeats within the endogenous, excluded and included lists, then
+        * endogenous terms that are included, excluded instruments that are
+        * included, and excluded instruments that are endogenous)
+        foreach __k in en1 ex1 in1 en2 ex2 ex3 {
+            local __d_`__k'
+        }
         foreach __grp in endogvars exogvars instruments {
             local __grp_vars ""
             local __grp_names ""
             local __grp_levs ""
+            local __gk = cond("`__grp'" == "endogvars", "en", cond("`__grp'" == "exogvars", "in", "ex"))
             foreach __name of local `__grp'_names_all {
                 gettoken __v __all_exp : __all_exp
                 if `__fvn_ok' gettoken __l __all_lev : __all_lev
                 local __dup = `: list __name in __grp_names'
-                if "`__grp'" == "endogvars" & `: list __name in exogvars_names_all' local __dup = 1
-                if "`__grp'" == "instruments" & (`: list __name in exogvars_names_all' | ///
-                    `: list __name in endogvars_names_all') local __dup = 1
-                if `__dup' {
-                    local __dups `__dups' `__name'
-                    continue
+                if `__dup' local __d_`__gk'1 `__d_`__gk'1' `__name'
+                if "`__grp'" == "endogvars" & `: list __name in exogvars_names_all' {
+                    local __dup = 1
+                    local __d_en2 `__d_en2' `__name'
                 }
+                if "`__grp'" == "instruments" & `: list __name in exogvars_names_all' {
+                    local __dup = 1
+                    local __d_ex2 `__d_ex2' `__name'
+                }
+                else if "`__grp'" == "instruments" & `: list __name in endogvars_names_all' {
+                    local __dup = 1
+                    local __d_ex3 `__d_ex3' `__name'
+                }
+                if `__dup' continue
                 local __grp_vars `__grp_vars' `__v'
                 local __grp_names `__grp_names' `__name'
                 if `__fvn_ok' local __grp_levs `__grp_levs' `__l'
@@ -1165,6 +1193,7 @@ program define civreghdfe, eclass byable(recall)
 
     * ivreg2's duplicates warning (the duplicates found by the first pass
     * when this is the second)
+    local __dups `__d_en1' `__d_ex1' `__d_in1' `__d_en2' `__d_ex2' `__d_ex3'
     local __dups : list uniq __dups
     if "`civrerun'" != "" local __dups `civdups'
     else if "`__dups'" != "" & "`nocollin'" == "" {
@@ -2151,7 +2180,8 @@ program define civreghdfe, eclass byable(recall)
             _ctools_cleanup civreghdfe
             if `"`__civ_opts'"' == "" local __civ_opts ","
             civreghdfe `__rerun_spec' if `__civ_sample' `__wgt' `__civ_opts' civrerun ///
-                civcollin(`__civ_collin') civecollin(`__civ_ecollin') civdups(`__dups')
+                civcollin(`__civ_collin') civecollin(`__civ_ecollin') civdups(`__dups') ///
+                civinstd(`__post_instd') civinexog(`__post_inexog') civexexog(`__post_exexog')
             ereturn local cmdline `"`cmdline'"'
             ereturn scalar num_singletons = e(num_singletons) + `__first_singletons'
             ereturn scalar N_full = `__first_rows' + `__first_singletons'
@@ -2824,11 +2854,11 @@ program define civreghdfe, eclass byable(recall)
     * (ivreg2's count of the included exogenous regressors not partialled
     * out; its lists with the base levels of factor variables)
     ereturn scalar inexog_ct = `K_exog' - (`has_cons' & !`partial_cons')
-    ereturn local instd `endogvars_names_all'
-    ereturn local inexog `: list exogvars_names_all - __pc'
-    ereturn local exexog `instruments_names_all'
+    ereturn local instd `__post_instd'
+    ereturn local inexog `: list __post_inexog - __pc'
+    ereturn local exexog `__post_exexog'
     * (excluded, then included, as ivreg2 lists them)
-    ereturn local insts `instruments_names_all' `: list exogvars_names_all - __pc'
+    ereturn local insts `__post_exexog' `: list __post_inexog - __pc'
     * ivreg2's "0" varlists (base levels and omitted terms included,
     * partialled-out terms not) and "1" varlists (without them)
     local __ne0 : word count `endogvars_names_all'

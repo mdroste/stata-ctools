@@ -4,17 +4,25 @@
 /*******************************************************************************
  * assert_same_sort - Compare csort vs sort, stable
  *
- * Compare the unmodified csort output with an independent stable sort.
- * csort promises stability, so tied rows must retain their original order.
+ * Compare csort's own row order with an independent stable sort. csort
+ * promises stability, so tied rows must retain their original order.
+ * - nosortedby: without it csort.ado finishes with sort varlist, stable,
+ *   which would repair any wrong order the plugin left
+ * - the sort marker is cleared first: data already marked as sorted by
+ *   varlist take csort's early exit and the plugin would never run
+ * - a witness variable holding the original row number makes the order of
+ *   tied rows visible even when the data have no other variable
  *
- * Syntax: assert_same_sort varlist [, testname(string) algorithm(string) stream(#) verbose]
+ *   (nowitness: compare the data as they are, for a dataset of one variable)
+ *
+ * Syntax: assert_same_sort varlist [, testname(string) algorithm(string) stream(#) verbose nowitness]
  ******************************************************************************/
 capture program drop assert_same_sort
 program define assert_same_sort
-    syntax varlist [, testname(string) ALGorithm(string) STReam(integer 0) VERBOSE]
+    syntax varlist [, testname(string) ALGorithm(string) STReam(integer 0) VERBOSE NOWITness]
 
     if "`testname'" == "" local testname "sort `varlist'"
-    local opts "`verbose'"
+    local opts "`verbose' nosortedby"
     if "`algorithm'" != "" {
         local testname "`testname' [alg=`algorithm']"
         local opts "`opts' algorithm(`algorithm')"
@@ -22,6 +30,11 @@ program define assert_same_sort
     if `stream' > 0 local opts "`opts' stream(`stream')"
 
     preserve
+    if "`nowitness'" == "" {
+        tempvar witness
+        quietly gen double `witness' = _n
+    }
+    _ass_clear_sortedby
     tempfile original stata_sorted
     quietly save `original'
     local expected_n = _N
@@ -29,6 +42,7 @@ program define assert_same_sort
     quietly sort `varlist', stable
     quietly save `stata_sorted'
     quietly use `original', clear
+    _ass_clear_sortedby
 
     capture quietly csort `varlist', `opts'
     local rc = _rc
@@ -46,14 +60,44 @@ program define assert_same_sort
 
     * Never re-sort the result: doing so repairs an incorrect permutation.
     local dimensions_match = (_N == `expected_n' & c(k) == `expected_k')
+    local marker : sortedby
     capture quietly cf _all using `stata_sorted'
     local rc = _rc
     restore
-    if `dimensions_match' & `rc' == 0 {
+    if `dimensions_match' & `rc' == 0 & "`marker'" == "" {
         test_pass "`testname'"
+    }
+    else if "`marker'" != "" {
+        test_fail "`testname'" "nosortedby left the sort marker `marker'"
     }
     else {
         test_fail "`testname'" "csort output differs from sort, stable"
+    }
+end
+
+* _ass_clear_sortedby: drop Stata's sort marker without changing the data
+* (a real change to a marked variable drops it; the value is then put back)
+capture program drop _ass_clear_sortedby
+program define _ass_clear_sortedby
+    local marked : sortedby
+    if "`marked'" == "" | _N == 0 exit
+    local v : word 1 of `marked'
+    capture confirm string variable `v'
+    if _rc {
+        mata: __ass_sb_hold = st_data(1, "`v'")
+        quietly replace `v' = cond(`v' == 0, 1, 0) in 1
+        mata: st_store(1, "`v'", __ass_sb_hold)
+    }
+    else {
+        mata: __ass_sb_hold = st_sdata(1, "`v'")
+        quietly replace `v' = cond(`v' == "", "x", "") in 1
+        mata: st_sstore(1, "`v'", __ass_sb_hold)
+    }
+    mata: mata drop __ass_sb_hold
+    local marked : sortedby
+    if "`marked'" != "" {
+        di as error "_ass_clear_sortedby: the marker `marked' survived"
+        exit 9
     }
 end
 
@@ -92,8 +136,27 @@ program define assert_same_merge
     tempfile original
     quietly save `original'
 
+    * merge sorts tied keys in an order set by sortseed; cmerge keeps the
+    * existing order (as a stable sort would). The reference therefore runs on
+    * copies of the master and using data sorted stably by the keys when they
+    * have ties, so that merge's own row order is defined and compared as is.
+    local refusing `"`using'"'
+    if "`keyvars'" != "_n" {
+        quietly use `"`using'"', clear
+        capture isid `keyvars', missok
+        if _rc == 459 {
+            quietly sort `keyvars', stable
+            tempfile using_sorted
+            quietly save `using_sorted'
+            local refusing `"`using_sorted'"'
+        }
+        quietly use `original', clear
+        capture isid `keyvars', missok
+        if _rc == 459 quietly sort `keyvars', stable
+    }
+
     * Run Stata merge (quietly)
-    capture quietly merge `mergetype' `keyvars' using `using', `opts'
+    capture quietly merge `mergetype' `keyvars' using `"`refusing'"', `opts'
     local stata_rc = _rc
 
     if `stata_rc' != 0 {
@@ -102,32 +165,18 @@ program define assert_same_merge
         exit
     }
 
-    * Get _merge counts from Stata
-    local stata_m1 = 0
-    local stata_m2 = 0
-    local stata_m3 = 0
-    capture confirm variable _merge
-    if _rc == 0 {
-        quietly count if _merge == 1
-        local stata_m1 = r(N)
-        quietly count if _merge == 2
-        local stata_m2 = r(N)
-        quietly count if _merge == 3
-        local stata_m3 = r(N)
-    }
-
-    * Sort by all variables for comparison
+    * The reference: rows in merge's order, and its metadata
     local expected_n = _N
     local expected_k = c(k)
-    quietly ds
-    local allvars `r(varlist)'
-    quietly sort `allvars'
+    quietly unab expected_vars : _all
+    _asm_merge_meta
+    mata: _asm_merge_ref = _asm_merge_got
     tempfile stata_merged
     quietly save `stata_merged'
 
     * Restore and run cmerge
     quietly use `original', clear
-    capture quietly cmerge `mergetype' `keyvars' using `using', `opts' noreport
+    capture quietly cmerge `mergetype' `keyvars' using `"`using'"', `opts' noreport
     local cmerge_rc = _rc
 
     if `cmerge_rc' != 0 {
@@ -136,45 +185,138 @@ program define assert_same_merge
         exit
     }
 
-    * Get _merge counts from cmerge
-    local cmerge_m1 = 0
-    local cmerge_m2 = 0
-    local cmerge_m3 = 0
-    capture confirm variable _merge
-    if _rc == 0 {
-        quietly count if _merge == 1
-        local cmerge_m1 = r(N)
-        quietly count if _merge == 2
-        local cmerge_m2 = r(N)
-        quietly count if _merge == 3
-        local cmerge_m3 = r(N)
-    }
-
-    * Check counts match
-    local counts_match = (`stata_m1' == `cmerge_m1') & (`stata_m2' == `cmerge_m2') & (`stata_m3' == `cmerge_m3')
-
-    * Sort and compare datasets
+    * Same rows in the same order, same variables in the same order, and the
+    * same storage types, formats, variable and value labels (names and
+    * texts), notes and other characteristics, data label and sort marker
     local dimensions_match = (_N == `expected_n' & c(k) == `expected_k')
-    quietly ds
-    local allvars `r(varlist)'
-    quietly sort `allvars'
-    capture quietly cf _all using `stata_merged'
-    local cf_rc = _rc
+    quietly unab got_vars : _all
+    local cf_rc = 9
+    if `dimensions_match' & "`got_vars'" == "`expected_vars'" {
+        capture quietly cf _all using `stata_merged'
+        local cf_rc = _rc
+    }
+    _asm_merge_meta
+    mata: st_local("meta_diff", _asm_merge_firstdiff(_asm_merge_ref, _asm_merge_got))
 
     restore
 
-    * Every merge type must preserve the reference values, including m:m.
-    if `counts_match' & `dimensions_match' & `cf_rc' == 0 {
-        test_pass "`testname'"
+    if !`dimensions_match' {
+        test_fail "`testname'" "merged dataset dimensions differ: N=`expected_n', k=`expected_k' in merge"
     }
-    else if !`counts_match' {
-        test_fail "`testname'" "_merge counts differ: stata(m1=`stata_m1',m2=`stata_m2',m3=`stata_m3') vs cmerge(m1=`cmerge_m1',m2=`cmerge_m2',m3=`cmerge_m3')"
+    else if "`got_vars'" != "`expected_vars'" {
+        test_fail "`testname'" "variables differ: merge [`expected_vars'] cmerge [`got_vars']"
     }
-    else if !`dimensions_match' {
-        test_fail "`testname'" "merged dataset dimensions differ"
+    else if `cf_rc' != 0 {
+        test_fail "`testname'" "merged values or row order differ from Stata merge"
     }
-    else {
-        test_fail "`testname'" "merged data differs from Stata merge"
+    else if `"`meta_diff'"' != "" {
+        test_fail "`testname'" `"metadata differ: `meta_diff'"'
+    }
+    else test_pass "`testname'"
+end
+
+* _asm_merge_meta: the metadata of the data in memory, one line per item, in
+* the Mata string vector _asm_merge_got
+capture program drop _asm_merge_meta
+program define _asm_merge_meta
+    local sorted : sortedby
+    local dlabel : data label
+    quietly label dir
+    local labels `r(names)'
+    mata: _asm_merge_got = _asm_merge_lines(st_local("sorted"), st_local("dlabel"), st_local("labels"))
+end
+
+capture mata: mata drop _asm_merge_lines()
+capture mata: mata drop _asm_merge_firstdiff()
+mata:
+string colvector _asm_merge_lines(string scalar sorted, string scalar dlabel, string scalar labels)
+{
+    string colvector out, chars, names, texts
+    string scalar v
+    real colvector values
+    real scalar i, j
+
+    out = ("sort marker: " + sorted) \ ("data label: " + dlabel)
+    chars = sort(st_dir("char", "_dta", "*"), 1)
+    for (j = 1; j <= rows(chars); j++) {
+        out = out \ ("_dta[" + chars[j] + "]: " + st_global("_dta[" + chars[j] + "]"))
+    }
+    for (i = 1; i <= st_nvar(); i++) {
+        v = st_varname(i)
+        out = out \ (v + ": " + st_vartype(i) + " " + st_varformat(i) +
+            " value label (" + st_varvaluelabel(i) + ") variable label (" + st_varlabel(i) + ")")
+        chars = sort(st_dir("char", v, "*"), 1)
+        for (j = 1; j <= rows(chars); j++) {
+            out = out \ (v + "[" + chars[j] + "]: " + st_global(v + "[" + chars[j] + "]"))
+        }
+    }
+    names = sort(tokens(labels)', 1)
+    for (i = 1; i <= rows(names); i++) {
+        st_vlload(names[i], values, texts)
+        out = out \ ("label " + names[i] + ": " + strofreal(rows(values)) + " entries")
+        for (j = 1; j <= rows(values); j++) {
+            out = out \ ("label " + names[i] + " " + strofreal(values[j], "%21x") + ": " + texts[j])
+        }
+    }
+    return(out)
+}
+
+string scalar _asm_merge_firstdiff(string colvector want, string colvector got)
+{
+    real scalar i
+    for (i = 1; i <= min((rows(want), rows(got))); i++) {
+        if (want[i] != got[i]) return("merge [" + want[i] + "] cmerge [" + got[i] + "]")
+    }
+    if (rows(want) != rows(got)) return("merge has " + strofreal(rows(want)) +
+        " items, cmerge " + strofreal(rows(got)))
+    return("")
+}
+end
+
+* merge_vs_cmerge <merge arguments>: run merge, then cmerge with the same
+* arguments, on the data in memory. Exits 9, saying what differs, unless both
+* give the same return code, the same rows in the same order and the same
+* metadata. Leaves cmerge's result in memory and its return code in the
+* caller's local cm_rc. For checks that test more about the result. merge's
+* order within tied master keys follows set sortseed, so use it on masters
+* whose keys are unique or already sorted (assert_same_merge handles ties).
+* When both fail with an error other than assert()'s r(9), cmerge must leave
+* the master exactly as it was (documented; merge leaves it sorted).
+capture program drop merge_vs_cmerge
+program define merge_vs_cmerge
+    tempfile input reference
+    _asm_merge_meta
+    mata: _asm_merge_in = _asm_merge_got
+    quietly save `input'
+    capture quietly merge `0'
+    local rc_merge = _rc
+    _asm_merge_meta
+    mata: _asm_merge_ref = _asm_merge_got
+    quietly save `reference'
+    quietly use `input', clear
+    capture quietly cmerge `0'
+    local rc_cmerge = _rc
+    c_local cm_rc `rc_cmerge'
+    if `rc_merge' != `rc_cmerge' {
+        di as error "merge r(`rc_merge'), cmerge r(`rc_cmerge')"
+        exit 9
+    }
+    local against "merge's result"
+    if !inlist(`rc_merge', 0, 9) {
+        local reference `input'
+        mata: _asm_merge_ref = _asm_merge_in
+        local against "the master before the failed merge"
+    }
+    capture quietly cf _all using `reference', all
+    if _rc {
+        di as error "values, variables or row order differ from `against'"
+        exit 9
+    }
+    _asm_merge_meta
+    mata: st_local("meta_diff", _asm_merge_firstdiff(_asm_merge_ref, _asm_merge_got))
+    if `"`meta_diff'"' != "" {
+        di as error `"metadata differ from `against': `meta_diff'"'
+        exit 9
     }
 end
 
@@ -239,33 +381,63 @@ program define assert_same_winsor
     * For winsor2, always use suffix to create new variable
     local gopts "`gopts' suffix(_gw)"
 
-    * Run cwinsor
+    * Both commands start from the same saved input, so a cwinsor that
+    * reorders or changes the rows cannot pass because winsor2 then reruns
+    * on the data cwinsor left.
+    local cvars ""
     foreach v of local varlist {
-        capture drop `v'`suf'
-        if "`prefix'" != "" {
-            capture drop `prefix'`v'
-        }
+        local cvar "`v'`suf'"
+        if "`prefix'" != "" local cvar "`prefix'`v'"
+        local cvars `cvars' `cvar'
     }
-    capture cwinsor `varlist', `copts'
-    local rc_c = _rc
-
-    * Run winsor2
+    preserve
     foreach v of local varlist {
+        * with prefix() the suffix is empty: `v'`suf' would be the source
+        if "`prefix'" != "" capture drop `prefix'`v'
+        else capture drop `v'`suf'
         capture drop `v'_gw
     }
+    quietly ds
+    local inputvars `r(varlist)'
+    tempfile input cres
+    quietly save `input'
+    capture cwinsor `varlist', `copts'
+    local rc_c = _rc
+    if !`rc_c' {
+        capture cf `inputvars' using `input'
+        if _rc {
+            restore
+            test_fail "`testname'" "cwinsor changed or reordered the input rows"
+            exit
+        }
+        quietly keep `cvars'
+        quietly save `cres'
+    }
+
+    * Run winsor2 on the same input
+    quietly use `input', clear
     capture winsor2 `varlist', `gopts'
     local rc_g = _rc
 
     * These are valid-input cases: even matching errors must fail.
     if `rc_c' != `rc_g' {
+        restore
         test_fail "`testname'" "cwinsor rc=`rc_c', winsor2 rc=`rc_g'"
         exit
     }
 
     if `rc_c' != 0 {
+        restore
         test_fail "`testname'" "both commands unexpectedly failed with rc=`rc_c'"
         exit
     }
+    capture cf `inputvars' using `input'
+    if _rc {
+        restore
+        test_fail "`testname'" "winsor2 reordered the input rows: the comparison cannot align them"
+        exit
+    }
+    quietly merge 1:1 _n using `cres', nogenerate
 
     * Compare results for each variable
     local all_pass = 1
@@ -320,27 +492,52 @@ program define assert_same_winsor
         test_fail "`testname'" "`fail_reason'"
     }
 
-    * Cleanup (use capture to ignore if variable doesn't exist)
-    foreach v of local varlist {
-        capture drop `v'`suf'
-        if "`prefix'" != "" {
-            capture drop `prefix'`v'
-        }
-        capture drop `v'_gw
-    }
+    restore
+end
+
+/*******************************************************************************
+ * _asd_same_vl(a, b): 1 when value labels a and b both do not exist, or both
+ * exist and hold the same values and the same text. An empty name counts as
+ * a label that does not exist.
+ ******************************************************************************/
+capture mata: mata drop _asd_same_vl()
+mata:
+real scalar _asd_same_vl(string scalar a, string scalar b)
+{
+    real colvector va, vb
+    string colvector ta, tb
+    real scalar ea, eb
+    ea = (a != "")
+    if (ea) ea = st_vlexists(a)
+    eb = (b != "")
+    if (eb) eb = st_vlexists(b)
+    if (ea != eb) return(0)
+    if (!ea) return(1)
+    st_vlload(a, va, ta)
+    st_vlload(b, vb, tb)
+    if (rows(va) != rows(vb)) return(0)
+    if (rows(va) == 0) return(1)
+    return(va == vb & ta == tb)
+}
 end
 
 /*******************************************************************************
  * assert_same_encode - Compare cencode vs encode
  *
- * Compares cencode output against Stata's native encode command.
- * Numeric values and label text must match exactly.
+ * Runs cencode and then encode on the same input and compares what each
+ * creates: every code (missing included), the whole value label (values and
+ * text, entries no row uses included), the label attached, storage type,
+ * format and variable label. cencode must leave every input variable as it
+ * was, rows in the same order (checked against a copy saved before the call,
+ * so a reordering cannot move the copy along). Both commands must succeed
+ * unless rc(#) names the error both must exit with.
  *
- * Syntax: assert_same_encode varname, testname(string) [generate(name) label(name) noextend if2(string) in2(string) cencodeopts(string)]
+ * Syntax: assert_same_encode varname, testname(string) [generate(name)
+ *     label(name) noextend if2(string) in2(string) cencodeopts(string) rc(#)]
  ******************************************************************************/
 capture program drop assert_same_encode
 program define assert_same_encode
-    syntax varname, testname(string) [GENerate(name) LABel(name) noextend if2(string) in2(string) cencodeopts(string)]
+    syntax varname, testname(string) [GENerate(name) LABel(name) noextend if2(string) in2(string) cencodeopts(string) rc(integer 0)]
 
     * Set default generate name
     if "`generate'" == "" local generate = "encoded"
@@ -361,70 +558,69 @@ program define assert_same_encode
     if "`label'" != "" local opts_stata "`opts_stata' label(`label'_s)"
     if "`noextend'" != "" local opts_stata "`opts_stata' noextend"
 
-    * Retain the source independently: otherwise a candidate that corrupts it
-    * makes the following native command validate the same corrupted input.
-    tempvar source_copy
-    clonevar `source_copy' = `varlist'
+    local lab_c "`generate'_c"
+    local lab_s "`generate'_s"
+    if "`label'" != "" {
+        local lab_c "`label'_c"
+        local lab_s "`label'_s"
+    }
+
+    * Compare against a copy of the input saved before the call: a tempvar
+    * clone would move with the rows if cencode reordered them.
+    capture drop `generate'_c `generate'_s
+    capture label drop `generate'_c `generate'_s
+    if "`label'" != "" capture label drop `label'_c `label'_s
+    quietly ds
+    local inputvars `r(varlist)'
+    tempfile input
+    quietly save `input'
     local source_n = _N
-    * Run cencode
-    capture drop `generate'_c
-    capture label drop `generate'_c
-    if "`label'" != "" capture label drop `label'_c
+
     capture cencode `varlist' `ifin', `opts'
     local rc_c = _rc
-    capture assert `varlist' == `source_copy'
+    capture cf `inputvars' using `input'
     if _rc | _N != `source_n' {
-        test_fail "`testname'" "cencode changed the source data"
+        test_fail "`testname'" "cencode changed or reordered the input data"
+        capture drop `generate'_c
+        capture label drop `lab_c'
         exit
     }
 
-    * Run native encode
-    capture drop `generate'_s
-    capture label drop `generate'_s
-    if "`label'" != "" capture label drop `label'_s
+    * Run native encode on the same, unchanged input
     capture encode `varlist' `ifin', `opts_stata'
     local rc_s = _rc
 
-    * Check both succeeded or both failed
-    if `rc_c' != `rc_s' {
-        test_fail "`testname'" "cencode rc=`rc_c', encode rc=`rc_s'"
-        exit
-    }
-
-    if `rc_c' != 0 {
-        test_pass "`testname' (both error as expected)"
-        exit
-    }
-
-    * Compare numeric values
-    quietly count if `generate'_c != `generate'_s & !missing(`generate'_c) & !missing(`generate'_s)
-    local ndiff = r(N)
-
-    * Compare missing patterns
-    quietly count if (missing(`generate'_c) | missing(`generate'_s)) & `generate'_c != `generate'_s
-    local nmiss_diff = r(N)
-
-    if `ndiff' > 0 | `nmiss_diff' > 0 {
-        test_fail "`testname'" "`ndiff' value diffs, `nmiss_diff' missing diffs"
+    local fail ""
+    if `rc_c' != `rc_s' local fail "cencode r(`rc_c'), encode r(`rc_s')"
+    else if `rc' != 0 & `rc_c' != `rc' local fail "both gave r(`rc_c'), expected r(`rc')"
+    else if `rc' == 0 & `rc_c' != 0 local fail "both commands failed with r(`rc_c')"
+    else if `rc' != 0 {
+        * Expected error: nothing may be left behind
+        capture confirm new variable `generate'_c
+        if _rc local fail "cencode left `generate'_c after r(`rc_c')"
+        mata: st_local("same", strofreal(_asd_same_vl(st_local("lab_c"), "")))
+        if !`same' local fail "`fail' cencode left label `lab_c' after r(`rc_c')"
     }
     else {
-        * Also verify labels match
-        local all_match = 1
-        quietly levelsof `generate'_c, local(codes)
-        foreach c of local codes {
-            local lbl_c : label (`generate'_c) `c'
-            local lbl_s : label (`generate'_s) `c'
-            if `"`lbl_c'"' != `"`lbl_s'"' {
-                local all_match = 0
-            }
-        }
-        if `all_match' {
-            test_pass "`testname'"
-        }
-        else {
-            test_fail "`testname'" "label text mismatch"
-        }
+        quietly count if `generate'_c != `generate'_s
+        if r(N) local fail "`r(N)' codes differ;"
+        if "`: value label `generate'_c'" != "`lab_c'" ///
+            local fail "`fail' attached label `: value label `generate'_c'' (expected `lab_c');"
+        mata: st_local("same", strofreal(_asd_same_vl(st_local("lab_c"), st_local("lab_s"))))
+        if !`same' local fail "`fail' value label contents differ;"
+        if "`: type `generate'_c'" != "`: type `generate'_s'" ///
+            local fail "`fail' type `: type `generate'_c'' vs `: type `generate'_s'';"
+        if "`: format `generate'_c'" != "`: format `generate'_s'" ///
+            local fail "`fail' format differs;"
+        if `"`: variable label `generate'_c'"' != `"`: variable label `generate'_s'"' ///
+            local fail "`fail' variable label differs;"
     }
+
+    if "`fail'" == "" {
+        if `rc' != 0 test_pass "`testname' (both error as expected)"
+        else test_pass "`testname'"
+    }
+    else test_fail "`testname'" "`fail'"
 
     * Cleanup
     capture drop `generate'_c `generate'_s
@@ -437,14 +633,18 @@ end
 /*******************************************************************************
  * assert_same_decode - Compare cdecode vs decode
  *
- * Compares cdecode output against Stata's native decode command.
- * String values must match exactly (no tolerance - strings are discrete).
+ * Runs cdecode and then decode on the same input and compares every string
+ * exactly, the storage type and the variable label. cdecode must leave every
+ * input variable as it was, rows in the same order (checked against a copy
+ * saved before the call). Both commands must succeed unless rc(#) names the
+ * error both must exit with.
  *
- * Syntax: assert_same_decode varname, testname(string) [generate(name) maxlength(#) if2(string) in2(string) cdecodeopts(string)]
+ * Syntax: assert_same_decode varname, testname(string) [generate(name)
+ *     maxlength(#) if2(string) in2(string) cdecodeopts(string) rc(#)]
  ******************************************************************************/
 capture program drop assert_same_decode
 program define assert_same_decode
-    syntax varname, testname(string) [GENerate(name) MAXLength(integer 0) if2(string) in2(string) cdecodeopts(string)]
+    syntax varname, testname(string) [GENerate(name) MAXLength(integer 0) if2(string) in2(string) cdecodeopts(string) rc(integer 0)]
 
     * Set default generate name
     if "`generate'" == "" local generate = "decoded"
@@ -463,45 +663,50 @@ program define assert_same_decode
     local opts_stata "generate(`generate'_s)"
     if `maxlength' > 0 local opts_stata "`opts_stata' maxlength(`maxlength')"
 
-    tempvar source_copy
-    clonevar `source_copy' = `varlist'
+    * Compare against a copy of the input saved before the call: a tempvar
+    * clone would move with the rows if cdecode reordered them.
+    capture drop `generate'_c `generate'_s
+    quietly ds
+    local inputvars `r(varlist)'
+    tempfile input
+    quietly save `input'
     local source_n = _N
-    * Run cdecode
-    capture drop `generate'_c
+
     capture cdecode `varlist' `ifin', `opts'
     local rc_c = _rc
-    capture assert `varlist' == `source_copy'
+    capture cf `inputvars' using `input'
     if _rc | _N != `source_n' {
-        test_fail "`testname'" "cdecode changed the source data"
+        test_fail "`testname'" "cdecode changed or reordered the input data"
+        capture drop `generate'_c
         exit
     }
 
-    * Run native decode
-    capture drop `generate'_s
+    * Run native decode on the same, unchanged input
     capture decode `varlist' `ifin', `opts_stata'
     local rc_s = _rc
 
-    * Check both succeeded or both failed
-    if `rc_c' != `rc_s' {
-        test_fail "`testname'" "cdecode rc=`rc_c', decode rc=`rc_s'"
-        exit
-    }
-
-    if `rc_c' != 0 {
-        test_pass "`testname' (both error as expected)"
-        exit
-    }
-
-    * Compare string values
-    quietly count if `generate'_c != `generate'_s
-    local ndiff = r(N)
-
-    if `ndiff' > 0 {
-        test_fail "`testname'" "`ndiff' values differ"
+    local fail ""
+    if `rc_c' != `rc_s' local fail "cdecode r(`rc_c'), decode r(`rc_s')"
+    else if `rc' != 0 & `rc_c' != `rc' local fail "both gave r(`rc_c'), expected r(`rc')"
+    else if `rc' == 0 & `rc_c' != 0 local fail "both commands failed with r(`rc_c')"
+    else if `rc' != 0 {
+        capture confirm new variable `generate'_c
+        if _rc local fail "cdecode left `generate'_c after r(`rc_c')"
     }
     else {
-        test_pass "`testname'"
+        quietly count if `generate'_c != `generate'_s
+        if r(N) local fail "`r(N)' values differ;"
+        if "`: type `generate'_c'" != "`: type `generate'_s'" ///
+            local fail "`fail' type `: type `generate'_c'' vs `: type `generate'_s'';"
+        if `"`: variable label `generate'_c'"' != `"`: variable label `generate'_s'"' ///
+            local fail "`fail' variable label differs;"
     }
+
+    if "`fail'" == "" {
+        if `rc' != 0 test_pass "`testname' (both error as expected)"
+        else test_pass "`testname'"
+    }
+    else test_fail "`testname'" "`fail'"
 
     * Cleanup
     capture drop `generate'_c `generate'_s
@@ -510,213 +715,116 @@ end
 /*******************************************************************************
  * assert_same_destring - Compare cdestring vs destring
  *
- * Compares cdestring output against Stata's native destring command.
- * Supports generate and replace modes. Numeric values compared using
- * significant figures (default 7 sigfigs). Missing patterns must match exactly.
+ * Runs cdestring and destring on the same saved input and compares the whole
+ * dataset each leaves: variable names and order, storage types, formats,
+ * variable labels, every value exactly (extended missing codes included),
+ * row order and the sort marker. Both must succeed unless rc(#) names the
+ * error both must exit with; a failing cdestring must leave the data as they
+ * were. The data in memory are restored afterwards.
  *
- * Syntax: assert_same_destring varlist(string), testname(string) [generate(string) replace ignore(string) force float percent dpcomma if2(string) in2(string)]
+ * Syntax: assert_same_destring varlist(string), testname(string)
+ *     [generate(stems) replace ignore("chars") force float percent dpcomma rc(#)]
+ * generate(a b) makes both commands write a_g and b_g. ignore() is passed as
+ * written, so ignore("") reaches both commands. destring takes no if or in,
+ * so qualified calls are checked in the case files against destring's output.
  ******************************************************************************/
 capture program drop assert_same_destring
 program define assert_same_destring
     syntax varlist(string), testname(string) [GENerate(string) replace ///
-        IGnore(string) force float percent dpcomma if2(string) in2(string)]
+        IGnore(string asis) force float percent dpcomma rc(integer 0)]
 
-    * Build if/in conditions
-    local ifin ""
-    if "`if2'" != "" local ifin "`ifin' if `if2'"
-    if "`in2'" != "" local ifin "`ifin' in `in2'"
-
-    * Build common options
-    local common_opts ""
-    if `"`ignore'"' != "" local common_opts `"`common_opts' ignore("`ignore'")"'
-    if "`force'" != "" local common_opts "`common_opts' force"
-    if "`float'" != "" local common_opts "`common_opts' float"
-    if "`percent'" != "" local common_opts "`common_opts' percent"
-    if "`dpcomma'" != "" local common_opts "`common_opts' dpcomma"
-
-    * Build generate names with _c and _s suffixes
-    if "`generate'" != "" {
-        local gen_c ""
-        local gen_s ""
+    * generate() names stems: both commands write <stem>_g
+    local opts ""
+    if `"`generate'"' != "" {
+        local outputs ""
         foreach v of local generate {
-            local gen_c "`gen_c' `v'_c"
-            local gen_s "`gen_s' `v'_s"
+            local outputs "`outputs' `v'_g"
         }
-        local opts_c "generate(`gen_c') `common_opts'"
-        local opts_s "generate(`gen_s') `common_opts'"
+        local opts "generate(`outputs')"
     }
-    else if "`replace'" != "" {
-        * For replace, we need to work with copies
-        local opts_c "replace `common_opts'"
-        local opts_s "replace `common_opts'"
-    }
+    else if "`replace'" != "" local opts "replace"
     else {
         test_fail "`testname'" "must specify generate or replace"
         exit
     }
+    if `"`ignore'"' != "" local opts `"`opts' ignore(`ignore')"'
+    foreach o in force float percent dpcomma {
+        if "``o''" != "" local opts "`opts' `o'"
+    }
 
-    * Handle replace option specially - need to create copies
-    if "`replace'" != "" {
-        * Create copies of original variables
-        local copy_c ""
-        local copy_s ""
-        foreach v of local varlist {
-            capture drop `v'_c `v'_s
-            clonevar `v'_c = `v'
-            clonevar `v'_s = `v'
-        }
+    tempfile input candidate
+    quietly save `"`input'"'
 
-        * Run cdestring on copies
-        local varlist_c ""
-        foreach v of local varlist {
-            local varlist_c "`varlist_c' `v'_c"
-        }
-        capture cdestring `varlist_c' `ifin', replace `common_opts'
-        local rc_c = _rc
-
-        * Run destring on copies
-        local varlist_s ""
-        foreach v of local varlist {
-            local varlist_s "`varlist_s' `v'_s"
-        }
-        capture destring `varlist_s' `ifin', replace `common_opts'
-        local rc_s = _rc
-
-        * Check both succeeded or both failed
-        if `rc_c' != `rc_s' {
-            test_fail "`testname'" "cdestring rc=`rc_c', destring rc=`rc_s'"
-            exit
-        }
-
-        if `rc_c' != 0 {
-            test_pass "`testname' (both error as expected)"
-            exit
-        }
-
-        * Compare results (use sigfigs-based comparison)
-        local ndiff_total = 0
-        foreach v of local varlist {
-            tempvar _sf_`v'
-            quietly {
-                gen double `_sf_`v'' = 15 if `v'_c == `v'_s
-                replace `_sf_`v'' = 0 if (`_sf_`v'' == .) & ((`v'_c == 0) | (`v'_s == 0))
-                replace `_sf_`v'' = -log10(abs(`v'_c - `v'_s) / max(abs(`v'_c), abs(`v'_s))) if `_sf_`v'' == .
-                replace `_sf_`v'' = 0 if `_sf_`v'' < 0
-                replace `_sf_`v'' = 15 if `_sf_`v'' > 15 & !missing(`_sf_`v'')
-                replace `_sf_`v'' = 0 if missing(`_sf_`v'')
-            }
-            quietly count if `_sf_`v'' < $DEFAULT_SIGFIGS & !missing(`v'_c) & !missing(`v'_s)
-            local ndiff_total = `ndiff_total' + r(N)
-            * Also check missing patterns match
-            quietly count if (missing(`v'_c) | missing(`v'_s)) & `v'_c != `v'_s
-            local ndiff_total = `ndiff_total' + r(N)
-        }
-
-        if `ndiff_total' > 0 {
-            test_fail "`testname'" "`ndiff_total' values differ"
-        }
-        else {
-            test_pass "`testname'"
-        }
-
-        * Cleanup
-        foreach v of local varlist {
-            capture drop `v'_c `v'_s
-        }
+    capture cdestring `varlist', `opts'
+    local rc_c = _rc
+    local why ""
+    if `rc_c' {
+        capture cf _all using `"`input'"', all
+        if _rc local why "a failed cdestring changed the data"
+        unab vars_now : _all
+        quietly describe using `"`input'"', varlist
+        if "`vars_now'" != "`r(varlist)'" local why "a failed cdestring changed the variables"
     }
     else {
-        * Generate option - simpler case
+        local sort_c : sortedby
+        quietly save `"`candidate'"'
+    }
 
-        * Drop any existing test variables
-        foreach v of local gen_c {
-            capture drop `v'
-        }
-        foreach v of local gen_s {
-            capture drop `v'
-        }
+    quietly use `"`input'"', clear
+    capture destring `varlist', `opts'
+    local rc_s = _rc
 
-        local source_n = _N
-        local source_copies
-        foreach v of local varlist {
-            tempvar source_copy
-            clonevar `source_copy' = `v'
-            local source_copies `source_copies' `source_copy'
+    if `rc_c' != `rc_s' {
+        local why "cdestring rc=`rc_c', destring rc=`rc_s'"
+    }
+    else if `rc_c' != `rc' {
+        if `rc' local why "both commands exited with r(`rc_c'), not the expected r(`rc')"
+        else local why "both commands failed with r(`rc_c')"
+    }
+    else if !`rc_c' {
+        local sort_s : sortedby
+        unab vars_s : _all
+        quietly describe using `"`candidate'"', varlist
+        local vars_c `r(varlist)'
+        if "`vars_c'" != "`vars_s'" {
+            local why "variables [`vars_c'] differ from destring's [`vars_s']"
         }
-        * Run cdestring
-        capture cdestring `varlist' `ifin', `opts_c'
-        local rc_c = _rc
-        local j = 0
-        foreach v of local varlist {
-            local ++j
-            local source_copy : word `j' of `source_copies'
-            capture assert `v' == `source_copy'
-            if _rc | _N != `source_n' {
-                test_fail "`testname'" "cdestring changed source variable `v'"
-                exit
-            }
-        }
-
-        * Run destring
-        capture destring `varlist' `ifin', `opts_s'
-        local rc_s = _rc
-
-        * Check both succeeded or both failed
-        if `rc_c' != `rc_s' {
-            test_fail "`testname'" "cdestring rc=`rc_c', destring rc=`rc_s'"
-            * Cleanup
-            foreach v of local gen_c {
-                capture drop `v'
-            }
-            foreach v of local gen_s {
-                capture drop `v'
-            }
-            exit
-        }
-
-        if `rc_c' != 0 {
-            test_pass "`testname' (both error as expected)"
-            exit
-        }
-
-        * Compare numeric values
-        local ndiff_total = 0
-        local i = 1
-        foreach v of local generate {
-            local vc = "`v'_c"
-            local vs = "`v'_s"
-            * Compare non-missing values with sigfigs
-            tempvar _sf_`v'
-            quietly {
-                gen double `_sf_`v'' = 15 if `vc' == `vs'
-                replace `_sf_`v'' = 0 if (`_sf_`v'' == .) & ((`vc' == 0) | (`vs' == 0))
-                replace `_sf_`v'' = -log10(abs(`vc' - `vs') / max(abs(`vc'), abs(`vs'))) if `_sf_`v'' == .
-                replace `_sf_`v'' = 0 if `_sf_`v'' < 0
-                replace `_sf_`v'' = 15 if `_sf_`v'' > 15 & !missing(`_sf_`v'')
-                replace `_sf_`v'' = 0 if missing(`_sf_`v'')
-            }
-            quietly count if `_sf_`v'' < $DEFAULT_SIGFIGS & !missing(`vc') & !missing(`vs')
-            local ndiff_total = `ndiff_total' + r(N)
-            * Check missing patterns match
-            quietly count if (missing(`vc') | missing(`vs')) & `vc' != `vs'
-            local ndiff_total = `ndiff_total' + r(N)
-            local ++i
-        }
-
-        if `ndiff_total' > 0 {
-            test_fail "`testname'" "`ndiff_total' values differ"
+        else if "`sort_c'" != "`sort_s'" {
+            local why "sort marker [`sort_c'] differs from destring's [`sort_s']"
         }
         else {
-            test_pass "`testname'"
-        }
-
-        * Cleanup
-        foreach v of local gen_c {
-            capture drop `v'
-        }
-        foreach v of local gen_s {
-            capture drop `v'
+            * Types, formats and labels of the candidate's variables
+            local meta_s ""
+            foreach v of local vars_s {
+                local meta_s `"`meta_s' `v':`: type `v'':`: format `v'':`: variable label `v''"'
+            }
+            preserve
+            quietly use `"`candidate'"', clear
+            local meta_c ""
+            foreach v of local vars_c {
+                local meta_c `"`meta_c' `v':`: type `v'':`: format `v'':`: variable label `v''"'
+            }
+            restore
+            if `"`meta_c'"' != `"`meta_s'"' {
+                local why `"types, formats or labels [`meta_c'] vs destring's [`meta_s']"'
+            }
+            else {
+                capture cf _all using `"`candidate'"'
+                if _rc {
+                    local bad ""
+                    foreach v of local vars_s {
+                        capture cf `v' using `"`candidate'"'
+                        if _rc local bad "`bad' `v'"
+                    }
+                    local why "values or row order differ in:`bad'"
+                }
+            }
         }
     }
+
+    quietly use `"`input'"', clear
+    if `"`why'"' != "" test_fail "`testname'" `"`why'"'
+    else test_pass "`testname'"
 end
 
 /*******************************************************************************
@@ -759,6 +867,14 @@ program define assert_same_rangestat
     capture drop `ctools_var'
     capture drop `rangestat_var'
 
+    * Both commands start from the same saved input, so a crangestat that
+    * reorders or changes the rows cannot pass because rangestat then reruns
+    * on the data crangestat left.
+    quietly ds
+    local inputvars `r(varlist)'
+    tempfile input cres
+    quietly save `input'
+
     * Run crangestat
     capture quietly crangestat (`statname') `ctools_var'=`sourcevar', interval(`interval') `opts'
     local crangestat_rc = _rc
@@ -768,6 +884,15 @@ program define assert_same_rangestat
         test_fail "`testname'" "crangestat returned error `crangestat_rc'"
         exit
     }
+    capture confirm variable `ctools_var'
+    if !_rc capture cf `inputvars' using `input'
+    if _rc {
+        restore
+        test_fail "`testname'" "crangestat changed or reordered the input rows, or left no output"
+        exit
+    }
+    quietly keep `ctools_var'
+    quietly save `cres'
 
     * Check if rangestat is installed
     capture which rangestat
@@ -777,7 +902,8 @@ program define assert_same_rangestat
         exit
     }
 
-    * Run rangestat (capture in case stat is unsupported)
+    * Run rangestat on the same input (capture in case stat is unsupported)
+    quietly use `input', clear
     capture quietly rangestat (`statname') `sourcevar', interval(`interval') `opts'
     local rangestat_rc = _rc
 
@@ -786,6 +912,13 @@ program define assert_same_rangestat
         test_fail "`testname'" "rangestat reference returned error `rangestat_rc'"
         exit
     }
+    capture cf `inputvars' using `input'
+    if _rc {
+        restore
+        test_fail "`testname'" "rangestat reordered the input rows: the comparison cannot align them"
+        exit
+    }
+    quietly merge 1:1 _n using `cres', nogenerate
 
     * Both succeeded — compare results
     * Check for mismatched missing patterns
@@ -852,12 +985,32 @@ program define assert_same_range_pctile
         else quietly replace `reference' = r(r1) in `i'
     }
     capture drop __brp_ctools
+    quietly ds
+    local inputvars `r(varlist)'
+    tempfile input
+    quietly save `input'
     capture quietly crangestat (`stat') __brp_ctools=`source', interval(`interval') ///
         `=cond("`by'" != "", "by(`by')", "")' `excludeself'
     local rc = _rc
     if `rc' {
         restore
         test_fail "`testname'" "crangestat returned error `rc'"
+        exit
+    }
+    * The reference was computed on the rows in their original order: a
+    * crangestat that reorders them would carry the reference along, and one
+    * that changes the inputs would not be checked against them.
+    capture assert `row' == _n
+    if _rc {
+        restore
+        test_fail "`testname'" "crangestat reordered the rows"
+        exit
+    }
+    capture confirm variable __brp_ctools
+    if !_rc capture cf `inputvars' using `input'
+    if _rc {
+        restore
+        test_fail "`testname'" "crangestat changed the input rows, or left no output"
         exit
     }
     assert_var_equal __brp_ctools `reference' $DEFAULT_SIGFIGS "`testname'"

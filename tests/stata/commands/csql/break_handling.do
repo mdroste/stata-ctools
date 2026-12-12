@@ -1,20 +1,12 @@
 do "tests/stata/lib/validate_setup.do"
+do "tests/stata/lib/csql_helpers.do"
 
 * Break during a query. Stata in batch cannot press Break, so the global
 * CTOOLS_csql_test_break makes a call act as if Break were pressed that many
 * milliseconds after it starts, through the path Break takes (DuckDB
 * interrupted, the statement's scans stopped, the session kept). Skipped, as
 * the csql case is, where no DuckDB library is found.
-local __lib : environment CSQL_DUCKDB
-if `"`__lib'"' != "" global CSQL_DUCKDB `"`__lib'"'
-capture quietly csql, version
-if _rc {
-    test_skip "csql_break" "no DuckDB library: type csql, install, or set CSQL_DUCKDB to its file"
-    print_summary "csql_break"
-    global CTOOLS_TEST_COMPLETE "checks"
-    exit
-}
-quietly csql, close
+csql_ready csql_break
 global CTOOLS_csql_test_break
 
 tempfile __base

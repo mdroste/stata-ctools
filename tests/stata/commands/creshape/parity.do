@@ -2,93 +2,12 @@
 * observations in order, and everything a dataset carries besides them.
 do "tests/stata/lib/validate_setup.do"
 do "tests/stata/lib/rollback_helpers.do"
-
-* Everything but the values, in global CRS_SIG: counts, sort order, data
-* label, each variable's type, format, labels and characteristics, the
-* dataset's characteristics and the attached value labels.
-capture program drop _crs_sig
-program define _crs_sig
-    local sig "N=`=_N' k=`=c(k)' sort=`: sortedby' label=`: data label'"
-    foreach v of varlist * {
-        local chars : char `v'[]
-        local chars : list sort chars
-        local cs
-        foreach c of local chars {
-            local cs `"`cs' `c'=<`: char `v'[`c']'>"'
-        }
-        local sig `"`sig' | `v' `: type `v'' `: format `v'' [`: value label `v''] {`: variable label `v''}`cs'"'
-    }
-    local chars : char _dta[]
-    local chars : list sort chars
-    foreach c of local chars {
-        * favor() is reshape's method; creshape records it only when given
-        if "`c'" == "ReS_favor" continue
-        local sig `"`sig' ; `c'=<`: char _dta[`c']'>"'
-    }
-    foreach v of varlist * {
-        local l : value label `v'
-        if "`l'" != "" {
-            capture label list `l'
-            if _rc == 0 local sig `"`sig' L[`l':`r(k)':`r(min)':`r(max)']"'
-            else local sig `"`sig' L[`l':undefined]"'
-        }
-    }
-    global CRS_SIG `"`sig'"'
-end
-
-* _crs_cmp "name" <arguments of reshape>: run reshape and creshape on the
-* data in memory. They must return the same code; after success the data and
-* their description must be equal, after a refusal creshape must leave the
-* data as they were. The data in memory end as creshape left them.
-capture program drop _crs_cmp
-program define _crs_cmp
-    gettoken name 0 : 0
-    tempfile in ref
-    local N0 = _N
-    local sort0 : sortedby
-    quietly save "`in'", emptyok orphans
-    capture reshape `0'
-    local rc1 = _rc
-    _crs_sig
-    local sig1 `"$CRS_SIG"'
-    quietly save "`ref'", emptyok orphans
-    quietly use "`in'", clear
-    capture creshape `0'
-    local rc2 = _rc
-    if `rc1' != `rc2' {
-        test_fail "`name'" "reshape r(`rc1'), creshape r(`rc2')"
-        exit
-    }
-    if `rc1' {
-        capture cf _all using "`in'"
-        if _rc | _N != `N0' | "`: sortedby'" != "`sort0'" {
-            test_fail "`name'" "data changed after r(`rc1')"
-            exit
-        }
-        test_pass "`name'"
-        exit
-    }
-    _crs_sig
-    mata: st_local("same", strofreal(st_global("CRS_SIG") == st_local("sig1")))
-    if !`same' {
-        test_fail "`name'" "description differs from reshape's"
-        exit
-    }
-    capture cf _all using "`ref'"
-    if _rc {
-        test_fail "`name'" "values differ from reshape's"
-        exit
-    }
-    if c(changed) != 1 {
-        test_fail "`name'" "c(changed) is `c(changed)'"
-        exit
-    }
-    test_pass "`name'"
-end
+do "tests/stata/lib/creshape_helpers.do"
+do "tests/stata/lib/logged_output.do"
 
 * A small wide dataset with labels, formats, notes and characteristics.
-capture program drop _crs_wide
-program define _crs_wide
+capture program drop _rsh_wide
+program define _rsh_wide
     clear
     quietly set obs 3
     gen id = 4 - _n
@@ -125,9 +44,9 @@ program define _crs_wide
 end
 
 * A random wide dataset: mixed types, missing values, stubs without some
-* levels, random order. The j values are left in global CRS_JLIST.
-capture program drop _crs_rand
-program define _crs_rand
+* levels, random order. The j values are left in global RSH_JLIST.
+capture program drop _rsh_rand
+program define _rsh_rand
     args seed nid J strj
     clear
     set seed `seed'
@@ -170,13 +89,13 @@ program define _crs_rand
     }
     if runiform() < 0.5 label data "random data"
     if runiform() < 0.5 note: a data note
-    global CRS_JLIST `jlist'
+    global RSH_JLIST `jlist'
 end
 
 * Long panels with a numeric, string or double id (with missing ids), some
 * constant variables, an unbalanced design and a random order.
-capture program drop _crs_long
-program define _crs_long
+capture program drop _rsh_long
+program define _rsh_long
     args seed n J kind
     clear
     set seed `seed'
@@ -207,24 +126,22 @@ program define _crs_long
     drop u
 end
 
-* ---------------------------------------------------------------------------
 * Round trips on labelled data
-* ---------------------------------------------------------------------------
-_crs_wide
-_crs_cmp "long and wide round trips equal reshape" long inc ue, i(id) j(year)
-_crs_cmp "wide, settings from the data" wide
-_crs_cmp "long again: notes and characteristics merged once" long
-_crs_wide
-_crs_cmp "listed j values, one without variables" long inc ue, i(id) j(year 80 82 85)
-_crs_wide
-_crs_cmp "string j from the variable names" long inc ue, i(id) j(year) string
-_crs_cmp "string j back to wide" wide
-_crs_wide
-_crs_cmp "two i variables" long inc ue, i(sex id) j(year)
-_crs_wide
-_crs_cmp "one stub of two" long inc, i(id) j(year)
-_crs_wide
-_crs_cmp "default name of j" long inc ue, i(id)
+_rsh_wide
+_rsh_cmp "long and wide round trips equal reshape" long inc ue, i(id) j(year)
+_rsh_cmp "wide, settings from the data" wide
+_rsh_cmp "long again: notes and characteristics merged once" long
+_rsh_wide
+_rsh_cmp "listed j values, one without variables" long inc ue, i(id) j(year 80 82 85)
+_rsh_wide
+_rsh_cmp "string j from the variable names" long inc ue, i(id) j(year) string
+_rsh_cmp "string j back to wide" wide
+_rsh_wide
+_rsh_cmp "two i variables" long inc ue, i(sex id) j(year)
+_rsh_wide
+_rsh_cmp "one stub of two" long inc, i(id) j(year)
+_rsh_wide
+_rsh_cmp "default name of j" long inc ue, i(id)
 
 * a value label and variable labels of the long form survive wide and back
 clear
@@ -238,12 +155,10 @@ gen double income = _n * 1.5
 label variable income "household income"
 gen averyveryverylongvariablename = _n
 label variable averyveryverylongvariablename "a long name"
-_crs_cmp "labels set aside by wide" wide income averyveryverylongvariablename, i(id) j(wave)
-_crs_cmp "labels put back by long, format widened to the labels" long
+_rsh_cmp "labels set aside by wide" wide income averyveryverylongvariablename, i(id) j(wave)
+_rsh_cmp "labels put back by long, format widened to the labels" long
 
-* ---------------------------------------------------------------------------
 * Random data, small (serial paths)
-* ---------------------------------------------------------------------------
 forvalues r = 1/24 {
     local seed = 7000 + `r'
     set seed `seed'
@@ -251,19 +166,19 @@ forvalues r = 1/24 {
     local J = 1 + int(6 * runiform())
     local strj = runiform() < 0.3
     local sopt = cond(`strj', "string", "")
-    _crs_rand `seed' `nid' `J' `strj'
+    _rsh_rand `seed' `nid' `J' `strj'
     local which = mod(`r', 4)
-    if `which' == 0 _crs_cmp "random `r': long i(id)" long x y z, i(id) j(t) `sopt'
-    else if `which' == 1 _crs_cmp "random `r': long i(grp id)" long x y z, i(grp id) j(t) `sopt'
-    else if `which' == 2 _crs_cmp "random `r': long x" long x, i(id) j(t) `sopt'
+    if `which' == 0 _rsh_cmp "random `r': long i(id)" long x y z, i(id) j(t) `sopt'
+    else if `which' == 1 _rsh_cmp "random `r': long i(grp id)" long x y z, i(grp id) j(t) `sopt'
+    else if `which' == 2 _rsh_cmp "random `r': long x" long x, i(id) j(t) `sopt'
     else {
-        local first : word 1 of $CRS_JLIST
-        _crs_cmp "random `r': long, j listed" long x z, i(id grp) j(t `first' `=cond(`strj', "zz", "999")') `sopt'
+        local first : word 1 of $RSH_JLIST
+        _rsh_cmp "random `r': long, j listed" long x z, i(id grp) j(t `first' `=cond(`strj', "zz", "999")') `sopt'
     }
     capture confirm variable t
     if !_rc & _N {
-        _crs_cmp "random `r': wide" wide
-        _crs_cmp "random `r': long again" long
+        _rsh_cmp "random `r': wide" wide
+        _rsh_cmp "random `r': long again" long
         set seed `seed'
         quietly drop if runiform() < 0.2
         gen u = runiform()
@@ -271,22 +186,20 @@ forvalues r = 1/24 {
         drop u
         * (with j listed, reshape reports "no data" for every value after
         * one without observations and drops their data; see below)
-        if _N & `which' != 3 _crs_cmp "random `r': wide, unbalanced" wide
+        if _N & `which' != 3 _rsh_cmp "random `r': wide, unbalanced" wide
     }
 }
 
-* ---------------------------------------------------------------------------
 * Larger data (parallel paths), sorted and unsorted, three kinds of id
-* ---------------------------------------------------------------------------
 foreach kind in plain strid dblid {
-    _crs_long 11 120000 6 `kind'
-    _crs_cmp "wide, `kind' id, random order" wide a b c s, i(id) j(t)
-    _crs_cmp "long, `kind' id" long
-    _crs_long 12 120000 4 `kind'
+    _rsh_long 11 120000 6 `kind'
+    _rsh_cmp "wide, `kind' id, random order" wide a b c s, i(id) j(t)
+    _rsh_cmp "long, `kind' id" long
+    _rsh_long 12 120000 4 `kind'
     sort id t
-    _crs_cmp "wide, `kind' id, sorted" wide a b c s, i(id) j(t)
+    _rsh_cmp "wide, `kind' id, sorted" wide a b c s, i(id) j(t)
 }
-_crs_long 13 120000 5 plain
+_rsh_long 13 120000 5 plain
 preserve
 quietly reshape wide a b c s, i(id) j(t)
 tempfile wideref
@@ -313,75 +226,73 @@ gen str3 q = string(mod(_n, 9))
 gen u = runiform()
 sort u
 drop u
-_crs_cmp "string j in the observations" wide v q, i(id) j(w) string
-_crs_cmp "string j back to long" long
-_crs_long 21 600 6 plain
-_crs_cmp "wide, j listed, one value without observations" wide a b c s, i(id) j(t 2 5 9)
-_crs_long 21 600 6 plain
-_crs_cmp "wide, j listed out of order" wide a s, i(id) j(t 5 1 3)
+_rsh_cmp "string j in the observations" wide v q, i(id) j(w) string
+_rsh_cmp "string j back to long" long
+_rsh_long 21 600 6 plain
+_rsh_cmp "wide, j listed, one value without observations" wide a b c s, i(id) j(t 2 5 9)
+_rsh_long 21 600 6 plain
+_rsh_cmp "wide, j listed out of order" refuses wide a s, i(id) j(t 5 1 3)
 
-* ---------------------------------------------------------------------------
 * Refused requests: reshape's return code, and the data untouched
-* ---------------------------------------------------------------------------
-_crs_wide
-_crs_cmp "no variables for the stub: r(111)" long zz, i(id) j(year)
-_crs_wide
+_rsh_wide
+_rsh_cmp "no variables for the stub: r(111)" refuses long zz, i(id) j(year)
+_rsh_wide
 quietly replace id = 1
-_crs_cmp "i does not identify the wide observations: r(9)" long inc ue, i(id) j(year)
-_crs_long 22 600 4 plain
+_rsh_cmp "i does not identify the wide observations: r(9)" refuses long inc ue, i(id) j(year)
+_rsh_long 22 600 4 plain
 quietly replace t = 1 in 5
-_crs_cmp "j repeats within i: r(9)" wide a b c s, i(id) j(t)
-_crs_long 22 600 4 plain
+_rsh_cmp "j repeats within i: r(9)" refuses wide a b c s, i(id) j(t)
+_rsh_long 22 600 4 plain
 quietly replace k2 = 5 in 7
-_crs_cmp "another variable varies within i: r(9)" wide a b c s, i(id) j(t)
-_crs_long 22 600 4 plain
+_rsh_cmp "another variable varies within i: r(9)" refuses wide a b c s, i(id) j(t)
+_rsh_long 22 600 4 plain
 quietly replace t = . in 3
-_crs_cmp "j missing: r(498)" wide a b c s, i(id) j(t)
-_crs_long 22 600 4 plain
+_rsh_cmp "j missing: r(498)" refuses wide a b c s, i(id) j(t)
+_rsh_long 22 600 4 plain
 gen a2 = 1
-_crs_cmp "name of a new variable taken: r(110)" wide a b c s, i(id) j(t)
-_crs_long 22 600 4 plain
-_crs_cmp "stub is not a variable: r(111)" wide a zz, i(id) j(t)
-_crs_long 22 600 4 plain
-_crs_cmp "numeric j with string: r(109)" wide a b c s, i(id) j(t) string
-_crs_long 22 600 4 plain
-_crs_cmp "wide without j(): r(198)" wide a b c s, i(id)
-_crs_long 22 600 4 plain
-_crs_cmp "without i(): r(198)" wide a b c s, j(t)
-_crs_long 22 600 4 plain
-_crs_cmp "long with an existing j: r(110)" long a, i(id) j(t)
-_crs_long 22 600 4 plain
+_rsh_cmp "name of a new variable taken: r(110)" refuses wide a b c s, i(id) j(t)
+_rsh_long 22 600 4 plain
+_rsh_cmp "stub is not a variable: r(111)" refuses wide a zz, i(id) j(t)
+_rsh_long 22 600 4 plain
+_rsh_cmp "numeric j with string: r(109)" refuses wide a b c s, i(id) j(t) string
+_rsh_long 22 600 4 plain
+_rsh_cmp "wide without j(): r(198)" refuses wide a b c s, i(id)
+_rsh_long 22 600 4 plain
+_rsh_cmp "without i(): r(198)" refuses wide a b c s, j(t)
+_rsh_long 22 600 4 plain
+_rsh_cmp "long with an existing j: r(110)" refuses long a, i(id) j(t)
+_rsh_long 22 600 4 plain
 quietly replace t = t + 0.5
-_crs_cmp "fractional j makes invalid names: r(198)" wide a b c s, i(id) j(t)
+_rsh_cmp "fractional j makes invalid names: r(198)" refuses wide a b c s, i(id) j(t)
 clear
 quietly set obs `=c(maxvar) + 10'
 gen id = 1
 gen long t = _n
 gen byte a = 1
-_crs_cmp "more values of j than maxvar has room for: r(134)" wide a, i(id) j(t)
+_rsh_cmp "more values of j than maxvar has room for: r(134)" refuses wide a, i(id) j(t)
 clear
 quietly set obs 5
 gen id = _n
 gen a1 = 1
 gen a2 = "x"
-_crs_cmp "string and numeric variables of one stub: r(198)" long a, i(id) j(t)
+_rsh_cmp "string and numeric variables of one stub: r(198)" refuses long a, i(id) j(t)
 clear
 quietly set obs 5
 gen id = _n
 gen a1 = 1
 gen a = 2
-_crs_cmp "long name taken: r(110)" long a, i(id) j(t)
+_rsh_cmp "long name taken: r(110)" refuses long a, i(id) j(t)
 clear
 quietly set obs 4
 gen id = ceil(_n / 2)
 gen str5 t = cond(mod(_n, 2), "a", "b c")
 gen a = _n
-_crs_cmp "string j with a space: r(111)" wide a, i(id) j(t) string
+_rsh_cmp "string j with a space: r(111)" refuses wide a, i(id) j(t) string
 quietly replace t = " b" if t == "b c"
-_crs_cmp "string j with a leading blank: r(498)" wide a, i(id) j(t) string
+_rsh_cmp "string j with a leading blank: r(498)" refuses wide a, i(id) j(t) string
 quietly replace t = "" if t == " b"
-_crs_cmp "string j empty: r(498)" wide a, i(id) j(t) string
-_crs_cmp "string j without string: r(109)" wide a, i(id) j(t)
+_rsh_cmp "string j empty: r(498)" refuses wide a, i(id) j(t) string
+_rsh_cmp "string j without string: r(109)" refuses wide a, i(id) j(t)
 
 * messages go through the error channel: shown under quietly, as plain text
 clear
@@ -390,28 +301,18 @@ gen id = ceil(_n / 3)
 gen t = mod(_n, 3) + 1
 gen a = _n
 gen c = _n
-tempname lg
 tempfile lf
-quietly log using "`lf'", text name(`lg') replace
-capture noisily quietly creshape wide a, i(id) j(t)
-quietly log close `lg'
-tempname fh
-file open `fh' using "`lf'", read text
-file read `fh' line
-local seen_first 0
-local seen_markup 0
-while r(eof) == 0 {
-    if strpos(`"`macval(line)'"', "variable c not constant within id") local seen_first 1
-    if strpos(`"`macval(line)'"', "{bf") | strpos(`"`macval(line)'"', "{p ") local seen_markup 1
-    file read `fh' line
-}
-file close `fh'
+capture noisily run_logged "`lf'" : quietly creshape wide a, i(id) j(t)
+log_lines "`lf'" "variable c not constant within id"
+local seen_first = r(n) > 0
+log_lines "`lf'" "{bf"
+local seen_markup = r(n)
+log_lines "`lf'" "{p "
+local seen_markup = `seen_markup' + r(n) > 0
 if `seen_first' & !`seen_markup' test_pass "refusal explained under quietly, without markup"
 else test_fail "refusal explained under quietly, without markup" "first=`seen_first' markup=`seen_markup'"
 
-* ---------------------------------------------------------------------------
 * Advanced syntax: declared settings, an xi list, atwl()
-* ---------------------------------------------------------------------------
 clear
 quietly set obs 40
 gen id = _n
@@ -432,13 +333,13 @@ foreach cmd in reshape creshape {
     `cmd' xij inc@r ue, atwl(X)
     `cmd' xi keepme g
     quietly `cmd' long
-    _crs_sig
-    local sigl_`cmd' `"$CRS_SIG"'
+    _rsh_sig
+    local sigl_`cmd' `"$RSH_SIG"'
     tempfile outl_`cmd'
     quietly save "`outl_`cmd''"
     quietly `cmd' wide
-    _crs_sig
-    local sigw_`cmd' `"$CRS_SIG"'
+    _rsh_sig
+    local sigw_`cmd' `"$RSH_SIG"'
     tempfile outw_`cmd'
     quietly save "`outw_`cmd''"
 }
@@ -453,10 +354,17 @@ else test_fail "declared settings, xi list, atwl: wide" "differs from reshape"
 
 * atwl() in the basic syntax (reshape takes it only in reshape xij)
 quietly use "`adv'", clear
+* the same data as reshape's long result, with X in place of @
+quietly reshape long inc@r ue, i(id) j(yr)
+rename (incr ue) (incXr ueX)
+tempfile atwl_ref
+quietly save "`atwl_ref'"
+quietly use "`adv'", clear
 quietly creshape long inc@r ue, i(id) j(yr) atwl(X)
 capture confirm variable incXr ueX
+if !_rc capture cf _all using "`atwl_ref'", all
 if _rc == 0 & "`: char _dta[ReS_atwl]'" == "X" test_pass "atwl() in the basic syntax"
-else test_fail "atwl() in the basic syntax" "variables incXr ueX not made"
+else test_fail "atwl() in the basic syntax" "variables incXr ueX not made or values differ, r(`=_rc')"
 quietly reshape wide
 capture confirm variable inc1r inc2r inc3r ue1 ue2 ue3
 if _rc == 0 test_pass "reshape continues from creshape's settings"
@@ -471,56 +379,59 @@ if "`fav'" == "memory" & _rc == 198 test_pass "favor() is recorded and checked"
 else test_fail "favor() is recorded and checked" "char `fav', r(`=_rc')"
 
 * query, clear and error are reshape's
-quietly use "`adv'", clear
-capture creshape query
-local rc_q = _rc
-quietly creshape long inc@r ue, i(id) j(yr)
-capture creshape error
-local rc_e = _rc
-creshape clear
-if `rc_q' == 0 & `rc_e' == 0 & "`: char _dta[ReS_i]'" == "" test_pass "query, error and clear"
-else test_fail "query, error and clear" "r(`rc_q') r(`rc_e')"
+* (their output is reshape's, line for line)
+tempname qlog
+foreach cmd in reshape creshape {
+    tempfile q_`cmd' e_`cmd'
+    quietly use "`adv'", clear
+    quietly log using "`q_`cmd''", text replace nomsg name(`qlog')
+    capture noisily `cmd' query
+    local rc_q_`cmd' = _rc
+    quietly log close `qlog'
+    quietly `cmd' long inc@r ue, i(id) j(yr)
+    quietly log using "`e_`cmd''", text replace nomsg name(`qlog')
+    capture noisily `cmd' error
+    local rc_e_`cmd' = _rc
+    quietly log close `qlog'
+    `cmd' clear
+    local i_`cmd' : char _dta[ReS_i]
+}
+mata: st_local("same", strofreal(cat(st_local("q_reshape")) == cat(st_local("q_creshape")) & ///
+    cat(st_local("e_reshape")) == cat(st_local("e_creshape")) & rows(cat(st_local("e_reshape"))) > 0))
+if `rc_q_creshape' == 0 & `rc_e_creshape' == 0 & `rc_q_reshape' == 0 & `rc_e_reshape' == 0 & ///
+    `same' & "`i_creshape'" == "" & "`i_reshape'" == "" test_pass "query, error and clear"
+else test_fail "query, error and clear" "r(`rc_q_creshape') r(`rc_e_creshape'), reshape's output `same'"
 capture creshape long
 if _rc == 111 test_pass "no settings: reshape's r(111)"
 else test_fail "no settings: reshape's r(111)" "r(`=_rc')"
 
-* ---------------------------------------------------------------------------
 * Results, timing table, nothing left behind
-* ---------------------------------------------------------------------------
-_crs_wide
+_rsh_wide
 creshape long inc ue, i(id) j(year)
 if r(N) == 9 & r(k) == 7 & r(N_before) == 3 & r(k_before) == 10 & "`r(cmd)'" == "creshape" & ///
     r(time_store) < . & r(threads_max) >= 1 {
     test_pass "stored results"
 }
 else test_fail "stored results" "r(N)=`r(N)' r(k)=`r(k)'"
-quietly log using "`lf'", text name(`lg') replace
-creshape wide, verbose
-quietly log close `lg'
+noisily run_logged "`lf'" : creshape wide, verbose
 * the ctools timing breakdown, once: plugin steps (with the sub-steps of
 * wide), Stata steps, the totals and the thread diagnostics
-file open `fh' using "`lf'", read text
-file read `fh' line
+log_lines "`lf'" "creshape timing breakdown:"
+local titles = r(n)
 local seen 0
-local titles 0
-while r(eof) == 0 {
-    if strpos(`"`macval(line)'"', "creshape timing breakdown:") local ++titles
-    foreach lab in "Write data to Stata:" "      Groups and cells:" "C plugin total:" ///
-        "Plugin call overhead:" "Wall clock total:" "Max threads available:" {
-        if strpos(`"`macval(line)'"', "`lab'") local ++seen
-    }
-    file read `fh' line
+foreach lab in "Write data to Stata:" "      Groups and cells:" "C plugin total:" ///
+    "Plugin call overhead:" "Wall clock total:" "Max threads available:" {
+    log_lines "`lf'" "`lab'"
+    local seen = `seen' + r(n)
 }
-file close `fh'
 capture scalar list _creshape_time_load
 if `seen' == 6 & `titles' == 1 & _rc test_pass "verbose timing table; no scalars are left"
 else test_fail "verbose timing table; no scalars are left" "lines `seen' titles `titles', scalar r(`=_rc')"
 * the breakdown when reshape does the work (a strL variable) says so
-_crs_wide
+_rsh_wide
 gen strL note = "n"
-quietly log using "`lf'", text name(`lg') replace
-creshape long inc ue, i(id) j(year) verbose
-quietly log close `lg'
+noisily run_logged "`lf'" : creshape long inc ue, i(id) j(year) verbose
+tempname fh
 file open `fh' using "`lf'", read text
 file read `fh' line
 local seen 0
@@ -539,11 +450,9 @@ if `seen' == 2 & `titles' == 1 & "`left'" == "" & _N == 9 {
 }
 else test_fail "verbose timing table when reshape does the work" "lines `seen' titles `titles' scalars `left'"
 
-* ---------------------------------------------------------------------------
 * A failure after the data started to change puts them back
-* ---------------------------------------------------------------------------
-capture program drop _crs_fixture
-program define _crs_fixture
+capture program drop _rsh_fixture
+program define _rsh_fixture
     clear
     set seed 7
     quietly set obs 500
@@ -563,7 +472,7 @@ program define _crs_fixture
     sort name
 end
 foreach fault in template schema store {
-    _crs_fixture
+    _rsh_fixture
     * the settings are declared first: like reshape, creshape keeps them
     * with the data when a request fails
     creshape i id
@@ -578,7 +487,7 @@ foreach fault in template schema store {
         fault(`fault') testname("wide put back after a failure at `fault'") modes(default)
 }
 * a saved dataset stays unchanged and keeps its file name; the next call works
-_crs_fixture
+_rsh_fixture
 tempfile disk
 quietly save "`disk'"
 global CTOOLS_creshape_fault store
@@ -590,17 +499,15 @@ quietly creshape long a s, i(id) j(t)
 if _N == 2000 & c(changed) == 1 & c(filename) == "" test_pass "the next call starts clean"
 else test_fail "the next call starts clean" "N=`=_N'"
 
-* ---------------------------------------------------------------------------
 * Edges
-* ---------------------------------------------------------------------------
 * strL variables: reshape does the work
-_crs_fixture
+_rsh_fixture
 gen strL big = name + "!"
-_crs_cmp "strL data: long through reshape" long a s, i(id) j(t)
-_crs_cmp "strL data: wide through reshape" wide
+_rsh_cmp "strL data: long through reshape" long a s, i(id) j(t)
+_rsh_cmp "strL data: wide through reshape" wide
 
 * no observations (reshape itself stops with a Mata error here)
-_crs_fixture
+_rsh_fixture
 quietly drop in 1/l
 capture creshape long a s, i(id) j(t)
 local ok = _rc == 0 & _N == 0 & c(k) == 6 & "`: sortedby'" == "id t"
@@ -615,8 +522,8 @@ clear
 quietly set obs 1
 gen id = 5
 gen x3 = 2
-_crs_cmp "one observation, one level: long" long x, i(id) j(t)
-_crs_cmp "one observation, one level: wide" wide
+_rsh_cmp "one observation, one level: long" long x, i(id) j(t)
+_rsh_cmp "one observation, one level: wide" wide
 
 * many variables
 clear
@@ -630,8 +537,8 @@ forvalues j = 1/400 {
 gen u = runiform()
 sort u
 drop u
-_crs_cmp "800 wide variables: long" long v w, i(id) j(t)
-_crs_cmp "400 levels: wide" wide
+_rsh_cmp "800 wide variables: long" long v w, i(id) j(t)
+_rsh_cmp "400 levels: wide" wide
 
 * names and strings outside ASCII; i with missing values, blanks, -0, 1e300
 clear
@@ -652,11 +559,11 @@ gen str8 naïve2 = "ü"
 gen u = runiform()
 sort u
 drop u
-_crs_cmp "names outside ASCII, odd i values: long" long größe naïve, i(gruppe key) j(jähr)
-_crs_cmp "names outside ASCII, odd i values: wide" wide
+_rsh_cmp "names outside ASCII, odd i values: long" long größe naïve, i(gruppe key) j(jähr)
+_rsh_cmp "names outside ASCII, odd i values: wide" wide
 
 * the sort marker is true: by works, and a real sort gives the same order
-_crs_fixture
+_rsh_fixture
 quietly creshape long a s, i(name id) j(t)
 capture noisily {
     by name id (t): assert _n == t
@@ -680,9 +587,7 @@ capture noisily {
 if _rc == 0 test_pass "wide result is in the order its sort marker says"
 else test_fail "wide result is in the order its sort marker says" "r(`=_rc')"
 
-* ---------------------------------------------------------------------------
 * Where creshape departs from reshape on purpose
-* ---------------------------------------------------------------------------
 * a j value beyond the range of a long (reshape stores it as missing)
 clear
 quietly set obs 3
@@ -706,11 +611,14 @@ if _rc == 0 test_pass "listed j: only values without observations are left out"
 else test_fail "listed j: only values without observations are left out" "r(`=_rc')"
 
 * value labels not attached to a variable are kept
-_crs_wide
+_rsh_wide
 label define orphan 7 "seven"
 quietly creshape long inc ue, i(id) j(year)
+local l7
+capture local l7 : label orphan 7
 capture label list orphan
-if _rc == 0 test_pass "unattached value labels are kept"
+local n_orphan = cond(_rc, 0, r(k))
+if _rc == 0 & `"`l7'"' == "seven" & `n_orphan' == 1 test_pass "unattached value labels are kept"
 else test_fail "unattached value labels are kept" "label dropped"
 
 * an 80-character UTF-8 data label survives creshape

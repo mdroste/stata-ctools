@@ -120,5 +120,4 @@ if "`__ctools_plugin_version'" != "" & "`__ctools_plugin_revision'" != "" test_p
 else test_fail "_ctools_load returns identity through locals" "empty identity"
 }
 print_summary "if_rresults"
-if $TESTS_FAILED exit 9
     global CTOOLS_TEST_COMPLETE "checks"

@@ -1,10 +1,7 @@
 """File formats: import and export codecs, Parquet, .dta and output files (C, no Stata)."""
 
 import json
-import os
-import platform
 import struct
-import subprocess
 import tempfile
 import zipfile
 from pathlib import Path
@@ -12,8 +9,36 @@ from pathlib import Path
 from tests import ROOT
 from tests.harness.fixtures import codec_fixtures, shapefiles
 from tests.harness.fixtures import excel_fixtures as fixtures
-from tests.harness.native import compile_native, harness, run_import_scan, run_test, unit
+from tests.harness.native import (SPI, SRC, UBSAN_HALT, build_and_run, compiler, harness, libm,
+                                  memory_build, memory_run, release_ldflags, release_run, run_cleanup,
+                                  replace_once, run_test, system, unit, xlsx_flags)
 from tests.harness.parquet_native_fixtures import corpus
+
+VENDOR = SRC / "vendor"
+ZIP_CODECS = [*sorted((VENDOR / "miniz").glob("*.c")), *sorted((VENDOR / "libdeflate").rglob("*.c"))]
+
+
+def asan(*extra, pthread=True):
+    """-O1 -g under ASan and UBSan with src on the path; extra after the floating-point flags."""
+    return ["-std=c11", "-O1", "-g", "-DSD_FASTMODE", "-fno-fast-math", "-ffp-contract=off", *extra,
+            "-fsanitize=address,undefined", "-fno-omit-frame-pointer", *["-pthread"][: int(pthread)],
+            "-I", str(SRC)]
+
+
+def run_asan(directory, source, modules=(), *, flags, name="test", args=(), timeout=60, **compile_kw):
+    """cc (CC) with the given flags; the program runs with UBSan halting."""
+    build_and_run(directory, name, source, modules, flags=flags, cc=compiler("cc"), libs=(), args=args,
+                  env=UBSAN_HALT, timeout=timeout, compile_kw=compile_kw)
+
+
+def run_import_scan(name):
+    """The CSV delimiter and bounded-scan programs with their common sanitizer recipe."""
+    with tempfile.TemporaryDirectory(prefix="ctools-cimport-") as tmp:
+        run_asan(tmp, unit(Path(tmp), name),
+                 ["ctools_types.c", "ctools_arena.c", "ctools_threads.c", "cimport/cimport_parse.c",
+                  "cimport/cimport_mmap.c", "cimport/cimport_encoding.c"],
+                 flags=asan() + system() + libm(["-liconv"]))
+    print(f"PASS {name} (ASan/UBSan)")
 
 
 def test_cimport_options_native():
@@ -25,189 +50,57 @@ def test_cimport_stream_native():
 
 
 def test_io_formats_native():
-    SOURCE = harness("io_formats.c")
-    vendor = ROOT / "src/vendor"
     with tempfile.TemporaryDirectory(prefix="ctools-binary-asan-") as tmp:
         directory = Path(tmp)
         shapefiles(directory)
         codec_fixtures(directory)
         fixtures(directory)
-        cfile = directory / "test.c"
-        cfile.write_text(SOURCE)
         sources = [
-            *sorted((vendor / "readstat").rglob("*.c")),
-            *sorted((vendor / "zlib").glob("*.c")),
-            *sorted((vendor / "libxls/src").glob("*.c")),
-            *sorted((ROOT / "src/vendor/miniz").glob("*.c")),
-            *sorted((ROOT / "src/vendor/libdeflate").rglob("*.c")),
-            ROOT / "src/cexport/cexport_parse.c",
-            *[
-                ROOT / "src" / name
-                for name in [
-                    "cimport/cimport_xlsx.c",
-                    "cimport/cimport_encoding.c",
-                    "formats/xlsx_xml.c",
-                    "formats/xlsx_zip.c",
-                    "ctools_types.c",
-                    "ctools_arena.c",
-                    "ctools_threads.c",
-                ]
-            ],
+            *sorted((VENDOR / "readstat").rglob("*.c")),
+            *sorted((VENDOR / "zlib").glob("*.c")),
+            *sorted((VENDOR / "libxls/src").glob("*.c")),
+            *ZIP_CODECS,
+            *(SRC / name for name in ["cexport/cexport_parse.c", "cimport/cimport_xlsx.c",
+                                      "cimport/cimport_encoding.c", "formats/xlsx_xml.c",
+                                      "formats/xlsx_zip.c", "ctools_types.c", "ctools_arena.c",
+                                      "ctools_threads.c"]),
         ]
-        flags = [
-            "-std=c11",
-            "-O1",
-            "-g",
-            "-DHAVE_ZLIB=1",
-            "-DSD_FASTMODE",
-            "-D_GNU_SOURCE",
-            "-D_DARWIN_C_SOURCE",
-            "-pthread",
-            "-fno-fast-math",
-            "-ffp-contract=off",
-            "-fsanitize=address,undefined",
-            "-fno-omit-frame-pointer",
-            "-I",
-            str(ROOT / "src"),
-            "-I",
-            str(vendor / "readstat"),
-            "-I",
-            str(vendor / "zlib"),
-            "-I",
-            str(vendor / "libxls/include"),
-            "-I",
-            str(vendor / "libxls/include/libxls"),
-        ]
-        if platform.system() == "Darwin":
-            flags += ["-DSYSTEM=APPLEMAC", "-Wl,-dead_strip", "-liconv"]
-        else:
-            flags += [
-                "-DSYSTEM=STUNIX",
-                "-ffunction-sections",
-                "-fdata-sections",
-                "-Wl,--gc-sections",
-                "-lm",
-            ]
-        binary = directory / "test"
-        compile_native(
-            [os.environ.get("CC", "cc"), *flags, str(cfile), *map(str, sources), "-o", str(binary)],
-            check=True,
-            provided=("formats/excel_address.c",),
-        )
-        subprocess.run(
-            [str(binary), str(directory)],
-            check=True,
-            timeout=60,
-            env={**os.environ, "UBSAN_OPTIONS": "halt_on_error=1"},
-        )
-        print("PASS binary codecs, truncation, and cache cleanup (ASan/UBSan)")
+        flags = ["-std=c11", "-O1", "-g", "-DHAVE_ZLIB=1", "-DSD_FASTMODE", "-D_GNU_SOURCE",
+                 "-D_DARWIN_C_SOURCE", "-pthread", "-fno-fast-math", "-ffp-contract=off",
+                 "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-I", str(SRC),
+                 *(x for d in ("readstat", "zlib", "libxls/include", "libxls/include/libxls")
+                   for x in ("-I", str(VENDOR / d))),
+                 *system(gnu=False, lookup=False), *libm(["-liconv"])]
+        run_asan(directory, harness("io_formats.c"), sources, flags=flags, args=[directory],
+                 provided=("formats/excel_address.c",))
+    print("PASS binary codecs, truncation, and cache cleanup (ASan/UBSan)")
 
 
 def test_io_parity_native():
-    SOURCE = harness("io_parity.c")
     with tempfile.TemporaryDirectory(prefix="ctools-io-parity-") as directory:
-        run_test(Path(directory), "io_parity", SOURCE, modules=("ctools_types.c",))
+        run_test(Path(directory), "io_parity", harness("io_parity.c"), modules=("ctools_types.c",))
 
 
-def test_io_performance_native():
-    CRC = harness("io_perf_crc.c")
-    XML = harness("io_perf_xml.c")
-    CSV = harness("io_perf_csv.c")
-    EXPORT = harness("io_perf_export.c")
-    PIPELINE = harness("xlsx_pipeline.c")
-    mac = platform.system() == "Darwin"
-    vendor = ROOT / "src/vendor"
+def test_io_fast_paths_native():
+    threads = ["ctools_types.c", "ctools_arena.c", "ctools_threads.c"]
+    xml_sources = [*threads, "formats/xlsx_xml.c", "formats/xlsx_zip.c", *ZIP_CODECS]
     with tempfile.TemporaryDirectory(prefix="ctools-io-performance-") as tmp:
-        directory = Path(tmp)
-        flags = [
-            "-std=c11",
-            "-O1",
-            "-g",
-            "-DSD_FASTMODE",
-            "-fno-fast-math",
-            "-ffp-contract=off",
-            "-fno-strict-aliasing",
-            "-fsanitize=address,undefined",
-            "-fno-omit-frame-pointer",
-            "-pthread",
-            "-I",
-            str(ROOT / "src"),
-        ]
-        flags += (
-            [
-                "-DSYSTEM=APPLEMAC",
-                "-D_DARWIN_C_SOURCE",
-                "-Wl,-dead_strip",
-                "-Wl,-undefined,dynamic_lookup",
-            ]
-            if mac
-            else [
-                "-DSYSTEM=STUNIX",
-                "-D_GNU_SOURCE",
-                "-ffunction-sections",
-                "-fdata-sections",
-                "-Wl,--gc-sections",
-            ]
-        )
-        crc_sources = [
-            vendor / "libdeflate/lib/crc32.c",
-            vendor / "miniz/miniz.c",
-            vendor / "libdeflate/lib/arm/cpu_features.c",
-            vendor / "libdeflate/lib/x86/cpu_features.c",
-        ]
-        xml_sources = [
-            *(
-                ROOT / "src" / p
-                for p in (
-                    "ctools_types.c",
-                    "ctools_arena.c",
-                    "ctools_threads.c",
-                    "formats/xlsx_xml.c",
-                    "formats/xlsx_zip.c",
-                )
-            ),
-            *sorted((vendor / "miniz").glob("*.c")),
-            *sorted((vendor / "libdeflate").rglob("*.c")),
-        ]
-        csv_sources = [
-            ROOT / "src" / p
-            for p in (
-                "ctools_types.c",
-                "ctools_arena.c",
-                "ctools_threads.c",
-                "cimport/cimport_parse.c",
-                "cimport/cimport_mmap.c",
-                "cimport/cimport_encoding.c",
-            )
-        ]
-        for name, source, modules in [
-            ("crc", CRC, crc_sources),
-            ("xml", XML, xml_sources),
-            ("csv", CSV, csv_sources),
-            ("export", EXPORT, []),
-            ("pipeline", PIPELINE, [*xml_sources, ROOT / "src/ctools_hash.c"]),
+        for name, program, modules in [
+            ("crc", "io_perf_crc.c", [VENDOR / "libdeflate/lib/crc32.c", VENDOR / "miniz/miniz.c",
+                                      VENDOR / "libdeflate/lib/arm/cpu_features.c",
+                                      VENDOR / "libdeflate/lib/x86/cpu_features.c"]),
+            ("xml", "io_perf_xml.c", xml_sources),
+            ("csv", "io_perf_csv.c", [*threads, "cimport/cimport_parse.c", "cimport/cimport_mmap.c",
+                                      "cimport/cimport_encoding.c"]),
+            ("export", "io_perf_export.c", []),
+            ("pipeline", "xlsx_pipeline.c", [*xml_sources, "ctools_hash.c"]),
         ]:
-            cfile = directory / (name + ".c")
-            cfile.write_text(source)
-            binary = directory / name
-            compile_native(
-                [
-                    os.environ.get("CC", "cc"),
-                    *flags,
-                    str(cfile),
-                    *map(str, modules),
-                    *(["-liconv"] if mac else ["-lm"]),
-                    "-o",
-                    str(binary),
-                ],
-                check=True,
-                # The pipeline program includes excel_address.c itself; without
-                # this the driver adds it again as a companion of xlsx_xml.c.
-                provided=("formats/excel_address.c",) if name == "pipeline" else (),
-            )
-            subprocess.run(
-                [str(binary)], check=True, env={**os.environ, "UBSAN_OPTIONS": "halt_on_error=1"}
-            )
+            # The pipeline program includes excel_address.c itself; without
+            # this the driver adds it again as a companion of xlsx_xml.c.
+            build_and_run(tmp, name, harness(program), modules, cc=compiler("cc"),
+                          flags=asan("-fno-strict-aliasing") + system(), libs=libm(["-liconv"]),
+                          compile_kw=dict(provided=("formats/excel_address.c",) if name == "pipeline" else ()),
+                          env=UBSAN_HALT, timeout=600)
             print("PASS I/O performance " + name + " (ASan/UBSan)", flush=True)
 
 
@@ -236,324 +129,52 @@ def test_xlsx_integrity_output_rollback_native():
     with tempfile.TemporaryDirectory(prefix="ctools-xlsx-integrity-") as tmp:
         directory = Path(tmp)
         xlsx_fixtures(directory)
-        flags = [
-            "-std=c11",
-            "-O1",
-            "-g",
-            "-DSD_FASTMODE",
-            "-D_GNU_SOURCE",
-            "-D_DARWIN_C_SOURCE",
-            "-pthread",
-            "-fsanitize=address,undefined",
-            "-fno-omit-frame-pointer",
-            "-I",
-            str(ROOT / "src"),
-        ]
-        if platform.system() == "Darwin":
-            flags += ["-DSYSTEM=APPLEMAC", "-Wl,-dead_strip"]
-        else:
-            flags += [
-                "-DSYSTEM=STUNIX",
-                "-ffunction-sections",
-                "-fdata-sections",
-                "-Wl,--gc-sections",
-                "-lm",
-            ]
-        sources = [
-            unit(directory, "xlsx_zip_integrity"),
-            *[
-                ROOT / "src" / p
-                for p in [
-                    "formats/xlsx_xml.c",
-                    "ctools_types.c",
-                    "ctools_arena.c",
-                    "ctools_threads.c",
-                ]
-            ],
-            *sorted((ROOT / "src/vendor/miniz").glob("*.c")),
-            *sorted((ROOT / "src/vendor/libdeflate").rglob("*.c")),
-        ]
-        binary = directory / "xlsx"
-        compile_native(
-            [os.environ.get("CC", "cc"), *flags, *map(str, sources), "-o", str(binary)], check=True
-        )
-        subprocess.run(
-            [str(binary), str(directory)],
-            check=True,
-            env={**os.environ, "UBSAN_OPTIONS": "halt_on_error=1"},
-        )
-        output = directory / "output"
-        compile_native(
-            [
-                os.environ.get("CC", "cc"),
-                *flags,
-                str(unit(directory, "output_rollback")),
-                "-o",
-                str(output),
-            ],
-            check=True,
-        )
-        subprocess.run(
-            [str(output), str(directory)],
-            check=True,
-            env={**os.environ, "UBSAN_OPTIONS": "halt_on_error=1"},
-        )
+        flags = xlsx_flags() + libm([])
+        run_asan(directory, unit(directory, "xlsx_zip_integrity"),
+                 ["formats/xlsx_xml.c", "ctools_types.c", "ctools_arena.c", "ctools_threads.c", *ZIP_CODECS],
+                 flags=flags, name="xlsx", args=[directory], timeout=600)
+        run_asan(directory, unit(directory, "output_rollback"), flags=flags, name="output",
+                 args=[directory], timeout=600)
 
 
-def test_xlsx_text_match_growth_range_sum_native():
-    """XLSX text nodes and export strings, cpsmatch workspace growth and
-    crangestat prefix sums."""
+def test_xlsx_text_nodes_export_strings_native():
+    """XLSX text nodes and export strings."""
     with tempfile.TemporaryDirectory(prefix="ctools-xlsx-match-range-") as tmp:
         directory = Path(tmp)
-        flags = [
-            "-std=c11",
-            "-O1",
-            "-g",
-            "-DSD_FASTMODE",
-            "-D_GNU_SOURCE",
-            "-D_DARWIN_C_SOURCE",
-            "-pthread",
-            "-fsanitize=address,undefined",
-            "-fno-omit-frame-pointer",
-            "-I",
-            str(ROOT / "src"),
-        ]
-        if platform.system() == "Darwin":
-            flags += ["-DSYSTEM=APPLEMAC", "-Wl,-dead_strip"]
-            libraries = []
-        else:
-            flags += [
-                "-DSYSTEM=STUNIX",
-                "-ffunction-sections",
-                "-fdata-sections",
-                "-Wl,--gc-sections",
-            ]
-            libraries = ["-lm"]
-        programs = {
-            "xml": "xlsx_text_nodes",
-            "export": "xlsx_export_strings",
-            "match_oom": "cpsmatch_kdirect_growth",
-            "range": "crangestat_prefix_cancellation",
-        }
-        for name in ["xml", "export", "match_oom", "range"]:
-            sources = [unit(directory, programs[name])]
-            if name == "xml":
-                sources += [
-                    ROOT / "src" / p
-                    for p in [
-                        "formats/xlsx_xml.c",
-                        "ctools_types.c",
-                        "ctools_arena.c",
-                        "ctools_threads.c",
-                    ]
-                ]
-                sources += sorted((ROOT / "src/vendor/miniz").glob("*.c")) + sorted(
-                    (ROOT / "src/vendor/libdeflate").rglob("*.c")
-                )
-            if name == "export":
-                sources += [ROOT / "src/ctools_hash.c", ROOT / "src/ctools_arena.c"]
-            binary = directory / name
-            compile_native(
-                [
-                    os.environ.get("CC", "cc"),
-                    *flags,
-                    *map(str, sources),
-                    *libraries,
-                    "-o",
-                    str(binary),
-                ],
-                check=True,
-            )
-            subprocess.run(
-                [str(binary)], check=True, env={**os.environ, "UBSAN_OPTIONS": "halt_on_error=1"}
-            )
+        for name, program, modules in [
+            ("xml", "xlsx_text_nodes",
+             ["formats/xlsx_xml.c", "ctools_types.c", "ctools_arena.c", "ctools_threads.c", *ZIP_CODECS]),
+            ("export", "xlsx_export_strings", ["ctools_hash.c", "ctools_arena.c"]),
+        ]:
+            build_and_run(directory, name, unit(directory, program), modules, flags=xlsx_flags(),
+                          cc=compiler("cc"), env=UBSAN_HALT, timeout=600)
 
 
 def test_xls_edit_native():
-    SOURCE = harness("xls_edit.c")
-    vendor = ROOT / "src/vendor"
+    flags = [*asan(pthread=False), "-I", str(VENDOR / "libxls/include"), "-I",
+             str(VENDOR / "libxls/include/libxls"), "-D_DARWIN_C_SOURCE", "-D_GNU_SOURCE",
+             *system(gnu=False), *libm(["-liconv"])]
     with tempfile.TemporaryDirectory(prefix="ctools-xls-edit-") as tmp:
-        directory = Path(tmp)
-        source = directory / "test.c"
-        source.write_text(SOURCE)
-        binary = directory / "test"
-        flags = [
-            "-std=c11",
-            "-O1",
-            "-g",
-            "-DSD_FASTMODE",
-            "-fno-fast-math",
-            "-ffp-contract=off",
-            "-fsanitize=address,undefined",
-            "-fno-omit-frame-pointer",
-            "-I",
-            str(ROOT / "src"),
-            "-I",
-            str(vendor / "libxls/include"),
-            "-I",
-            str(vendor / "libxls/include/libxls"),
-            "-D_DARWIN_C_SOURCE",
-            "-D_GNU_SOURCE",
-        ]
-        if platform.system() == "Darwin":
-            flags += [
-                "-DSYSTEM=APPLEMAC",
-                "-Wl,-dead_strip",
-                "-Wl,-undefined,dynamic_lookup",
-                "-liconv",
-            ]
-        else:
-            flags += [
-                "-DSYSTEM=STUNIX",
-                "-ffunction-sections",
-                "-fdata-sections",
-                "-Wl,--gc-sections",
-                "-lm",
-            ]
-        compile_native(
-            [
-                os.environ.get("CC", "cc"),
-                *flags,
-                str(source),
-                *map(str, sorted((vendor / "libxls/src").glob("*.c"))),
-                "-o",
-                str(binary),
-            ],
-            check=True,
-        )
-        subprocess.run(
-            [str(binary), str(directory)],
-            check=True,
-            timeout=60,
-            env={**os.environ, "UBSAN_OPTIONS": "halt_on_error=1"},
-        )
-        print(
-            "PASS XLS long SST continuations, formulas, preserved OLE streams, record bounds (ASan/UBSan)"
-        )
+        run_asan(tmp, harness("xls_edit.c"), sorted((VENDOR / "libxls/src").glob("*.c")), flags=flags,
+                 args=[tmp])
+    print("PASS XLS long SST continuations, formulas, preserved OLE streams, record bounds (ASan/UBSan)")
 
 
 def test_xlsx_edit_native():
-    SOURCE = harness("xlsx_edit.c")
     with tempfile.TemporaryDirectory(prefix="ctools-xlsx-edit-") as tmp:
-        directory = Path(tmp)
-        source = directory / "test.c"
-        source.write_text(SOURCE)
-        binary = directory / "test"
-        flags = [
-            "-std=c11",
-            "-O1",
-            "-g",
-            "-DSD_FASTMODE",
-            "-fno-fast-math",
-            "-ffp-contract=off",
-            "-fsanitize=address,undefined",
-            "-fno-omit-frame-pointer",
-            "-pthread",
-            "-I",
-            str(ROOT / "src"),
-        ]
-        if platform.system() == "Darwin":
-            flags += [
-                "-DSYSTEM=APPLEMAC",
-                "-D_DARWIN_C_SOURCE",
-                "-Wl,-dead_strip",
-                "-Wl,-undefined,dynamic_lookup",
-            ]
-        else:
-            flags += [
-                "-DSYSTEM=STUNIX",
-                "-D_GNU_SOURCE",
-                "-ffunction-sections",
-                "-fdata-sections",
-                "-Wl,--gc-sections",
-                "-lm",
-            ]
-        compile_native(
-            [
-                os.environ.get("CC", "cc"),
-                *flags,
-                str(source),
-                str(ROOT / "src/formats/xlsx_xml.c"),
-                str(ROOT / "src/ctools_types.c"),
-                str(ROOT / "src/ctools_hash.c"),
-                # cexport_xlsx.c compresses with miniz and checksums with
-                # libdeflate; the macOS link hides their absence.
-                *map(str, sorted((ROOT / "src/vendor/miniz").glob("*.c"))),
-                *map(str, sorted((ROOT / "src/vendor/libdeflate").rglob("*.c"))),
-                "-o",
-                str(binary),
-            ],
-            check=True,
-            provided=("formats/excel_address.c",),
-        )
-        subprocess.run(
-            [str(binary)],
-            check=True,
-            timeout=60,
-            env={**os.environ, "UBSAN_OPTIONS": "halt_on_error=1"},
-        )
-        print(
-            "PASS XLSX edits preserve styles/formulas/XML, namespaces, truncated tags (ASan/UBSan)"
-        )
+        # cexport_xlsx.c compresses with miniz and checksums with
+        # libdeflate; the macOS link hides their absence.
+        run_asan(tmp, harness("xlsx_edit.c"), ["formats/xlsx_xml.c", "ctools_types.c", "ctools_hash.c", *ZIP_CODECS],
+                 flags=asan() + system() + libm(), provided=("formats/excel_address.c",))
+    print("PASS XLSX edits preserve styles/formulas/XML, namespaces, truncated tags (ASan/UBSan)")
 
 
 def test_xlsx_strl_native():
-    SOURCE = harness("xlsx_strl.c")
     with tempfile.TemporaryDirectory(prefix="ctools-xlsx-strl-") as tmp:
-        directory = Path(tmp)
-        source = directory / "test.c"
-        source.write_text(SOURCE)
-        binary = directory / "test"
-        flags = [
-            "-std=c11",
-            "-O1",
-            "-g",
-            "-DSD_FASTMODE",
-            "-fno-fast-math",
-            "-ffp-contract=off",
-            "-fsanitize=address,undefined",
-            "-fno-omit-frame-pointer",
-            "-pthread",
-            "-I",
-            str(ROOT / "src"),
-        ]
-        if platform.system() == "Darwin":
-            flags += [
-                "-DSYSTEM=APPLEMAC",
-                "-D_DARWIN_C_SOURCE",
-                "-Wl,-dead_strip",
-                "-Wl,-undefined,dynamic_lookup",
-            ]
-        else:
-            flags += [
-                "-DSYSTEM=STUNIX",
-                "-D_GNU_SOURCE",
-                "-ffunction-sections",
-                "-fdata-sections",
-                "-Wl,--gc-sections",
-                "-lm",
-            ]
-        modules = ["ctools_data_io.c", "ctools_types.c", "ctools_arena.c", "ctools_threads.c"]
-        compile_native(
-            [
-                os.environ.get("CC", "cc"),
-                *flags,
-                str(source),
-                *[str(ROOT / "src" / name) for name in modules],
-                "-o",
-                str(binary),
-            ],
-            check=True,
-        )
-        subprocess.run(
-            [str(binary)],
-            check=True,
-            timeout=60,
-            env={**os.environ, "UBSAN_OPTIONS": "halt_on_error=1"},
-        )
-        print(
-            "PASS XLSX long text, filtering, SPI failures, binary rejection, UTF-16 limit (ASan/UBSan)"
-        )
+        run_asan(tmp, harness("xlsx_strl.c"),
+                 ["ctools_data_io.c", "ctools_types.c", "ctools_arena.c", "ctools_threads.c"],
+                 flags=asan() + system() + libm())
+    print("PASS XLSX long text, filtering, SPI failures, binary rejection, UTF-16 limit (ASan/UBSan)")
 
 
 PARQUET_READ_MODULES=('vendor/libdeflate/lib/deflate_decompress.c','vendor/libdeflate/lib/crc32.c',
@@ -562,11 +183,8 @@ PARQUET_READ_MODULES=('vendor/libdeflate/lib/deflate_decompress.c','vendor/libde
 
 
 def parquet_paths_source(folder):
-    body=(ROOT/'tests/c/formats/parquet_paths.c').read_text(encoding='utf-8')
-    body=body.replace('#include "../support/parquet_alloc.h"',
-        '#include "'+(ROOT/'tests/c/support/parquet_alloc.h').as_posix()+'"')
     return ('#define PARQUET_FIXTURES "'+folder.as_posix()+'"\n'+
-            '#define PARQUET_CASES "'+(folder/'cases.h').as_posix()+'"\n'+body)
+            '#define PARQUET_CASES "'+(folder/'cases.h').as_posix()+'"\n'+harness('parquet_paths'))
 
 
 def test_parquet_paths_native():
@@ -589,8 +207,7 @@ PARQUET_WRITE_MODULES = ('vendor/libdeflate/lib/deflate_decompress.c', 'vendor/l
 
 
 def parquet_write_source(folder):
-    body = (ROOT / 'tests/c/formats/parquet_write.c').read_text(encoding='utf-8')
-    return '#define PQW_TEST_DIR "' + folder.as_posix() + '"\n' + body
+    return '#define PQW_TEST_DIR "' + folder.as_posix() + '"\n' + harness('parquet_write')
 
 
 def test_parquet_write_native():
@@ -612,8 +229,7 @@ def test_parquet_write_native():
 def test_dta_keeps_target_on_failure_native():
     """The dataset writer preserves an existing target after a producer fails."""
     with tempfile.TemporaryDirectory(prefix="ctools-dta-transaction-") as tmp:
-        run_test(Path(tmp), "dta_keeps_target_on_failure",
-                 (ROOT / "tests/c/formats/dta_keeps_target_on_failure.c").read_text())
+        run_test(Path(tmp), "dta_keeps_target_on_failure", harness("dta_keeps_target_on_failure"))
 
 
 def test_encoding_and_schema_bounds_native():
@@ -621,11 +237,10 @@ def test_encoding_and_schema_bounds_native():
     # Give the unused plugin entry point internal linkage so MinGW can discard
     # it; exercise the production read_strl helper without linking a plugin.
     exporter = (ROOT / "src/io/parquet_export.c").read_text()
-    exporter = exporter.replace('#include "cparquet.h"', '#include "io/cparquet.h"')
-    exporter = exporter.replace('#include "parquet_write.h"', '#include "io/parquet_write.h"')
-    exporter = exporter.replace("ST_retcode cparquet_write(", "static ST_retcode unused_cparquet_write(")
-    source = (ROOT / "tests/c/formats/encoding_and_schema_bounds.c").read_text()
-    source = source.replace('#include "io/parquet_export.c"', exporter)
+    exporter = replace_once(exporter, '#include "cparquet.h"', '#include "io/cparquet.h"')
+    exporter = replace_once(exporter, '#include "parquet_write.h"', '#include "io/parquet_write.h"')
+    exporter = replace_once(exporter, "ST_retcode cparquet_write(", "static ST_retcode unused_cparquet_write(")
+    source = replace_once(harness("encoding_and_schema_bounds"), '#include "io/parquet_export.c"', exporter)
     # Execute the real ZIP completion branches under controlled close errors.
     # The rest of the encoder is covered by end-to-end workbook roundtrips.
     xlsx = (ROOT / "src/cexport/cexport_xlsx.c").read_text()
@@ -662,8 +277,50 @@ static void zip_close_failures(void) {
     assert(complete_new(&ctx)==603 && close_calls==1);
 }
 """
-    source = source.replace("int main(void)", zip_harness + "\nint main(void)")
-    source = source.replace("    strl_host_thread();", "    zip_close_failures();\n    strl_host_thread();")
+    source = replace_once(source, "int main(void)", zip_harness + "\nint main(void)")
+    source = replace_once(source, "    strl_host_thread();", "    zip_close_failures();\n    strl_host_thread();")
     with tempfile.TemporaryDirectory(prefix="ctools-encoding-schema-") as tmp:
         source = "#define SCHEMA_DTA_PATH " + json.dumps((Path(tmp) / "damaged.dta").as_posix()) + "\n" + source
         run_test(Path(tmp), "encoding_and_schema_bounds", source, openmp=True)
+
+
+def test_parquet_page_bounds_native():
+    """Host errors and allocation failures propagate from the Parquet page decoder (release flags)."""
+    with tempfile.TemporaryDirectory(prefix="ctools-command-failures-") as tmp:
+        release_run(tmp, "parquet_page_bounds", unit(Path(tmp), "parquet_page_bounds"), libs=release_ldflags())
+        print("PASS parquet_page_bounds", flush=True)
+
+
+def test_encoding_bom_native():
+    """Encoding marks through the store."""
+    with tempfile.TemporaryDirectory(prefix="ctools-host-errors-") as tmp:
+        run_test(Path(tmp), "encoding_bom", harness("encoding_bom.c"))
+
+
+def test_csv_store_failures_native():
+    """CSV import's stores fail cleanly."""
+    with tempfile.TemporaryDirectory(prefix="ctools-host-errors-") as tmp:
+        run_test(Path(tmp), "csv_store_failures", SPI + harness("csv_store_failures.c"),
+                 ["ctools_types.c", "cimport/cimport_parse.c"])
+
+
+def test_xlsx_store_failures_native():
+    """XLSX import's stores fail cleanly."""
+    with tempfile.TemporaryDirectory(prefix="ctools-host-errors-") as tmp:
+        run_test(Path(tmp), "xlsx_store_failures", SPI + harness("xlsx_store_failures.c"))
+
+
+def test_atomic_output_native():
+    """Output files are written atomically, also under a path with literal option text."""
+    with tempfile.TemporaryDirectory(prefix="ctools-failure-cleanup-") as directory:
+        tmp = Path(directory)
+        run_cleanup(tmp, "atomic_output", harness("atomic_output.c"), args=[tmp / "literal threads(2) path"])
+
+
+def test_memory_styles_native():
+    """XLSX style parsing under every parser and growth failure (memory_styles.c)."""
+    with tempfile.TemporaryDirectory(prefix="ctools-memory-safety-") as tmp:
+        exe = memory_build(tmp, "styles")
+        for failure in range(5):
+            memory_run(exe, failure)
+        print("styles: all parser/growth failures passed", flush=True)

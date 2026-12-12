@@ -6,72 +6,7 @@ do tests/stata/lib/validate_setup.do
 * triangle in e(b)'s order); identities with vce(robust), vce(cluster) and
 * creghdfe. Checked against acreg (December 2020) 2SLS itself when this was
 * written (within 1e-14, with and without pfe1()/pfe2()).
-capture mata mata drop _civcz_ref()
-mata:
-real matrix _civcz_ref(real colvector e, real matrix X, real colvector lat,
-    real colvector lon, real colvector t, real colvector p, real scalar cut,
-    real scalar bart, real scalar lag, real scalar acreg, real scalar ld,
-    real scalar hac)
-{
-    real scalar N, K, i, j, w, d, gap, ls, ola, olo
-    real matrix M, D, V
-    real rowvector g
-    real colvector olat, olon, first
-    N = rows(X)
-    K = cols(X)
-    olat = lat
-    olon = lon
-    if (acreg) {
-        for (i = 1; i <= N; i++) {
-            first = selectindex(p :== p[i])
-            first = first[order(t[first], 1)]
-            olat[i] = lat[first[1]]
-            olon[i] = lon[first[1]]
-        }
-    }
-    M = J(K, K, 0)
-    for (i = 1; i <= N; i++) {
-        g = J(1, K, 0)
-        ola = olat[i]
-        olo = olon[i]
-        ls = cos(ola * pi() / 180) * 111
-        for (j = 1; j <= N; j++) {
-            w = 0
-            gap = abs(t[i] - t[j])
-            if (!acreg) {
-                if (t[i] == t[j]) {
-                    d = sqrt((111 * (lat[i] - lat[j]))^2 + (cos(lat[i] * pi() / 180) * 111 * (lon[i] - lon[j]))^2)
-                    if (d <= cut) w = bart ? 1 - d / cut : 1
-                }
-                else if (p[i] == p[j] & gap <= lag) w = 1 - gap / (lag + 1)
-            }
-            else if (p[i] == p[j]) {
-                if (lag > 0) {
-                    if (gap <= lag) w = hac ? 1 - gap / (lag + 1) : 1
-                }
-                else w = (t[i] == t[j])
-            }
-            else if (gap <= ld) {
-                d = sqrt((111 * (ola - lat[j]))^2 + (ls * (olo - lon[j]))^2)
-                if (d <= cut) {
-                    w = hac ? 1 - gap / (ld + 1) : 1
-                    if (bart) w = w * (1 - abs(d / cut))
-                }
-            }
-            if (w != 0) g = g + w * e[j] * X[j, .]
-        }
-        M = M + (X[i, .]' * e[i]) * g
-    }
-    D = invsym(cross(X, X))
-    V = D * M * D
-    if (acreg) {
-        V = V'
-        _makesymmetric(V)
-    }
-    else V = (V + V') / 2
-    return(V)
-}
-end
+do tests/stata/lib/hdfe_references.do
 
 clear
 set seed 20261128
@@ -137,12 +72,12 @@ foreach c of local cases {
     }
     tempname V R
     matrix `V' = e(V)
-    mata: st_matrix("`R'", _civcz_ref(st_matrix("_civcz_e"), st_matrix("_civcz_Xh"), ///
+    mata: st_matrix("`R'", _conley_ref(st_matrix("_civcz_e"), st_matrix("_civcz_Xh"), ///
         st_data(., "lat"), st_data(., "lon"), st_data(., "period"), st_data(., "unit"), ///
         `1', `3', `2', `4', `5', `6'))
     local rd = mreldif(`V', `R')
-    if `rd' < 1e-9 test_pass "IV vce(conley `1', `opts') vs pairwise reference (reldif `: di %8.1e `rd'')"
-    else test_fail "IV vce(conley `1', `opts') vs pairwise reference" "reldif `rd'"
+    if `rd' < 1e-9 test_pass "IV vce(conley `1', `opts') vs pairwise reference"
+    else test_fail "IV vce(conley `1', `opts') vs pairwise reference" "reldif `rd' (tolerance 1e-9)"
 }
 
 * no absorbed effects: the whole V, constant included, with and without
@@ -158,7 +93,7 @@ foreach a in 0 1 {
     local opts lat(lat) lon(lon) notime nopanel
     if `a' local opts `opts' acreg
     tempname R
-    mata: st_matrix("`R'", _civcz_ref(st_matrix("_civcz_e"), st_matrix("_civcz_Xh"), ///
+    mata: st_matrix("`R'", _conley_ref(st_matrix("_civcz_e"), st_matrix("_civcz_Xh"), ///
         st_data(., "lat"), st_data(., "lon"), J(st_nobs(), 1, 1), st_data(., "_rowid"), ///
         500, 0, 0, `a', 0, 0))
     foreach sm in "" small {
@@ -168,8 +103,8 @@ foreach a in 0 1 {
             continue
         }
         local rd = mreldif(e(V), `R')
-        if `rd' < 1e-9 test_pass "IV cross-section vce(conley 500, `opts') `sm' vs reference (reldif `: di %8.1e `rd'')"
-        else test_fail "IV cross-section vce(conley 500, `opts') `sm'" "reldif `rd'"
+        if `rd' < 1e-9 test_pass "IV cross-section vce(conley 500, `opts') `sm' vs reference"
+        else test_fail "IV cross-section vce(conley 500, `opts') `sm' vs reference" "reldif `rd' (tolerance 1e-9)"
     }
 }
 restore
@@ -187,8 +122,8 @@ foreach wgt in "" "[aw=wt]" "[pw=wt]" {
     quietly civreghdfe y (x = z1 z2) w `wgt', absorb(unit period) vce(conley 0.1, lat(rlat) lon(rlon) notime nopanel)
     matrix `Va' = e(V) * `adj'
     local rd = mreldif(`Va', `Vr')
-    if `rd' < 1e-12 test_pass "IV tiny cutoff `wgt' = vce(robust) / N/df_r (reldif `: di %8.1e `rd'')"
-    else test_fail "IV tiny cutoff `wgt' = vce(robust) / factor" "reldif `rd'"
+    if `rd' < 1e-12 test_pass "IV tiny cutoff `wgt' = vce(robust) / N/df_r"
+    else test_fail "IV tiny cutoff `wgt' = vce(robust) / N/df_r" "reldif `rd' (tolerance 1e-12)"
 }
 * without absorb() and small, vce(robust) has no factor: equal
 quietly civreghdfe y (x = z1 z2) w, vce(robust)
@@ -197,8 +132,8 @@ matrix `Vr' = e(V)
 local df_rob = e(df_r)
 quietly civreghdfe y (x = z1 z2) w, vce(conley 0.1, lat(rlat) lon(rlon) notime nopanel)
 local rd = mreldif(e(V), `Vr')
-if `rd' < 1e-12 & e(df_r) == `df_rob' test_pass "IV tiny cutoff = vce(robust) without absorb() (reldif `: di %8.1e `rd'')"
-else test_fail "IV tiny cutoff = vce(robust) without absorb()" "reldif `rd'"
+if `rd' < 1e-12 & e(df_r) == `df_rob' test_pass "IV tiny cutoff = vce(robust) without absorb()"
+else test_fail "IV tiny cutoff = vce(robust) without absorb()" "reldif `rd' (tolerance 1e-12), df_r `=e(df_r)' vs `df_rob'"
 * clusters at one point each, far apart: vce(cluster) (no factor without
 * absorb() and small)
 generate int cl = 1 + mod(_n, 12)
@@ -209,10 +144,30 @@ tempname Vc
 matrix `Vc' = e(V)
 quietly civreghdfe y (x = z1 z2) w, vce(conley 100, lat(clat) lon(clon) notime nopanel)
 local rd = mreldif(e(V), `Vc')
-if `rd' < 1e-12 test_pass "IV clusters at points = vce(cluster) (reldif `: di %8.1e `rd'')"
-else test_fail "IV clusters at points = vce(cluster)" "reldif `rd'"
-* without endogenous regressors: creghdfe's vce(conley)
+if `rd' < 1e-12 test_pass "IV clusters at points = vce(cluster)"
+else test_fail "IV clusters at points = vce(cluster)" "reldif `rd' (tolerance 1e-12)"
+* without endogenous regressors: the pairwise reference on the OLS fit of
+* the demeaned data (instruments = regressors), and creghdfe's vce(conley)
+mata: _civcz_fit("dm_y", "dm_x dm_w", "dm_x dm_w", "_civcz_in")
+local i = 0
 foreach o in "lag(2)" "lag(2) acreg bartlett" "lag(1) acreg lagdistcutoff(1) hac" {
+    local ++i
+    local a = `i' > 1
+    local bt = `i' == 2
+    local lg = cond(`i' == 3, 1, 2)
+    local ld = cond(`i' == 3, 1, 0)
+    local hc = `i' == 3
+    tempname R
+    mata: st_matrix("`R'", _conley_ref(st_matrix("_civcz_e"), st_matrix("_civcz_Xh"), ///
+        st_data(., "lat"), st_data(., "lon"), st_data(., "period"), st_data(., "unit"), ///
+        400, `bt', `lg', `a', `ld', `hc'))
+    capture quietly civreghdfe y x w, absorb(unit period) vce(conley 400, lat(lat) lon(lon) `o')
+    if _rc test_fail "OLS civreghdfe vce(conley 400, `o') vs pairwise reference" "rc=`=_rc'"
+    else {
+        local rd = mreldif(e(V), `R')
+        if `rd' < 1e-9 test_pass "OLS civreghdfe vce(conley 400, `o') vs pairwise reference"
+        else test_fail "OLS civreghdfe vce(conley 400, `o') vs pairwise reference" "reldif `rd' (tolerance 1e-9)"
+    }
     foreach wgt in "" "[aw=wt]" {
         quietly creghdfe y x w `wgt', absorb(unit period) vce(conley 400, lat(lat) lon(lon) `o')
         tempname Vo
@@ -221,8 +176,8 @@ foreach o in "lag(2)" "lag(2) acreg bartlett" "lag(1) acreg lagdistcutoff(1) hac
         matrix `Vo' = `Vo'[1..2, 1..2]
         quietly civreghdfe y x w `wgt', absorb(unit period) vce(conley 400, lat(lat) lon(lon) `o')
         local rd = mreldif(e(V), `Vo')
-        if `rd' < 1e-12 test_pass "OLS civreghdfe `wgt' vce(conley 400, `o') = creghdfe (reldif `: di %8.1e `rd'')"
-        else test_fail "OLS civreghdfe `wgt' vce(conley 400, `o') = creghdfe" "reldif `rd'"
+        if `rd' < 1e-12 test_pass "OLS civreghdfe `wgt' vce(conley 400, `o') = creghdfe"
+        else test_fail "OLS civreghdfe `wgt' vce(conley 400, `o') = creghdfe" "reldif `rd' (tolerance 1e-12)"
     }
 }
 

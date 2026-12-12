@@ -1,10 +1,10 @@
-* validate_cimport.do
-* Comprehensive validation tests for cimport delimited vs import delimited
+* cimport delimited against import delimited.
 * Tests all import options: delimiters, varnames, case, bindquotes, encoding, etc.
-* VERIFICATION: All tests use cf _all to verify byte-for-byte identical data
+* Each check compares cimport's result with native's: values, and through
+* assert_same_import or cio_error_test also names, types, formats and labels.
 
-* Load setup (works from project root or tests dir)
-do "tests/stata/lib/validate_setup.do"
+* validate_setup.do, byte_files.do and the cio_* comparisons
+do "tests/stata/lib/io_test_helpers.do"
 
 capture mkdir "temp"
 
@@ -12,76 +12,9 @@ quietly {
 
 noi di as text "Running validation tests for cimport..."
 
-* Helper: assert_same_import - Import with both methods and compare using cf _all
-* Required: using/ - path to CSV file
-* testname() - the test name
-* Optional: importopts() - options for both import commands
-* Native and cimport receive identical options, including inferred headers.
-capture program drop assert_same_import
-program define assert_same_import
-    syntax using/, testname(string) [IMPORTopts(string)]
-
-    * Ensure clean state
-    clear
-
-    * These fixtures are UTF-8 unless an explicit encoding is requested.
-    if !strpos(lower("`importopts'"), "encoding") local importopts "`importopts' encoding(utf-8)"
-    capture import delimited `using', `importopts' clear
-    if _rc != 0 {
-        test_fail "`testname'" "Stata import failed with rc=`=_rc'"
-        exit
-    }
-    tempfile stata_data
-    quietly save `stata_data', replace
-    local stata_n = _N
-    local stata_k = c(k)
-
-    * Import with identical options.
-    capture cimport delimited `using', `importopts' clear
-    if _rc != 0 {
-        test_fail "`testname'" "cimport failed with rc=`=_rc'"
-        exit
-    }
-    tempfile cimport_data
-    quietly save `cimport_data', replace
-    local cimport_n = _N
-    local cimport_k = c(k)
-
-    * Check dimensions first
-    if `stata_n' != `cimport_n' | `stata_k' != `cimport_k' {
-        test_fail "`testname'" "dimensions differ: Stata N=`stata_n' K=`stata_k', cimport N=`cimport_n' K=`cimport_k'"
-        exit
-    }
-
-    * Dimensions match - compare data content
-    * Rename variables to generic names for positional comparison
-    * (variable names may differ: Stata "1"->v1, cimport "1"->v)
-
-    use `stata_data', clear
-    quietly ds
-    local stata_vars `r(varlist)'
-    local i = 1
-    foreach v of local stata_vars {
-        quietly rename `v' __cmp_v`i'
-        local i = `i' + 1
-    }
-    tempfile stata_renamed
-    quietly save `stata_renamed', replace
-
-    use `cimport_data', clear
-    quietly ds
-    local cimport_vars `r(varlist)'
-    local i = 1
-    foreach v of local cimport_vars {
-        quietly rename `v' __cmp_v`i'
-        local i = `i' + 1
-    }
-
-    * Compare data (without sorting - both should be in same order)
-    capture cf _all using `stata_renamed'
-    if _rc == 0 test_pass "`testname'"
-    else test_fail "`testname'" "cf _all comparison failed - data not identical"
-end
+* assert_same_import (lib/assert_same_files.do) gives both commands the same
+* options, reads files as UTF-8 unless an encoding is given, and compares
+* names, types, formats, labels and values in order.
 
 * Create Test Data Files (call helper script)
 set seed 610931
@@ -91,29 +24,24 @@ if _rc != 0 {
 }
 
 * SECTION: Plugin Check
-print_section "Plugin Check"
 
 capture cimport delimited using "temp/basic.csv", clear
 if _rc != 0 {
     test_fail "cimport plugin load" "returned error `=_rc'"
     print_summary "cimport"
-    exit 1
 }
 test_pass "cimport plugin loads and runs"
 
 * SECTION: Basic Import Comparison
-print_section "Basic Import Comparison"
 
 assert_same_import using "temp/basic.csv", testname("basic CSV")
 
 * SECTION: Delimiter Options
-print_section "Delimiter Options"
 
 assert_same_import using "temp/tab_delim.tsv", testname("tab delimiter") importopts(delimiters(tab))
 assert_same_import using "temp/semicolon.csv", testname("semicolon delimiter") importopts(delimiters(";"))
 
 * SECTION: varnames Options
-print_section "varnames Options"
 
 assert_same_import using "temp/noheader.csv", testname("varnames(nonames)") importopts(varnames(nonames))
 assert_same_import using "temp/basic.csv", testname("varnames(1)") importopts(varnames(1))
@@ -130,32 +58,27 @@ file close fh
 assert_same_import using "temp/varnames_row3.csv", testname("varnames(3)") importopts(varnames(3))
 
 * SECTION: case Options
-print_section "case Options"
 
 assert_same_import using "temp/mixedcase.csv", testname("case(preserve)") importopts(case(preserve))
 assert_same_import using "temp/mixedcase.csv", testname("case(lower)") importopts(case(lower))
 assert_same_import using "temp/mixedcase.csv", testname("case(upper)") importopts(case(upper))
 
 * SECTION: Quoted Fields
-print_section "Quoted Fields"
 
 assert_same_import using "temp/quoted.csv", testname("quoted fields with commas")
 assert_same_import using "temp/quoted.csv", testname("bindquotes(strict)") importopts(bindquotes(strict))
 
 * SECTION: Numeric Type Handling
-print_section "Numeric Type Handling"
 
 assert_same_import using "temp/numerics.csv", testname("numeric types")
 assert_same_import using "temp/numerics.csv", testname("asfloat") importopts(asfloat)
 assert_same_import using "temp/numerics.csv", testname("asdouble") importopts(asdouble)
 
 * SECTION: Missing Values
-print_section "Missing Values"
 
 assert_same_import using "temp/missing.csv", testname("missing values")
 
 * SECTION: stringcols/numericcols Options
-print_section "stringcols/numericcols Options"
 
 * stringcols preserves leading zeros
 capture cimport delimited using "temp/zipcodes.csv", stringcols(1) clear
@@ -181,13 +104,11 @@ assert_same_import using "temp/zipcodes.csv", testname("stringcols multiple colu
     importopts(stringcols(1 3))
 
 * SECTION: decimalseparator/groupseparator Options
-print_section "decimalseparator/groupseparator Options"
 
-* NOTE: Tolerance threshold is $DEFAULT_TOL (1e-7). Do NOT change this unless explicitly asked by a person.
+* The parsed numbers are compared exactly with native import delimited.
 * European format test
-capture cimport delimited using "temp/european.csv", delimiters(";") decimalseparator(,) groupseparator(.) asdouble clear
-if _rc == 0 & abs(amount[1] - 1234.56) < $DEFAULT_TOL test_pass "European format"
-else test_fail "European format" "decimal parsing failed"
+assert_same_import using "temp/european.csv", testname("European format") ///
+    importopts(delimiters(";") decimalseparator(,) groupseparator(.) asdouble)
 
 * Decimal separator with semicolon delimiter
 file open fh using "temp/comma_decimal.csv", write replace
@@ -196,12 +117,10 @@ file write fh "1;123,45" _n
 file write fh "2;234,56" _n
 file close fh
 
-capture cimport delimited using "temp/comma_decimal.csv", delimiters(";") decimalseparator(,) asdouble clear
-if _rc == 0 & abs(value[1] - 123.45) < $DEFAULT_TOL test_pass "decimalseparator only"
-else test_fail "decimalseparator only" "expected 123.45, got `=value[1]'"
+assert_same_import using "temp/comma_decimal.csv", testname("decimalseparator only") ///
+    importopts(delimiters(";") decimalseparator(,) asdouble)
 
 * SECTION: locale and parselocale Options
-print_section "locale and parselocale Options"
 
 * Test German locale (comma decimal, period grouping)
 file open fh using "temp/german_numbers.csv", write replace
@@ -210,9 +129,8 @@ file write fh "1;1.234,56" _n
 file write fh "2;2.345,67" _n
 file close fh
 
-capture cimport delimited using "temp/german_numbers.csv", delimiters(";") parselocale(de_DE) asdouble clear
-if _rc == 0 & abs(betrag[1] - 1234.56) < $DEFAULT_TOL test_pass "German locale (de_DE)"
-else test_fail "German locale" "expected 1234.56, got `=betrag[1]' (rc=`=_rc')"
+assert_same_import using "temp/german_numbers.csv", testname("German locale (de_DE)") ///
+    importopts(delimiters(";") parselocale(de_DE) asdouble)
 
 * Test French locale (comma decimal, space grouping)
 file open fh using "temp/french_numbers.csv", write replace
@@ -243,14 +161,12 @@ file write fh "1,1234.56" _n
 file write fh "2,2345.67" _n
 file close fh
 
-capture cimport delimited using "temp/us_numbers.csv", parselocale(en_US) asdouble clear
-if _rc == 0 & abs(amount[1] - 1234.56) < $DEFAULT_TOL test_pass "US locale (en_US)"
-else test_fail "US locale" "expected 1234.56, got `=amount[1]' (rc=`=_rc')"
+assert_same_import using "temp/us_numbers.csv", testname("US locale (en_US)") ///
+    importopts(parselocale(en_US) asdouble)
 
 * Test the explicit native US parsing locale
-capture cimport delimited using "temp/us_numbers.csv", parselocale(en_US) asdouble clear
-if _rc == 0 & abs(amount[1] - 1234.56) < $DEFAULT_TOL test_pass "parselocale(en_US)"
-else test_fail "parselocale(en_US)" "expected 1234.56, got `=amount[1]' (rc=`=_rc')"
+assert_same_import using "temp/us_numbers.csv", testname("parselocale(en_US)") ///
+    importopts(parselocale(en_US) asdouble)
 
 * Native delimited import rejects locale(); numeric parsing uses parselocale().
 capture import delimited using "temp/us_numbers.csv", locale(de_DE) asdouble clear
@@ -268,9 +184,8 @@ file write fh "1;1.234,56" _n
 file write fh "2;9.876,54" _n
 file close fh
 
-capture cimport delimited using "temp/italian_numbers.csv", delimiters(";") parselocale(it_IT) asdouble clear
-if _rc == 0 & abs(prezzo[1] - 1234.56) < $DEFAULT_TOL test_pass "Italian locale (it_IT)"
-else test_fail "Italian locale" "expected 1234.56, got `=prezzo[1]' (rc=`=_rc')"
+assert_same_import using "temp/italian_numbers.csv", testname("Italian locale (it_IT)") ///
+    importopts(delimiters(";") parselocale(it_IT) asdouble)
 
 * Native rejects unknown locales.
 capture import delimited using "temp/us_numbers.csv", parselocale(xx_XX) asdouble clear
@@ -280,7 +195,6 @@ if _rc==`native_rc' & `native_rc'==198 test_pass "unknown locale matches native 
 else test_fail "unknown locale" "native rc=`native_rc', C rc=`=_rc'"
 
 * SECTION: colrange Option (additional tests)
-print_section "colrange Option - Additional Tests"
 
 * Test colrange with start only
 assert_same_import using "temp/range_test.csv", testname("colrange(3:) from col 3 to end") ///
@@ -307,13 +221,11 @@ if _rc == 0 & c(k) == 3 test_pass "colrange(3) = cols 3 to end"
 else test_fail "colrange(3)" "expected 3 cols, got `=c(k)' (rc=`=_rc')"
 
 * SECTION: threads Option
-print_section "threads Option"
 
-cimport_test using "temp/basic.csv", testname("threads(2)") importopts(threads(2)) expectn(5)
-cimport_test using "temp/basic.csv", testname("threads(1)") importopts(threads(1)) expectn(5)
+assert_same_import using "temp/basic.csv", testname("threads(2)") copts(threads(2))
+assert_same_import using "temp/basic.csv", testname("threads(1)") copts(threads(1))
 
 * SECTION: rowrange Option
-print_section "rowrange Option"
 
 assert_same_import using "temp/range_test.csv", testname("rowrange(10:20)") ///
     importopts(rowrange(10:20))
@@ -322,17 +234,13 @@ assert_same_import using "temp/range_test.csv", testname("rowrange(50:) to end")
     importopts(rowrange(50:))
 
 * SECTION: colrange Option
-print_section "colrange Option"
 
 assert_same_import using "temp/range_test.csv", testname("colrange(2:4)") ///
     importopts(colrange(2:4))
 
 * SECTION: Encoding Options
-print_section "Encoding Options"
 
-* Test 1-2: UTF-8 basic
-assert_same_import using "temp/basic.csv", testname("UTF-8 auto-detection")
-assert_same_import using "temp/basic.csv", testname("encoding(utf-8) explicit") importopts(encoding(utf-8))
+* UTF-8 basic is "basic CSV" above: the helper adds encoding(utf-8).
 
 * Test 3: UTF-8 international characters
 file open fh using "temp/utf8_special.csv", write replace
@@ -425,15 +333,9 @@ else test_fail "encoding case" "some variants failed"
 assert_same_import using "temp/large_10k.csv", testname("large file UTF-8 (10K rows)")
 
 * SECTION: Pathological Data - Empty and Minimal Files
-print_section "Pathological Data - Empty/Minimal Files"
 
 * Empty file (0 bytes) - compare with Stata's behavior
-capture import delimited using "temp/empty_file.csv", clear
-local stata_rc = _rc
-capture cimport delimited using "temp/empty_file.csv", clear
-local cimport_rc = _rc
-if `stata_rc' == `cimport_rc' test_pass "empty file (0 bytes) - matches Stata behavior"
-else test_fail "empty file" "cimport rc=`cimport_rc' but Stata rc=`stata_rc'"
+cio_error_test, name("empty file (0 bytes) - matches Stata behavior") cmd(delimited using "temp/empty_file.csv", clear)
 
 * Header only (no data rows)
 capture cimport delimited using "temp/header_only.csv", varnames(1) clear
@@ -456,7 +358,6 @@ assert_same_import using "temp/single_row.csv", testname("single row CSV")
 assert_same_import using "temp/single_col.csv", testname("single column CSV")
 
 * SECTION: Pathological Data - Missing Value Patterns
-print_section "Pathological Data - Missing Values"
 
 * All empty values
 file open fh using "temp/all_empty.csv", write replace
@@ -477,20 +378,17 @@ assert_same_import using "temp/all_columns_empty.csv", testname("all columns emp
 assert_same_import using "temp/alternating_missing.csv", testname("alternating missing pattern")
 assert_same_import using "temp/checkerboard_missing.csv", testname("checkerboard missing pattern")
 assert_same_import using "temp/sparse_data.csv", testname("sparse data (80% missing)")
-assert_same_import using "temp/missing.csv", testname("missing values")
 
 * SECTION: Pathological Data - Whitespace Handling
-print_section "Pathological Data - Whitespace"
 
 assert_same_import using "temp/leading_whitespace.csv", testname("leading whitespace in fields")
 assert_same_import using "temp/trailing_whitespace.csv", testname("trailing whitespace in fields")
 assert_same_import using "temp/mixed_whitespace.csv", testname("mixed whitespace")
 
-* Whitespace-only fields - behavior may differ from Stata (tabs vs spaces)
-cimport_test using "temp/whitespace_only_fields.csv", testname("whitespace-only fields") expectn(3)
+* Whitespace-only fields
+assert_same_import using "temp/whitespace_only_fields.csv", testname("whitespace-only fields")
 
 * SECTION: Pathological Data - Line Endings
-print_section "Pathological Data - Line Endings"
 
 assert_same_import using "temp/no_final_newline.csv", testname("no final newline")
 assert_same_import using "temp/crlf_endings.csv", testname("Windows CRLF line endings")
@@ -498,7 +396,6 @@ assert_same_import using "temp/mixed_line_endings.csv", testname("mixed line end
 assert_same_import using "temp/blank_lines_middle.csv", testname("blank lines in middle")
 
 * SECTION: Pathological Data - Column Count Variations
-print_section "Pathological Data - Column Variations"
 
 assert_same_import using "temp/fewer_cols.csv", testname("fewer columns in some rows")
 assert_same_import using "temp/extra_cols.csv", testname("extra columns in some rows")
@@ -528,7 +425,6 @@ file close fh
 assert_same_import using "temp/many_cols.csv", testname("20 columns CSV")
 
 * SECTION: Pathological Data - Header Issues
-print_section "Pathological Data - Headers"
 
 assert_same_import using "temp/duplicate_headers.csv", testname("duplicate headers")
 assert_same_import using "temp/special_header_chars.csv", testname("special chars in headers")
@@ -537,15 +433,12 @@ assert_same_import using "temp/numeric_headers.csv", testname("numeric headers")
 assert_same_import using "temp/long_headers.csv", testname("very long header names")
 
 * SECTION: Pathological Data - Quoting Issues
-print_section "Pathological Data - Quoting"
 
 assert_same_import using "temp/embedded_commas.csv", testname("embedded commas")
 assert_same_import using "temp/embedded_quotes.csv", testname("embedded quotes (escaped)")
 assert_same_import using "temp/mixed_quoting.csv", testname("mixed quoting styles")
-assert_same_import using "temp/quoted.csv", testname("quoted fields")
 
 * SECTION: Pathological Data - Numeric Edge Cases
-print_section "Pathological Data - Numeric Edge Cases"
 
 * Long lines
 file open fh using "temp/long_lines.csv", write replace
@@ -572,33 +465,29 @@ assert_same_import using "temp/numeric_edge.csv", testname("numeric edge values"
 assert_same_import using "temp/scientific_notation.csv", testname("scientific notation")
 assert_same_import using "temp/negative_numbers.csv", testname("negative numbers")
 assert_same_import using "temp/mixed_signs.csv", testname("mixed signs (+/-)")
-assert_same_import using "temp/numerics.csv", testname("numerics")
 
 * SECTION: Pathological Data - String Edge Cases
-print_section "Pathological Data - String Edge Cases"
 
 assert_same_import using "temp/very_long_strings.csv", testname("very long strings (500 chars)")
 assert_same_import using "temp/numeric_strings.csv", testname("numeric-looking strings")
 assert_same_import using "temp/strings_only.csv", testname("strings only (no numeric)")
 
 * SECTION: Pathological Data - Type Inference
-print_section "Pathological Data - Type Inference"
 
 assert_same_import using "temp/boolean_like.csv", testname("boolean-like values")
 assert_same_import using "temp/date_formats.csv", testname("date-like values")
 
 * Time formats - compare with Stata's behavior (error-tolerant)
-assert_same_import_errtol using "temp/time_formats.csv", testname("time-like values")
+assert_same_import using "temp/time_formats.csv", testname("time-like values") importopts(varnames(1))
 
 * Currency values - compare with Stata's behavior (error-tolerant)
-assert_same_import_errtol using "temp/currency_values.csv", testname("currency values")
+assert_same_import using "temp/currency_values.csv", testname("currency values") importopts(varnames(1))
 
 assert_same_import using "temp/percentage_values.csv", testname("percentage values")
 assert_same_import using "temp/ambiguous_types.csv", testname("ambiguous types")
 assert_same_import using "temp/type_change.csv", testname("type change mid-column")
 
 * SECTION: Pathological Data - Data Density
-print_section "Pathological Data - Data Density"
 
 assert_same_import using "temp/all_same_value.csv", testname("all same value (1,1,1)")
 assert_same_import using "temp/dense_data.csv", testname("dense data (no missing)")
@@ -606,9 +495,6 @@ assert_same_import using "temp/very_deep.csv", testname("very deep (5000x2)")
 assert_same_import using "temp/square_10x10.csv", testname("square data (10x10)")
 
 * SECTION: Large File Tests
-print_section "Large File Tests"
-
-assert_same_import using "temp/large_10k.csv", testname("10K rows import")
 
 * 50K rows
 file open fh using "temp/large_50k.csv", write replace
@@ -653,7 +539,6 @@ file close fh
 assert_same_import using "temp/large_mixed.csv", testname("large mixed types (20K)")
 
 * SECTION: Synthetic Test Datasets
-print_section "Synthetic Test Datasets"
 
 * Panel data structure
 file open fh using "temp/panel_data.csv", write replace
@@ -756,7 +641,6 @@ file close fh
 assert_same_import using "temp/education_data.csv", testname("education student data")
 
 * SECTION: Malformed CSV Handling
-print_section "Malformed CSV Handling"
 
 * Unterminated quote at end of file
 file open fh using "temp/malformed_unterminated_quote.csv", write replace
@@ -766,7 +650,7 @@ file write fh `"2,"Beta"'
 file close fh
 
 * Compare behavior with Stata's import delimited
-assert_same_import_errtol using "temp/malformed_unterminated_quote.csv", testname("[malformed] unterminated quote")
+assert_same_import using "temp/malformed_unterminated_quote.csv", testname("[malformed] unterminated quote") importopts(varnames(1))
 
 * Quote in middle of unquoted field
 file open fh using "temp/malformed_mid_quote.csv", write replace
@@ -775,7 +659,7 @@ file write fh "1,Al" _char(34) "pha,100" _n
 file write fh "2,Beta,200" _n
 file close fh
 
-assert_same_import_errtol using "temp/malformed_mid_quote.csv", testname("[malformed] mid-field quote")
+assert_same_import using "temp/malformed_mid_quote.csv", testname("[malformed] mid-field quote") importopts(varnames(1))
 
 * Very inconsistent column counts
 file open fh using "temp/malformed_very_inconsistent.csv", write replace
@@ -786,7 +670,7 @@ file write fh "1,2,3,4,5,6,7,8,9,10" _n
 file write fh "1,2,3" _n
 file close fh
 
-assert_same_import_errtol using "temp/malformed_very_inconsistent.csv", testname("[malformed] very inconsistent cols")
+assert_same_import using "temp/malformed_very_inconsistent.csv", testname("[malformed] very inconsistent cols") importopts(varnames(1))
 
 * Only commas (no actual data)
 file open fh using "temp/malformed_only_commas.csv", write replace
@@ -795,7 +679,7 @@ file write fh ",,,," _n
 file write fh ",,,," _n
 file close fh
 
-assert_same_import_errtol using "temp/malformed_only_commas.csv", testname("[malformed] only commas")
+assert_same_import using "temp/malformed_only_commas.csv", testname("[malformed] only commas") importopts(varnames(1))
 
 * Random binary-like data
 file open fh using "temp/malformed_binary.csv", write replace
@@ -803,7 +687,7 @@ file write fh "id,data" _n
 file write fh _char(1) _char(2) _char(3) ",value" _n
 file close fh
 
-assert_same_import_errtol using "temp/malformed_binary.csv", testname("[malformed] binary chars")
+assert_same_import using "temp/malformed_binary.csv", testname("[malformed] binary chars") importopts(varnames(1))
 
 * Null bytes
 file open fh using "temp/malformed_nulls.csv", write replace
@@ -812,7 +696,7 @@ file write fh "1,te" _char(0) "st" _n
 file write fh "2,normal" _n
 file close fh
 
-assert_same_import_errtol using "temp/malformed_nulls.csv", testname("[malformed] null bytes")
+assert_same_import using "temp/malformed_nulls.csv", testname("[malformed] null bytes") importopts(varnames(1))
 
 * Very long line (>10K chars)
 file open fh using "temp/malformed_very_long_line.csv", write replace
@@ -822,7 +706,7 @@ file write fh "1,`verylong'" _n
 file write fh "2,short" _n
 file close fh
 
-assert_same_import_errtol using "temp/malformed_very_long_line.csv", testname("[malformed] very long line")
+assert_same_import using "temp/malformed_very_long_line.csv", testname("[malformed] very long line") importopts(varnames(1))
 
 * Headers with invalid Stata varname chars
 file open fh using "temp/malformed_bad_headers.csv", write replace
@@ -831,10 +715,9 @@ file write fh "1,2,3,4,5" _n
 file write fh "6,7,8,9,10" _n
 file close fh
 
-assert_same_import_errtol using "temp/malformed_bad_headers.csv", testname("[malformed] invalid header chars")
+assert_same_import using "temp/malformed_bad_headers.csv", testname("[malformed] invalid header chars") importopts(varnames(1))
 
 * SECTION: Option Edge Cases
-print_section "Option Edge Cases"
 
 * rowrange edge cases
 assert_same_import using "temp/range_test.csv", testname("rowrange(1:1) header only") ///
@@ -865,35 +748,19 @@ assert_same_import using "temp/numerics.csv", testname("stringcols(1 2 3) all co
 assert_same_import using "temp/large_10k.csv", testname("asfloat large dataset") ///
     importopts(asfloat)
 
-* asdouble with precision
-assert_same_import using "temp/numerics.csv", testname("asdouble precision") ///
-    importopts(asdouble)
-
 * Multiple threads (cimport-specific option)
-cimport_test using "temp/large_10k.csv", testname("threads(4) large file") ///
-    importopts(threads(4)) expectn(10000)
+assert_same_import using "temp/large_10k.csv", testname("threads(4) large file") ///
+    copts(threads(4))
 
-cimport_test using "temp/basic.csv", testname("threads(8) small file") ///
-    importopts(threads(8)) expectn(5)
+assert_same_import using "temp/basic.csv", testname("threads(8) small file") ///
+    copts(threads(8))
 
 * SECTION: Comparison with Stata's import delimited
-print_section "Comparison with Stata's import delimited"
 
-assert_same_import using "temp/basic.csv", testname("matches import delimited (basic)")
-assert_same_import using "temp/quoted.csv", testname("matches import delimited (quoted)")
-assert_same_import using "temp/missing.csv", testname("matches import delimited (missing)")
-assert_same_import using "temp/numerics.csv", testname("matches import delimited (numerics)")
-
-* Additional comparison tests
-assert_same_import using "temp/tab_delim.tsv", testname("matches Stata (tab delimited)") importopts(delimiters(tab))
-assert_same_import using "temp/semicolon.csv", testname("matches Stata (semicolon)") importopts(delimiters(";"))
-assert_same_import using "temp/noheader.csv", testname("matches Stata (no header)") importopts(varnames(nonames))
-assert_same_import using "temp/large_10k.csv", testname("matches Stata (large 10K)")
 assert_same_import using "temp/zipcodes.csv", testname("matches Stata (zipcodes)")
 
 * SECTION: Stata Built-in Datasets (sysuse)
 * Export to CSV then test cimport matches import delimited
-print_section "Stata Built-in Datasets (sysuse)"
 
 * List of all sysuse datasets
 local sysuse_datasets auto auto2 bplong bpwide cancer census citytemp citytemp4 ///
@@ -914,7 +781,6 @@ foreach ds of local sysuse_datasets {
 
 * SECTION: Stata Web Datasets (webuse)
 * Export to CSV then test cimport matches import delimited
-print_section "Stata Web Datasets (webuse)"
 
 * Common webuse datasets for testing
 local webuse_datasets airline auto2 bdesop cancer countxmpl grunfeld ///
@@ -935,115 +801,34 @@ foreach ds of local webuse_datasets {
 }
 
 * SECTION: Additional Pathological Cases - Delimiter Edge Cases
-print_section "Additional Pathological - Delimiter Edge Cases"
 
-* Pipe delimiter - test directly without assert_same_import due to quoting issues
-file open fh using "temp/pipe_delim.csv", write replace
-file write fh "id|name|value" _n
-file write fh "1|Alpha|100" _n
-file write fh "2|Beta|200" _n
-file write fh "3|Gamma|300" _n
-file close fh
+* Pipe, space and colon delimiters are tested directly: assert_same_import's
+* importopts() cannot pass these characters through its syntax. cf runs even
+* when the row counts differ, so a different count fails.
+foreach kind in pipe space colon {
+    if "`kind'" == "pipe" local d "|"
+    else if "`kind'" == "space" local d " "
+    else local d ":"
+    file open fh using "temp/`kind'_delim.csv", write replace
+    file write fh "id`d'name`d'value" _n
+    forvalues i = 1/`=cond("`kind'" == "colon", 2, 3)' {
+        file write fh "`i'`d'`: word `i' of Alpha Beta Gamma'`d'`=100*`i''" _n
+    }
+    file close fh
 
-* Test pipe delimiter directly (assert_same_import has issues with | in syntax)
-capture {
-    import delimited using "temp/pipe_delim.csv", delimiters("|") varnames(1) clear
-    tempfile stata_data
-    save `stata_data', replace
-    local stata_n = _N
-
-    cimport delimited using "temp/pipe_delim.csv", delimiters("|") clear
-    local cimport_n = _N
-
-    if `stata_n' == `cimport_n' {
-        use `stata_data', clear
-        rename id __cmp_v1
-        rename name __cmp_v2
-        rename value __cmp_v3
+    capture {
+        import delimited using "temp/`kind'_delim.csv", delimiters("`d'") varnames(1) clear
+        rename (id name value) (__cmp_v1 __cmp_v2 __cmp_v3)
         tempfile stata_renamed
         save `stata_renamed', replace
 
-        cimport delimited using "temp/pipe_delim.csv", delimiters("|") clear
-        rename id __cmp_v1
-        rename name __cmp_v2
-        rename value __cmp_v3
-
+        cimport delimited using "temp/`kind'_delim.csv", delimiters("`d'") clear
+        rename (id name value) (__cmp_v1 __cmp_v2 __cmp_v3)
         cf _all using `stata_renamed'
     }
+    if _rc == 0 test_pass "`kind' delimiter"
+    else test_fail "`kind' delimiter" "test failed with rc=`=_rc'"
 }
-if _rc == 0 test_pass "pipe delimiter"
-else test_fail "pipe delimiter" "test failed with rc=`=_rc'"
-
-* Space delimiter - test directly due to quoting issues with space in syntax
-file open fh using "temp/space_delim.csv", write replace
-file write fh "id name value" _n
-file write fh "1 Alpha 100" _n
-file write fh "2 Beta 200" _n
-file write fh "3 Gamma 300" _n
-file close fh
-
-capture {
-    import delimited using "temp/space_delim.csv", delimiters(" ") varnames(1) clear
-    tempfile stata_data
-    save `stata_data', replace
-    local stata_n = _N
-
-    cimport delimited using "temp/space_delim.csv", delimiters(" ") clear
-    local cimport_n = _N
-
-    if `stata_n' == `cimport_n' {
-        use `stata_data', clear
-        rename id __cmp_v1
-        rename name __cmp_v2
-        rename value __cmp_v3
-        tempfile stata_renamed
-        save `stata_renamed', replace
-
-        cimport delimited using "temp/space_delim.csv", delimiters(" ") clear
-        rename id __cmp_v1
-        rename name __cmp_v2
-        rename value __cmp_v3
-
-        cf _all using `stata_renamed'
-    }
-}
-if _rc == 0 test_pass "space delimiter"
-else test_fail "space delimiter" "test failed with rc=`=_rc'"
-
-* Colon delimiter - test directly due to colon being special in syntax
-file open fh using "temp/colon_delim.csv", write replace
-file write fh "id:name:value" _n
-file write fh "1:Alpha:100" _n
-file write fh "2:Beta:200" _n
-file close fh
-
-capture {
-    import delimited using "temp/colon_delim.csv", delimiters(":") varnames(1) clear
-    tempfile stata_data
-    save `stata_data', replace
-    local stata_n = _N
-
-    cimport delimited using "temp/colon_delim.csv", delimiters(":") clear
-    local cimport_n = _N
-
-    if `stata_n' == `cimport_n' {
-        use `stata_data', clear
-        rename id __cmp_v1
-        rename name __cmp_v2
-        rename value __cmp_v3
-        tempfile stata_renamed
-        save `stata_renamed', replace
-
-        cimport delimited using "temp/colon_delim.csv", delimiters(":") clear
-        rename id __cmp_v1
-        rename name __cmp_v2
-        rename value __cmp_v3
-
-        cf _all using `stata_renamed'
-    }
-}
-if _rc == 0 test_pass "colon delimiter"
-else test_fail "colon delimiter" "test failed with rc=`=_rc'"
 
 * Multiple consecutive delimiters (empty fields)
 file open fh using "temp/consecutive_delims.csv", write replace
@@ -1075,7 +860,6 @@ file close fh
 assert_same_import using "temp/delim_at_edges.csv", testname("delimiter at line start/end")
 
 * SECTION: Additional Pathological - Quote Edge Cases
-print_section "Additional Pathological - Quote Edge Cases"
 
 * Empty quoted strings
 file open fh using "temp/empty_quoted.csv", write replace
@@ -1112,7 +896,7 @@ file write fh `"1,"start,100"' _n
 file write fh `"2,end",200"' _n
 file close fh
 
-assert_same_import_errtol using "temp/boundary_quotes.csv", testname("boundary quotes")
+assert_same_import using "temp/boundary_quotes.csv", testname("boundary quotes") importopts(varnames(1))
 
 * Newline within quoted field (multiline field)
 file open fh using "temp/multiline_field.csv", write replace
@@ -1123,7 +907,7 @@ file write fh `"Line three",100"' _n
 file write fh "2,Single line,200" _n
 file close fh
 
-assert_same_import_errtol using "temp/multiline_field.csv", testname("multiline quoted field")
+assert_same_import using "temp/multiline_field.csv", testname("multiline quoted field") importopts(varnames(1))
 
 * CRLF within quoted field
 file open fh using "temp/crlf_in_quoted.csv", write replace
@@ -1132,7 +916,7 @@ file write fh `"1,"Line1"' _char(13) _n `"Line2",100"' _n
 file write fh "2,normal,200" _n
 file close fh
 
-assert_same_import_errtol using "temp/crlf_in_quoted.csv", testname("CRLF in quoted field")
+assert_same_import using "temp/crlf_in_quoted.csv", testname("CRLF in quoted field") importopts(varnames(1))
 
 * Triple quotes
 file open fh using "temp/triple_quotes.csv", write replace
@@ -1144,7 +928,6 @@ file close fh
 assert_same_import using "temp/triple_quotes.csv", testname("triple quotes")
 
 * SECTION: Additional Pathological - Numeric Edge Cases
-print_section "Additional Pathological - Numeric Edge Cases"
 
 * Infinity representations
 file open fh using "temp/infinity_values.csv", write replace
@@ -1244,7 +1027,6 @@ file close fh
 assert_same_import using "temp/decimal_precision.csv", testname("decimal precision")
 
 * SECTION: Additional Pathological - String Edge Cases
-print_section "Additional Pathological - String Edge Cases"
 
 * Strings that look like Stata missing values
 file open fh using "temp/stata_missing_strings.csv", write replace
@@ -1320,7 +1102,7 @@ file write fh "2,c" _char(8) "d" _n
 file write fh "3,e" _char(27) "f" _n
 file close fh
 
-assert_same_import_errtol using "temp/control_chars.csv", testname("control characters")
+assert_same_import using "temp/control_chars.csv", testname("control characters") importopts(varnames(1))
 
 * High ASCII characters
 file open fh using "temp/high_ascii.csv", write replace
@@ -1330,10 +1112,9 @@ file write fh "2," _char(200) _char(210) _char(220) _n
 file write fh "3," _char(250) _char(251) _char(252) _n
 file close fh
 
-assert_same_import_errtol using "temp/high_ascii.csv", testname("high ASCII characters")
+assert_same_import using "temp/high_ascii.csv", testname("high ASCII characters") importopts(varnames(1))
 
 * SECTION: Additional Pathological - Header Edge Cases
-print_section "Additional Pathological - Header Edge Cases"
 
 * Reserved Stata keywords as headers
 file open fh using "temp/reserved_keywords.csv", write replace
@@ -1342,7 +1123,7 @@ file write fh "1,2,3,4,5,6,7,8" _n
 file write fh "9,10,11,12,13,14,15,16" _n
 file close fh
 
-assert_same_import_errtol using "temp/reserved_keywords.csv", testname("reserved keywords as headers")
+assert_same_import using "temp/reserved_keywords.csv", testname("reserved keywords as headers") importopts(varnames(1))
 
 * Headers starting with underscore
 file open fh using "temp/underscore_headers.csv", write replace
@@ -1360,7 +1141,7 @@ file write fh "1,Alpha,100,X" _n
 file write fh "2,Beta,200,Y" _n
 file close fh
 
-assert_same_import_errtol using "temp/number_start_headers.csv", testname("number-starting headers")
+assert_same_import using "temp/number_start_headers.csv", testname("number-starting headers") importopts(varnames(1))
 
 * Empty header name
 file open fh using "temp/empty_header_name.csv", write replace
@@ -1369,7 +1150,7 @@ file write fh "1,Alpha,100" _n
 file write fh "2,Beta,200" _n
 file close fh
 
-assert_same_import_errtol using "temp/empty_header_name.csv", testname("empty header name")
+assert_same_import using "temp/empty_header_name.csv", testname("empty header name") importopts(varnames(1))
 
 * All headers are numbers
 file open fh using "temp/all_numeric_headers.csv", write replace
@@ -1382,12 +1163,25 @@ assert_same_import using "temp/all_numeric_headers.csv", testname("all numeric h
 
 * Headers with unicode
 file open fh using "temp/unicode_headers.csv", write replace
-file write fh "id,nom,valeur" _n
-file write fh "1,Jean,100" _n
-file write fh "2,Marie,200" _n
+file write fh "id,prénom,größe,città" _n
+file write fh "1,Jean,100,Zürich" _n
+file write fh "2,Zoë,200,São Paulo" _n
 file close fh
 
 assert_same_import using "temp/unicode_headers.csv", testname("unicode in headers")
+
+* UTF-8 text (utf8_intl.csv, from validate_cimport_helper.do), read with
+* encoding(utf-8) and with no encoding(), where both commands detect it
+assert_same_import using "temp/utf8_intl.csv", testname("UTF-8 international text") importopts(varnames(1))
+assert_same_import using "temp/utf8_intl.csv", testname("UTF-8 text without encoding() matches native") ///
+    importopts(varnames(1)) autoencoding
+capture cimport delimited using "temp/utf8_intl.csv", varnames(1) clear
+if _rc test_fail "UTF-8 detected without encoding()" "r(`=_rc')"
+else {
+    capture assert name[1] == "José García" & city[2] == "Zürich" & name[3] == "Søren Ørsted"
+    if _rc test_fail "UTF-8 detected without encoding()" "first names and cities read otherwise"
+    else test_pass "UTF-8 detected without encoding()"
+}
 
 * Very many duplicate headers
 file open fh using "temp/many_duplicate_headers.csv", write replace
@@ -1396,10 +1190,9 @@ file write fh "1,2,3,4,5,6,7,8,9,10" _n
 file write fh "11,12,13,14,15,16,17,18,19,20" _n
 file close fh
 
-assert_same_import_errtol using "temp/many_duplicate_headers.csv", testname("many duplicate headers")
+assert_same_import using "temp/many_duplicate_headers.csv", testname("many duplicate headers") importopts(varnames(1))
 
 * SECTION: Additional Pathological - Row/Structure Edge Cases
-print_section "Additional Pathological - Row/Structure Edge Cases"
 
 * Many consecutive empty rows
 file open fh using "temp/many_empty_rows.csv", write replace
@@ -1427,15 +1220,7 @@ file write fh "" _n
 file write fh "2,200" _n
 file close fh
 
-capture cimport delimited using "temp/many_blank_lines.csv", clear
-local cimport_rc = _rc
-local cimport_N = _N
-preserve
-capture import delimited using "temp/many_blank_lines.csv", clear
-local stata_rc = _rc
-restore
-if `cimport_rc' == `stata_rc' test_pass "many blank lines"
-else test_fail "many blank lines" "rc differ: stata=`stata_rc' cimport=`cimport_rc'"
+cio_error_test, name("many blank lines") cmd(delimited using "temp/many_blank_lines.csv", clear)
 
 * First data row is empty
 file open fh using "temp/first_data_empty.csv", write replace
@@ -1467,15 +1252,7 @@ file write fh "		" _n
 file write fh "3,300" _n
 file close fh
 
-capture cimport delimited using "temp/whitespace_rows.csv", clear
-local cimport_rc = _rc
-local cimport_N = _N
-preserve
-capture import delimited using "temp/whitespace_rows.csv", clear
-local stata_rc = _rc
-restore
-if `cimport_rc' == `stata_rc' test_pass "whitespace-only rows"
-else test_fail "whitespace-only rows" "rc differ: stata=`stata_rc' cimport=`cimport_rc'"
+cio_error_test, name("whitespace-only rows") cmd(delimited using "temp/whitespace_rows.csv", clear)
 
 * Very unbalanced data (first row has most cols)
 file open fh using "temp/unbalanced_first_wide.csv", write replace
@@ -1485,15 +1262,7 @@ file write fh "1,2" _n
 file write fh "1" _n
 file close fh
 
-capture cimport delimited using "temp/unbalanced_first_wide.csv", clear
-local cimport_rc = _rc
-local cimport_N = _N
-preserve
-capture import delimited using "temp/unbalanced_first_wide.csv", clear
-local stata_rc = _rc
-restore
-if `cimport_rc' == `stata_rc' test_pass "unbalanced (first wide)"
-else test_fail "unbalanced (first wide)" "rc differ: stata=`stata_rc' cimport=`cimport_rc'"
+cio_error_test, name("unbalanced (first wide)") cmd(delimited using "temp/unbalanced_first_wide.csv", clear)
 
 * Very unbalanced data (last row has most cols)
 file open fh using "temp/unbalanced_last_wide.csv", write replace
@@ -1503,33 +1272,16 @@ file write fh "4,5,6" _n
 file write fh "7,8,9,10,11,12,13,14,15" _n
 file close fh
 
-capture cimport delimited using "temp/unbalanced_last_wide.csv", clear
-local cimport_rc = _rc
-local cimport_N = _N
-preserve
-capture import delimited using "temp/unbalanced_last_wide.csv", clear
-local stata_rc = _rc
-restore
-if `cimport_rc' == `stata_rc' test_pass "unbalanced (last wide)"
-else test_fail "unbalanced (last wide)" "rc differ: stata=`stata_rc' cimport=`cimport_rc'"
+cio_error_test, name("unbalanced (last wide)") cmd(delimited using "temp/unbalanced_last_wide.csv", clear)
 
 * SECTION: Additional Pathological - File Format Edge Cases
-print_section "Additional Pathological - File Format Edge Cases"
 
 * File with only header (no newline after)
 file open fh using "temp/header_no_newline.csv", write replace
 file write fh "id,name,value"
 file close fh
 
-capture cimport delimited using "temp/header_no_newline.csv", clear
-local cimport_rc = _rc
-local cimport_N = _N
-preserve
-capture import delimited using "temp/header_no_newline.csv", clear
-local stata_rc = _rc
-restore
-if `cimport_rc' == `stata_rc' test_pass "header only no newline"
-else test_fail "header only no newline" "rc differ: stata=`stata_rc' cimport=`cimport_rc'"
+cio_error_test, name("header only no newline") cmd(delimited using "temp/header_no_newline.csv", clear)
 
 * Single value file (no delimiters)
 file open fh using "temp/single_value.csv", write replace
@@ -1546,15 +1298,7 @@ file write fh _char(239) _char(187) _char(191) "1,Alpha" _n
 file write fh "2,Beta" _n
 file close fh
 
-capture cimport delimited using "temp/bom_wrong_position.csv", clear
-local cimport_rc = _rc
-local cimport_N = _N
-preserve
-capture import delimited using "temp/bom_wrong_position.csv", clear
-local stata_rc = _rc
-restore
-if `cimport_rc' == `stata_rc' test_pass "BOM in data row"
-else test_fail "BOM in data row" "rc differ: stata=`stata_rc' cimport=`cimport_rc'"
+cio_error_test, name("BOM in data row") cmd(delimited using "temp/bom_wrong_position.csv", clear)
 
 * UTF-16BE BOM
 file open fh using "temp/utf16be_bom.csv", write replace
@@ -1563,15 +1307,7 @@ file write fh _char(0) _char(105) _char(0) _char(100) _char(0) _char(10)
 file write fh _char(0) _char(49) _char(0) _char(10)
 file close fh
 
-capture cimport delimited using "temp/utf16be_bom.csv", clear
-local cimport_rc = _rc
-local cimport_N = _N
-preserve
-capture import delimited using "temp/utf16be_bom.csv", clear
-local stata_rc = _rc
-restore
-if `cimport_rc' == `stata_rc' test_pass "UTF-16BE BOM"
-else test_fail "UTF-16BE BOM" "rc differ: stata=`stata_rc' cimport=`cimport_rc'"
+cio_error_test, name("UTF-16BE BOM") cmd(delimited using "temp/utf16be_bom.csv", clear)
 
 * File with only whitespace
 file open fh using "temp/only_whitespace.csv", write replace
@@ -1580,15 +1316,7 @@ file write fh "		" _n
 file write fh "  	  " _n
 file close fh
 
-capture cimport delimited using "temp/only_whitespace.csv", clear
-local cimport_rc = _rc
-local cimport_N = _N
-preserve
-capture import delimited using "temp/only_whitespace.csv", clear
-local stata_rc = _rc
-restore
-if `cimport_rc' == `stata_rc' test_pass "only whitespace file"
-else test_fail "only whitespace file" "rc differ: stata=`stata_rc' cimport=`cimport_rc'"
+cio_error_test, name("only whitespace file") cmd(delimited using "temp/only_whitespace.csv", clear)
 
 * File with only newlines
 file open fh using "temp/only_newlines.csv", write replace
@@ -1598,30 +1326,14 @@ file write fh "" _n
 file write fh "" _n
 file close fh
 
-capture cimport delimited using "temp/only_newlines.csv", clear
-local cimport_rc = _rc
-local cimport_N = _N
-preserve
-capture import delimited using "temp/only_newlines.csv", clear
-local stata_rc = _rc
-restore
-if `cimport_rc' == `stata_rc' test_pass "only newlines file"
-else test_fail "only newlines file" "rc differ: stata=`stata_rc' cimport=`cimport_rc'"
+cio_error_test, name("only newlines file") cmd(delimited using "temp/only_newlines.csv", clear)
 
 * Mixed CR and LF (old Mac + Unix style)
 file open fh using "temp/mixed_cr_lf.csv", write replace
 file write fh "id,value" _char(13) "1,100" _n "2,200" _char(13) "3,300" _n
 file close fh
 
-capture cimport delimited using "temp/mixed_cr_lf.csv", clear
-local cimport_rc = _rc
-local cimport_N = _N
-preserve
-capture import delimited using "temp/mixed_cr_lf.csv", clear
-local stata_rc = _rc
-restore
-if `cimport_rc' == `stata_rc' test_pass "mixed CR and LF"
-else test_fail "mixed CR and LF" "rc differ: stata=`stata_rc' cimport=`cimport_rc'"
+cio_error_test, name("mixed CR and LF") cmd(delimited using "temp/mixed_cr_lf.csv", clear)
 
 * File ending with multiple newlines
 file open fh using "temp/trailing_newlines.csv", write replace
@@ -1636,7 +1348,6 @@ file close fh
 assert_same_import using "temp/trailing_newlines.csv", testname("trailing newlines")
 
 * SECTION: Additional Pathological - Type Coercion Edge Cases
-print_section "Additional Pathological - Type Coercion"
 
 * Column starts as integer, becomes float
 file open fh using "temp/int_to_float.csv", write replace
@@ -1707,7 +1418,6 @@ file close fh
 assert_same_import using "temp/numeric_leading_space.csv", testname("numeric with leading spaces")
 
 * SECTION: Additional Pathological - Large/Stress Tests
-print_section "Additional Pathological - Stress Tests"
 
 * Very wide file (200 columns)
 file open fh using "temp/very_very_wide.csv", write replace
@@ -1767,7 +1477,6 @@ file close fh
 assert_same_import using "temp/large_sparse.csv", testname("large sparse (70% missing)")
 
 * SECTION: Real-World Data Patterns
-print_section "Real-World Data Patterns"
 
 * Log file format (timestamp, level, message)
 file open fh using "temp/log_format.csv", write replace
@@ -1883,11 +1592,10 @@ file close fh
 assert_same_import using "temp/employee_hr.csv", testname("employee HR data")
 
 * SECTION: Combined Options Tests
-print_section "Combined Options Tests"
 
 * rowrange + colrange + threads
-cimport_test using "temp/range_test.csv", testname("rowrange+colrange+threads") ///
-    importopts(rowrange(10:50) colrange(2:4) threads(4)) expectn(41) expectk(3)
+assert_same_import using "temp/range_test.csv", testname("rowrange+colrange+threads") ///
+    importopts(rowrange(10:50) colrange(2:4)) copts(threads(4))
 
 * varnames + case
 assert_same_import using "temp/mixedcase.csv", testname("varnames(1) + case(lower)") ///
@@ -1902,11 +1610,10 @@ assert_same_import using "temp/zipcodes.csv", testname("stringcols + asfloat") /
 * cause syntax issues in some Stata contexts.
 
 * Multiple options together
-cimport_test using "temp/large_10k.csv", testname("threads+asdouble+rowrange") ///
-    importopts(threads(4) asdouble rowrange(100:200)) expectn(101)
+assert_same_import using "temp/large_10k.csv", testname("threads+asdouble+rowrange") ///
+    importopts(asdouble rowrange(100:200)) copts(threads(4))
 
 * SECTION: Excel Import Tests
-print_section "Excel Import Tests"
 
 * Helper: assert_same_excel - Import with both methods and compare
 capture program drop assert_same_excel
@@ -1925,8 +1632,6 @@ program define assert_same_excel
     }
     tempfile stata_data
     quietly save `stata_data', replace
-    local stata_n = _N
-    local stata_k = c(k)
 
     * Import with cimport excel (keep clear option for cimport)
     clear
@@ -1937,119 +1642,10 @@ program define assert_same_excel
     }
     tempfile cimport_data
     quietly save `cimport_data', replace
-    local cimport_n = _N
-    local cimport_k = c(k)
 
-    * Check dimensions
-    if `stata_n' != `cimport_n' | `stata_k' != `cimport_k' {
-        test_fail "`testname'" "dimensions differ: Stata N=`stata_n' K=`stata_k', cimport N=`cimport_n' K=`cimport_k'"
-        exit
-    }
-
-    * Rename variables to generic names for positional comparison
-    use `stata_data', clear
-    quietly ds
-    local stata_vars `r(varlist)'
-    local nvars : word count `stata_vars'
-    local i = 1
-    foreach v of local stata_vars {
-        quietly rename `v' __cmp_s`i'
-        local i = `i' + 1
-    }
-    gen long __row = _n
-    tempfile stata_renamed
-    quietly save `stata_renamed', replace
-
-    use `cimport_data', clear
-    quietly ds
-    local cimport_vars `r(varlist)'
-    local i = 1
-    foreach v of local cimport_vars {
-        quietly rename `v' __cmp_c`i'
-        local i = `i' + 1
-    }
-    gen long __row = _n
-    merge 1:1 __row using `stata_renamed', nogen
-
-    * Compare each variable pair with tolerance fallback for numerics
-    local all_match = 1
-    local fail_reason ""
-    local min_sigfigs = 99
-
-    forvalues j = 1/`nvars' {
-        * Check types of both variables
-        capture confirm string variable __cmp_s`j'
-        local s_is_str = (_rc == 0)
-        capture confirm string variable __cmp_c`j'
-        local c_is_str = (_rc == 0)
-
-        if `s_is_str' != `c_is_str' {
-            * Type mismatch between Stata and cimport
-            local all_match = 0
-            local s_type = cond(`s_is_str', "string", "numeric")
-            local c_type = cond(`c_is_str', "string", "numeric")
-            local fail_reason "var `j' type mismatch: Stata=`s_type', cimport=`c_type'"
-            continue, break
-        }
-
-        if `s_is_str' == 1 {
-            * String variable - must be exactly equal
-            quietly count if __cmp_s`j' != __cmp_c`j'
-            if r(N) > 0 {
-                local all_match = 0
-                local fail_reason "string var `j' has `r(N)' mismatches"
-                continue, break
-            }
-        }
-        else {
-            * Numeric variable - compare with tolerance
-            quietly gen double __v1 = __cmp_s`j'
-            quietly gen double __v2 = __cmp_c`j'
-
-            quietly count if missing(__v1) != missing(__v2)
-            if r(N) > 0 {
-                local all_match = 0
-                local fail_reason "var `j' has `r(N)' missing value mismatches"
-                drop __v1 __v2
-                continue, break
-            }
-
-            quietly count if !missing(__v1) & !missing(__v2)
-            local n_pairs = r(N)
-            if `n_pairs' > 0 {
-                quietly gen double __rel = abs(__v1 - __v2) / max(abs(__v1), abs(__v2), 1e-300) if !missing(__v1) & !missing(__v2)
-                quietly summarize __rel
-                if r(max) != . & r(max) > 0 {
-                    local var_sf = -log10(r(max))
-                    if `var_sf' < `min_sigfigs' {
-                        local min_sigfigs = `var_sf'
-                    }
-                    if `var_sf' < $DEFAULT_SIGFIGS {
-                        local all_match = 0
-                        local sf_fmt : display %4.1f `var_sf'
-                        local fail_reason "var `j' has only `sf_fmt' sigfigs agreement"
-                        drop __v1 __v2 __rel
-                        continue, break
-                    }
-                }
-                drop __rel
-            }
-            drop __v1 __v2
-        }
-    }
-
-    if `all_match' == 1 {
-        if `min_sigfigs' < 99 {
-            local sf_fmt : display %4.1f `min_sigfigs'
-            test_pass "`testname' (min_sigfigs=`sf_fmt')"
-        }
-        else {
-            test_pass "`testname'"
-        }
-    }
-    else {
-        test_fail "`testname'" "`fail_reason'"
-    }
+    * Compare by position; numbers may differ past $DEFAULT_SIGFIGS
+    * significant figures
+    assert_same_positional `stata_data' `cimport_data', testname("`testname'") tolerance sigfigsname
 end
 
 * Helper: cimport_excel_test - Test cimport excel standalone
@@ -2225,7 +1821,6 @@ capture erase "temp/excel_uppercase.xlsx"
 * SECTION: Comprehensive Excel Import Round-Trip Tests
 * Creates xlsx files with Stata's export excel, then imports with both
 * Stata's import excel and cimport excel, comparing results.
-print_section "Comprehensive Excel Import Round-Trip Tests"
 
 * --- Real-World Datasets ---
 
@@ -2730,7 +2325,6 @@ capture erase "temp/xi_ecomm.xlsx"
 * SECTION: Intentional Error Tests
 * These tests verify that cimport returns the same error codes as import delimited
 * when given invalid inputs or error conditions.
-print_section "Intentional Error Tests"
 
 * File doesn't exist
 test_error_match, stata_cmd(import delimited using "nonexistent_file.csv", clear) ctools_cmd(cimport delimited using "nonexistent_file.csv", clear) testname("file doesn't exist")
@@ -2750,11 +2344,7 @@ clear
 file open test using "temp/empty_test.csv", write replace
 file close test
 capture import delimited using "temp/empty_test.csv", clear
-local stata_rc = _rc
-capture cimport delimited using "temp/empty_test.csv", clear
-local cimport_rc = _rc
-if `stata_rc' == `cimport_rc' test_pass "[error] empty file (rc=`stata_rc')"
-else test_fail "[error] empty file" "stata rc=`stata_rc', cimport rc=`cimport_rc'"
+cio_error_test, name("[error] empty file (rc=`=_rc')") cmd(delimited using "temp/empty_test.csv", clear)
 capture erase "temp/empty_test.csv"
 capture erase "temp/error_test.csv"
 
@@ -2766,7 +2356,6 @@ capture erase "temp/error_test.csv"
 * The hook $CTOOLS_cimport_fault = load fails the import with r(1), as Break
 * would, once the imported data are complete. Readers that, like the native
 * ones, clear the data before parsing leave an empty dataset in every mode.
-print_section "Rollback of Failed Imports"
 capture confirm file "tests/stata/lib/rollback_helpers.do"
 if !_rc do "tests/stata/lib/rollback_helpers.do"
 else do "rollback_helpers.do"
@@ -2890,7 +2479,6 @@ foreach ext in csv xlsx xls v8xpt {
 
 * Float or double for non-integer columns, as import delimited chooses: float
 * unless an integer value (every value past 2^53 is one) leaves the long range.
-print_section "Float and double storage"
 tempname fh
 file open `fh' using "temp/float_range.csv", write text replace
 file write `fh' "a,b,c,d,e,f,g,h,i,j,k,l,m" _n
@@ -2940,7 +2528,6 @@ set type float
 * temporary .dta. Each must match import delimited. The file has quoted
 * values with doubled quotes, CR LF inside quotes, a mostly empty column,
 * quotes inside an unquoted field, and one value longer than a macro holds.
-print_section "strL transfer"
 capture erase "temp/strl_transfer.csv"
 mata: __strl_q = char(34); __strl_eol = char(13) + char(10); ///
     __strl_fh = fopen("temp/strl_transfer.csv", "w"); fwrite(__strl_fh, "id,a,b,c" + __strl_eol); ///
@@ -2999,15 +2586,13 @@ capture erase "temp/strl_transfer.csv"
 
 * Regressions for bugs fixed on 2026-11-08;
 * each is compared with the native command.
-print_section "audit regressions"
 * A last line that ends in a delimiter, without a final line end, keeps its
 * empty last field: a lone delimiter is a row, not a blank line, and the
 * field can add a column.
-mata: __a_fh = fopen("temp/audit_lastdelim.csv", "w"); fwrite(__a_fh, "a,b" + char(10) + "1,2" + char(10) + ","); fclose(__a_fh)
-mata: __a_fh = fopen("temp/audit_lastwide.csv", "w"); fwrite(__a_fh, "1,2" + char(10) + "3,4,"); fclose(__a_fh)
-mata: __a_fh = fopen("temp/audit_lasttab.tsv", "w"); fwrite(__a_fh, "a" + char(9) + "b" + char(10) + "1" + char(9) + "2" + char(10) + char(9)); fclose(__a_fh)
-mata: __a_fh = fopen("temp/audit_lastcrlf.csv", "w"); fwrite(__a_fh, "a,b,c" + char(13) + char(10) + "1,2," + char(13) + char(10) + "3,4,"); fclose(__a_fh)
-mata: mata drop __a_fh
+mata: cio_write_file("temp/audit_lastdelim.csv", "a,b" + char(10) + "1,2" + char(10) + ",")
+mata: cio_write_file("temp/audit_lastwide.csv", "1,2" + char(10) + "3,4,")
+mata: cio_write_file("temp/audit_lasttab.tsv", "a" + char(9) + "b" + char(10) + "1" + char(9) + "2" + char(10) + char(9))
+mata: cio_write_file("temp/audit_lastcrlf.csv", "a,b,c" + char(13) + char(10) + "1,2," + char(13) + char(10) + "3,4,")
 assert_same_import using "temp/audit_lastdelim.csv", testname("last line a lone delimiter, no final line end")
 assert_same_import using "temp/audit_lastwide.csv", testname("last row ends in a delimiter, no final line end") ///
     importopts(varnames(nonames))
@@ -3017,8 +2602,7 @@ assert_same_import using "temp/audit_lastcrlf.csv", testname("CRLF rows ending i
     importopts(bindquotes(strict))
 
 * verbose has no load to time for a file with a header and no rows
-mata: __a_fh = fopen("temp/audit_header.csv", "w"); fwrite(__a_fh, "a,b" + char(10)); fclose(__a_fh)
-mata: mata drop __a_fh
+mata: cio_write_file("temp/audit_header.csv", "a,b" + char(10))
 import delimited using "temp/audit_header.csv", clear encoding(utf-8)
 local nn = _N
 local nk = c(k)
@@ -3027,8 +2611,7 @@ if !_rc & _N == `nn' & c(k) == `nk' test_pass "verbose on a header-only file"
 else test_fail "verbose on a header-only file" "rc=`=_rc', N=`=_N' k=`=c(k)' (native N=`nn' k=`nk')"
 
 * Native abbreviations: decimals() and groups()
-mata: __a_fh = fopen("temp/audit_eu.csv", "w"); fwrite(__a_fh, "a;b" + char(10) + "1.234,5;2" + char(10) + "7,25;3" + char(10)); fclose(__a_fh)
-mata: mata drop __a_fh
+mata: cio_write_file("temp/audit_eu.csv", "a;b" + char(10) + "1.234,5;2" + char(10) + "7,25;3" + char(10))
 assert_same_import using "temp/audit_eu.csv", testname("decimals() and groups() abbreviations") ///
     importopts(delimiters(";") decimals(,) groups(.))
 
@@ -3096,8 +2679,7 @@ capture erase "temp/audit_formats.xlsx"
 * Wrappers (audit batch D). $ in a sheet or file name reaches the reader as
 * typed (no second expansion of the command line).
 * (assert_same_import itself would expand the $, so these are inline.)
-mata: __a_fh = fopen("temp/audit_two.csv", "w"); fwrite(__a_fh, "a,b" + char(10) + "1,2" + char(10)); fclose(__a_fh)
-mata: mata drop __a_fh
+mata: cio_write_file("temp/audit_two.csv", "a,b" + char(10) + "1,2" + char(10))
 copy "temp/audit_two.csv" "temp/audit_dol\$lar.csv", replace
 import delimited using "temp/audit_two.csv", clear encoding(utf-8)
 tempfile native_two
@@ -3155,22 +2737,16 @@ else test_fail "no globals left after a failed import" `"rc=`rc', globals `left'
 * Option checks: return codes as native's (messages are native's too)
 foreach o in "maxquotedrows(abc)" "numericcols(0)" "numericcols(a)" "rowrange(5:2)" ///
     "rowrange(x)" "colrange(2:1)" "delimiters(foo)" {
-    capture import delimited using "temp/audit_two.csv", clear `o'
-    local nrc = _rc
-    capture cimport delimited using "temp/audit_two.csv", clear `o'
-    if _rc == `nrc' test_pass "option error code: `o'"
-    else test_fail "option error code: `o'" "cimport rc=`=_rc', native rc=`nrc'"
+    cio_error_test, name("option error code: `o'") cmd(delimited using "temp/audit_two.csv", clear `o')
 }
 * A negative maxquotedrows() sets no limit, as natively
-mata: __a_fh = fopen("temp/audit_mqr.csv", "w"); fwrite(__a_fh, "id,t" + char(10) + "1," + char(34) + 30 * ("x" + char(10)) + char(34) + char(10) + "2,y" + char(10)); fclose(__a_fh)
-mata: mata drop __a_fh
+mata: cio_write_file("temp/audit_mqr.csv", "id,t" + char(10) + "1," + char(34) + 30 * ("x" + char(10)) + char(34) + char(10) + "2,y" + char(10))
 assert_same_import using "temp/audit_mqr.csv", testname("maxquotedrows(-1) sets no limit") ///
     importopts(bindquotes(strict) maxquotedrows(-1))
 
 * Audit batch E. Unmatched-quote notes name the file line, as native's do:
 * blank lines and the rows varnames(#) skips count.
-mata: __a_fh = fopen("temp/audit_quote_lines.csv", "w"); fwrite(__a_fh, "junk" + char(10) + "a,b" + char(10) + char(10) + char(10) + "1,y" + char(10) + "2," + char(34) + "x" + char(10) + "3,z" + char(10)); fclose(__a_fh)
-mata: mata drop __a_fh
+mata: cio_write_file("temp/audit_quote_lines.csv", "junk" + char(10) + "a,b" + char(10) + char(10) + char(10) + "1,y" + char(10) + "2," + char(34) + "x" + char(10) + "3,z" + char(10))
 local quote_lines ""
 foreach w in import cimport {
     capture log close audit_quotes
@@ -3189,8 +2765,7 @@ else test_fail "unmatched quote notes name the file line" `"native [`quote_impor
 
 * varnames(#) names the row on file line # also under bindquotes(strict), when
 * a quoted field above it spans lines (and a row spanning line # is the header)
-mata: __a_fh = fopen("temp/audit_header_line.csv", "w"); fwrite(__a_fh, "p," + char(34) + "q" + char(10) + "r" + char(34) + ",s" + char(10) + "h1,h2,h3" + char(10) + "1,2,3" + char(10) + "4,5,6" + char(10)); fclose(__a_fh)
-mata: mata drop __a_fh
+mata: cio_write_file("temp/audit_header_line.csv", "p," + char(34) + "q" + char(10) + "r" + char(34) + ",s" + char(10) + "h1,h2,h3" + char(10) + "1,2,3" + char(10) + "4,5,6" + char(10))
 assert_same_import using "temp/audit_header_line.csv", testname("varnames(3), strict, a field spanning lines above") ///
     importopts(varnames(3) bindquotes(strict))
 assert_same_import using "temp/audit_header_line.csv", testname("varnames(2), strict, the header row spans line 2") ///
@@ -3234,8 +2809,7 @@ local f1_i 0
 foreach t in "a,b|1,2||3,4|" "a,b||1,2|3,4|" "a,b|1,2|||" "|a,b|1,2|" "a,b|1,2||3,4" "a|1||2|" {
     local ++f1_i
     capture erase "temp/audit_empty`f1_i'.csv"
-    mata: __a_fh = fopen("temp/audit_empty`f1_i'.csv", "w"); fwrite(__a_fh, subinstr(st_local("t"), "|", char(10))); fclose(__a_fh)
-    mata: mata drop __a_fh
+    mata: cio_write_file("temp/audit_empty`f1_i'.csv", subinstr(st_local("t"), "|", char(10)))
     foreach b in loose strict {
         assert_same_import using "temp/audit_empty`f1_i'.csv", testname("emptylines(include) `f1_i' `b'") ///
             importopts(emptylines(include) bindquotes(`b'))
@@ -3341,8 +2915,7 @@ foreach pair in "gap_all.xlsx gap_kind.xltx" "gap_all.xlsx gap_kind.xltm" "gap_a
     else test_fail "IO-11 excel content of `from' named `to'" "rc=`rc'"
     capture erase "temp/`to'"
 }
-mata: __a_fh = fopen("temp/gap_text.xlsx", "w"); fwrite(__a_fh, "a,b" + char(10)); fclose(__a_fh)
-mata: mata drop __a_fh
+mata: cio_write_file("temp/gap_text.xlsx", "a,b" + char(10))
 copy "temp/gap_text.xlsx" "temp/gap_text.dat", replace
 foreach f in gap_text.xlsx gap_text.dat {
     capture import excel using "temp/`f'", clear
@@ -3369,11 +2942,32 @@ foreach enc in latin1 l1 ISO8859_1 latin2 latin9 cyrillic greek hebrew arabic IS
     assert_same_import using "temp/gap_bytes.csv", testname("IO-07 encoding(`enc'), every byte") ///
         importopts(encoding(`enc') varnames(nonames) stringcols(_all))
 }
+* str# or strL: native uses strL when the widest value passes its integer
+* mean width by more than 74 bytes. The mean counts the data rows and one
+* more row of one byte; under rowrange() past an explicit header also the
+* first data row; without a header and with data from line 1, line 1 once
+* more under varnames(nonames), and not at all under an automatic header for
+* a stringcols() column. Widths around each mode's threshold:
+foreach n in 103 104 117 118 120 121 122 123 149 150 {
+    mata: cio_write_file("temp/strl_rule_`n'.csv", "hdr" + char(10) + 40 * "a" + char(10) + 20 * "a" + char(10) + `n' * "a" + char(10))
+    foreach opt in "varnames(1)" "varnames(nonames)" "" "stringcols(_all)" "varnames(nonames) stringcols(_all)" ///
+        "varnames(1) rowrange(3)" "varnames(1) rowrange(4)" "varnames(nonames) rowrange(2)" "rowrange(3)" {
+        assert_same_import using "temp/strl_rule_`n'.csv", testname("str# or strL, widest `n' bytes, `opt'") importopts(`opt')
+    }
+    capture erase "temp/strl_rule_`n'.csv"
+}
+* Under rowrange() with an explicit header, the rows between the header and
+* the range also set the string width
+mata: cio_write_file("temp/pre_range_width.csv", "hdr,k" + char(10) + 90 * "a" + ",1" + char(10) + 5 * "b" + ",2" + char(10) + 3 * "c" + ",3" + char(10) + "dd,4" + char(10))
+foreach opt in "rowrange(3)" "rowrange(4)" "rowrange(4:4)" "rowrange(5)" "rowrange(3) stringcols(_all)" {
+    assert_same_import using "temp/pre_range_width.csv", testname("string width from the rows before rowrange(), `opt'") importopts(varnames(1) `opt')
+}
+capture erase "temp/pre_range_width.csv"
+
 * Multi-byte charsets by a Java name (valid text: Japanese and Korean)
 capture erase "temp/gap_sjis.csv"
-mata: __a_fh = fopen("temp/gap_sjis.csv", "w"); fwrite(__a_fh, "a,b" + char(10) + char((147, 250)) + char((150, 123)) + ",1" + char(10)); fclose(__a_fh)
-mata: __a_fh = fopen("temp/gap_uhc.csv", "w"); fwrite(__a_fh, "a,b" + char(10) + char((199, 209)) + char((177, 219)) + ",2" + char(10)); fclose(__a_fh)
-mata: mata drop __a_fh
+mata: cio_write_file("temp/gap_sjis.csv", "a,b" + char(10) + char((147, 250)) + char((150, 123)) + ",1" + char(10))
+mata: cio_write_file("temp/gap_uhc.csv", "a,b" + char(10) + char((199, 209)) + char((177, 219)) + ",2" + char(10))
 foreach enc in windows-31j MS932 Shift_JIS sjis {
     assert_same_import using "temp/gap_sjis.csv", testname("IO-07 encoding(`enc')") importopts(encoding(`enc'))
 }
@@ -3478,11 +3072,7 @@ export sasxport5 * using "temp/gap_m1.xpt", vallabfile(none)
 keep in 1/3
 rename price cost
 export sasxport5 * using "temp/gap_m2.xpt", vallabfile(none)
-mata: __a_fh = fopen("temp/gap_m1.xpt", "r"); __a_one = fread(__a_fh, 1000000); fclose(__a_fh)
-mata: __a_fh = fopen("temp/gap_m2.xpt", "r"); __a_two = fread(__a_fh, 1000000); fclose(__a_fh)
-capture erase "temp/gap_multi.xpt"
-mata: __a_fh = fopen("temp/gap_multi.xpt", "w"); fwrite(__a_fh, __a_one + substr(__a_two, 241, .)); fclose(__a_fh)
-mata: mata drop __a_fh __a_one __a_two
+mata: cio_write_file("temp/gap_multi.xpt", cio_read_file("temp/gap_m1.xpt") + substr(cio_read_file("temp/gap_m2.xpt"), 241, .))
 foreach m in "" "member(gap_m2)" "member(GAP_M1)" {
     import sasxport5 "temp/gap_multi.xpt", describe `m'
     local want `"`r(N)' `r(k)' `r(size)' [`r(n_members)'] [`r(members)']"'
@@ -3536,9 +3126,7 @@ format day %td
 export dbase using `date_dbf', replace
 mata:
 __dbf_dates = ("20260231", "20260229", "20240229", "20260431", "20260430", "19000229", "20000229", "20260001", "20261301", "20260100", "20260132", "        ", "00000000", "1234    ", "2026011x", "20261231", "00000101", "00010101", "00991231", "01000101", "09991231", "10000101", "99991231", "15821010", "20260228", "20240228", "20240230", "20240231")
-__dbf_fh = fopen(st_local("date_dbf"), "r")
-__dbf_raw = fread(__dbf_fh, 100000)
-fclose(__dbf_fh)
+__dbf_raw = cio_read_file(st_local("date_dbf"))
 __dbf_h = ascii(substr(__dbf_raw,9,1)) + 256*ascii(substr(__dbf_raw,10,1))
 __dbf_r = ascii(substr(__dbf_raw,11,1)) + 256*ascii(substr(__dbf_raw,12,1))
 assert(__dbf_r == 9)
@@ -3546,18 +3134,18 @@ for (__dbf_i=1; __dbf_i<=cols(__dbf_dates); __dbf_i++) {
     __dbf_at = __dbf_h + (__dbf_i-1)*__dbf_r + 1
     __dbf_raw = substr(__dbf_raw,1,__dbf_at) + __dbf_dates[__dbf_i] + substr(__dbf_raw,__dbf_at+9,.)
 }
-unlink(st_local("date_dbf"))
-__dbf_fh = fopen(st_local("date_dbf"), "w")
-fwrite(__dbf_fh,__dbf_raw)
-fclose(__dbf_fh)
+cio_write_file(st_local("date_dbf"), __dbf_raw)
 end
 import dbase using `date_dbf', clear
 quietly save `date_expected', replace
-cimport dbase using `date_dbf', clear
-cf _all using `date_expected', all
-assert missing(day[1]) & missing(day[2]) & day[3] == td(29feb2024)
-test_pass "DBF invalid calendar dates and malformed date fields"
-mata: mata drop __dbf_dates __dbf_fh __dbf_raw __dbf_h __dbf_r __dbf_i __dbf_at
+capture noisily {
+    cimport dbase using `date_dbf', clear
+    cf _all using `date_expected', all
+    assert missing(day[1]) & missing(day[2]) & day[3] == td(29feb2024)
+}
+if _rc test_fail "DBF invalid calendar dates and malformed date fields" "r(`=_rc')"
+else test_pass "DBF invalid calendar dates and malformed date fields"
+mata: mata drop __dbf_dates __dbf_raw __dbf_h __dbf_r __dbf_i __dbf_at
 
 * Cleanup and summary
 
@@ -3582,10 +3170,10 @@ capture noisily {
     putexcel B5 = 7 C5 = 8 D5 = 9
     putexcel save
     import excel using "temp/cr_area.xlsx", cellrange(A3:D5) clear
-    local nn = _N
-    local nk = c(k)
+    tempfile cr_native
+    quietly save `cr_native'
     cimport excel using "temp/cr_area.xlsx", cellrange(A3:D5) clear
-    assert _N == `nn' & c(k) == `nk'
+    cf _all using `cr_native', all
     capture cimport excel using "temp/cr_area.xlsx", cellrange(A3:E5) clear
     capture import excel using "temp/cr_area.xlsx", cellrange(A3:E5) clear
     local nrc = _rc

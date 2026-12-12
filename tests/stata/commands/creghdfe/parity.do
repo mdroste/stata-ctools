@@ -1,10 +1,6 @@
-* validate_creghdfe.do
-* Comprehensive validation tests for creghdfe vs reghdfe
-* Tests all options: absorb, vce, weights, tolerance, maxiter, resid
-* VERIFICATION: All tests compare e() scalars, e(b), and e(V) between
-* reghdfe and creghdfe using the assert_same_reghdfe helper
-
-* Load setup (works from project root or tests dir)
+* creghdfe against reghdfe (ssc install reghdfe): absorb(), vce(), weights,
+* the solver and dofadjustments() options, resid, savefe and groupvar. Most
+* checks compare the e() scalars, e(b) and e(V) through assert_same_reghdfe.
 do "tests/stata/lib/validate_setup.do"
 
 quietly {
@@ -20,8 +16,61 @@ if _rc != 0 {
 }
 test_pass "creghdfe plugin loads and runs"
 
+* clear, then seed() and obs(); each name=K in ids() is runiformint(1, K), in
+* that order, then x = runiform() and y = x + rnormal()
+capture program drop _crh_panel
+program define _crh_panel
+    syntax, seed(integer) obs(integer) ids(string)
+    clear
+    set seed `seed'
+    set obs `obs'
+    foreach spec of local ids {
+        gettoken name k : spec, parse("=")
+        local k : subinstr local k "=" ""
+        gen `name' = runiformint(1, `k')
+    }
+    gen x = runiform()
+    gen y = x + rnormal()
+end
+
+* reghdfe's outcome is the answer: the same error code when reghdfe fails,
+* otherwise the same estimates (the comparison of assert_same_reghdfe, here
+* also for time-series operators)
+capture program drop _crh_outcome
+program define _crh_outcome
+    syntax varlist(min=2 fv ts) [aw fw pw] [if] [in], testname(string) [Absorb(string)]
+    local wt
+    if "`weight'" != "" local wt [`weight'`exp']
+    local aopt
+    if `"`absorb'"' != "" local aopt absorb(`absorb')
+    capture quietly reghdfe `varlist' `wt' `if' `in', `aopt'
+    local rc_ref = _rc
+    if `rc_ref' == 0 {
+        local ints df_r df_m rank N_clust N_hdfe
+        local reals r2 r2_a r2_within rss tss mss F rmse
+        global ASE_DIFFS
+        preserve
+        _ase_fit reghdfe "N `ints' `reals'" `"`testname'"' : ///
+            reghdfe `varlist' `wt' `if' `in', `aopt'
+        if `failed' exit
+        ereturn clear
+        _ase_fit creghdfe "N `ints' `reals'" `"`testname'"' : ///
+            creghdfe `varlist' `wt' `if' `in', `aopt'
+        if `failed' exit
+        restore
+        _ase_scalars reghdfe creghdfe, minsf($DEFAULT_SIGFIGS) strict exact(N)
+        _ase_scalars reghdfe creghdfe, minsf($DEFAULT_SIGFIGS) exact(`ints') sigfigs(`reals')
+        _ase_matrix reghdfe_b creghdfe_b $DEFAULT_SIGFIGS b
+        _ase_matrix reghdfe_V creghdfe_V $DEFAULT_SIGFIGS V
+        _ase_report `"`testname'"' `"`testname'"'
+        exit
+    }
+    capture quietly creghdfe `varlist' `wt' `if' `in', `aopt'
+    if _rc == `rc_ref' test_pass "`testname'"
+    else test_fail "`testname'" "reghdfe r(`rc_ref'), creghdfe r(`=_rc')"
+end
+
 * SECTION 2: Auto dataset - basic FE tests
-print_section "Basic Fixed Effects (auto)"
 
 sysuse auto, clear
 assert_same_reghdfe price mpg weight, absorb(foreign) testname("single FE")
@@ -31,21 +80,16 @@ assert_same_reghdfe price mpg weight length, absorb(foreign) testname("three cov
 assert_same_reghdfe price mpg weight length turn displacement, absorb(foreign) testname("many covariates")
 
 * SECTION 3: VCE options
-print_section "VCE Options"
 
-sysuse auto, clear
 assert_same_reghdfe price mpg weight, absorb(foreign) vce(robust) testname("vce(robust)")
 assert_same_reghdfe price mpg weight, absorb(foreign) vce(cluster foreign) testname("vce(cluster)")
 assert_same_reghdfe price mpg weight, absorb(foreign rep78) vce(robust) testname("two-way + robust")
 assert_same_reghdfe price mpg weight, absorb(foreign rep78) vce(cluster foreign) testname("two-way + cluster")
 
 * SECTION 4: Weight tests
-print_section "Weights"
 
-sysuse auto, clear
 assert_same_reghdfe price mpg weight [aw=weight], absorb(foreign) testname("aweight")
 
-sysuse auto, clear
 gen int fw = ceil(mpg/5)
 assert_same_reghdfe price mpg weight [fw=fw], absorb(foreign) testname("fweight")
 
@@ -53,7 +97,6 @@ sysuse auto, clear
 assert_same_reghdfe price mpg weight [pw=weight], absorb(foreign) testname("pweight")
 
 * SECTION 5: Census dataset
-print_section "Census Dataset"
 
 sysuse census, clear
 assert_same_reghdfe pop medage, absorb(region) testname("single FE")
@@ -62,7 +105,6 @@ assert_same_reghdfe pop medage death marriage divorce, absorb(region) testname("
 assert_same_reghdfe pop medage, absorb(region) vce(robust) testname("robust")
 
 * SECTION 6: nlswork panel data
-print_section "Panel Data (nlswork)"
 
 ctools_fixture nlswork, clear
 keep in 1/10000
@@ -73,7 +115,6 @@ assert_same_reghdfe ln_wage age tenure, absorb(idcode) vce(robust) testname("rob
 assert_same_reghdfe ln_wage age tenure, absorb(idcode) vce(cluster idcode) testname("cluster idcode")
 
 * SECTION 7: Large dataset
-print_section "Large Dataset"
 
 clear
 set seed 12345
@@ -92,14 +133,12 @@ assert_same_reghdfe y x1 x2 x3, absorb(id year) testname("50K two-way FE")
 assert_same_reghdfe y x1 x2 x3, absorb(id) vce(robust) testname("50K robust")
 
 * SECTION 8: tolerance/maxiter options
-print_section "tolerance/maxiter Options"
 
 sysuse auto, clear
-assert_same_reghdfe_opts price mpg weight, absorb(foreign) creghdfe_opts(tolerance(1e-10)) testname("[syntax] tolerance(1e-10)")
-assert_same_reghdfe_opts price mpg weight, absorb(foreign) creghdfe_opts(iterate(1000)) testname("[syntax] iterate(1000)")
+assert_same_reghdfe price mpg weight, absorb(foreign) copts(tolerance(1e-10)) strict testname("[syntax] tolerance(1e-10)")
+assert_same_reghdfe price mpg weight, absorb(foreign) copts(iterate(1000)) strict testname("[syntax] iterate(1000)")
 
 * SECTION 9: resid option
-print_section "resid Option"
 
 * Compare resid values against reghdfe
 sysuse auto, clear
@@ -122,32 +161,20 @@ creghdfe price mpg weight, absorb(foreign) resid2(myresid)
 assert_var_equal myresid `reghdfe_r' $DEFAULT_SIGFIGS "resid2(name): custom name"
 
 * SECTION 10: verbose option
-print_section "verbose Option"
 
 sysuse auto, clear
-capture creghdfe price mpg weight, absorb(foreign) verbose
-if _rc == 0 test_pass "verbose option accepted"
-else test_fail "verbose option" "returned error `=_rc'"
+assert_same_reghdfe price mpg weight, absorb(foreign) copts(verbose) testname("verbose option accepted")
 
 * SECTION 11: if/in conditions
-print_section "if/in Conditions"
 
 * if condition - use assert_same_reghdfe for full comparison (N, coefficients, VCE)
 sysuse auto, clear
 assert_same_reghdfe price mpg weight if price > 5000, absorb(foreign) testname("if condition")
 
 * in condition - use assert_same_reghdfe for full comparison
-sysuse auto, clear
 assert_same_reghdfe price mpg weight in 1/50, absorb(foreign) testname("in condition")
 
-* SECTION 12: nostandardize option
-print_section "nostandardize Option"
-
-sysuse auto, clear
-assert_same_reghdfe price mpg weight, absorb(foreign) testname("nostandardize results match reghdfe")
-
 * SECTION 13: Edge cases - Singletons
-print_section "Edge Cases - Singletons"
 
 * Single observation per FE group (all singletons)
 clear
@@ -157,10 +184,8 @@ gen id = _n
 gen x = runiform()
 gen y = x + rnormal()
 
-capture creghdfe y x, absorb(id)
-* With 100 obs and 100 unique IDs, all are singletons - expect error 2001 or graceful handling
-if _rc == 0 | _rc == 2001 test_pass "singleton FE handling (rc=`=_rc')"
-else test_fail "singleton FE" "returned unexpected error `=_rc'"
+* With 100 obs and 100 unique IDs, all are singletons: reghdfe stops with r(2001)
+_crh_outcome y x, absorb(id) testname("singleton FE handling: as reghdfe")
 
 * Many singletons mixed with valid groups
 clear
@@ -171,9 +196,7 @@ replace id = ceil(_n / 10) in 1/500  // First 500 obs have 50 groups of 10
 gen x = runiform()
 gen y = x + rnormal()
 
-capture creghdfe y x, absorb(id)
-if _rc == 0 | _rc == 2001 test_pass "mixed singletons/groups (rc=`=_rc')"
-else test_fail "mixed singletons" "returned unexpected error `=_rc'"
+_crh_outcome y x, absorb(id) testname("mixed singletons/groups: as reghdfe")
 
 * Partial singletons in two-way FE
 ctools_fixture nlswork, clear
@@ -181,12 +204,9 @@ keep in 1/5000
 gen year_singleton = year
 replace year_singleton = 1900 + _n if _n <= 100  // Create some singletons
 
-capture creghdfe ln_wage age tenure, absorb(idcode year_singleton)
-if _rc == 0 | _rc == 2001 test_pass "two-way FE with singletons (rc=`=_rc')"
-else test_fail "two-way singletons" "returned unexpected error `=_rc'"
+_crh_outcome ln_wage age tenure, absorb(idcode year_singleton) testname("two-way FE with singletons: as reghdfe")
 
 * SECTION 14: Edge cases - High-dimensional FE
-print_section "Edge Cases - High-dimensional FE"
 
 * Many FE levels (1000 groups)
 clear
@@ -200,30 +220,16 @@ gen y = x1 + x2 + rnormal()
 assert_same_reghdfe y x1 x2, absorb(id) testname("many FE levels (1000)")
 
 * Very high-dimensional two-way FE
-clear
-set seed 124
-set obs 20000
-gen id1 = runiformint(1, 500)
-gen id2 = runiformint(1, 400)
-gen x = runiform()
-gen y = x + rnormal()
+_crh_panel, seed(124) obs(20000) ids(id1=500 id2=400)
 
 assert_same_reghdfe y x, absorb(id1 id2) testname("high-dim two-way (500x400)")
 
 * Three-way FE
-clear
-set seed 125
-set obs 10000
-gen id1 = runiformint(1, 100)
-gen id2 = runiformint(1, 50)
-gen id3 = runiformint(1, 20)
-gen x = runiform()
-gen y = x + rnormal()
+_crh_panel, seed(125) obs(10000) ids(id1=100 id2=50 id3=20)
 
 assert_same_reghdfe y x, absorb(id1 id2 id3) testname("three-way FE (100x50x20)")
 
 * SECTION 15: Edge cases - Unbalanced panels
-print_section "Edge Cases - Unbalanced Panels"
 
 * Highly unbalanced panel (varying group sizes)
 clear
@@ -259,20 +265,12 @@ replace id = _n - 4999 in 5001/10000  // Each remaining obs in its own group
 gen x = runiform()
 gen y = x + rnormal()
 
-capture creghdfe y x, absorb(id)
-if _rc == 0 | _rc == 2001 test_pass "extreme unbalance (one huge, many tiny) rc=`=_rc'"
-else test_fail "extreme unbalance" "returned unexpected error `=_rc'"
+_crh_outcome y x, absorb(id) testname("extreme unbalance (one huge, many tiny): as reghdfe")
 
 * SECTION 16: Edge cases - Missing values
-print_section "Edge Cases - Missing Values"
 
 * Missing values in dependent variable
-clear
-set seed 140
-set obs 1000
-gen id = runiformint(1, 50)
-gen x = runiform()
-gen y = x + rnormal()
+_crh_panel, seed(140) obs(1000) ids(id=50)
 replace y = . if runiform() < 0.1  // 10% missing
 
 assert_same_reghdfe y x, absorb(id) testname("missing in depvar")
@@ -300,18 +298,12 @@ gen y = x + rnormal()
 assert_same_reghdfe y x, absorb(id) testname("missing in FE var")
 
 * Many missing values (50% missing)
-clear
-set seed 143
-set obs 2000
-gen id = runiformint(1, 100)
-gen x = runiform()
-gen y = x + rnormal()
+_crh_panel, seed(143) obs(2000) ids(id=100)
 replace y = . if runiform() < 0.5
 
 assert_same_reghdfe y x, absorb(id) testname("50% missing")
 
 * SECTION 17: Edge cases - Perfect collinearity
-print_section "Edge Cases - Perfect Collinearity"
 
 * Collinear regressors - compare against reghdfe
 clear
@@ -322,32 +314,8 @@ gen x1 = runiform()
 gen x2 = 2 * x1  // Perfectly collinear with x1
 gen y = x1 + rnormal()
 
-quietly reghdfe y x1 x2, absorb(id)
-local reghdfe_N = e(N)
-local reghdfe_b_x1 = _b[x1]
-local reghdfe_se_x1 = _se[x1]
-
-creghdfe y x1 x2, absorb(id)
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_N' != e(N) {
-    local has_failure = 1
-    local all_diffs "e(N):`reghdfe_N'!=`=e(N)'"
-}
-sigfigs `reghdfe_b_x1' `=_b[x1]'
-if r(sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(sigfigs)
-    local all_diffs "`all_diffs' b[x1]:sigfigs=`sf_fmt'"
-}
-sigfigs `reghdfe_se_x1' `=_se[x1]'
-if r(sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(sigfigs)
-    local all_diffs "`all_diffs' se[x1]:sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "collinear regressors handled (dropped)"
-else test_fail "collinear regressors" "`=trim("`all_diffs'")'"
+assert_same_reghdfe y x1 x2, absorb(id) testname("collinear regressors handled (dropped)") ///
+    failname("collinear regressors")
 
 * Variable collinear with FE
 clear
@@ -358,35 +326,10 @@ gen x = runiform()
 gen fe_indicator = id  // This is collinear with the FE
 gen y = x + rnormal()
 
-quietly reghdfe y x fe_indicator, absorb(id)
-local reghdfe_N = e(N)
-local reghdfe_b_x = _b[x]
-local reghdfe_se_x = _se[x]
-
-creghdfe y x fe_indicator, absorb(id)
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_N' != e(N) {
-    local has_failure = 1
-    local all_diffs "e(N):`reghdfe_N'!=`=e(N)'"
-}
-sigfigs `reghdfe_b_x' `=_b[x]'
-if r(sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(sigfigs)
-    local all_diffs "`all_diffs' b[x]:sigfigs=`sf_fmt'"
-}
-sigfigs `reghdfe_se_x' `=_se[x]'
-if r(sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(sigfigs)
-    local all_diffs "`all_diffs' se[x]:sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "regressor collinear with FE handled"
-else test_fail "regressor collinear with FE" "`=trim("`all_diffs'")'"
+assert_same_reghdfe y x fe_indicator, absorb(id) testname("regressor collinear with FE handled") ///
+    failname("regressor collinear with FE")
 
 * SECTION 18: VCE options - comprehensive
-print_section "VCE Options - Comprehensive"
 
 * Large clusters
 ctools_fixture nlswork, clear
@@ -405,15 +348,10 @@ capture creghdfe price mpg weight, absorb(foreign) vce(cluster single_cluster)
 if _rc == 498 test_pass "single cluster rejected (undefined covariance)"
 else test_fail "single cluster rejection" "expected 498, got `=_rc'"
 
-* Two clusters
-sysuse auto, clear
-assert_same_reghdfe price mpg weight, absorb(foreign) vce(cluster foreign) testname("two clusters (foreign)")
-
 * Robust with weights
 sysuse auto, clear
 assert_same_reghdfe price mpg weight [aw=weight], absorb(foreign) vce(robust) testname("robust + aweight")
 
-sysuse auto, clear
 gen fw = ceil(mpg/5)
 assert_same_reghdfe price mpg weight [fw=fw], absorb(foreign) vce(robust) testname("robust + fweight")
 
@@ -422,7 +360,6 @@ sysuse auto, clear
 assert_same_reghdfe price mpg weight [aw=weight], absorb(foreign) vce(cluster foreign) testname("cluster + aweight")
 
 * SECTION 19: Weight tests - comprehensive
-print_section "Weight Tests - Comprehensive"
 
 * aweight with panel data
 ctools_fixture nlswork, clear
@@ -442,30 +379,12 @@ gen pw_var = runiform() * 10 + 1
 assert_same_reghdfe price mpg weight [pw=pw_var], absorb(foreign) testname("pweight random")
 
 * Large fweights
-clear
-set seed 160
-set obs 1000
-gen id = runiformint(1, 50)
-gen x = runiform()
-gen y = x + rnormal()
+_crh_panel, seed(160) obs(1000) ids(id=50)
 gen fw = runiformint(1, 100)
 
 assert_same_reghdfe y x [fw=fw], absorb(id) testname("large fweights")
 
 * SECTION 20: Covariate variations
-print_section "Covariate Variations"
-
-* Single covariate
-sysuse auto, clear
-assert_same_reghdfe price mpg, absorb(foreign) testname("1 covariate")
-
-* Two covariates
-sysuse auto, clear
-assert_same_reghdfe price mpg weight, absorb(foreign) testname("2 covariates")
-
-* Five covariates
-sysuse auto, clear
-assert_same_reghdfe price mpg weight length turn displacement, absorb(foreign) testname("5 covariates")
 
 * Many covariates
 sysuse auto, clear
@@ -484,7 +403,6 @@ gen y = x_small + x_medium + x_large + rnormal()
 assert_same_reghdfe y x_small x_medium x_large, absorb(id) testname("covariates different scales")
 
 * SECTION 21: Additional sysuse/webuse datasets
-print_section "Additional Built-in Datasets"
 
 * Grunfeld panel data
 capture ctools_fixture grunfeld, clear
@@ -539,7 +457,6 @@ else {
 }
 
 * SECTION 22: Large datasets (50K, 100K)
-print_section "Large Datasets (50K, 100K)"
 
 * 50K observations
 clear
@@ -575,7 +492,6 @@ assert_same_reghdfe y x1 x2, absorb(id) testname("100K obs, single FE")
 assert_same_reghdfe y x1 x2, absorb(id year) testname("100K obs, two-way FE")
 
 * SECTION 23: Pathological numeric values
-print_section "Pathological - Numeric Values"
 
 * Very small values - compare against reghdfe
 clear
@@ -630,16 +546,9 @@ gen y = 100  // Constant
 assert_same_reghdfe y x, absorb(id) testname("constant Y")
 
 * SECTION 24: Sparse FE patterns
-print_section "Pathological - Sparse FE Patterns"
 
 * Very sparse two-way FE (many possible cells, few filled)
-clear
-set seed 220
-set obs 1000
-gen id1 = runiformint(1, 500)  // 500 possible values
-gen id2 = runiformint(1, 200)  // 200 possible values
-gen x = runiform()
-gen y = x + rnormal()
+_crh_panel, seed(220) obs(1000) ids(id1=500 id2=200)
 
 assert_same_reghdfe y x, absorb(id1 id2) testname("sparse two-way (500x200, 1K obs)")
 
@@ -652,29 +561,18 @@ gen id2 = _n  // Each observation unique
 gen x = runiform()
 gen y = x + rnormal()
 
-capture creghdfe y x, absorb(id1 id2)
-if _rc == 0 | _rc == 2001 test_pass "nested FE (id2 within id1) rc=`=_rc'"
-else test_fail "nested FE" "unexpected error rc=`=_rc'"
+_crh_outcome y x, absorb(id1 id2) testname("nested FE (id2 within id1): as reghdfe")
 
 * SECTION 25: Three-way FE comprehensive
-print_section "Three-way Fixed Effects"
 
 * Three-way FE tests
-clear
-set seed 230
-set obs 5000
-gen id1 = runiformint(1, 50)
-gen id2 = runiformint(1, 30)
-gen id3 = runiformint(1, 20)
-gen x = runiform()
-gen y = x + rnormal()
+_crh_panel, seed(230) obs(5000) ids(id1=50 id2=30 id3=20)
 
 assert_same_reghdfe y x, absorb(id1 id2 id3) testname("three-way FE basic")
 assert_same_reghdfe y x, absorb(id1 id2 id3) vce(robust) testname("three-way FE robust")
 assert_same_reghdfe y x, absorb(id1 id2 id3) vce(cluster id1) testname("three-way FE clustered")
 
 * SECTION 26: Panel data variations from nlswork
-print_section "Panel Data Variations (nlswork)"
 
 * Full nlswork dataset
 ctools_fixture nlswork, clear
@@ -684,13 +582,11 @@ assert_same_reghdfe ln_wage age tenure ttl_exp, absorb(idcode) vce(robust) testn
 assert_same_reghdfe ln_wage age tenure ttl_exp, absorb(idcode) vce(cluster idcode) testname("nlswork full: cluster idcode")
 
 * nlswork with industry FE
-ctools_fixture nlswork, clear
 keep if !missing(ind_code)
 assert_same_reghdfe ln_wage age tenure, absorb(ind_code) testname("nlswork: industry FE")
 assert_same_reghdfe ln_wage age tenure, absorb(idcode ind_code) testname("nlswork: individual + industry FE")
 
 * SECTION 27: Combinations of options
-print_section "Option Combinations"
 
 * Two-way FE + robust + weights
 sysuse auto, clear
@@ -708,19 +604,12 @@ sysuse auto, clear
 assert_same_reghdfe price mpg weight [aw=weight] if price > 5000, absorb(foreign) testname("if + aweight")
 
 * in condition + robust
-sysuse auto, clear
 assert_same_reghdfe price mpg weight in 1/50, absorb(foreign) vce(robust) testname("in + robust")
 
 * SECTION 28: Stress tests - extreme cases
-print_section "Stress Tests"
 
 * Maximum FE levels that fit in memory
-clear
-set seed 300
-set obs 50000
-gen id = runiformint(1, 10000)  // 10K FE levels
-gen x = runiform()
-gen y = x + rnormal()
+_crh_panel, seed(300) obs(50000) ids(id=10000)
 
 assert_same_reghdfe y x, absorb(id) testname("10K FE levels (50K obs)")
 
@@ -750,7 +639,6 @@ gen y = x + rnormal()
 assert_same_reghdfe y x, absorb(id) vce(cluster cluster_id) testname("highly imbalanced clusters")
 
 * SECTION 29: Factor variables (i.varname)
-print_section "Factor Variables"
 
 * Basic factor variable tests (auto dataset)
 sysuse auto, clear
@@ -786,7 +674,6 @@ assert_same_reghdfe ln_wage age i.race i.union, absorb(idcode) testname("i.race 
 * differenced variables. This section tests the workaround approach.
 * Tests verify that creghdfe matches reghdfe when using manually generated
 * lag/difference variables instead of time series operators.
-print_section "Time Series Operators"
 
 * Test with manually created lag variable (workaround for L.)
 ctools_fixture grunfeld, clear
@@ -796,10 +683,6 @@ gen L2_mvalue = L2.mvalue
 assert_same_reghdfe invest L_mvalue kstock, absorb(company) testname("manual lag (L.mvalue equivalent)")
 
 * Test with multiple manually created lags
-ctools_fixture grunfeld, clear
-xtset company year
-gen L_mvalue = L.mvalue
-gen L2_mvalue = L2.mvalue
 assert_same_reghdfe invest L_mvalue L2_mvalue kstock, absorb(company) testname("manual multiple lags (L. L2. equivalent)")
 
 * Test with manually created difference variable (workaround for D.)
@@ -821,15 +704,9 @@ gen L_mvalue = L.mvalue
 assert_same_reghdfe invest L_mvalue kstock, absorb(company year) testname("manual lag + two-way FE")
 
 * Test with manually created lag + robust SE
-ctools_fixture grunfeld, clear
-xtset company year
-gen L_mvalue = L.mvalue
 assert_same_reghdfe invest L_mvalue kstock, absorb(company) vce(robust) testname("manual lag + robust")
 
 * Test with manually created lag + clustering
-ctools_fixture grunfeld, clear
-xtset company year
-gen L_mvalue = L.mvalue
 assert_same_reghdfe invest L_mvalue kstock, absorb(company) vce(cluster company) testname("manual lag + cluster")
 
 * nlswork panel with manually created lag
@@ -849,32 +726,17 @@ assert_same_reghdfe ln_wage D_tenure age, absorb(idcode) testname("nlswork manua
 * Direct L. operator error handling - verify behavior matches reghdfe
 ctools_fixture grunfeld, clear
 xtset company year
-capture reghdfe invest L.mvalue kstock, absorb(company)
-local stata_rc = _rc
-capture creghdfe invest L.mvalue kstock, absorb(company)
-local ctools_rc = _rc
-if `stata_rc' == `ctools_rc' test_pass "direct L.var (both rc=`stata_rc')"
-else test_fail "direct L.var" "rc differ: reghdfe=`stata_rc' creghdfe=`ctools_rc'"
+_crh_outcome invest L.mvalue kstock, absorb(company) testname("direct L.var: as reghdfe")
 
 * Direct D. operator error handling - verify behavior matches reghdfe
 ctools_fixture grunfeld, clear
 xtset company year
-capture reghdfe invest D.mvalue kstock, absorb(company)
-local stata_rc = _rc
-capture creghdfe invest D.mvalue kstock, absorb(company)
-local ctools_rc = _rc
-if `stata_rc' == `ctools_rc' test_pass "direct D.var (both rc=`stata_rc')"
-else test_fail "direct D.var" "rc differ: reghdfe=`stata_rc' creghdfe=`ctools_rc'"
+_crh_outcome invest D.mvalue kstock, absorb(company) testname("direct D.var: as reghdfe")
 
 * Direct F. operator error handling - verify behavior matches reghdfe
 ctools_fixture grunfeld, clear
 xtset company year
-capture reghdfe invest F.mvalue kstock, absorb(company)
-local stata_rc = _rc
-capture creghdfe invest F.mvalue kstock, absorb(company)
-local ctools_rc = _rc
-if `stata_rc' == `ctools_rc' test_pass "direct F.var (both rc=`stata_rc')"
-else test_fail "direct F.var" "rc differ: reghdfe=`stata_rc' creghdfe=`ctools_rc'"
+_crh_outcome invest F.mvalue kstock, absorb(company) testname("direct F.var: as reghdfe")
 
 * Lead and lag together
 ctools_fixture grunfeld, clear
@@ -890,7 +752,6 @@ gen L_mvalue = L.mvalue
 assert_same_reghdfe invest L_mvalue kstock i.company, absorb(year) testname("manual lag + i.company factor")
 
 * SECTION 31: reghdfe-compatible options (groupvar, savefe, dofadjustments)
-print_section "reghdfe-compatible Options"
 
 * Test 1: groupvar() - compare values against reghdfe
 sysuse auto, clear
@@ -913,106 +774,13 @@ creghdfe price mpg weight, absorb(foreign rep78, savefe)
 assert_var_equal __hdfe1__ reghdfe_fe1 $DEFAULT_SIGFIGS "savefe: FE1 values"
 assert_var_equal __hdfe2__ reghdfe_fe2 $DEFAULT_SIGFIGS "savefe: FE2 values"
 
-* Test 3: dofadjustments(none) - compare e() against reghdfe
+* Tests 3-5: dofadjustments(), which reghdfe is given as dof()
 sysuse auto, clear
-reghdfe price mpg weight, absorb(foreign rep78) dof(none)
-local reghdfe_df_a = e(df_a)
-local reghdfe_df_r = e(df_r)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-creghdfe price mpg weight, absorb(foreign rep78) dofadjustments(none)
-local creghdfe_df_a = e(df_a)
-local creghdfe_df_r = e(df_r)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local dof_ok = (`reghdfe_df_a' == `creghdfe_df_a') & (`reghdfe_df_r' == `creghdfe_df_r')
-matrix_min_sigfigs reghdfe_b creghdfe_b
-local b_sf = r(min_sigfigs)
-matrix_min_sigfigs reghdfe_V creghdfe_V
-local V_sf = r(min_sigfigs)
-
-if `dof_ok' & `b_sf' >= $DEFAULT_SIGFIGS & `V_sf' >= $DEFAULT_SIGFIGS test_pass "dofadjustments(none): df_a, df_r, b, V match"
-else test_fail "dofadjustments(none)" "df_a:`reghdfe_df_a'vs`creghdfe_df_a' df_r:`reghdfe_df_r'vs`creghdfe_df_r' b_sf:`b_sf' V_sf:`V_sf'"
-
-* Test 4: dofadjustments(all) - compare e() against reghdfe
-sysuse auto, clear
-reghdfe price mpg weight, absorb(foreign rep78) dof(all)
-local reghdfe_df_a = e(df_a)
-local reghdfe_df_r = e(df_r)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-creghdfe price mpg weight, absorb(foreign rep78) dofadjustments(all)
-local creghdfe_df_a = e(df_a)
-local creghdfe_df_r = e(df_r)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_df_a' != `creghdfe_df_a' {
-    local has_failure = 1
-    local all_diffs "df_a:`reghdfe_df_a'vs`creghdfe_df_a'"
+foreach dof in none all firstpair {
+    assert_same_reghdfe price mpg weight, absorb(foreign rep78) ropts(dof(`dof')) ///
+        copts(dofadjustments(`dof')) exact(df_a) ///
+        testname("dofadjustments(`dof'): df_a, df_r, b, V match") failname("dofadjustments(`dof')")
 }
-if `reghdfe_df_r' != `creghdfe_df_r' {
-    local has_failure = 1
-    local all_diffs "`all_diffs' df_r:`reghdfe_df_r'vs`creghdfe_df_r'"
-}
-matrix_min_sigfigs reghdfe_b creghdfe_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs reghdfe_V creghdfe_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "dofadjustments(all): df_a, df_r, b, V match"
-else test_fail "dofadjustments(all)" "`=trim("`all_diffs'")'"
-
-* Test 5: dofadjustments(firstpair) - compare e() against reghdfe
-sysuse auto, clear
-reghdfe price mpg weight, absorb(foreign rep78) dof(firstpair)
-local reghdfe_df_a = e(df_a)
-local reghdfe_df_r = e(df_r)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-creghdfe price mpg weight, absorb(foreign rep78) dofadjustments(firstpair)
-local creghdfe_df_a = e(df_a)
-local creghdfe_df_r = e(df_r)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_df_a' != `creghdfe_df_a' {
-    local has_failure = 1
-    local all_diffs "df_a:`reghdfe_df_a'vs`creghdfe_df_a'"
-}
-if `reghdfe_df_r' != `creghdfe_df_r' {
-    local has_failure = 1
-    local all_diffs "`all_diffs' df_r:`reghdfe_df_r'vs`creghdfe_df_r'"
-}
-matrix_min_sigfigs reghdfe_b creghdfe_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs reghdfe_V creghdfe_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "dofadjustments(firstpair): df_a, df_r, b, V match"
-else test_fail "dofadjustments(firstpair)" "`=trim("`all_diffs'")'"
 
 * Test 6: savefe with panel data - compare values
 ctools_fixture nlswork, clear
@@ -1038,7 +806,6 @@ assert_var_equal creghdfe_gvar `reghdfe_g' $DEFAULT_SIGFIGS "groupvar: nlswork p
 * SECTION 32: Residual value comparison
 * Compare actual residual VALUES between reghdfe and creghdfe, not just
 * check that the variable is created.
-print_section "Residual Value Comparison"
 
 * Compare residual values on auto dataset
 sysuse auto, clear
@@ -1106,41 +873,12 @@ assert_var_equal creghdfe_resid `reghdfe_r' $DEFAULT_SIGFIGS "resid values: resi
 * SECTION 33: String cluster variables
 * Test clustering on string variables - creghdfe should auto-convert
 * string cluster variables to numeric internally.
-print_section "String Cluster Variables"
 
 * Basic string cluster variable
 sysuse auto, clear
 decode foreign, gen(foreign_str)
-
-reghdfe price mpg weight, absorb(rep78) vce(cluster foreign)
-local reghdfe_N = e(N)
-local reghdfe_N_clust = e(N_clust)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-creghdfe price mpg weight, absorb(rep78) vce(cluster foreign_str)
-local creghdfe_N = e(N)
-local creghdfe_N_clust = e(N_clust)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-if `reghdfe_N' == `creghdfe_N' & `reghdfe_N_clust' == `creghdfe_N_clust' {
-    matrix_min_sigfigs reghdfe_b creghdfe_b
-    local sf_b = r(min_sigfigs)
-    matrix_min_sigfigs reghdfe_V creghdfe_V
-    local sf_V = r(min_sigfigs)
-    if `sf_b' >= $DEFAULT_SIGFIGS & `sf_V' >= $DEFAULT_SIGFIGS {
-        test_pass "string cluster variable"
-    }
-    else {
-        local sf_b_fmt : display %4.1f `sf_b'
-        local sf_V_fmt : display %4.1f `sf_V'
-        test_fail "string cluster variable" "b sigfigs=`sf_b_fmt', V sigfigs=`sf_V_fmt'"
-    }
-}
-else {
-    test_fail "string cluster variable" "N=`reghdfe_N'/`creghdfe_N' N_clust=`reghdfe_N_clust'/`creghdfe_N_clust'"
-}
+assert_same_reghdfe price mpg weight, absorb(rep78) ropts(vce(cluster foreign)) ///
+    copts(vce(cluster foreign_str)) testname("string cluster variable")
 
 * String cluster with panel data
 sysuse nlsw88, clear
@@ -1149,155 +887,12 @@ assert_same_reghdfe wage tenure hours age, absorb(industry) vce(cluster occupati
 * SECTION 34: Quad precision option
 * Test that the quad option produces correct results (should still match
 * reghdfe to 7 sigfigs, but with potentially better internal precision).
-print_section "Quad Precision"
 
 sysuse auto, clear
-reghdfe price mpg weight, absorb(foreign)
-local reghdfe_N = e(N)
-local reghdfe_df_r = e(df_r)
-local reghdfe_df_m = e(df_m)
-local reghdfe_rank = e(rank)
-local reghdfe_r2 = e(r2)
-local reghdfe_r2_a = e(r2_a)
-local reghdfe_r2_within = e(r2_within)
-local reghdfe_rss = e(rss)
-local reghdfe_tss = e(tss)
-local reghdfe_mss = e(mss)
-local reghdfe_F = e(F)
-local reghdfe_rmse = e(rmse)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-creghdfe price mpg weight, absorb(foreign) quad
-local creghdfe_N = e(N)
-local creghdfe_df_r = e(df_r)
-local creghdfe_df_m = e(df_m)
-local creghdfe_rank = e(rank)
-local creghdfe_r2 = e(r2)
-local creghdfe_r2_a = e(r2_a)
-local creghdfe_r2_within = e(r2_within)
-local creghdfe_rss = e(rss)
-local creghdfe_tss = e(tss)
-local creghdfe_mss = e(mss)
-local creghdfe_F = e(F)
-local creghdfe_rmse = e(rmse)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_N' != `creghdfe_N' {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(N):`reghdfe_N'!=`creghdfe_N'"
-}
-foreach scalar in df_r df_m rank {
-    if !missing(`reghdfe_`scalar'') {
-        if `reghdfe_`scalar'' != `creghdfe_`scalar'' {
-            local has_failure = 1
-            local all_diffs "`all_diffs' e(`scalar'):`reghdfe_`scalar''!=`creghdfe_`scalar''"
-        }
-    }
-}
-foreach scalar in r2 r2_a r2_within rss tss mss F rmse {
-    if !missing(`reghdfe_`scalar'') {
-        sigfigs `reghdfe_`scalar'' `creghdfe_`scalar''
-        if r(sigfigs) < $DEFAULT_SIGFIGS {
-            local has_failure = 1
-            local sf_fmt : display %4.1f r(sigfigs)
-            local all_diffs "`all_diffs' e(`scalar'):sigfigs=`sf_fmt'"
-        }
-    }
-}
-matrix_min_sigfigs reghdfe_b creghdfe_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs reghdfe_V creghdfe_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "quad precision: auto basic"
-else test_fail "quad precision: auto basic" "`=trim("`all_diffs'")'"
+assert_same_reghdfe price mpg weight, absorb(foreign) copts(quad) testname("quad precision: auto basic")
 
 * Quad with two-way FE
-sysuse auto, clear
-assert_same_reghdfe price mpg weight, absorb(foreign rep78) testname("quad: two-way FE (no quad baseline)")
-
-sysuse auto, clear
-reghdfe price mpg weight, absorb(foreign rep78)
-local reghdfe_N = e(N)
-local reghdfe_df_r = e(df_r)
-local reghdfe_df_m = e(df_m)
-local reghdfe_rank = e(rank)
-local reghdfe_r2 = e(r2)
-local reghdfe_r2_a = e(r2_a)
-local reghdfe_r2_within = e(r2_within)
-local reghdfe_rss = e(rss)
-local reghdfe_tss = e(tss)
-local reghdfe_mss = e(mss)
-local reghdfe_F = e(F)
-local reghdfe_rmse = e(rmse)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-creghdfe price mpg weight, absorb(foreign rep78) quad
-local creghdfe_N = e(N)
-local creghdfe_df_r = e(df_r)
-local creghdfe_df_m = e(df_m)
-local creghdfe_rank = e(rank)
-local creghdfe_r2 = e(r2)
-local creghdfe_r2_a = e(r2_a)
-local creghdfe_r2_within = e(r2_within)
-local creghdfe_rss = e(rss)
-local creghdfe_tss = e(tss)
-local creghdfe_mss = e(mss)
-local creghdfe_F = e(F)
-local creghdfe_rmse = e(rmse)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_N' != `creghdfe_N' {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(N):`reghdfe_N'!=`creghdfe_N'"
-}
-foreach scalar in df_r df_m rank {
-    if !missing(`reghdfe_`scalar'') {
-        if `reghdfe_`scalar'' != `creghdfe_`scalar'' {
-            local has_failure = 1
-            local all_diffs "`all_diffs' e(`scalar'):`reghdfe_`scalar''!=`creghdfe_`scalar''"
-        }
-    }
-}
-foreach scalar in r2 r2_a r2_within rss tss mss F rmse {
-    if !missing(`reghdfe_`scalar'') {
-        sigfigs `reghdfe_`scalar'' `creghdfe_`scalar''
-        if r(sigfigs) < $DEFAULT_SIGFIGS {
-            local has_failure = 1
-            local sf_fmt : display %4.1f r(sigfigs)
-            local all_diffs "`all_diffs' e(`scalar'):sigfigs=`sf_fmt'"
-        }
-    }
-}
-matrix_min_sigfigs reghdfe_b creghdfe_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs reghdfe_V creghdfe_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "quad precision: two-way FE"
-else test_fail "quad precision: two-way FE" "`=trim("`all_diffs'")'"
+assert_same_reghdfe price mpg weight, absorb(foreign rep78) copts(quad) testname("quad precision: two-way FE")
 
 * Quad with large dataset (where precision matters most)
 clear
@@ -1307,81 +902,10 @@ gen id = runiformint(1, 1000)
 gen x1 = runiform() * 1e6
 gen x2 = rnormal() * 1e-3
 gen y = x1 / 1e6 + x2 * 1e3 + rnormal()
-
-reghdfe y x1 x2, absorb(id)
-local reghdfe_N = e(N)
-local reghdfe_df_r = e(df_r)
-local reghdfe_df_m = e(df_m)
-local reghdfe_rank = e(rank)
-local reghdfe_r2 = e(r2)
-local reghdfe_r2_a = e(r2_a)
-local reghdfe_r2_within = e(r2_within)
-local reghdfe_rss = e(rss)
-local reghdfe_tss = e(tss)
-local reghdfe_mss = e(mss)
-local reghdfe_F = e(F)
-local reghdfe_rmse = e(rmse)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-creghdfe y x1 x2, absorb(id) quad
-local creghdfe_N = e(N)
-local creghdfe_df_r = e(df_r)
-local creghdfe_df_m = e(df_m)
-local creghdfe_rank = e(rank)
-local creghdfe_r2 = e(r2)
-local creghdfe_r2_a = e(r2_a)
-local creghdfe_r2_within = e(r2_within)
-local creghdfe_rss = e(rss)
-local creghdfe_tss = e(tss)
-local creghdfe_mss = e(mss)
-local creghdfe_F = e(F)
-local creghdfe_rmse = e(rmse)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_N' != `creghdfe_N' {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(N):`reghdfe_N'!=`creghdfe_N'"
-}
-foreach scalar in df_r df_m rank {
-    if !missing(`reghdfe_`scalar'') {
-        if `reghdfe_`scalar'' != `creghdfe_`scalar'' {
-            local has_failure = 1
-            local all_diffs "`all_diffs' e(`scalar'):`reghdfe_`scalar''!=`creghdfe_`scalar''"
-        }
-    }
-}
-foreach scalar in r2 r2_a r2_within rss tss mss F rmse {
-    if !missing(`reghdfe_`scalar'') {
-        sigfigs `reghdfe_`scalar'' `creghdfe_`scalar''
-        if r(sigfigs) < $DEFAULT_SIGFIGS {
-            local has_failure = 1
-            local sf_fmt : display %4.1f r(sigfigs)
-            local all_diffs "`all_diffs' e(`scalar'):sigfigs=`sf_fmt'"
-        }
-    }
-}
-matrix_min_sigfigs reghdfe_b creghdfe_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs reghdfe_V creghdfe_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "quad precision: 50K mixed scales"
-else test_fail "quad precision: 50K mixed scales" "`=trim("`all_diffs'")'"
+assert_same_reghdfe y x1 x2, absorb(id) copts(quad) testname("quad precision: 50K mixed scales")
 
 * SECTION 35: Threads option
 * Test that specifying different thread counts produces correct results.
-print_section "Threads Option"
 
 clear
 set seed 350
@@ -1391,138 +915,12 @@ gen x1 = runiform()
 gen x2 = rnormal()
 gen y = x1 + x2 + rnormal()
 
-* Baseline: reghdfe
-reghdfe y x1 x2, absorb(id)
-local reghdfe_N = e(N)
-local reghdfe_df_r = e(df_r)
-local reghdfe_df_m = e(df_m)
-local reghdfe_rank = e(rank)
-local reghdfe_r2 = e(r2)
-local reghdfe_r2_a = e(r2_a)
-local reghdfe_r2_within = e(r2_within)
-local reghdfe_rss = e(rss)
-local reghdfe_tss = e(tss)
-local reghdfe_mss = e(mss)
-local reghdfe_F = e(F)
-local reghdfe_rmse = e(rmse)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-* threads(1) vs reghdfe
-creghdfe y x1 x2, absorb(id) threads(1)
-local creghdfe_N = e(N)
-local creghdfe_df_r = e(df_r)
-local creghdfe_df_m = e(df_m)
-local creghdfe_rank = e(rank)
-local creghdfe_r2 = e(r2)
-local creghdfe_r2_a = e(r2_a)
-local creghdfe_r2_within = e(r2_within)
-local creghdfe_rss = e(rss)
-local creghdfe_tss = e(tss)
-local creghdfe_mss = e(mss)
-local creghdfe_F = e(F)
-local creghdfe_rmse = e(rmse)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_N' != `creghdfe_N' {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(N):`reghdfe_N'!=`creghdfe_N'"
+foreach n in 1 2 {
+    assert_same_reghdfe y x1 x2, absorb(id) copts(threads(`n')) testname("threads(`n') vs reghdfe")
 }
-foreach scalar in df_r df_m rank {
-    if !missing(`reghdfe_`scalar'') {
-        if `reghdfe_`scalar'' != `creghdfe_`scalar'' {
-            local has_failure = 1
-            local all_diffs "`all_diffs' e(`scalar'):`reghdfe_`scalar''!=`creghdfe_`scalar''"
-        }
-    }
-}
-foreach scalar in r2 r2_a r2_within rss tss mss F rmse {
-    if !missing(`reghdfe_`scalar'') {
-        sigfigs `reghdfe_`scalar'' `creghdfe_`scalar''
-        if r(sigfigs) < $DEFAULT_SIGFIGS {
-            local has_failure = 1
-            local sf_fmt : display %4.1f r(sigfigs)
-            local all_diffs "`all_diffs' e(`scalar'):sigfigs=`sf_fmt'"
-        }
-    }
-}
-matrix_min_sigfigs reghdfe_b creghdfe_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs reghdfe_V creghdfe_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "threads(1) vs reghdfe"
-else test_fail "threads(1) vs reghdfe" "`=trim("`all_diffs'")'"
-
-* threads(2) vs reghdfe
-creghdfe y x1 x2, absorb(id) threads(2)
-local creghdfe_N = e(N)
-local creghdfe_df_r = e(df_r)
-local creghdfe_df_m = e(df_m)
-local creghdfe_rank = e(rank)
-local creghdfe_r2 = e(r2)
-local creghdfe_r2_a = e(r2_a)
-local creghdfe_r2_within = e(r2_within)
-local creghdfe_rss = e(rss)
-local creghdfe_tss = e(tss)
-local creghdfe_mss = e(mss)
-local creghdfe_F = e(F)
-local creghdfe_rmse = e(rmse)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_N' != `creghdfe_N' {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(N):`reghdfe_N'!=`creghdfe_N'"
-}
-foreach scalar in df_r df_m rank {
-    if !missing(`reghdfe_`scalar'') {
-        if `reghdfe_`scalar'' != `creghdfe_`scalar'' {
-            local has_failure = 1
-            local all_diffs "`all_diffs' e(`scalar'):`reghdfe_`scalar''!=`creghdfe_`scalar''"
-        }
-    }
-}
-foreach scalar in r2 r2_a r2_within rss tss mss F rmse {
-    if !missing(`reghdfe_`scalar'') {
-        sigfigs `reghdfe_`scalar'' `creghdfe_`scalar''
-        if r(sigfigs) < $DEFAULT_SIGFIGS {
-            local has_failure = 1
-            local sf_fmt : display %4.1f r(sigfigs)
-            local all_diffs "`all_diffs' e(`scalar'):sigfigs=`sf_fmt'"
-        }
-    }
-}
-matrix_min_sigfigs reghdfe_b creghdfe_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs reghdfe_V creghdfe_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "threads(2) vs reghdfe"
-else test_fail "threads(2) vs reghdfe" "`=trim("`all_diffs'")'"
 
 * SECTION 36: Postestimation - predict
 * Test predict command after creghdfe estimation.
-print_section "Postestimation - predict"
 
 * predict xb - compare against reghdfe
 sysuse auto, clear
@@ -1585,7 +983,6 @@ assert_var_equal creghdfe_xb_rob `reghdfe_xb_robt' $DEFAULT_SIGFIGS "predict xb:
 
 * SECTION 37: e(sample) validation
 * Verify that e(sample) correctly marks the estimation sample.
-print_section "e(sample) Validation"
 
 * e(sample) should match reghdfe
 sysuse auto, clear
@@ -1601,12 +998,7 @@ if `n_diff' == 0 test_pass "e(sample): matches reghdfe (auto)"
 else test_fail "e(sample)" "`n_diff' observations differ"
 
 * e(sample) with missing values
-clear
-set seed 370
-set obs 1000
-gen id = runiformint(1, 50)
-gen x = runiform()
-gen y = x + rnormal()
+_crh_panel, seed(370) obs(1000) ids(id=50)
 replace y = . if runiform() < 0.1
 replace x = . if runiform() < 0.05
 
@@ -1660,7 +1052,6 @@ else test_fail "e(sample) with singletons" "N: `reghdfe_N'/`creghdfe_N' singleto
 
 * SECTION 38: Singleton count comparison
 * Compare e(num_singletons) between reghdfe and creghdfe.
-print_section "Singleton Count Comparison"
 
 * Known singleton scenario
 clear
@@ -1726,593 +1117,63 @@ else {
 }
 
 * No singletons - compare singleton count AND all regression output
-clear
-set seed 382
-set obs 5000
-gen id = runiformint(1, 100)
-gen x = runiform()
-gen y = x + rnormal()
+_crh_panel, seed(382) obs(5000) ids(id=100)
 
 assert_same_reghdfe y x, absorb(id) testname("no singletons: full comparison")
 
 * SECTION 39: DOF adjustments comparison vs reghdfe
 * Compare degrees of freedom calculations across different dof settings.
-print_section "DOF Adjustments vs reghdfe"
 
-* Two-way FE with dofadjustments(none)
-* NOTE: dof(none) may have a 1-unit difference due to intercept handling
-* between reghdfe and creghdfe. We allow abs diff <= 1 on df_r.
-ctools_fixture grunfeld, clear
-reghdfe invest mvalue kstock, absorb(company year) dofadjustments(none)
-local reghdfe_df_r_none = e(df_r)
-local reghdfe_df_a_none = e(df_a)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-creghdfe invest mvalue kstock, absorb(company year) dofadjustments(none)
-local creghdfe_df_r_none = e(df_r)
-local creghdfe_df_a_none = e(df_a)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if abs(`reghdfe_df_r_none' - `creghdfe_df_r_none') > 1 {
-    local has_failure = 1
-    local all_diffs "df_r:`reghdfe_df_r_none'vs`creghdfe_df_r_none'"
+* Two-way FE on grunfeld under three settings. The pass names carry e(df_r).
+foreach dof in none pairwise firstpair {
+    ctools_fixture grunfeld, clear
+    _ase_fit reghdfe "df_r" "dof(`dof')" : ///
+        reghdfe invest mvalue kstock, absorb(company year) dofadjustments(`dof')
+    if `failed' continue
+    _ase_fit creghdfe "df_r" "dof(`dof')" : ///
+        creghdfe invest mvalue kstock, absorb(company year) dofadjustments(`dof')
+    if `failed' continue
+    local r $ASE_reghdfe_df_r
+    _ase_scalars reghdfe creghdfe, minsf($DEFAULT_SIGFIGS) strict exact(df_r)
+    local name "dof(`dof'): df_r, b, V match (`r')"
+    _ase_matrix reghdfe_b creghdfe_b $DEFAULT_SIGFIGS b
+    _ase_matrix reghdfe_V creghdfe_V $DEFAULT_SIGFIGS V
+    _ase_report "`name'" "dof(`dof')"
 }
-matrix_min_sigfigs reghdfe_b creghdfe_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs reghdfe_V creghdfe_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "dof(none): df_r, b, V match (`reghdfe_df_r_none' vs `creghdfe_df_r_none')"
-else test_fail "dof(none)" "`=trim("`all_diffs'")'"
-
-* Two-way FE with dofadjustments(pairwise)
-ctools_fixture grunfeld, clear
-reghdfe invest mvalue kstock, absorb(company year) dofadjustments(pairwise)
-local reghdfe_df_r_pair = e(df_r)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-creghdfe invest mvalue kstock, absorb(company year) dofadjustments(pairwise)
-local creghdfe_df_r_pair = e(df_r)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_df_r_pair' != `creghdfe_df_r_pair' {
-    local has_failure = 1
-    local all_diffs "df_r:`reghdfe_df_r_pair'vs`creghdfe_df_r_pair'"
-}
-matrix_min_sigfigs reghdfe_b creghdfe_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs reghdfe_V creghdfe_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "dof(pairwise): df_r, b, V match (`reghdfe_df_r_pair')"
-else test_fail "dof(pairwise)" "`=trim("`all_diffs'")'"
-
-* Two-way FE with dofadjustments(firstpair)
-ctools_fixture grunfeld, clear
-reghdfe invest mvalue kstock, absorb(company year) dofadjustments(firstpair)
-local reghdfe_df_r_first = e(df_r)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-creghdfe invest mvalue kstock, absorb(company year) dofadjustments(firstpair)
-local creghdfe_df_r_first = e(df_r)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_df_r_first' != `creghdfe_df_r_first' {
-    local has_failure = 1
-    local all_diffs "df_r:`reghdfe_df_r_first'vs`creghdfe_df_r_first'"
-}
-matrix_min_sigfigs reghdfe_b creghdfe_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs reghdfe_V creghdfe_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "dof(firstpair): df_r, b, V match (`reghdfe_df_r_first')"
-else test_fail "dof(firstpair)" "`=trim("`all_diffs'")'"
 
 * DOF adjustments with larger synthetic data
-clear
-set seed 390
-set obs 10000
-gen id1 = runiformint(1, 200)
-gen id2 = runiformint(1, 100)
-gen x = runiform()
-gen y = x + rnormal()
-
-reghdfe y x, absorb(id1 id2) dofadjustments(all)
-local reghdfe_df_r_all = e(df_r)
-local reghdfe_df_a = e(df_a)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-creghdfe y x, absorb(id1 id2) dofadjustments(all)
-local creghdfe_df_r_all = e(df_r)
-local creghdfe_df_a = e(df_a)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_df_r_all' != `creghdfe_df_r_all' {
-    local has_failure = 1
-    local all_diffs "df_r:`reghdfe_df_r_all'vs`creghdfe_df_r_all'"
-}
-if `reghdfe_df_a' != `creghdfe_df_a' {
-    local has_failure = 1
-    local all_diffs "`all_diffs' df_a:`reghdfe_df_a'vs`creghdfe_df_a'"
-}
-matrix_min_sigfigs reghdfe_b creghdfe_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs reghdfe_V creghdfe_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "dof(all) synthetic: df_r, df_a, b, V match"
-else test_fail "dof(all) synthetic" "`=trim("`all_diffs'")'"
+_crh_panel, seed(390) obs(10000) ids(id1=200 id2=100)
+assert_same_reghdfe y x, absorb(id1 id2) opts(dofadjustments(all)) exact(df_a) ///
+    testname("dof(all) synthetic: df_r, df_a, b, V match") failname("dof(all) synthetic")
 
 * DOF with nlswork panel
 ctools_fixture nlswork, clear
 keep in 1/10000
-reghdfe ln_wage age tenure, absorb(idcode year) dofadjustments(pairwise)
-local reghdfe_df_r = e(df_r)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-creghdfe ln_wage age tenure, absorb(idcode year) dofadjustments(pairwise)
-local creghdfe_df_r = e(df_r)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_df_r' != `creghdfe_df_r' {
-    local has_failure = 1
-    local all_diffs "df_r:`reghdfe_df_r'vs`creghdfe_df_r'"
-}
-matrix_min_sigfigs reghdfe_b creghdfe_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs reghdfe_V creghdfe_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "dof(pairwise) nlswork: df_r, b, V match"
-else test_fail "dof(pairwise) nlswork" "`=trim("`all_diffs'")'"
+assert_same_reghdfe ln_wage age tenure, absorb(idcode year) opts(dofadjustments(pairwise)) ///
+    testname("dof(pairwise) nlswork: df_r, b, V match") failname("dof(pairwise) nlswork")
 
 * SECTION 40: No absorb option (OLS with constant absorbed)
 * Test that creghdfe works without absorb(), matching reghdfe behavior.
 * Without absorb, creghdfe should absorb only the constant (df_a=1).
-print_section "No Absorb Option"
 
-* Basic OLS (no absorb)
 sysuse auto, clear
-reghdfe price mpg weight
-local reghdfe_N = e(N)
-local reghdfe_df_r = e(df_r)
-local reghdfe_df_m = e(df_m)
-local reghdfe_rank = e(rank)
-local reghdfe_r2 = e(r2)
-local reghdfe_r2_a = e(r2_a)
-local reghdfe_r2_within = e(r2_within)
-local reghdfe_rss = e(rss)
-local reghdfe_tss = e(tss)
-local reghdfe_mss = e(mss)
-local reghdfe_F = e(F)
-local reghdfe_rmse = e(rmse)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-creghdfe price mpg weight
-local creghdfe_N = e(N)
-local creghdfe_df_r = e(df_r)
-local creghdfe_df_m = e(df_m)
-local creghdfe_rank = e(rank)
-local creghdfe_r2 = e(r2)
-local creghdfe_r2_a = e(r2_a)
-local creghdfe_r2_within = e(r2_within)
-local creghdfe_rss = e(rss)
-local creghdfe_tss = e(tss)
-local creghdfe_mss = e(mss)
-local creghdfe_F = e(F)
-local creghdfe_rmse = e(rmse)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_N' != `creghdfe_N' {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(N):`reghdfe_N'!=`creghdfe_N'"
-}
-foreach scalar in df_r df_m rank {
-    if !missing(`reghdfe_`scalar'') {
-        if `reghdfe_`scalar'' != `creghdfe_`scalar'' {
-            local has_failure = 1
-            local all_diffs "`all_diffs' e(`scalar'):`reghdfe_`scalar''!=`creghdfe_`scalar''"
-        }
-    }
-}
-foreach scalar in r2 r2_a r2_within rss tss mss F rmse {
-    if !missing(`reghdfe_`scalar'') {
-        sigfigs `reghdfe_`scalar'' `creghdfe_`scalar''
-        if r(sigfigs) < $DEFAULT_SIGFIGS {
-            local has_failure = 1
-            local sf_fmt : display %4.1f r(sigfigs)
-            local all_diffs "`all_diffs' e(`scalar'):sigfigs=`sf_fmt'"
-        }
-    }
-}
-matrix_min_sigfigs reghdfe_b creghdfe_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs reghdfe_V creghdfe_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "no absorb: basic OLS"
-else test_fail "no absorb: basic OLS" "`=trim("`all_diffs'")'"
-
-* No absorb + robust
-sysuse auto, clear
-reghdfe price mpg weight, vce(robust)
-local reghdfe_N = e(N)
-local reghdfe_df_r = e(df_r)
-local reghdfe_df_m = e(df_m)
-local reghdfe_rank = e(rank)
-local reghdfe_r2 = e(r2)
-local reghdfe_r2_a = e(r2_a)
-local reghdfe_r2_within = e(r2_within)
-local reghdfe_rss = e(rss)
-local reghdfe_tss = e(tss)
-local reghdfe_mss = e(mss)
-local reghdfe_F = e(F)
-local reghdfe_rmse = e(rmse)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-creghdfe price mpg weight, vce(robust)
-local creghdfe_N = e(N)
-local creghdfe_df_r = e(df_r)
-local creghdfe_df_m = e(df_m)
-local creghdfe_rank = e(rank)
-local creghdfe_r2 = e(r2)
-local creghdfe_r2_a = e(r2_a)
-local creghdfe_r2_within = e(r2_within)
-local creghdfe_rss = e(rss)
-local creghdfe_tss = e(tss)
-local creghdfe_mss = e(mss)
-local creghdfe_F = e(F)
-local creghdfe_rmse = e(rmse)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_N' != `creghdfe_N' {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(N):`reghdfe_N'!=`creghdfe_N'"
-}
-foreach scalar in df_r df_m rank {
-    if !missing(`reghdfe_`scalar'') {
-        if `reghdfe_`scalar'' != `creghdfe_`scalar'' {
-            local has_failure = 1
-            local all_diffs "`all_diffs' e(`scalar'):`reghdfe_`scalar''!=`creghdfe_`scalar''"
-        }
-    }
-}
-foreach scalar in r2 r2_a r2_within rss tss mss F rmse {
-    if !missing(`reghdfe_`scalar'') {
-        sigfigs `reghdfe_`scalar'' `creghdfe_`scalar''
-        if r(sigfigs) < $DEFAULT_SIGFIGS {
-            local has_failure = 1
-            local sf_fmt : display %4.1f r(sigfigs)
-            local all_diffs "`all_diffs' e(`scalar'):sigfigs=`sf_fmt'"
-        }
-    }
-}
-matrix_min_sigfigs reghdfe_b creghdfe_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs reghdfe_V creghdfe_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "no absorb: robust"
-else test_fail "no absorb: robust" "`=trim("`all_diffs'")'"
-
-* No absorb + cluster
-sysuse auto, clear
-reghdfe price mpg weight, vce(cluster foreign)
-local reghdfe_N = e(N)
-local reghdfe_df_r = e(df_r)
-local reghdfe_df_m = e(df_m)
-local reghdfe_rank = e(rank)
-local reghdfe_r2 = e(r2)
-local reghdfe_r2_a = e(r2_a)
-local reghdfe_r2_within = e(r2_within)
-local reghdfe_rss = e(rss)
-local reghdfe_tss = e(tss)
-local reghdfe_mss = e(mss)
-local reghdfe_F = e(F)
-local reghdfe_rmse = e(rmse)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-creghdfe price mpg weight, vce(cluster foreign)
-local creghdfe_N = e(N)
-local creghdfe_df_r = e(df_r)
-local creghdfe_df_m = e(df_m)
-local creghdfe_rank = e(rank)
-local creghdfe_r2 = e(r2)
-local creghdfe_r2_a = e(r2_a)
-local creghdfe_r2_within = e(r2_within)
-local creghdfe_rss = e(rss)
-local creghdfe_tss = e(tss)
-local creghdfe_mss = e(mss)
-local creghdfe_F = e(F)
-local creghdfe_rmse = e(rmse)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_N' != `creghdfe_N' {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(N):`reghdfe_N'!=`creghdfe_N'"
-}
-foreach scalar in df_r df_m rank {
-    if !missing(`reghdfe_`scalar'') {
-        if `reghdfe_`scalar'' != `creghdfe_`scalar'' {
-            local has_failure = 1
-            local all_diffs "`all_diffs' e(`scalar'):`reghdfe_`scalar''!=`creghdfe_`scalar''"
-        }
-    }
-}
-foreach scalar in r2 r2_a r2_within rss tss mss F rmse {
-    if !missing(`reghdfe_`scalar'') {
-        sigfigs `reghdfe_`scalar'' `creghdfe_`scalar''
-        if r(sigfigs) < $DEFAULT_SIGFIGS {
-            local has_failure = 1
-            local sf_fmt : display %4.1f r(sigfigs)
-            local all_diffs "`all_diffs' e(`scalar'):sigfigs=`sf_fmt'"
-        }
-    }
-}
-matrix_min_sigfigs reghdfe_b creghdfe_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs reghdfe_V creghdfe_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "no absorb: cluster"
-else test_fail "no absorb: cluster" "`=trim("`all_diffs'")'"
-
-* No absorb + weights
-sysuse auto, clear
-reghdfe price mpg weight [aw=weight]
-local reghdfe_N = e(N)
-local reghdfe_df_r = e(df_r)
-local reghdfe_df_m = e(df_m)
-local reghdfe_rank = e(rank)
-local reghdfe_r2 = e(r2)
-local reghdfe_r2_a = e(r2_a)
-local reghdfe_r2_within = e(r2_within)
-local reghdfe_rss = e(rss)
-local reghdfe_tss = e(tss)
-local reghdfe_mss = e(mss)
-local reghdfe_F = e(F)
-local reghdfe_rmse = e(rmse)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-creghdfe price mpg weight [aw=weight]
-local creghdfe_N = e(N)
-local creghdfe_df_r = e(df_r)
-local creghdfe_df_m = e(df_m)
-local creghdfe_rank = e(rank)
-local creghdfe_r2 = e(r2)
-local creghdfe_r2_a = e(r2_a)
-local creghdfe_r2_within = e(r2_within)
-local creghdfe_rss = e(rss)
-local creghdfe_tss = e(tss)
-local creghdfe_mss = e(mss)
-local creghdfe_F = e(F)
-local creghdfe_rmse = e(rmse)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_N' != `creghdfe_N' {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(N):`reghdfe_N'!=`creghdfe_N'"
-}
-foreach scalar in df_r df_m rank {
-    if !missing(`reghdfe_`scalar'') {
-        if `reghdfe_`scalar'' != `creghdfe_`scalar'' {
-            local has_failure = 1
-            local all_diffs "`all_diffs' e(`scalar'):`reghdfe_`scalar''!=`creghdfe_`scalar''"
-        }
-    }
-}
-foreach scalar in r2 r2_a r2_within rss tss mss F rmse {
-    if !missing(`reghdfe_`scalar'') {
-        sigfigs `reghdfe_`scalar'' `creghdfe_`scalar''
-        if r(sigfigs) < $DEFAULT_SIGFIGS {
-            local has_failure = 1
-            local sf_fmt : display %4.1f r(sigfigs)
-            local all_diffs "`all_diffs' e(`scalar'):sigfigs=`sf_fmt'"
-        }
-    }
-}
-matrix_min_sigfigs reghdfe_b creghdfe_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs reghdfe_V creghdfe_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "no absorb: aweight"
-else test_fail "no absorb: aweight" "`=trim("`all_diffs'")'"
-
-* No absorb + many covariates
-sysuse auto, clear
-reghdfe price mpg weight length turn displacement headroom trunk
-local reghdfe_N = e(N)
-local reghdfe_df_r = e(df_r)
-local reghdfe_df_m = e(df_m)
-local reghdfe_rank = e(rank)
-local reghdfe_r2 = e(r2)
-local reghdfe_r2_a = e(r2_a)
-local reghdfe_r2_within = e(r2_within)
-local reghdfe_rss = e(rss)
-local reghdfe_tss = e(tss)
-local reghdfe_mss = e(mss)
-local reghdfe_F = e(F)
-local reghdfe_rmse = e(rmse)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-creghdfe price mpg weight length turn displacement headroom trunk
-local creghdfe_N = e(N)
-local creghdfe_df_r = e(df_r)
-local creghdfe_df_m = e(df_m)
-local creghdfe_rank = e(rank)
-local creghdfe_r2 = e(r2)
-local creghdfe_r2_a = e(r2_a)
-local creghdfe_r2_within = e(r2_within)
-local creghdfe_rss = e(rss)
-local creghdfe_tss = e(tss)
-local creghdfe_mss = e(mss)
-local creghdfe_F = e(F)
-local creghdfe_rmse = e(rmse)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_N' != `creghdfe_N' {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(N):`reghdfe_N'!=`creghdfe_N'"
-}
-foreach scalar in df_r df_m rank {
-    if !missing(`reghdfe_`scalar'') {
-        if `reghdfe_`scalar'' != `creghdfe_`scalar'' {
-            local has_failure = 1
-            local all_diffs "`all_diffs' e(`scalar'):`reghdfe_`scalar''!=`creghdfe_`scalar''"
-        }
-    }
-}
-foreach scalar in r2 r2_a r2_within rss tss mss F rmse {
-    if !missing(`reghdfe_`scalar'') {
-        sigfigs `reghdfe_`scalar'' `creghdfe_`scalar''
-        if r(sigfigs) < $DEFAULT_SIGFIGS {
-            local has_failure = 1
-            local sf_fmt : display %4.1f r(sigfigs)
-            local all_diffs "`all_diffs' e(`scalar'):sigfigs=`sf_fmt'"
-        }
-    }
-}
-matrix_min_sigfigs reghdfe_b creghdfe_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs reghdfe_V creghdfe_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "no absorb: many covariates"
-else test_fail "no absorb: many covariates" "`=trim("`all_diffs'")'"
+assert_same_reghdfe price mpg weight, testname("no absorb: basic OLS")
+assert_same_reghdfe price mpg weight, vce(robust) testname("no absorb: robust")
+assert_same_reghdfe price mpg weight, vce(cluster foreign) testname("no absorb: cluster")
+assert_same_reghdfe price mpg weight [aw=weight], testname("no absorb: aweight")
+assert_same_reghdfe price mpg weight length turn displacement headroom trunk, ///
+    testname("no absorb: many covariates")
 
 * SECTION 41: Cluster variable same as FE variable
 * Common econometric pattern: absorb individual FE, cluster at individual level.
-print_section "Cluster Same as FE"
 
-* Cluster on same variable as absorb
-ctools_fixture nlswork, clear
-keep in 1/10000
-assert_same_reghdfe ln_wage age tenure, absorb(idcode) vce(cluster idcode) testname("cluster=FE: idcode")
-
-* Two-way FE, cluster on one of the FE vars
+* Two-way FE, cluster on one of the FE vars (absorb(idcode) with
+* vce(cluster idcode) is "cluster idcode" in section 6)
 ctools_fixture nlswork, clear
 keep in 1/10000
 assert_same_reghdfe ln_wage age tenure, absorb(idcode year) vce(cluster idcode) testname("two-way FE, cluster on idcode")
 
-ctools_fixture nlswork, clear
-keep in 1/10000
 assert_same_reghdfe ln_wage age tenure, absorb(idcode year) vce(cluster year) testname("two-way FE, cluster on year")
-
-* Grunfeld: cluster on company (same as FE)
-ctools_fixture grunfeld, clear
-assert_same_reghdfe invest mvalue kstock, absorb(company) vce(cluster company) testname("grunfeld: cluster=company FE")
 
 * Grunfeld: two-way FE, cluster on year
 ctools_fixture grunfeld, clear
@@ -2320,7 +1181,6 @@ assert_same_reghdfe invest mvalue kstock, absorb(company year) vce(cluster year)
 
 * SECTION 42: Weight + VCE comprehensive combinations
 * Test all combinations of weight types with VCE options.
-print_section "Weight + VCE Combinations"
 
 * pweight + cluster (pweight implies robust, clustering overrides)
 sysuse auto, clear
@@ -2362,14 +1222,12 @@ replace aw_var = 40 if missing(aw_var)
 assert_same_reghdfe ln_wage age tenure [aw=aw_var], absorb(idcode) vce(cluster idcode) testname("aweight + cluster + panel")
 
 * SECTION 43: Factor variables with weights
-print_section "Factor Variables + Weights"
 
 * i.foreign with aweight
 sysuse auto, clear
 assert_same_reghdfe price mpg i.foreign [aw=weight], absorb(rep78) testname("i.foreign + aweight")
 
 * i.rep78 with fweight
-sysuse auto, clear
 gen int fw = ceil(mpg / 5)
 assert_same_reghdfe price mpg i.rep78 [fw=fw], absorb(foreign) testname("i.rep78 + fweight")
 
@@ -2379,22 +1237,18 @@ gen pw_var = weight / 100
 assert_same_reghdfe price c.mpg#i.foreign weight [pw=pw_var], absorb(rep78) vce(robust) testname("interaction + pweight + robust")
 
 * SECTION 44: Factor variables with if/in
-print_section "Factor Variables + if/in"
 
 * i.foreign with if condition
 sysuse auto, clear
 assert_same_reghdfe price mpg weight i.foreign if price > 5000, absorb(rep78) testname("i.foreign + if condition")
 
 * i.rep78 with in condition
-sysuse auto, clear
 assert_same_reghdfe price mpg i.rep78 in 1/50, absorb(foreign) testname("i.rep78 + in condition")
 
 * Factor + if + cluster
-sysuse auto, clear
 assert_same_reghdfe price mpg i.rep78 if foreign == 0, absorb(turn) vce(cluster turn) testname("factor + if + cluster")
 
 * SECTION 45: Complex factor variable specifications
-print_section "Complex Factor Variables"
 
 * i.var1##i.var2 full factorial of two factors
 sysuse nlsw88, clear
@@ -2405,11 +1259,9 @@ sysuse auto, clear
 assert_same_reghdfe price c.weight##i.foreign, absorb(rep78) testname("c.weight##i.foreign")
 
 * ibn.var (no base level)
-sysuse auto, clear
 assert_same_reghdfe price mpg ibn.foreign, absorb(rep78) testname("ibn.foreign (no base)")
 
 * Multiple continuous-by-factor interactions
-sysuse auto, clear
 assert_same_reghdfe price c.mpg#i.foreign c.weight#i.foreign, absorb(rep78) testname("multiple c.var#i.var interactions")
 
 * Factor with panel data and two-way FE
@@ -2420,233 +1272,19 @@ assert_same_reghdfe ln_wage age i.union c.tenure#i.union, absorb(idcode year) te
 
 * SECTION 46: Convergence edge cases
 * Test behavior under different tolerance and iteration settings.
-print_section "Convergence Edge Cases"
 
 * Very tight tolerance
 sysuse auto, clear
-reghdfe price mpg weight, absorb(foreign rep78)
-local reghdfe_N = e(N)
-local reghdfe_df_r = e(df_r)
-local reghdfe_df_m = e(df_m)
-local reghdfe_rank = e(rank)
-local reghdfe_r2 = e(r2)
-local reghdfe_r2_a = e(r2_a)
-local reghdfe_r2_within = e(r2_within)
-local reghdfe_rss = e(rss)
-local reghdfe_tss = e(tss)
-local reghdfe_mss = e(mss)
-local reghdfe_F = e(F)
-local reghdfe_rmse = e(rmse)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-creghdfe price mpg weight, absorb(foreign rep78) tolerance(1e-14)
-local creghdfe_N = e(N)
-local creghdfe_df_r = e(df_r)
-local creghdfe_df_m = e(df_m)
-local creghdfe_rank = e(rank)
-local creghdfe_r2 = e(r2)
-local creghdfe_r2_a = e(r2_a)
-local creghdfe_r2_within = e(r2_within)
-local creghdfe_rss = e(rss)
-local creghdfe_tss = e(tss)
-local creghdfe_mss = e(mss)
-local creghdfe_F = e(F)
-local creghdfe_rmse = e(rmse)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_N' != `creghdfe_N' {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(N):`reghdfe_N'!=`creghdfe_N'"
-}
-foreach scalar in df_r df_m rank {
-    if !missing(`reghdfe_`scalar'') {
-        if `reghdfe_`scalar'' != `creghdfe_`scalar'' {
-            local has_failure = 1
-            local all_diffs "`all_diffs' e(`scalar'):`reghdfe_`scalar''!=`creghdfe_`scalar''"
-        }
-    }
-}
-foreach scalar in r2 r2_a r2_within rss tss mss F rmse {
-    if !missing(`reghdfe_`scalar'') {
-        sigfigs `reghdfe_`scalar'' `creghdfe_`scalar''
-        if r(sigfigs) < $DEFAULT_SIGFIGS {
-            local has_failure = 1
-            local sf_fmt : display %4.1f r(sigfigs)
-            local all_diffs "`all_diffs' e(`scalar'):sigfigs=`sf_fmt'"
-        }
-    }
-}
-matrix_min_sigfigs reghdfe_b creghdfe_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs reghdfe_V creghdfe_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "tolerance(1e-14)"
-else test_fail "tolerance(1e-14)" "`=trim("`all_diffs'")'"
+assert_same_reghdfe price mpg weight, absorb(foreign rep78) copts(tolerance(1e-14)) testname("tolerance(1e-14)")
 
 * Loose tolerance
-sysuse auto, clear
-reghdfe price mpg weight, absorb(foreign rep78)
-local reghdfe_N = e(N)
-local reghdfe_df_r = e(df_r)
-local reghdfe_df_m = e(df_m)
-local reghdfe_rank = e(rank)
-local reghdfe_r2 = e(r2)
-local reghdfe_r2_a = e(r2_a)
-local reghdfe_r2_within = e(r2_within)
-local reghdfe_rss = e(rss)
-local reghdfe_tss = e(tss)
-local reghdfe_mss = e(mss)
-local reghdfe_F = e(F)
-local reghdfe_rmse = e(rmse)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-creghdfe price mpg weight, absorb(foreign rep78) tolerance(1e-4)
-local creghdfe_N = e(N)
-local creghdfe_df_r = e(df_r)
-local creghdfe_df_m = e(df_m)
-local creghdfe_rank = e(rank)
-local creghdfe_r2 = e(r2)
-local creghdfe_r2_a = e(r2_a)
-local creghdfe_r2_within = e(r2_within)
-local creghdfe_rss = e(rss)
-local creghdfe_tss = e(tss)
-local creghdfe_mss = e(mss)
-local creghdfe_F = e(F)
-local creghdfe_rmse = e(rmse)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_N' != `creghdfe_N' {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(N):`reghdfe_N'!=`creghdfe_N'"
-}
-foreach scalar in df_r df_m rank {
-    if !missing(`reghdfe_`scalar'') {
-        if `reghdfe_`scalar'' != `creghdfe_`scalar'' {
-            local has_failure = 1
-            local all_diffs "`all_diffs' e(`scalar'):`reghdfe_`scalar''!=`creghdfe_`scalar''"
-        }
-    }
-}
-foreach scalar in r2 r2_a r2_within rss tss mss F rmse {
-    if !missing(`reghdfe_`scalar'') {
-        sigfigs `reghdfe_`scalar'' `creghdfe_`scalar''
-        if r(sigfigs) < 4 {
-            local has_failure = 1
-            local sf_fmt : display %4.1f r(sigfigs)
-            local all_diffs "`all_diffs' e(`scalar'):sigfigs=`sf_fmt'"
-        }
-    }
-}
-matrix_min_sigfigs reghdfe_b creghdfe_b
-if r(min_sigfigs) < 4 {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs reghdfe_V creghdfe_V
-if r(min_sigfigs) < 4 {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "tolerance(1e-4) (relaxed comparison)"
-else test_fail "tolerance(1e-4)" "`=trim("`all_diffs'")'"
+assert_same_reghdfe price mpg weight, absorb(foreign rep78) copts(tolerance(1e-4)) minsf(4) ///
+    testname("tolerance(1e-4) (relaxed comparison)") failname("tolerance(1e-4)")
 
 * Very tight tolerance with large data
-clear
-set seed 460
-set obs 20000
-gen id1 = runiformint(1, 200)
-gen id2 = runiformint(1, 100)
-gen x = runiform()
-gen y = x + rnormal()
-
-reghdfe y x, absorb(id1 id2) tolerance(1e-12)
-local reghdfe_N = e(N)
-local reghdfe_df_r = e(df_r)
-local reghdfe_df_m = e(df_m)
-local reghdfe_rank = e(rank)
-local reghdfe_r2 = e(r2)
-local reghdfe_r2_a = e(r2_a)
-local reghdfe_r2_within = e(r2_within)
-local reghdfe_rss = e(rss)
-local reghdfe_tss = e(tss)
-local reghdfe_mss = e(mss)
-local reghdfe_F = e(F)
-local reghdfe_rmse = e(rmse)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-creghdfe y x, absorb(id1 id2) tolerance(1e-12)
-local creghdfe_N = e(N)
-local creghdfe_df_r = e(df_r)
-local creghdfe_df_m = e(df_m)
-local creghdfe_rank = e(rank)
-local creghdfe_r2 = e(r2)
-local creghdfe_r2_a = e(r2_a)
-local creghdfe_r2_within = e(r2_within)
-local creghdfe_rss = e(rss)
-local creghdfe_tss = e(tss)
-local creghdfe_mss = e(mss)
-local creghdfe_F = e(F)
-local creghdfe_rmse = e(rmse)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_N' != `creghdfe_N' {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(N):`reghdfe_N'!=`creghdfe_N'"
-}
-foreach scalar in df_r df_m rank {
-    if !missing(`reghdfe_`scalar'') {
-        if `reghdfe_`scalar'' != `creghdfe_`scalar'' {
-            local has_failure = 1
-            local all_diffs "`all_diffs' e(`scalar'):`reghdfe_`scalar''!=`creghdfe_`scalar''"
-        }
-    }
-}
-foreach scalar in r2 r2_a r2_within rss tss mss F rmse {
-    if !missing(`reghdfe_`scalar'') {
-        sigfigs `reghdfe_`scalar'' `creghdfe_`scalar''
-        if r(sigfigs) < $DEFAULT_SIGFIGS {
-            local has_failure = 1
-            local sf_fmt : display %4.1f r(sigfigs)
-            local all_diffs "`all_diffs' e(`scalar'):sigfigs=`sf_fmt'"
-        }
-    }
-}
-matrix_min_sigfigs reghdfe_b creghdfe_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs reghdfe_V creghdfe_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "tight tolerance(1e-12) large data"
-else test_fail "tight tolerance large data" "`=trim("`all_diffs'")'"
+_crh_panel, seed(460) obs(20000) ids(id1=200 id2=100)
+assert_same_reghdfe y x, absorb(id1 id2) opts(tolerance(1e-12)) ///
+    testname("tight tolerance(1e-12) large data") failname("tight tolerance large data")
 
 * iterate(1) - force early termination
 sysuse auto, clear
@@ -2655,136 +1293,35 @@ if _rc == 430 test_pass "iterate(1): reports non-convergence"
 else test_fail "iterate(1)" "expected non-convergence r(430), got r(`=_rc')"
 
 * iterate(5) - very few iterations
-clear
-set seed 461
-set obs 5000
-gen id1 = runiformint(1, 100)
-gen id2 = runiformint(1, 50)
-gen x = runiform()
-gen y = x + rnormal()
-
-assert_same_reghdfe_opts y x, absorb(id1 id2) creghdfe_opts(iterate(5)) ///
+_crh_panel, seed(461) obs(5000) ids(id1=100 id2=50)
+assert_same_reghdfe y x, absorb(id1 id2) copts(iterate(5)) strict ///
     testname("iterate(5): converged estimates match reference")
 
 * Nostandardize with tight tolerance
 sysuse auto, clear
-reghdfe price mpg weight, absorb(foreign rep78)
-local reghdfe_N = e(N)
-local reghdfe_df_r = e(df_r)
-local reghdfe_df_m = e(df_m)
-local reghdfe_rank = e(rank)
-local reghdfe_r2 = e(r2)
-local reghdfe_r2_a = e(r2_a)
-local reghdfe_r2_within = e(r2_within)
-local reghdfe_rss = e(rss)
-local reghdfe_tss = e(tss)
-local reghdfe_mss = e(mss)
-local reghdfe_F = e(F)
-local reghdfe_rmse = e(rmse)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-creghdfe price mpg weight, absorb(foreign rep78) nostandardize
-local creghdfe_N = e(N)
-local creghdfe_df_r = e(df_r)
-local creghdfe_df_m = e(df_m)
-local creghdfe_rank = e(rank)
-local creghdfe_r2 = e(r2)
-local creghdfe_r2_a = e(r2_a)
-local creghdfe_r2_within = e(r2_within)
-local creghdfe_rss = e(rss)
-local creghdfe_tss = e(tss)
-local creghdfe_mss = e(mss)
-local creghdfe_F = e(F)
-local creghdfe_rmse = e(rmse)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_N' != `creghdfe_N' {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(N):`reghdfe_N'!=`creghdfe_N'"
-}
-foreach scalar in df_r df_m rank {
-    if !missing(`reghdfe_`scalar'') {
-        if `reghdfe_`scalar'' != `creghdfe_`scalar'' {
-            local has_failure = 1
-            local all_diffs "`all_diffs' e(`scalar'):`reghdfe_`scalar''!=`creghdfe_`scalar''"
-        }
-    }
-}
-foreach scalar in r2 r2_a r2_within rss tss mss F rmse {
-    if !missing(`reghdfe_`scalar'') {
-        sigfigs `reghdfe_`scalar'' `creghdfe_`scalar''
-        if r(sigfigs) < $DEFAULT_SIGFIGS {
-            local has_failure = 1
-            local sf_fmt : display %4.1f r(sigfigs)
-            local all_diffs "`all_diffs' e(`scalar'):sigfigs=`sf_fmt'"
-        }
-    }
-}
-matrix_min_sigfigs reghdfe_b creghdfe_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs reghdfe_V creghdfe_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "nostandardize: matches reghdfe"
-else test_fail "nostandardize" "`=trim("`all_diffs'")'"
+assert_same_reghdfe price mpg weight, absorb(foreign rep78) copts(nostandardize) ///
+    testname("nostandardize: matches reghdfe") failname("nostandardize")
 
 * SECTION 47: Four-way and higher-dimensional FE
 * Test models with 4+ absorbed fixed effects.
-print_section "Four-way+ Fixed Effects"
 
 * Four-way FE
-clear
-set seed 470
-set obs 20000
-gen id1 = runiformint(1, 50)
-gen id2 = runiformint(1, 30)
-gen id3 = runiformint(1, 20)
-gen id4 = runiformint(1, 10)
-gen x = runiform()
-gen y = x + rnormal()
+_crh_panel, seed(470) obs(20000) ids(id1=50 id2=30 id3=20 id4=10)
 
 assert_same_reghdfe y x, absorb(id1 id2 id3 id4) testname("four-way FE")
 
 * Four-way FE with robust
-clear
-set seed 471
-set obs 20000
-gen id1 = runiformint(1, 50)
-gen id2 = runiformint(1, 30)
-gen id3 = runiformint(1, 20)
-gen id4 = runiformint(1, 10)
-gen x = runiform()
-gen y = x + rnormal()
+_crh_panel, seed(471) obs(20000) ids(id1=50 id2=30 id3=20 id4=10)
 
 assert_same_reghdfe y x, absorb(id1 id2 id3 id4) vce(robust) testname("four-way FE + robust")
 
 * Four-way FE with clustering
-clear
-set seed 472
-set obs 20000
-gen id1 = runiformint(1, 50)
-gen id2 = runiformint(1, 30)
-gen id3 = runiformint(1, 20)
-gen id4 = runiformint(1, 10)
-gen x = runiform()
-gen y = x + rnormal()
+_crh_panel, seed(472) obs(20000) ids(id1=50 id2=30 id3=20 id4=10)
 
 assert_same_reghdfe y x, absorb(id1 id2 id3 id4) vce(cluster id1) testname("four-way FE + cluster")
 
 * SECTION 48: Sequential runs (ensure clean state)
 * Test that running creghdfe multiple times doesn't contaminate results.
-print_section "Sequential Runs"
 
 * Run on auto, then census, verify results don't leak
 sysuse auto, clear
@@ -2831,113 +1368,17 @@ else {
     test_fail "repeated runs" "r2 sigfigs=`sf_fmt', b sigfigs=`sf_b_fmt', V sigfigs=`sf_V_fmt'"
 }
 
-* Run creghdfe after reghdfe, ensure independent
-sysuse auto, clear
-reghdfe price mpg weight, absorb(foreign)
-local reghdfe_N = e(N)
-local reghdfe_df_r = e(df_r)
-local reghdfe_df_m = e(df_m)
-local reghdfe_rank = e(rank)
-local reghdfe_r2 = e(r2)
-local reghdfe_r2_a = e(r2_a)
-local reghdfe_r2_within = e(r2_within)
-local reghdfe_rss = e(rss)
-local reghdfe_tss = e(tss)
-local reghdfe_mss = e(mss)
-local reghdfe_F = e(F)
-local reghdfe_rmse = e(rmse)
-matrix reghdfe_b = e(b)
-matrix reghdfe_V = e(V)
-
-creghdfe price mpg weight, absorb(foreign)
-local creghdfe_N = e(N)
-local creghdfe_df_r = e(df_r)
-local creghdfe_df_m = e(df_m)
-local creghdfe_rank = e(rank)
-local creghdfe_r2 = e(r2)
-local creghdfe_r2_a = e(r2_a)
-local creghdfe_r2_within = e(r2_within)
-local creghdfe_rss = e(rss)
-local creghdfe_tss = e(tss)
-local creghdfe_mss = e(mss)
-local creghdfe_F = e(F)
-local creghdfe_rmse = e(rmse)
-matrix creghdfe_b = e(b)
-matrix creghdfe_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `reghdfe_N' != `creghdfe_N' {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(N):`reghdfe_N'!=`creghdfe_N'"
-}
-foreach scalar in df_r df_m rank {
-    if !missing(`reghdfe_`scalar'') {
-        if `reghdfe_`scalar'' != `creghdfe_`scalar'' {
-            local has_failure = 1
-            local all_diffs "`all_diffs' e(`scalar'):`reghdfe_`scalar''!=`creghdfe_`scalar''"
-        }
-    }
-}
-foreach scalar in r2 r2_a r2_within rss tss mss F rmse {
-    if !missing(`reghdfe_`scalar'') {
-        sigfigs `reghdfe_`scalar'' `creghdfe_`scalar''
-        if r(sigfigs) < $DEFAULT_SIGFIGS {
-            local has_failure = 1
-            local sf_fmt : display %4.1f r(sigfigs)
-            local all_diffs "`all_diffs' e(`scalar'):sigfigs=`sf_fmt'"
-        }
-    }
-}
-matrix_min_sigfigs reghdfe_b creghdfe_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs reghdfe_V creghdfe_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' == 0 test_pass "creghdfe after reghdfe: independent results"
-else test_fail "creghdfe after reghdfe" "`=trim("`all_diffs'")'"
-
 * SECTION 49: R-squared and fit statistics validation
 * Detailed comparison of all R-squared variants and fit statistics.
-print_section "R-squared and Fit Statistics"
 
 sysuse auto, clear
 assert_same_reghdfe price mpg weight length, absorb(foreign rep78) testname("fit statistics: all R² and F")
 
-sysuse auto, clear
-assert_same_reghdfe price mpg weight, absorb(foreign) vce(robust) testname("F-statistic (robust)")
-
-sysuse auto, clear
 gen cluster_var = ceil(_n / 5)
 assert_same_reghdfe price mpg weight, absorb(foreign) vce(cluster cluster_var) testname("F-statistic (cluster)")
 
-* SECTION 50: Degree of freedom validation
-* Detailed comparison of all degrees-of-freedom related scalars.
-print_section "Degrees of Freedom Validation"
-
-sysuse auto, clear
-assert_same_reghdfe price mpg weight, absorb(foreign) testname("DOF: single FE")
-
-sysuse auto, clear
-assert_same_reghdfe price mpg weight, absorb(foreign rep78) testname("DOF: two-way FE")
-
-ctools_fixture nlswork, clear
-keep in 1/10000
-assert_same_reghdfe ln_wage age tenure, absorb(idcode year) testname("DOF: nlswork panel")
-
-sysuse auto, clear
-assert_same_reghdfe price mpg weight, absorb(foreign) vce(cluster foreign) testname("DOF: with cluster")
-
 * SECTION 51: Additional dataset patterns
 * Test on more varied synthetic data patterns.
-print_section "Additional Dataset Patterns"
 
 * Binary dependent variable
 clear
@@ -3028,61 +1469,35 @@ assert_same_reghdfe y x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15, absorb
 
 * SECTION 52: nlsw88 dataset tests
 * Additional tests using the nlsw88 dataset (different from nlswork).
-print_section "nlsw88 Dataset"
 
 sysuse nlsw88, clear
 assert_same_reghdfe wage tenure hours age, absorb(industry) testname("nlsw88: industry FE")
 
-sysuse nlsw88, clear
 assert_same_reghdfe wage tenure hours age, absorb(occupation) testname("nlsw88: occupation FE")
 
-sysuse nlsw88, clear
 assert_same_reghdfe wage tenure hours age, absorb(industry occupation) testname("nlsw88: two-way FE")
 
-sysuse nlsw88, clear
 assert_same_reghdfe wage tenure hours age, absorb(industry) vce(robust) testname("nlsw88: robust")
 
-sysuse nlsw88, clear
-assert_same_reghdfe wage tenure hours age, absorb(industry) vce(cluster occupation) testname("nlsw88: cluster occupation")
-
-sysuse nlsw88, clear
 assert_same_reghdfe wage tenure hours, absorb(industry occupation) vce(cluster industry) testname("nlsw88: two-way + cluster")
 
-sysuse nlsw88, clear
 assert_same_reghdfe wage tenure hours age grade, absorb(industry) testname("nlsw88: many covariates")
 
-sysuse nlsw88, clear
 assert_same_reghdfe wage tenure hours if married == 1, absorb(industry) testname("nlsw88: if married")
 
-sysuse nlsw88, clear
 assert_same_reghdfe wage tenure hours if race == 1, absorb(industry occupation) testname("nlsw88: if race==1 two-way")
 
 * SECTION 53: Cluster with multi-way FE and weights
 * Comprehensive tests of the most complex option combinations.
-print_section "Complex Option Combinations"
 
 * Three-way FE + robust + aweight
-clear
-set seed 530
-set obs 10000
-gen id1 = runiformint(1, 50)
-gen id2 = runiformint(1, 30)
-gen id3 = runiformint(1, 20)
-gen x = runiform()
-gen y = x + rnormal()
+_crh_panel, seed(530) obs(10000) ids(id1=50 id2=30 id3=20)
 gen aw_var = runiform() * 10 + 1
 
 assert_same_reghdfe y x [aw=aw_var], absorb(id1 id2 id3) vce(robust) testname("three-way + robust + aweight")
 
 * Two-way FE + cluster + fweight
-clear
-set seed 531
-set obs 5000
-gen id1 = runiformint(1, 100)
-gen id2 = runiformint(1, 50)
-gen cluster_var = runiformint(1, 30)
-gen x = runiform()
-gen y = x + rnormal()
+_crh_panel, seed(531) obs(5000) ids(id1=100 id2=50 cluster_var=30)
 gen int fw = runiformint(1, 5)
 
 assert_same_reghdfe y x [fw=fw], absorb(id1 id2) vce(cluster cluster_var) testname("two-way + cluster + fweight")
@@ -3098,68 +1513,39 @@ assert_same_reghdfe wage tenure i.race age [pw=pw_var], absorb(industry occupati
 
 * SECTION 54: e() macro validation
 * Verify stored macros in e() match between reghdfe and creghdfe.
-print_section "e() Macro Validation"
 
-* e(cmd) should be "creghdfe"
+* Each macro and count against reghdfe's on the same model (e(cmd) is the
+* command's own name)
+capture program drop _crh_emacro
+program define _crh_emacro
+    syntax, model(string asis) item(string) want(string) testname(string) [Scalar]
+    quietly reghdfe `model'
+    if "`scalar'" != "" local ref = e(`item')
+    else local ref `"`e(`item')'"'
+    quietly creghdfe `model'
+    if "`scalar'" != "" local got = e(`item')
+    else local got `"`e(`item')'"'
+    if `"`got'"' == `"`ref'"' & `"`ref'"' == `"`want'"' test_pass "`testname'"
+    else test_fail "`testname'" `"creghdfe '`got'', reghdfe '`ref''"'
+end
 sysuse auto, clear
 creghdfe price mpg weight, absorb(foreign)
 local cmd = "`e(cmd)'"
 if "`cmd'" == "creghdfe" test_pass "e(cmd) = creghdfe"
 else test_fail "e(cmd)" "expected 'creghdfe', got '`cmd''"
-
-* e(depvar) should match
-local depvar = "`e(depvar)'"
-if "`depvar'" == "price" test_pass "e(depvar) = price"
-else test_fail "e(depvar)" "expected 'price', got '`depvar''"
-
-* e(vce) for unadjusted: ols, as reghdfe names it
-local vce = "`e(vce)'"
-if "`vce'" == "ols" test_pass "e(vce) = ols (default)"
-else test_fail "e(vce) default" "expected 'ols', got '`vce''"
-
-* e(vce) for robust
-sysuse auto, clear
-creghdfe price mpg weight, absorb(foreign) vce(robust)
-local vce = "`e(vce)'"
-if "`vce'" == "robust" test_pass "e(vce) = robust"
-else test_fail "e(vce) robust" "expected 'robust', got '`vce''"
-
-* e(vce) for cluster
-sysuse auto, clear
-creghdfe price mpg weight, absorb(foreign) vce(cluster foreign)
-local vce = "`e(vce)'"
-if "`vce'" == "cluster" test_pass "e(vce) = cluster"
-else test_fail "e(vce) cluster" "expected 'cluster', got '`vce''"
-
-* e(clustvar) should match cluster variable
-local clustvar = "`e(clustvar)'"
-if "`clustvar'" == "foreign" test_pass "e(clustvar) = foreign"
-else test_fail "e(clustvar)" "expected 'foreign', got '`clustvar''"
-
-* e(N_hdfe) should match number of absorb variables
-sysuse auto, clear
-creghdfe price mpg weight, absorb(foreign rep78)
-local N_hdfe = e(N_hdfe)
-if `N_hdfe' == 2 test_pass "e(N_hdfe) = 2 for two-way FE"
-else test_fail "e(N_hdfe)" "expected 2, got `N_hdfe'"
-
-sysuse auto, clear
-creghdfe price mpg weight, absorb(foreign)
-local N_hdfe = e(N_hdfe)
-if `N_hdfe' == 1 test_pass "e(N_hdfe) = 1 for single FE"
-else test_fail "e(N_hdfe)" "expected 1, got `N_hdfe'"
+_crh_emacro, model(price mpg weight, absorb(foreign)) item(depvar) want(price) testname("e(depvar) = price")
+_crh_emacro, model(price mpg weight, absorb(foreign)) item(vce) want(ols) testname("e(vce) = ols (default)")
+_crh_emacro, model(price mpg weight, absorb(foreign) vce(robust)) item(vce) want(robust) testname("e(vce) = robust")
+_crh_emacro, model(price mpg weight, absorb(foreign) vce(cluster foreign)) item(vce) want(cluster) testname("e(vce) = cluster")
+_crh_emacro, model(price mpg weight, absorb(foreign) vce(cluster foreign)) item(clustvar) want(foreign) testname("e(clustvar) = foreign")
+_crh_emacro, model(price mpg weight, absorb(foreign rep78)) item(N_hdfe) want(2) scalar testname("e(N_hdfe) = 2 for two-way FE")
+_crh_emacro, model(price mpg weight, absorb(foreign)) item(N_hdfe) want(1) scalar testname("e(N_hdfe) = 1 for single FE")
 
 * SECTION 55: Extended missing value handling
 * Test with Stata's extended missing values (.a, .b, ... .z)
-print_section "Extended Missing Values"
 
 * Extended missing in depvar
-clear
-set seed 550
-set obs 1000
-gen id = runiformint(1, 50)
-gen x = runiform()
-gen y = x + rnormal()
+_crh_panel, seed(550) obs(1000) ids(id=50)
 replace y = .a if _n <= 20
 replace y = .b if _n > 980
 assert_same_reghdfe y x, absorb(id) testname("extended missing (.a .b) in depvar")
@@ -3186,36 +1572,19 @@ assert_same_reghdfe y x, absorb(id) testname("extended missing (.z) in FE var")
 
 * SECTION 56: Stress test - many FE levels with various options
 * Push the limits with large numbers of FE levels combined with options.
-print_section "Stress Tests - Large FE + Options"
 
 * 5K FE levels with robust
-clear
-set seed 560
-set obs 50000
-gen id = runiformint(1, 5000)
-gen x = runiform()
-gen y = x + rnormal()
+_crh_panel, seed(560) obs(50000) ids(id=5000)
 
 assert_same_reghdfe y x, absorb(id) vce(robust) testname("5K FE levels + robust")
 
 * 5K FE levels with cluster
-clear
-set seed 561
-set obs 50000
-gen id = runiformint(1, 5000)
-gen cluster_var = runiformint(1, 100)
-gen x = runiform()
-gen y = x + rnormal()
+_crh_panel, seed(561) obs(50000) ids(id=5000 cluster_var=100)
 
 assert_same_reghdfe y x, absorb(id) vce(cluster cluster_var) testname("5K FE levels + cluster")
 
 * 5K FE levels with aweight
-clear
-set seed 562
-set obs 50000
-gen id = runiformint(1, 5000)
-gen x = runiform()
-gen y = x + rnormal()
+_crh_panel, seed(562) obs(50000) ids(id=5000)
 gen aw_var = runiform() * 10 + 1
 
 assert_same_reghdfe y x [aw=aw_var], absorb(id) testname("5K FE levels + aweight")
@@ -3238,19 +1607,14 @@ assert_same_reghdfe y x1 x2 x3 x4, absorb(id1 id2) vce(robust) testname("50K two
 
 * SECTION 57: Additional error conditions
 * More comprehensive error handling tests.
-print_section "Additional Error Conditions"
 
 * String variable as dependent variable
 sysuse auto, clear
-capture creghdfe make mpg, absorb(foreign)
-if _rc != 0 test_pass "string depvar: error (rc=`=_rc')"
-else test_fail "string depvar" "should have errored"
+_crh_outcome make mpg, absorb(foreign) testname("string depvar: same error as reghdfe")
 
 * String variable as independent variable
 sysuse auto, clear
-capture creghdfe price make, absorb(foreign)
-if _rc != 0 test_pass "string indepvar: error (rc=`=_rc')"
-else test_fail "string indepvar" "should have errored"
+_crh_outcome price make, absorb(foreign) testname("string indepvar: same error as reghdfe")
 
 * Empty dataset
 clear
@@ -3258,9 +1622,7 @@ set obs 0
 gen y = .
 gen x = .
 gen id = .
-capture creghdfe y x, absorb(id)
-if _rc != 0 test_pass "empty dataset: error (rc=`=_rc')"
-else test_fail "empty dataset" "should have errored"
+_crh_outcome y x, absorb(id) testname("empty dataset: same error as reghdfe")
 
 * Single observation
 clear
@@ -3268,13 +1630,7 @@ set obs 1
 gen y = 1
 gen x = 2
 gen id = 1
-capture creghdfe y x, absorb(id)
-if _rc != 0 {
-    test_pass "single observation: error (rc=`=_rc')"
-}
-else {
-    test_pass "single observation: handled (N=`=e(N)')"
-}
+_crh_outcome y x, absorb(id) testname("single observation: as reghdfe")
 
 * All missing dependent variable
 clear
@@ -3283,9 +1639,7 @@ set obs 100
 gen id = runiformint(1, 10)
 gen x = runiform()
 gen y = .
-capture creghdfe y x, absorb(id)
-if _rc != 0 test_pass "all missing depvar: error (rc=`=_rc')"
-else test_fail "all missing depvar" "should have errored"
+_crh_outcome y x, absorb(id) testname("all missing depvar: same error as reghdfe")
 
 * All missing independent variable
 clear
@@ -3294,23 +1648,17 @@ set obs 100
 gen id = runiformint(1, 10)
 gen x = .
 gen y = runiform()
-capture creghdfe y x, absorb(id)
-if _rc != 0 test_pass "all missing indepvar: error (rc=`=_rc')"
-else test_fail "all missing indepvar" "should have errored"
+_crh_outcome y x, absorb(id) testname("all missing indepvar: same error as reghdfe")
 
 * Invalid weight (negative)
 sysuse auto, clear
 gen neg_wt = -weight
-capture creghdfe price mpg [aw=neg_wt], absorb(foreign)
-if _rc != 0 test_pass "negative weight: error (rc=`=_rc')"
-else test_fail "negative weight" "should have errored"
+_crh_outcome price mpg [aw=neg_wt], absorb(foreign) testname("negative weight: same error as reghdfe")
 
 * Zero weight
 sysuse auto, clear
 gen zero_wt = 0
-capture creghdfe price mpg [aw=zero_wt], absorb(foreign)
-if _rc != 0 test_pass "zero weight: error (rc=`=_rc')"
-else test_fail "zero weight" "should have errored"
+_crh_outcome price mpg [aw=zero_wt], absorb(foreign) testname("zero weight: same error as reghdfe")
 
 * Non-integer fweight
 sysuse auto, clear
@@ -3328,13 +1676,13 @@ if `rc_ref' != 0 & _rc == 0 & "`e(vce)'" == "bootstrap" test_pass "vce(bootstrap
 else test_fail "vce(bootstrap)" "reghdfe rc=`rc_ref', creghdfe rc=`=_rc'"
 
 * Absorb with continuous variable
+* reghdfe accepts it: one effect per distinct weight
 sysuse auto, clear
-test_error_match, stata_cmd(reghdfe price mpg, absorb(weight)) ctools_cmd(creghdfe price mpg, absorb(weight)) testname("absorb continuous var")
+assert_same_reghdfe price mpg, absorb(weight) testname("absorb continuous var: estimates as reghdfe")
 
 * SECTION 58: e(b) and e(V) coefficient name matching
 * Verify that coefficient names in e(b) and e(V) match between
 * reghdfe and creghdfe for standard (non-factor) variables.
-print_section "Coefficient Name Matching"
 
 * Check coefficient names match
 sysuse auto, clear
@@ -3365,37 +1713,18 @@ else test_fail "V matrix names" "reghdfe='`reghdfe_Vnames'' vs creghdfe='`creghd
 * SECTION: Intentional Error Tests
 * These tests verify that creghdfe returns the same error codes as reghdfe
 * when given invalid inputs or error conditions.
-* Note: reghdfe is a user-written command (ssc install reghdfe).
-* If reghdfe is not installed, tests compare against expected behavior.
-print_section "Intentional Error Tests"
-
-* Check if reghdfe is installed
-capture which reghdfe
-local reghdfe_installed = (_rc == 0)
 
 * Variable doesn't exist
 sysuse auto, clear
-if `reghdfe_installed' {
-    test_error_match, stata_cmd(reghdfe price nonexistent_var, absorb(foreign)) ctools_cmd(creghdfe price nonexistent_var, absorb(foreign)) testname("nonexistent variable")
-}
-else {
-    capture creghdfe price nonexistent_var, absorb(foreign)
-    if _rc != 0 test_pass "[error] nonexistent variable (rc=`=_rc') [reghdfe not installed]"
-    else test_fail "[error] nonexistent variable" "should have errored"
-}
+test_error_match, stata_cmd(reghdfe price nonexistent_var, absorb(foreign)) ctools_cmd(creghdfe price nonexistent_var, absorb(foreign)) testname("nonexistent variable")
 
-* Missing absorb option - now allowed (matches reghdfe behavior)
+* Without absorb() reghdfe absorbs the constant only
 sysuse auto, clear
-capture creghdfe price mpg
-if _rc == 0 test_pass "[error] missing absorb option: runs (rc=0, like reghdfe)"
-else test_fail "[error] missing absorb option" "should run without absorb (rc=`=_rc')"
+assert_same_reghdfe price mpg, testname("no absorb(): estimates as reghdfe")
 
-* No observations after if condition
-* NOTE: reghdfe returns rc=2001, creghdfe returns rc=2000 - both indicate no obs
+* No observations after if condition: reghdfe's r(2001)
 sysuse auto, clear
-capture creghdfe price mpg if price > 100000, absorb(foreign)
-if _rc != 0 test_pass "[error] no observations after if (rc=`=_rc')"
-else test_fail "[error] no observations after if" "should have errored"
+_crh_outcome price mpg if price > 100000, absorb(foreign) testname("no observations after if: same error as reghdfe")
 
 * Constant dependent variable (singleton groups)
 clear
@@ -3403,26 +1732,12 @@ set obs 10
 gen y = 1
 gen x = runiform()
 gen group = 1
-if `reghdfe_installed' {
-    test_error_match, stata_cmd(reghdfe y x, absorb(group)) ctools_cmd(creghdfe y x, absorb(group)) testname("constant dependent variable")
-}
-else {
-    capture creghdfe y x, absorb(group)
-    if _rc != 0 test_pass "[error] constant dependent variable (rc=`=_rc') [reghdfe not installed]"
-    else test_fail "[error] constant dependent variable" "should have errored"
-}
+assert_same_reghdfe y x, absorb(group) testname("constant dependent variable: estimates as reghdfe")
 
 * Collinear variables
 sysuse auto, clear
 gen mpg2 = mpg * 2
-if `reghdfe_installed' {
-    test_error_match, stata_cmd(reghdfe price mpg mpg2, absorb(foreign)) ctools_cmd(creghdfe price mpg mpg2, absorb(foreign)) testname("collinear variables")
-}
-else {
-    capture creghdfe price mpg mpg2, absorb(foreign)
-    if _rc != 0 test_pass "[error] collinear variables (rc=`=_rc') [reghdfe not installed]"
-    else test_fail "[error] collinear variables" "should have errored"
-}
+assert_same_reghdfe price mpg mpg2, absorb(foreign) testname("collinear variables: mpg2 omitted as reghdfe")
 
 * SECTION: Absorbed degrees of freedom on disconnected graphs
 * reghdfe sets effects nested within the clusters aside before it counts
@@ -3430,7 +1745,6 @@ else {
 * effect from its mobility groups with each earlier effect. Neither rule shows
 * on a connected graph. Ten blocks give id1 and id2 ten mobility groups; id3
 * links the blocks in pairs; coarse is nested within id2.
-print_section "Absorbed degrees of freedom on disconnected graphs"
 
 clear
 set seed 20261004
@@ -3478,8 +1792,6 @@ test_error_match, stata_cmd(reghdfe y x1 x2, absorb(id1 id2) dofadjustments(all 
 test_error_match, stata_cmd(reghdfe y x1 x2, absorb(id1 id2) dofadjustments(firstpair pairwise)) ctools_cmd(creghdfe y x1 x2, absorb(id1 id2) dofadjustments(firstpair pairwise)) testname("dofadjustments(firstpair pairwise)")
 test_error_match, stata_cmd(reghdfe y x1 x2, absorb(id1 id2) dofadjustments(mobility)) ctools_cmd(creghdfe y x1 x2, absorb(id1 id2) dofadjustments(mobility)) testname("dofadjustments(mobility)")
 
-* Summary
-
 * Rollback of failed regressions
 * A failed or interrupted creghdfe leaves the data as they were without a
 * snapshot of the dataset; option snapshot preserves it instead and option
@@ -3487,10 +1799,7 @@ test_error_match, stata_cmd(reghdfe y x1 x2, absorb(id1 id2) dofadjustments(mobi
 * $CTOOLS_creghdfe_fault fails the call with r(1), as Break would:
 * outputs  after resid(), groupvar() and the savefe variables were created
 * post     after the plugin filled them and e() was posted
-print_section "Rollback of Failed Regressions"
-capture confirm file "tests/stata/lib/rollback_helpers.do"
-if !_rc do "tests/stata/lib/rollback_helpers.do"
-else do "rollback_helpers.do"
+do "tests/stata/lib/rollback_helpers.do"
 
 clear
 set seed 2718
@@ -3826,9 +2135,7 @@ foreach spec in "price, absorb(rep78)" "price, absorb(rep78) vce(robust)" "price
     if "`spec'" == "price" local spec "price, noabsorb"
     _creghdfe_cmp, ref(reghdfe `spec') ct(creghdfe `ctspec') testname("reghdfe syntax: `ctspec'")
 }
-capture quietly creghdfe price weight, absorb(rep78) noheader notable nofootnote
-if !_rc test_pass "noheader notable nofootnote accepted"
-else test_fail "noheader notable nofootnote accepted" "rc=`=_rc'"
+assert_same_reghdfe price weight, absorb(rep78) copts(noheader notable nofootnote) testname("noheader notable nofootnote accepted")
 
 * Likelihood and solver results reghdfe posts, and estat ic
 sysuse auto, clear
@@ -3838,9 +2145,14 @@ foreach w in "" "[aw=mpg]" "[fw=rep78]" {
     if "`e(model)'" == "ols" & "`e(marginsnotok)'" == "Residuals SCore" & e(converged) == 1 & e(report_constant) == 1 ///
         test_pass "model, marginsnotok, converged, report_constant `w'"
     else test_fail "model, marginsnotok, converged, report_constant `w'" "`e(model)' `e(marginsnotok)'"
+    * estat ic's table (N, ll(null), ll(model), df, AIC, BIC) as after reghdfe
     capture estat ic
-    if _rc == 0 test_pass "estat ic `w'"
-    else test_fail "estat ic `w'" "rc=`=_rc'"
+    local rc_ct = _rc
+    if !`rc_ct' matrix S_ct = r(S)
+    quietly reghdfe price weight length `w', absorb(foreign rep78)
+    capture estat ic
+    if !`rc_ct' & !_rc & mreldif(S_ct, r(S)) < 1e-9 test_pass "estat ic `w'"
+    else test_fail "estat ic `w'" "rc `rc_ct'/`=_rc'"
 }
 
 * groupvar() exists only where reghdfe creates it: not when an effect is

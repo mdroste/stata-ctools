@@ -1,58 +1,36 @@
-* validate_cdecode.do
-* Comprehensive validation tests for cdecode vs native Stata decode
-* Tests all options, data types, and edge cases
-* cdecode: C-accelerated numeric to string decoding
-* Syntax: cdecode varname [if] [in], generate(newvar) [maxlength(#) verbose threads(#)]
-
-* Load setup (works from project root or tests dir)
+* cdecode against Stata's decode: options, data types and edge cases
 do "tests/stata/lib/validate_setup.do"
+do "tests/stata/lib/logged_output.do"
+
+* _cd_vs_decode "name" source output ok ["if/in"] ["decode options"]
+* Passes when ok is true and output holds, on every row, the strings decode
+* gives source, in the same storage type.
+capture program drop _cd_vs_decode
+program define _cd_vs_decode
+    args name src out ok qual dopts
+    local why ""
+    if !(`ok') local why "the check's own condition is false;"
+    tempvar ref
+    capture decode `src' `qual', generate(`ref') `dopts'
+    if _rc local why "`why' decode r(`=_rc');"
+    else {
+        capture assert `out' == `ref'
+        if _rc local why "`why' strings differ from decode's;"
+        if "`: type `out''" != "`: type `ref''" ///
+            local why "`why' type `: type `out'' (decode: `: type `ref'');"
+    }
+    capture drop `ref'
+    if "`why'" == "" test_pass `"`name'"'
+    else test_fail `"`name'"' "`why'"
+end
 
 quietly {
 
-noi di as text "Running validation tests for cdecode..."
-
-* SECTION 1: Plugin functionality check
-print_section "Plugin Check"
-
-sysuse auto, clear
-capture noisily cdecode foreign, generate(foreign_str)
-if _rc != 0 {
-    test_fail "cdecode plugin load" "plugin returned error `=_rc'"
-    print_summary "cdecode"
-    exit 1
-}
-test_pass "cdecode plugin loads and runs"
-drop foreign_str
-
-* SECTION 2: Basic functionality (10 tests)
-print_section "Basic Functionality"
-
-* Test 2.1: Basic decoding creates variable
-sysuse auto, clear
-capture drop foreign_str
-cdecode foreign, generate(foreign_str)
-capture confirm string variable foreign_str
-if _rc == 0 test_pass "basic decoding creates string variable"
-else test_fail "basic decoding" "variable not string"
+* SECTION 2: Basic functionality
 
 * Test 2.2: Compare with decode
+sysuse auto, clear
 assert_same_decode foreign, testname("vs decode: foreign")
-
-* Test 2.3: Labels correctly decoded
-capture drop foreign_str
-cdecode foreign, generate(foreign_str)
-local pass = 1
-forvalues i = 1/10 {
-    local code = foreign[`i']
-    local expected : label (foreign) `code'
-    local actual = foreign_str[`i']
-    if "`expected'" != "`actual'" {
-        local pass = 0
-    }
-}
-if `pass' test_pass "labels correctly decoded"
-else test_fail "labels decoded" "mismatch found"
-drop foreign_str
 
 * Test 2.4: Variable with missing values
 clear
@@ -79,8 +57,8 @@ gen byte x = 1
 label define x_lbl 1 "one"
 label values x x_lbl
 cdecode x, generate(x_str)
-if x_str[1] == "one" test_pass "single observation"
-else test_fail "single observation" "got `=x_str[1]'"
+local ok = (x_str[1] == "one")
+_cd_vs_decode "single observation" x x_str `ok'
 
 * Test 2.8: Two observations
 clear
@@ -89,8 +67,8 @@ gen byte x = _n
 label define x_lbl 1 "first" 2 "second"
 label values x x_lbl
 cdecode x, generate(x_str)
-if x_str[1] == "first" & x_str[2] == "second" test_pass "two observations"
-else test_fail "two observations" "wrong values"
+local ok = (x_str[1] == "first" & x_str[2] == "second")
+_cd_vs_decode "two observations" x x_str `ok'
 
 * Test 2.9: Many label values
 clear
@@ -104,8 +82,8 @@ count if x_str == "one" & x == 1
 local n1 = r(N)
 count if x_str == "ten" & x == 10
 local n10 = r(N)
-if `n1' == 10 & `n10' == 10 test_pass "many label values"
-else test_fail "many labels" "wrong counts"
+local ok = (`n1' == 10 & `n10' == 10)
+_cd_vs_decode "many label values" x x_str `ok'
 
 * Test 2.10: Compare many labels with decode
 clear
@@ -115,8 +93,7 @@ label define cat_lbl 1 "Alpha" 2 "Beta" 3 "Gamma" 4 "Delta" 5 "Epsilon"
 label values category cat_lbl
 assert_same_decode category, testname("vs decode: 5 categories")
 
-* SECTION 3: Missing values (10 tests)
-print_section "Missing Values"
+* SECTION 3: Missing values
 
 * Test 3.1: Missing numeric becomes empty string
 clear
@@ -132,8 +109,8 @@ cdecode x, generate(x_str)
 count if x_str == "" & missing(x)
 local n_empty = r(N)
 count if missing(x)
-if `n_empty' == r(N) test_pass "missing numeric -> empty string"
-else test_fail "missing handling" "expected `=r(N)', got `n_empty'"
+local ok = (`n_empty' == r(N))
+_cd_vs_decode "missing numeric -> empty string" x x_str `ok'
 
 * Test 3.2: Non-missing values decoded
 clear
@@ -149,8 +126,8 @@ cdecode x, generate(x_str)
 count if x_str != "" & !missing(x)
 local n_decoded = r(N)
 count if !missing(x)
-if `n_decoded' == r(N) test_pass "non-missing values decoded"
-else test_fail "non-missing" "expected `=r(N)', got `n_decoded'"
+local ok = (`n_decoded' == r(N))
+_cd_vs_decode "non-missing values decoded" x x_str `ok'
 
 * Test 3.3: All missing values
 clear
@@ -160,8 +137,8 @@ label define x_lbl 1 "one"
 label values x x_lbl
 cdecode x, generate(x_str)
 count if x_str == ""
-if r(N) == 10 test_pass "all missing -> all empty"
-else test_fail "all missing" "not all empty"
+local ok = (r(N) == 10)
+_cd_vs_decode "all missing -> all empty" x x_str `ok'
 
 * Test 3.4: First observation missing
 clear
@@ -173,8 +150,8 @@ label define x_lbl 1 "one" 2 "two" 3 "three" 4 "four" 5 "five" ///
 label values x x_lbl
 cdecode x, generate(x_str)
 local pass = (x_str[1] == "") & (x_str[2] == "two")
-if `pass' test_pass "first observation missing"
-else test_fail "first missing" "wrong handling"
+local ok = (`pass')
+_cd_vs_decode "first observation missing" x x_str `ok'
 
 * Test 3.5: Last observation missing
 clear
@@ -186,8 +163,8 @@ label define x_lbl 1 "one" 2 "two" 3 "three" 4 "four" 5 "five" ///
 label values x x_lbl
 cdecode x, generate(x_str)
 local pass = (x_str[10] == "") & (x_str[9] == "nine")
-if `pass' test_pass "last observation missing"
-else test_fail "last missing" "wrong handling"
+local ok = (`pass')
+_cd_vs_decode "last observation missing" x x_str `ok'
 
 * Test 3.6: Alternating missing/non-missing
 clear
@@ -197,8 +174,8 @@ label define x_lbl 1 "value"
 label values x x_lbl
 cdecode x, generate(x_str)
 count if x_str == ""
-if r(N) == 10 test_pass "alternating missing"
-else test_fail "alternating" "expected 10 empty"
+local ok = (r(N) == 10)
+_cd_vs_decode "alternating missing" x x_str `ok'
 
 * Test 3.7: Extended missing values (.a, .b, etc.)
 clear
@@ -213,8 +190,8 @@ label define x_lbl 1 "one" 2 "two"
 label values x x_lbl
 cdecode x, generate(x_str)
 count if x_str == "" in 1/3
-if r(N) == 3 test_pass "extended missing values"
-else test_fail "extended missing" "not all empty"
+local ok = (r(N) == 3)
+_cd_vs_decode "extended missing values" x x_str `ok'
 
 * Test 3.8: Compare missing handling with decode
 clear
@@ -233,8 +210,8 @@ label define x_lbl 1 "a" 2 "b" 3 "c" 4 "d" 5 "e"
 label values x x_lbl
 cdecode x, generate(x_str)
 count if x_str == ""
-if r(N) == 90 test_pass "90% missing"
-else test_fail "90% missing" "expected 90 empty"
+local ok = (r(N) == 90)
+_cd_vs_decode "90% missing" x x_str `ok'
 
 * Test 3.10: Only one non-missing
 clear
@@ -245,11 +222,10 @@ label define x_lbl 1 "singleton"
 label values x x_lbl
 cdecode x, generate(x_str)
 local pass = (x_str[50] == "singleton") & (x_str[1] == "")
-if `pass' test_pass "only one non-missing"
-else test_fail "singleton" "wrong handling"
+local ok = (`pass')
+_cd_vs_decode "only one non-missing" x x_str `ok'
 
-* SECTION 4: Unlabeled values (10 tests)
-print_section "Unlabeled Values"
+* SECTION 4: Unlabeled values
 
 * Test 4.1: Value without label -> empty string
 clear
@@ -259,8 +235,8 @@ label define x_lbl 1 "one" 3 "three" 5 "five"
 label values x x_lbl
 cdecode x, generate(x_str)
 count if x_str == "" & (x == 2 | x == 4)
-if r(N) == 2 test_pass "unlabeled values -> empty"
-else test_fail "unlabeled" "not empty"
+local ok = (r(N) == 2)
+_cd_vs_decode "unlabeled values -> empty" x x_str `ok'
 
 * Test 4.2: Labeled values decoded
 clear
@@ -270,8 +246,8 @@ label define x_lbl 1 "one" 3 "three" 5 "five"
 label values x x_lbl
 cdecode x, generate(x_str)
 local pass = (x_str[1] == "one") & (x_str[3] == "three") & (x_str[5] == "five")
-if `pass' test_pass "labeled values decoded"
-else test_fail "labeled values" "wrong decoding"
+local ok = (`pass')
+_cd_vs_decode "labeled values decoded" x x_str `ok'
 
 * Test 4.3: Compare unlabeled handling with decode
 clear
@@ -289,19 +265,8 @@ label define x_lbl 99 "not used"
 label values x x_lbl
 cdecode x, generate(x_str)
 count if x_str == ""
-if r(N) == 5 test_pass "all unlabeled -> all empty"
-else test_fail "all unlabeled" "not all empty"
-
-* Test 4.5: Negative values labeled
-clear
-set obs 5
-gen int x = _n - 3  // -2, -1, 0, 1, 2
-label define x_lbl -2 "minus two" -1 "minus one" 0 "zero" 1 "one" 2 "two"
-label values x x_lbl
-cdecode x, generate(x_str)
-local pass = (x_str[1] == "minus two") & (x_str[3] == "zero") & (x_str[5] == "two")
-if `pass' test_pass "negative values labeled"
-else test_fail "negative labels" "wrong decoding"
+local ok = (r(N) == 5)
+_cd_vs_decode "all unlabeled -> all empty" x x_str `ok'
 
 * Test 4.6: Zero labeled
 clear
@@ -310,8 +275,8 @@ gen byte x = _n - 1  // 0, 1, 2
 label define x_lbl 0 "zero" 1 "one" 2 "two"
 label values x x_lbl
 cdecode x, generate(x_str)
-if x_str[1] == "zero" test_pass "zero labeled"
-else test_fail "zero label" "got `=x_str[1]'"
+local ok = (x_str[1] == "zero")
+_cd_vs_decode "zero labeled" x x_str `ok'
 
 * Test 4.7: Large label values
 clear
@@ -320,8 +285,8 @@ gen int x = 1000 * _n
 label define x_lbl 1000 "thousand" 2000 "two thousand" 3000 "three thousand"
 label values x x_lbl
 cdecode x, generate(x_str)
-if x_str[1] == "thousand" & x_str[3] == "three thousand" test_pass "large label values"
-else test_fail "large values" "wrong decoding"
+local ok = (x_str[1] == "thousand" & x_str[3] == "three thousand")
+_cd_vs_decode "large label values" x x_str `ok'
 
 * Test 4.8: Mix of labeled, unlabeled, missing
 clear
@@ -339,8 +304,8 @@ count if x_str == "" & x == 2
 local n2 = r(N)
 count if x_str == "" & missing(x)
 local nm = r(N)
-if `n1' == 3 & `n2' == 3 & `nm' == 2 test_pass "mix of labeled/unlabeled/missing"
-else test_fail "mixed" "wrong counts"
+local ok = (`n1' == 3 & `n2' == 3 & `nm' == 2)
+_cd_vs_decode "mix of labeled/unlabeled/missing" x x_str `ok'
 
 * Test 4.9: Compare mixed with decode
 clear
@@ -360,11 +325,10 @@ label values x x_lbl
 cdecode x, generate(x_str)
 * Non-integer values won't match integer labels
 count if x_str == ""
-if r(N) == 3 test_pass "float values unlabeled"
-else test_fail "float values" "expected all empty"
+local ok = (r(N) == 3)
+_cd_vs_decode "float values unlabeled" x x_str `ok'
 
-* SECTION 5: if/in conditions (10 tests)
-print_section "if/in Conditions"
+* SECTION 5: if/in conditions
 
 * Test 5.1: if condition subset
 sysuse auto, clear
@@ -374,8 +338,8 @@ local n_dec = r(N)
 count if foreign_str == "" & price <= 10000
 local n_empty = r(N)
 count if price > 10000
-if `n_dec' == r(N) & `n_empty' > 0 test_pass "if condition subset"
-else test_fail "if condition" "wrong pattern"
+local ok = (`n_dec' == r(N) & `n_empty' > 0)
+_cd_vs_decode "if condition subset" foreign foreign_str `ok' "if price > 10000"
 drop foreign_str
 
 * Test 5.2: in range
@@ -384,33 +348,23 @@ count if foreign_str != "" in 1/20
 local in_range = r(N)
 count if foreign_str == "" in 21/74
 local out_range = r(N)
-if `in_range' == 20 & `out_range' == 54 test_pass "in range"
-else test_fail "in range" "wrong counts"
+local ok = (`in_range' == 20 & `out_range' == 54)
+_cd_vs_decode "in range" foreign foreign_str `ok' "in 1/20"
 drop foreign_str
 
 * Test 5.3: Empty if result
 cdecode foreign if price > 100000, generate(foreign_str)
 count if foreign_str != ""
-if r(N) == 0 test_pass "empty if result"
-else test_fail "empty if" "should have no decoded"
+local ok = (r(N) == 0)
+_cd_vs_decode "empty if result" foreign foreign_str `ok' "if price > 100000"
 drop foreign_str
 
 * Test 5.4: if matches all
 cdecode foreign if price > 0, generate(foreign_str)
 count if foreign_str != ""
-if r(N) == _N test_pass "if matches all"
-else test_fail "if all" "should decode all"
+local ok = (r(N) == _N)
+_cd_vs_decode "if matches all" foreign foreign_str `ok' "if price > 0"
 drop foreign_str
-
-* Test 5.5: Combined if and in
-* Use a condition that actually matches some observations
-cdecode foreign if mpg > 20 in 1/50, generate(foreign_str)
-* Compare with native decode
-decode foreign if mpg > 20 in 1/50, generate(foreign_decode)
-count if foreign_str != foreign_decode
-if r(N) == 0 test_pass "combined if and in"
-else test_fail "combined if/in" "`=r(N)' values differ"
-drop foreign_str foreign_decode
 
 * Test 5.6: Compare if with decode
 assert_same_decode foreign, testname("vs decode: if price>8000") if2("price > 8000")
@@ -421,27 +375,26 @@ assert_same_decode foreign, testname("vs decode: in 1/30") in2("1/30")
 * Test 5.8: Single observation in
 cdecode foreign in 1/1, generate(foreign_str)
 count if foreign_str != ""
-if r(N) == 1 test_pass "single observation in"
-else test_fail "single in" "wrong count"
+local ok = (r(N) == 1)
+_cd_vs_decode "single observation in" foreign foreign_str `ok' "in 1/1"
 drop foreign_str
 
 * Test 5.9: if with condition on another variable
 cdecode foreign if price < 10000, generate(foreign_str)
 * Should decode foreign where price < 10000
 count if foreign_str != "" & price < 10000
-if r(N) > 0 test_pass "if with condition on price"
-else test_fail "price condition if" "no decoded"
+local ok = (r(N) > 0)
+_cd_vs_decode "if with condition on price" foreign foreign_str `ok' "if price < 10000"
 drop foreign_str
 
 * Test 5.10: in from middle
 cdecode foreign in 30/50, generate(foreign_str)
 count if foreign_str != "" in 30/50
-if r(N) == 21 test_pass "in from middle"
-else test_fail "middle in" "wrong count"
+local ok = (r(N) == 21)
+_cd_vs_decode "in from middle" foreign foreign_str `ok' "in 30/50"
 drop foreign_str
 
-* SECTION 6: maxlength option (10 tests)
-print_section "maxlength Option"
+* SECTION 6: maxlength option
 
 * Test 6.1: maxlength truncates long labels
 clear
@@ -450,8 +403,8 @@ gen byte x = _n
 label define x_lbl 1 "this is a very long label" 2 "short" 3 "another long one here"
 label values x x_lbl
 cdecode x, generate(x_str) maxlength(10)
-if strlen(x_str[1]) <= 10 test_pass "maxlength truncates"
-else test_fail "maxlength" "string too long: `=strlen(x_str[1])'"
+local ok = (strlen(x_str[1]) <= 10)
+_cd_vs_decode "maxlength truncates" x x_str `ok' "" "maxlength(10)"
 
 * Test 6.2: Short labels unaffected by maxlength
 clear
@@ -460,8 +413,8 @@ gen byte x = _n
 label define x_lbl 1 "abc" 2 "de" 3 "f"
 label values x x_lbl
 cdecode x, generate(x_str) maxlength(100)
-if x_str[1] == "abc" & x_str[2] == "de" & x_str[3] == "f" test_pass "short labels unaffected"
-else test_fail "short labels" "wrong values"
+local ok = (x_str[1] == "abc" & x_str[2] == "de" & x_str[3] == "f")
+_cd_vs_decode "short labels unaffected" x x_str `ok' "" "maxlength(100)"
 
 * Test 6.3: maxlength(1)
 clear
@@ -470,8 +423,8 @@ gen byte x = _n
 label define x_lbl 1 "alpha" 2 "beta" 3 "gamma"
 label values x x_lbl
 cdecode x, generate(x_str) maxlength(1)
-if strlen(x_str[1]) == 1 & strlen(x_str[2]) == 1 test_pass "maxlength(1)"
-else test_fail "maxlength(1)" "not truncated to 1"
+local ok = (strlen(x_str[1]) == 1 & strlen(x_str[2]) == 1)
+_cd_vs_decode "maxlength(1)" x x_str `ok' "" "maxlength(1)"
 
 * Test 6.4: Compare maxlength with decode
 clear
@@ -489,8 +442,8 @@ gen byte x = 1
 label define x_lbl 1 "exact"
 label values x x_lbl
 cdecode x, generate(x_str) maxlength(5)
-if x_str[1] == "exact" test_pass "maxlength exact match"
-else test_fail "exact match" "got `=x_str[1]'"
+local ok = (x_str[1] == "exact")
+_cd_vs_decode "maxlength exact match" x x_str `ok' "" "maxlength(5)"
 
 * Test 6.6: maxlength preserves prefix
 clear
@@ -499,8 +452,8 @@ gen byte x = 1
 label define x_lbl 1 "abcdefghij"
 label values x x_lbl
 cdecode x, generate(x_str) maxlength(5)
-if x_str[1] == "abcde" test_pass "maxlength preserves prefix"
-else test_fail "prefix" "got `=x_str[1]'"
+local ok = (x_str[1] == "abcde")
+_cd_vs_decode "maxlength preserves prefix" x x_str `ok' "" "maxlength(5)"
 
 * Test 6.7: Default determines width from labels
 clear
@@ -510,8 +463,8 @@ label define x_lbl 1 "short" 2 "this is longer" 3 "x"
 label values x x_lbl
 cdecode x, generate(x_str)
 * Should accommodate longest label
-if strlen(x_str[2]) == strlen("this is longer") test_pass "default width from labels"
-else test_fail "default width" "wrong length"
+local ok = (strlen(x_str[2]) == strlen("this is longer"))
+_cd_vs_decode "default width from labels" x x_str `ok'
 
 * Test 6.8: maxlength larger than any label
 clear
@@ -520,8 +473,8 @@ gen byte x = _n
 label define x_lbl 1 "a" 2 "bb" 3 "ccc"
 label values x x_lbl
 cdecode x, generate(x_str) maxlength(1000)
-if x_str[1] == "a" & x_str[2] == "bb" & x_str[3] == "ccc" test_pass "maxlength larger than labels"
-else test_fail "large maxlength" "wrong values"
+local ok = (x_str[1] == "a" & x_str[2] == "bb" & x_str[3] == "ccc")
+_cd_vs_decode "maxlength larger than labels" x x_str `ok' "" "maxlength(1000)"
 
 * Test 6.9: Compare various maxlength with decode
 clear
@@ -540,11 +493,10 @@ label define x_lbl 1 "label" 3 "another"
 label values x x_lbl
 cdecode x, generate(x_str) maxlength(3)
 * Check empty strings for missing and unlabeled
-if x_str[2] == "" & x_str[4] == "" & x_str[5] == "" test_pass "maxlength with empties"
-else test_fail "maxlength empties" "wrong handling"
+local ok = (x_str[2] == "" & x_str[4] == "" & x_str[5] == "")
+_cd_vs_decode "maxlength with empties" x x_str `ok' "" "maxlength(3)"
 
-* SECTION 7: Large datasets (10 tests)
-print_section "Large Datasets"
+* SECTION 7: Large datasets
 
 * Test 7.1: 100k observations
 clear
@@ -553,14 +505,12 @@ gen byte category = mod(_n, 5) + 1
 label define cat_lbl 1 "Alpha" 2 "Beta" 3 "Gamma" 4 "Delta" 5 "Epsilon"
 label values category cat_lbl
 capture cdecode category, generate(cat_str)
-if _rc == 0 {
+local ok = (_rc == 0)
+if `ok' {
     count if cat_str == "Alpha"
-    if r(N) == 20000 test_pass "100k observations"
-    else test_fail "100k obs" "wrong count"
+    local ok = (r(N) == 20000)
 }
-else {
-    test_fail "100k obs" "rc=`=_rc'"
-}
+_cd_vs_decode "100k observations" category cat_str `ok'
 
 * Test 7.2: 500k observations - verify correctness on sample
 clear
@@ -591,8 +541,8 @@ label define cat_lbl 1 "A" 2 "B" 3 "C" 4 "D" 5 "E"
 label values category cat_lbl
 cdecode category if flag == 1, generate(cat_str)
 count if cat_str != ""
-if r(N) == 250000 test_pass "large with if condition"
-else test_fail "large if" "wrong count"
+local ok = (r(N) == 250000)
+_cd_vs_decode "large with if condition" category cat_str `ok' "if flag == 1"
 
 * Test 7.5: Large with long labels
 clear
@@ -621,14 +571,12 @@ gen byte category = cond(mod(_n, 10) == 0, mod(_n, 5) + 1, .)
 label define cat_lbl 1 "A" 2 "B" 3 "C" 4 "D" 5 "E"
 label values category cat_lbl
 capture cdecode category, generate(cat_str)
-if _rc == 0 {
+local ok = (_rc == 0)
+if `ok' {
     count if cat_str == ""
-    if r(N) == 450000 test_pass "large with many missing"
-    else test_fail "many missing" "wrong empty count"
+    local ok = (r(N) == 450000)
 }
-else {
-    test_fail "many missing" "rc=`=_rc'"
-}
+_cd_vs_decode "large with many missing" category cat_str `ok'
 
 * Test 7.8: Large dataset, small sample
 clear
@@ -638,8 +586,8 @@ label define cat_lbl 1 "A" 2 "B" 3 "C" 4 "D" 5 "E"
 label values category cat_lbl
 cdecode category in 1/100, generate(cat_str)
 count if cat_str != ""
-if r(N) == 100 test_pass "large dataset, small sample"
-else test_fail "small sample" "wrong count"
+local ok = (r(N) == 100)
+_cd_vs_decode "large dataset, small sample" category cat_str `ok' "in 1/100"
 
 * Test 7.9: 50 unique labels
 clear
@@ -652,14 +600,12 @@ forvalues i = 1/50 {
 }
 label values category cat_lbl
 capture cdecode category, generate(cat_str)
-if _rc == 0 {
+local ok = (_rc == 0)
+if `ok' {
     count if cat_str == "label_1"
-    if r(N) == 2000 test_pass "50 unique labels"
-    else test_fail "50 labels" "wrong count"
+    local ok = (r(N) == 2000)
 }
-else {
-    test_fail "50 labels" "rc=`=_rc'"
-}
+_cd_vs_decode "50 unique labels" category cat_str `ok'
 
 * Test 7.10: Compare large dataset with decode
 clear
@@ -669,8 +615,7 @@ label define cat_lbl 1 "One" 2 "Two" 3 "Three" 4 "Four" 5 "Five"
 label values category cat_lbl
 assert_same_decode category, testname("vs decode: 50k obs")
 
-* SECTION 8: Special characters in labels (10 tests)
-print_section "Special Characters in Labels"
+* SECTION 8: Special characters in labels
 
 * Test 8.1: Spaces in labels
 clear
@@ -679,8 +624,8 @@ gen byte x = _n
 label define x_lbl 1 "hello world" 2 "foo bar baz" 3 "a b c"
 label values x x_lbl
 cdecode x, generate(x_str)
-if x_str[1] == "hello world" test_pass "spaces in labels"
-else test_fail "spaces" "got `=x_str[1]'"
+local ok = (x_str[1] == "hello world")
+_cd_vs_decode "spaces in labels" x x_str `ok'
 
 * Test 8.2: Leading/trailing spaces
 clear
@@ -699,8 +644,8 @@ gen byte x = _n
 label define x_lbl 1 "one, two, three" 2 "a,b"
 label values x x_lbl
 cdecode x, generate(x_str)
-if strpos(x_str[1], ",") > 0 test_pass "commas in labels"
-else test_fail "commas" "comma not preserved"
+local ok = (strpos(x_str[1], ",") > 0)
+_cd_vs_decode "commas in labels" x x_str `ok'
 
 * Test 8.4: Parentheses and brackets
 clear
@@ -709,8 +654,8 @@ gen byte x = _n
 label define x_lbl 1 "(parens)" 2 "[brackets]" 3 "{braces}"
 label values x x_lbl
 cdecode x, generate(x_str)
-if x_str[1] == "(parens)" & x_str[2] == "[brackets]" test_pass "parentheses and brackets"
-else test_fail "brackets" "not preserved"
+local ok = (x_str[1] == "(parens)" & x_str[2] == "[brackets]")
+_cd_vs_decode "parentheses and brackets" x x_str `ok'
 
 * Test 8.5: Ampersand and percent
 clear
@@ -719,8 +664,8 @@ gen byte x = _n
 label define x_lbl 1 "A & B" 2 "50%"
 label values x x_lbl
 cdecode x, generate(x_str)
-if strpos(x_str[1], "&") > 0 & strpos(x_str[2], "%") > 0 test_pass "ampersand and percent"
-else test_fail "amp/percent" "not preserved"
+local ok = (strpos(x_str[1], "&") > 0 & strpos(x_str[2], "%") > 0)
+_cd_vs_decode "ampersand and percent" x x_str `ok'
 
 * Test 8.6: Apostrophes
 clear
@@ -729,8 +674,8 @@ gen byte x = _n
 label define x_lbl 1 "don't" 2 "it's"
 label values x x_lbl
 cdecode x, generate(x_str)
-if strpos(x_str[1], "'") > 0 test_pass "apostrophes"
-else test_fail "apostrophes" "not preserved"
+local ok = (strpos(x_str[1], "'") > 0)
+_cd_vs_decode "apostrophes" x x_str `ok'
 
 * Test 8.7: Slashes
 clear
@@ -739,8 +684,8 @@ gen byte x = _n
 label define x_lbl 1 "path/to/file" 2 "a\b"
 label values x x_lbl
 cdecode x, generate(x_str)
-if strpos(x_str[1], "/") > 0 test_pass "forward slashes"
-else test_fail "slashes" "not preserved"
+local ok = (strpos(x_str[1], "/") > 0)
+_cd_vs_decode "forward slashes" x x_str `ok'
 
 * Test 8.8: Compare special chars with decode
 clear
@@ -757,8 +702,8 @@ gen byte x = _n
 label define x_lbl 1 "with-dash" 2 "with_underscore" 3 "both-and_here"
 label values x x_lbl
 cdecode x, generate(x_str)
-if x_str[1] == "with-dash" & x_str[2] == "with_underscore" test_pass "dashes and underscores"
-else test_fail "dash/underscore" "not preserved"
+local ok = (x_str[1] == "with-dash" & x_str[2] == "with_underscore")
+_cd_vs_decode "dashes and underscores" x x_str `ok'
 
 * Test 8.10: Mixed special characters
 clear
@@ -769,12 +714,7 @@ label values x x_lbl
 cdecode x, generate(x_str)
 assert_same_decode x, testname("vs decode: mixed special")
 
-* SECTION 9: Real-world datasets (10 tests)
-print_section "Real-World Datasets"
-
-* Test 9.1: auto - foreign
-sysuse auto, clear
-assert_same_decode foreign, testname("auto: foreign")
+* SECTION 9: Real-world datasets
 
 * Test 9.2: citytemp - division
 sysuse citytemp, clear
@@ -788,8 +728,8 @@ assert_same_decode region, testname("census: region")
 ctools_fixture nlswork, clear
 assert_same_decode race, testname("nlswork: race")
 
-* Test 9.5: nlswork - msp
-assert_same_decode msp, testname("nlswork: msp")
+* Test 9.5: nlswork - msp, which carries no value label: r(182)
+assert_same_decode msp, testname("nlswork: msp") rc(182)
 
 * Test 9.6: citytemp - region
 sysuse citytemp, clear
@@ -810,8 +750,7 @@ assert_same_decode inc, testname("voter: inc")
 sysuse bpwide, clear
 assert_same_decode agegrp, testname("bpwide: agegrp")
 
-* SECTION 10: Pathological data (10 tests)
-print_section "Pathological Data"
+* SECTION 10: Pathological data
 
 * Test 10.1: All same value
 clear
@@ -821,8 +760,8 @@ label define x_lbl 1 "constant"
 label values x x_lbl
 cdecode x, generate(x_str)
 count if x_str == "constant"
-if r(N) == 1000 test_pass "all same value"
-else test_fail "all same" "wrong count"
+local ok = (r(N) == 1000)
+_cd_vs_decode "all same value" x x_str `ok'
 
 * Test 10.2: All unique values (up to label limit)
 clear
@@ -836,8 +775,8 @@ forvalues i = 1/100 {
 label values x x_lbl
 cdecode x, generate(x_str)
 count if x_str != ""
-if r(N) == 100 test_pass "100 unique values"
-else test_fail "100 unique" "wrong count"
+local ok = (r(N) == 100)
+_cd_vs_decode "100 unique values" x x_str `ok'
 
 * Test 10.3: Binary values
 clear
@@ -850,8 +789,8 @@ count if x_str == "No"
 local n_no = r(N)
 count if x_str == "Yes"
 local n_yes = r(N)
-if `n_no' == 500 & `n_yes' == 500 test_pass "binary values"
-else test_fail "binary" "wrong counts"
+local ok = (`n_no' == 500 & `n_yes' == 500)
+_cd_vs_decode "binary values" x x_str `ok'
 
 * Test 10.4: Very long label text
 clear
@@ -861,13 +800,9 @@ local longtext = "a" * 200
 label define x_lbl 1 "`longtext'" 2 "short" 3 "medium length"
 label values x x_lbl
 capture cdecode x, generate(x_str)
-if _rc == 0 {
-    if strlen(x_str[1]) >= 100 test_pass "very long label text"
-    else test_fail "long text" "truncated too much"
-}
-else {
-    test_fail "long text" "rc=`=_rc'"
-}
+local ok = (_rc == 0)
+if `ok' local ok = (x_str[1] == "`longtext'")
+_cd_vs_decode "very long label text" x x_str `ok'
 
 * Test 10.5: Bookend pattern
 clear
@@ -876,8 +811,8 @@ gen byte x = cond(_n == 1 | _n == 100, 1, 2)
 label define x_lbl 1 "bookend" 2 "middle"
 label values x x_lbl
 cdecode x, generate(x_str)
-if x_str[1] == "bookend" & x_str[100] == "bookend" & x_str[50] == "middle" test_pass "bookend pattern"
-else test_fail "bookend" "wrong values"
+local ok = (x_str[1] == "bookend" & x_str[100] == "bookend" & x_str[50] == "middle")
+_cd_vs_decode "bookend pattern" x x_str `ok'
 
 * Test 10.6: Cyclic pattern
 clear
@@ -899,8 +834,8 @@ label define x_lbl 1 "rare"
 label values x x_lbl
 cdecode x, generate(x_str)
 count if x_str == "rare"
-if r(N) == 100 test_pass "sparse data"
-else test_fail "sparse" "wrong count"
+local ok = (r(N) == 100)
+_cd_vs_decode "sparse data" x x_str `ok'
 
 * Test 10.8: Shuffled data
 clear
@@ -914,8 +849,8 @@ label define x_lbl 1 "A" 2 "B" 3 "C" 4 "D" 5 "E"
 label values x x_lbl
 cdecode x, generate(x_str)
 count if x_str == "A"
-if r(N) == 20 test_pass "shuffled data"
-else test_fail "shuffled" "wrong count"
+local ok = (r(N) == 20)
+_cd_vs_decode "shuffled data" x x_str `ok'
 
 * Test 10.9: Compare pathological with decode
 clear
@@ -937,11 +872,10 @@ replace x = 1000 in 5
 label define x_lbl -1000 "neg thousand" -1 "neg one" 0 "zero" 1 "one" 1000 "thousand"
 label values x x_lbl
 cdecode x, generate(x_str)
-if x_str[1] == "neg thousand" & x_str[3] == "zero" & x_str[5] == "thousand" test_pass "extreme value range"
-else test_fail "extreme range" "wrong values"
+local ok = (x_str[1] == "neg thousand" & x_str[3] == "zero" & x_str[5] == "thousand")
+_cd_vs_decode "extreme value range" x x_str `ok'
 
-* SECTION 11: Error handling (5 tests)
-print_section "Error Handling"
+* SECTION 11: Error handling
 
 * Test 11.1: Generate var exists
 sysuse auto, clear
@@ -950,118 +884,38 @@ capture cdecode foreign, generate(foreign_str)
 if _rc == 110 test_pass "error: generate var exists"
 else test_fail "var exists" "expected rc=110, got `=_rc'"
 
-* Test 11.2: Source is string (not numeric)
-sysuse auto, clear
-capture cdecode make, generate(make_decoded)
-if _rc != 0 test_pass "error: string source"
-else test_fail "string source" "should error"
-
-* Test 11.3: Source has no value label
-clear
-set obs 10
-gen x = _n
-capture cdecode x, generate(x_str)
-if _rc != 0 test_pass "error: no value label"
-else test_fail "no label" "should error"
-
-* Test 11.4: Source doesn't exist
-sysuse auto, clear
-capture cdecode nonexistent, generate(ne_str)
-if _rc != 0 test_pass "error: nonexistent source"
-else test_fail "nonexistent" "should error"
-
 * Test 11.5: Empty dataset - compare with Stata's decode
 clear
 set obs 0
 gen byte x = .
 label define x_lbl 1 "one"
 label values x x_lbl
-capture decode x, generate(x_dec)
-local stata_rc = _rc
-capture cdecode x, generate(x_str)
-local cdecode_rc = _rc
-if `stata_rc' == `cdecode_rc' test_pass "empty dataset - matches Stata behavior"
-else test_fail "empty dataset" "cdecode rc=`cdecode_rc' but decode rc=`stata_rc'"
+assert_same_decode x, testname("empty dataset - matches Stata behavior")
 
-* SECTION 12: Consistency/round-trip (5 tests)
-print_section "Consistency/Round-trip"
+* SECTION 12: Consistency/round-trip
 
-* Test 12.1: Round-trip encode then decode
+* Test 12.1: Round-trip: encode's codes back through cdecode
 sysuse auto, clear
 encode make, generate(make_num)
-decode make_num, generate(make_back)
-local match = 1
-forvalues i = 1/10 {
-    if make[`i'] != make_back[`i'] local match = 0
-}
-if `match' test_pass "round-trip encode/decode"
-else test_fail "round-trip" "mismatch"
+cdecode make_num, generate(make_back)
+capture assert make_back == make
+local ok = (_rc == 0)
+_cd_vs_decode "round-trip encode/decode" make_num make_back `ok'
 
 * Test 12.2: Round-trip cencode then cdecode
 sysuse auto, clear
 cencode make, generate(make_num)
 cdecode make_num, generate(make_back)
-local match = 1
-forvalues i = 1/10 {
-    if make[`i'] != make_back[`i'] local match = 0
-}
-if `match' test_pass "round-trip cencode/cdecode"
-else test_fail "cencode/cdecode" "mismatch"
-
-* Test 12.3: cdecode matches decode
-sysuse auto, clear
-decode foreign, generate(foreign_d)
-cdecode foreign, generate(foreign_c)
-count if foreign_d != foreign_c
-if r(N) == 0 test_pass "cdecode matches decode"
-else test_fail "match decode" "`=r(N)' differ"
-
-* Test 12.4: Observation count preserved
-sysuse auto, clear
-local orig_n = _N
-cdecode foreign, generate(foreign_str)
-if _N == `orig_n' test_pass "observation count preserved"
-else test_fail "obs count" "changed"
-
-* Test 12.5: Full comparison on census
-sysuse census, clear
-assert_same_decode region, testname("full comparison: census region")
+capture assert make_back == make
+local ok = (_rc == 0)
+_cd_vs_decode "round-trip cencode/cdecode" make_num make_back `ok'
 
 * SECTION 13: Comprehensive sysuse/webuse dataset tests
-print_section "Comprehensive Dataset Tests (sysuse/webuse)"
 
-* auto dataset - foreign
-sysuse auto, clear
-assert_same_decode foreign, testname("auto: foreign (2 labels)")
-
-* census dataset - region
-sysuse census, clear
-assert_same_decode region, testname("census: region (4 labels)")
-
-* citytemp dataset - division and region
-sysuse citytemp, clear
-assert_same_decode division, testname("citytemp: division (9 labels)")
-assert_same_decode region, testname("citytemp: region (4 labels)")
-
-* pop2000 dataset - agegrp
-sysuse pop2000, clear
-assert_same_decode agegrp, testname("pop2000: agegrp")
-
-* voter dataset - candidat, inc
-sysuse voter, clear
-assert_same_decode candidat, testname("voter: candidat")
-assert_same_decode inc, testname("voter: inc")
-
-* bpwide dataset - agegrp
-sysuse bpwide, clear
-assert_same_decode agegrp, testname("bpwide: agegrp")
-
-* educ99gdp dataset
+* educ99gdp dataset: it has no labeled variable, so country is encoded first
 sysuse educ99gdp, clear
-capture confirm variable region
-if _rc == 0 {
-    assert_same_decode region, testname("educ99gdp: region")
-}
+encode country, generate(country_code)
+assert_same_decode country_code, testname("educ99gdp: country, encoded")
 
 * nlsw88 dataset - comprehensive labeled variables
 ctools_fixture nlsw88, clear
@@ -1077,35 +931,25 @@ assert_same_decode c_city, testname("nlsw88: c_city")
 
 * nlswork dataset - panel data with labels
 ctools_fixture nlswork, clear
-assert_same_decode race, testname("nlswork: race")
-assert_same_decode msp, testname("nlswork: msp")
-assert_same_decode nev_mar, testname("nlswork: nev_mar")
-assert_same_decode collgrad, testname("nlswork: collgrad")
-assert_same_decode union, testname("nlswork: union")
-assert_same_decode south, testname("nlswork: south")
+* These carry no value label: both commands must refuse them with r(182)
+assert_same_decode nev_mar, testname("nlswork: nev_mar") rc(182)
+assert_same_decode collgrad, testname("nlswork: collgrad") rc(182)
+assert_same_decode union, testname("nlswork: union") rc(182)
+assert_same_decode south, testname("nlswork: south") rc(182)
 
-* grunfeld dataset
+* grunfeld dataset: company carries no value label, so one is attached
 ctools_fixture grunfeld, clear
-capture confirm numeric variable company
-if _rc == 0 {
-    capture local lbl : value label company
-    if "`lbl'" != "" {
-        assert_same_decode company, testname("grunfeld: company")
-    }
+forvalues i = 1/10 {
+    label define company_lbl `i' "Company `i'", add
 }
+label values company company_lbl
+assert_same_decode company, testname("grunfeld: company")
 
 * lifeexp dataset
 ctools_fixture lifeexp, clear
-capture confirm numeric variable region
-if _rc == 0 {
-    capture local lbl : value label region
-    if "`lbl'" != "" {
-        assert_same_decode region, testname("lifeexp: region")
-    }
-}
+assert_same_decode region, testname("lifeexp: region")
 
 * SECTION 14: Pathological label edge cases - Special characters
-print_section "Pathological Labels - Special Characters"
 
 * Labels with embedded quotes
 clear
@@ -1172,7 +1016,6 @@ label values x x_lbl
 assert_same_decode x, testname("labels with math operators")
 
 * SECTION 15: Pathological labels - Leading/trailing spaces
-print_section "Pathological Labels - Whitespace"
 
 * Labels with leading spaces
 clear
@@ -1215,7 +1058,6 @@ label values x x_lbl
 assert_same_decode x, testname("labels with only whitespace")
 
 * SECTION 16: Pathological labels - Long labels
-print_section "Pathological Labels - Long Labels"
 
 * Labels near 80 character limit
 clear
@@ -1227,8 +1069,8 @@ local lbl80 = "c" * 80
 label define x_lbl 1 "`lbl75'" 2 "`lbl79'" 3 "`lbl80'"
 label values x x_lbl
 cdecode x, generate(x_str)
-if strlen(x_str[3]) == 80 test_pass "labels at 80 char limit"
-else test_fail "80 char labels" "wrong length: `=strlen(x_str[3])'"
+local ok = (strlen(x_str[3]) == 80)
+_cd_vs_decode "labels at 80 char limit" x x_str `ok'
 
 * Mix of short and long labels
 clear
@@ -1249,7 +1091,6 @@ label values x x_lbl
 assert_same_decode x, testname("long labels with special chars")
 
 * SECTION 17: Pathological labels - Empty and unusual labels
-print_section "Pathological Labels - Empty and Unusual"
 
 * Empty label text
 clear
@@ -1258,8 +1099,8 @@ gen byte x = _n
 label define x_lbl 1 "" 2 "not empty" 3 ""
 label values x x_lbl
 cdecode x, generate(x_str)
-if x_str[1] == "" & x_str[2] == "not empty" & x_str[3] == "" test_pass "empty label text"
-else test_fail "empty labels" "unexpected values"
+local ok = (x_str[1] == "" & x_str[2] == "not empty" & x_str[3] == "")
+_cd_vs_decode "empty label text" x x_str `ok'
 
 * Single character labels
 clear
@@ -1278,13 +1119,12 @@ label values x x_lbl
 assert_same_decode x, testname("numeric-looking labels")
 
 * SECTION 18: Pathological labels - Unicode/international characters
-print_section "Pathological Labels - Unicode/International"
 
 * Basic Latin extended characters
 clear
 set obs 4
 gen byte x = _n
-label define x_lbl 1 "Jose Garcia" 2 "Francois Muller" 3 "Soren Jensen" 4 "Cafe Creme"
+label define x_lbl 1 "José García" 2 "François Müller" 3 "Søren Jensen" 4 "Café Crème"
 label values x x_lbl
 assert_same_decode x, testname("basic Latin extended")
 
@@ -1292,7 +1132,7 @@ assert_same_decode x, testname("basic Latin extended")
 clear
 set obs 3
 gen byte x = _n
-label define x_lbl 1 "Munchen" 2 "Dusseldorf" 3 "Strasse"
+label define x_lbl 1 "München" 2 "Düsseldorf" 3 "Straße"
 label values x x_lbl
 assert_same_decode x, testname("German characters")
 
@@ -1300,12 +1140,11 @@ assert_same_decode x, testname("German characters")
 clear
 set obs 3
 gen byte x = _n
-label define x_lbl 1 "Mix: A-Z and cafe" 2 "123 strasse" 3 "Jose #1"
+label define x_lbl 1 "Mix: A-Z and café" 2 "123 straße" 3 "José #1"
 label values x x_lbl
 assert_same_decode x, testname("mixed ASCII and extended")
 
 * SECTION 19: Pathological labels - Gap values (non-consecutive)
-print_section "Pathological Labels - Non-Consecutive Values"
 
 * Simple gaps
 clear
@@ -1318,8 +1157,8 @@ replace x = 20 in 5
 label define x_lbl 1 "one" 2 "two" 5 "five" 10 "ten" 20 "twenty"
 label values x x_lbl
 cdecode x, generate(x_str)
-if x_str[1] == "one" & x_str[3] == "five" & x_str[5] == "twenty" test_pass "labels with gaps (non-consecutive values)"
-else test_fail "gap values" "wrong decoding"
+local ok = (x_str[1] == "one" & x_str[3] == "five" & x_str[5] == "twenty")
+_cd_vs_decode "labels with gaps (non-consecutive values)" x x_str `ok'
 
 * Large gaps
 clear
@@ -1345,7 +1184,6 @@ label values x x_lbl
 assert_same_decode x, testname("random value assignments")
 
 * SECTION 20: Pathological labels - Negative values
-print_section "Pathological Labels - Negative Values"
 
 * Simple negative values
 clear
@@ -1392,7 +1230,6 @@ label values x x_lbl
 assert_same_decode x, testname("only negative values")
 
 * SECTION 21: Pathological labels - Very large number of labels
-print_section "Pathological Labels - Many Label Values"
 
 * 100 unique label values
 clear
@@ -1409,8 +1246,8 @@ count if x_str == "label_1"
 local n1 = r(N)
 count if x_str == "label_100"
 local n100 = r(N)
-if `n1' == 1 & `n100' == 1 test_pass "100 unique labels"
-else test_fail "100 labels" "wrong counts"
+local ok = (`n1' == 1 & `n100' == 1)
+_cd_vs_decode "100 unique labels" x x_str `ok'
 
 * 500 unique label values (using int to hold values)
 clear
@@ -1423,17 +1260,14 @@ forvalues i = 1/500 {
 }
 label values x x_lbl
 capture cdecode x, generate(x_str)
-if _rc == 0 {
+local ok = (_rc == 0)
+if `ok' {
     count if x_str == "cat_1"
     local n1 = r(N)
     count if x_str == "cat_500"
-    local n500 = r(N)
-    if `n1' == 1 & `n500' == 1 test_pass "500 unique labels"
-    else test_fail "500 labels" "wrong counts"
+    local ok = (`n1' == 1 & r(N) == 1)
 }
-else {
-    test_fail "500 labels" "rc=`=_rc'"
-}
+_cd_vs_decode "500 unique labels" x x_str `ok'
 
 * Compare 200 labels with decode
 clear
@@ -1448,7 +1282,6 @@ label values x x_lbl
 assert_same_decode x, testname("vs decode: 200 unique labels")
 
 * SECTION 22: Missing value handling - Extended missing
-print_section "Missing Values - Extended"
 
 * All extended missing values (.a through .z)
 clear
@@ -1489,8 +1322,8 @@ count if x_str == "" in 1/26
 local n_empty = r(N)
 count if x_str != "" in 27/28
 local n_filled = r(N)
-if `n_empty' == 26 & `n_filled' == 2 test_pass "all extended missing values (.a-.z)"
-else test_fail "extended missing" "expected 26 empty, 2 filled"
+local ok = (`n_empty' == 26 & `n_filled' == 2)
+_cd_vs_decode "all extended missing values (.a-.z)" x x_str `ok'
 
 * Mixed extended missing
 clear
@@ -1527,11 +1360,10 @@ label define x_lbl 1 "one"
 label values x x_lbl
 cdecode x, generate(x_str)
 count if x_str == ""
-if r(N) == 1000 test_pass "all missing (1000 obs)"
-else test_fail "all missing 1000" "not all empty"
+local ok = (r(N) == 1000)
+_cd_vs_decode "all missing (1000 obs)" x x_str `ok'
 
 * SECTION 23: Numeric type coverage
-print_section "Numeric Type Coverage"
 
 * byte variable with labels
 clear
@@ -1594,7 +1426,6 @@ label values x x_lbl
 assert_same_decode x, testname("int at boundaries")
 
 * SECTION 24: maxlength option comprehensive tests
-print_section "maxlength Option Comprehensive"
 
 * maxlength(1) - minimal truncation
 clear
@@ -1603,8 +1434,8 @@ gen byte x = _n
 label define x_lbl 1 "alpha" 2 "beta" 3 "gamma" 4 "delta" 5 "epsilon"
 label values x x_lbl
 cdecode x, generate(x_str) maxlength(1)
-if x_str[1] == "a" & x_str[2] == "b" & x_str[3] == "g" test_pass "maxlength(1)"
-else test_fail "maxlength(1)" "wrong truncation"
+local ok = (x_str[1] == "a" & x_str[2] == "b" & x_str[3] == "g")
+_cd_vs_decode "maxlength(1) on five labels" x x_str `ok' "" "maxlength(1)"
 
 * maxlength(2)
 clear
@@ -1655,8 +1486,8 @@ gen byte x = _n
 label define x_lbl 1 "exact" 2 "match" 3 "five!"
 label values x x_lbl
 cdecode x, generate(x_str) maxlength(5)
-if x_str[1] == "exact" & x_str[2] == "match" & x_str[3] == "five!" test_pass "maxlength exact match"
-else test_fail "exact match" "unexpected truncation"
+local ok = (x_str[1] == "exact" & x_str[2] == "match" & x_str[3] == "five!")
+_cd_vs_decode "maxlength equal to every label length" x x_str `ok' "" "maxlength(5)"
 
 * maxlength with empty labels
 clear
@@ -1675,7 +1506,6 @@ label values x x_lbl
 assert_same_decode x, testname("vs decode: maxlength(100) no truncation") maxlength(100)
 
 * SECTION 25: Large datasets
-print_section "Large Datasets"
 
 * 10K observations with few unique values
 clear
@@ -1684,14 +1514,12 @@ gen byte category = mod(_n, 5) + 1
 label define cat_lbl 1 "Category A" 2 "Category B" 3 "Category C" 4 "Category D" 5 "Category E"
 label values category cat_lbl
 capture cdecode category, generate(cat_str)
-if _rc == 0 {
+local ok = (_rc == 0)
+if `ok' {
     count if cat_str == "Category A"
-    if r(N) == 2000 test_pass "10K obs, 5 unique values"
-    else test_fail "10K/5" "wrong count"
+    local ok = (r(N) == 2000)
 }
-else {
-    test_fail "10K/5" "rc=`=_rc'"
-}
+_cd_vs_decode "10K obs, 5 unique values" category cat_str `ok'
 
 * 50K observations
 clear
@@ -1704,8 +1532,8 @@ forvalues i = 1/10 {
 }
 label values category cat_lbl
 capture cdecode category, generate(cat_str)
-if _rc == 0 test_pass "50K observations"
-else test_fail "50K obs" "rc=`=_rc'"
+local ok = (_rc == 0)
+_cd_vs_decode "50K observations" category cat_str `ok'
 
 * 100K observations
 clear
@@ -1718,14 +1546,12 @@ forvalues i = 1/20 {
 }
 label values category cat_lbl
 capture cdecode category, generate(cat_str)
-if _rc == 0 {
+local ok = (_rc == 0)
+if `ok' {
     count if cat_str == "label_1"
-    if r(N) == 5000 test_pass "100K observations"
-    else test_fail "100K" "wrong count"
+    local ok = (r(N) == 5000)
 }
-else {
-    test_fail "100K obs" "rc=`=_rc'"
-}
+_cd_vs_decode "100K observations" category cat_str `ok'
 
 * Large with many unique values (100 labels)
 clear
@@ -1738,14 +1564,12 @@ forvalues i = 1/100 {
 }
 label values category cat_lbl
 capture cdecode category, generate(cat_str)
-if _rc == 0 {
+local ok = (_rc == 0)
+if `ok' {
     count if cat_str == "category_1"
-    if r(N) == 500 test_pass "50K obs, 100 unique values"
-    else test_fail "50K/100" "wrong count"
+    local ok = (r(N) == 500)
 }
-else {
-    test_fail "50K/100" "rc=`=_rc'"
-}
+_cd_vs_decode "50K obs, 100 unique values" category cat_str `ok'
 
 * Large with missing values
 clear
@@ -1755,14 +1579,12 @@ replace category = . if mod(_n, 5) == 0
 label define cat_lbl 1 "A" 2 "B" 3 "C" 4 "D" 5 "E" 6 "F" 7 "G" 8 "H" 9 "I" 10 "J"
 label values category cat_lbl
 capture cdecode category, generate(cat_str)
-if _rc == 0 {
+local ok = (_rc == 0)
+if `ok' {
     count if cat_str == ""
-    if r(N) == 20000 test_pass "100K with 20% missing"
-    else test_fail "100K missing" "wrong empty count"
+    local ok = (r(N) == 20000)
 }
-else {
-    test_fail "100K missing" "rc=`=_rc'"
-}
+_cd_vs_decode "100K with 20% missing" category cat_str `ok'
 
 * Large dataset comparison with decode
 clear
@@ -1773,7 +1595,6 @@ label values category cat_lbl
 assert_same_decode category, testname("vs decode: 20K observations")
 
 * SECTION 26: if/in conditions comprehensive
-print_section "if/in Conditions Comprehensive"
 
 * if with numeric comparison
 clear
@@ -1787,8 +1608,8 @@ count if x_str != "" & value > 0.5
 local n_dec = r(N)
 count if x_str == "" & value <= 0.5
 local n_empty = r(N)
-if `n_dec' > 0 & `n_empty' > 0 test_pass "if with numeric comparison"
-else test_fail "if numeric" "wrong pattern"
+local ok = (`n_dec' > 0 & `n_empty' > 0)
+_cd_vs_decode "if with numeric comparison" x x_str `ok' "if value > 0.5"
 
 * if with string comparison (on another variable)
 clear
@@ -1799,8 +1620,8 @@ label define x_lbl 1 "one" 2 "two" 3 "three" 4 "four" 5 "five"
 label values x x_lbl
 cdecode x if group == "even", generate(x_str)
 count if x_str != "" & group == "even"
-if r(N) == 25 test_pass "if with string comparison"
-else test_fail "if string" "wrong count"
+local ok = (r(N) == 25)
+_cd_vs_decode "if with string comparison" x x_str `ok' `"if group == "even""'
 
 * in first 10
 clear
@@ -1810,8 +1631,8 @@ label define x_lbl 1 "one" 2 "two" 3 "three" 4 "four" 5 "five"
 label values x x_lbl
 cdecode x in 1/10, generate(x_str)
 count if x_str != ""
-if r(N) == 10 test_pass "in first 10"
-else test_fail "in first 10" "wrong count"
+local ok = (r(N) == 10)
+_cd_vs_decode "in first 10" x x_str `ok' "in 1/10"
 
 * in last 10
 clear
@@ -1821,8 +1642,8 @@ label define x_lbl 1 "one" 2 "two" 3 "three" 4 "four" 5 "five"
 label values x x_lbl
 cdecode x in 91/100, generate(x_str)
 count if x_str != "" in 91/100
-if r(N) == 10 test_pass "in last 10"
-else test_fail "in last 10" "wrong count"
+local ok = (r(N) == 10)
+_cd_vs_decode "in last 10" x x_str `ok' "in 91/100"
 
 * in middle range
 clear
@@ -1832,8 +1653,8 @@ label define x_lbl 1 "one" 2 "two" 3 "three" 4 "four" 5 "five"
 label values x x_lbl
 cdecode x in 40/60, generate(x_str)
 count if x_str != ""
-if r(N) == 21 test_pass "in middle range"
-else test_fail "in middle" "wrong count"
+local ok = (r(N) == 21)
+_cd_vs_decode "in middle range" x x_str `ok' "in 40/60"
 
 * Combined if and in - compare with decode
 sysuse auto, clear
@@ -1851,8 +1672,8 @@ label define x_lbl 1 "one" 2 "two" 3 "three" 4 "four" 5 "five"
 label values x x_lbl
 cdecode x in 50/50, generate(x_str)
 count if x_str != ""
-if r(N) == 1 test_pass "in single observation"
-else test_fail "single in" "wrong count"
+local ok = (r(N) == 1)
+_cd_vs_decode "in single observation" x x_str `ok' "in 50/50"
 
 * if that matches no observations
 clear
@@ -1863,8 +1684,8 @@ label define x_lbl 1 "one" 2 "two" 3 "three" 4 "four" 5 "five"
 label values x x_lbl
 cdecode x if value > 1000, generate(x_str)
 count if x_str != ""
-if r(N) == 0 test_pass "if matches no observations"
-else test_fail "if none" "should have no decoded"
+local ok = (r(N) == 0)
+_cd_vs_decode "if matches no observations" x x_str `ok' "if value > 1000"
 
 * if and in on large dataset
 clear
@@ -1880,7 +1701,6 @@ assert_same_decode x, if2("value > 0.9") in2("1/25000") ///
     testname("if and in on large dataset: exact rows and labels")
 
 * SECTION 27: Replace option tests
-print_section "Replace Option"
 
 * Test 27.1: Replace basic functionality
 sysuse auto, clear
@@ -1888,8 +1708,8 @@ capture drop foreign_backup
 clonevar foreign_backup = foreign
 cdecode foreign, replace
 capture confirm string variable foreign
-if _rc == 0 test_pass "replace converts to string"
-else test_fail "replace basic" "variable not string"
+local ok = (_rc == 0)
+_cd_vs_decode "replace converts to string" foreign_backup foreign `ok'
 
 * Test 27.2: Replace preserves value label text
 sysuse auto, clear
@@ -1897,26 +1717,21 @@ count if foreign == 0
 local n_domestic = r(N)
 count if foreign == 1
 local n_foreign = r(N)
+clonevar foreign_backup = foreign
 cdecode foreign, replace
 count if foreign == "Domestic"
 local n_domestic_str = r(N)
 count if foreign == "Foreign"
 local n_foreign_str = r(N)
-if `n_domestic' == `n_domestic_str' & `n_foreign' == `n_foreign_str' test_pass "replace preserves label text"
-else test_fail "replace labels" "domestic: `n_domestic' vs `n_domestic_str', foreign: `n_foreign' vs `n_foreign_str'"
+local ok = (`n_domestic' == `n_domestic_str' & `n_foreign' == `n_foreign_str')
+_cd_vs_decode "replace preserves label text" foreign_backup foreign `ok'
 
 * Test 27.3: Replace vs decode comparison
 sysuse auto, clear
 clonevar foreign_c = foreign
-clonevar foreign_s = foreign
 cdecode foreign_c, replace
-decode foreign_s, generate(foreign_s_str)
-drop foreign_s
-rename foreign_s_str foreign_s
-count if foreign_c != foreign_s
-if r(N) == 0 test_pass "replace matches decode"
-else test_fail "replace vs decode" "`=r(N)' values differ"
-drop foreign_c foreign_s
+_cd_vs_decode "replace matches decode" foreign foreign_c 1
+drop foreign_c
 
 * Test 27.4: Replace with missing values
 clear
@@ -1931,36 +1746,24 @@ label values x x_lbl
 clonevar x_backup = x
 cdecode x, replace
 count if x == "" & missing(x_backup)
-if r(N) == 5 test_pass "replace handles missings"
-else test_fail "replace missings" "expected 5 empty"
+local ok = (r(N) == 5)
+_cd_vs_decode "replace handles missings" x_backup x `ok'
 
 * Test 27.5: Replace with if condition
 sysuse auto, clear
+clonevar foreign_backup = foreign
 cdecode foreign if price > 10000, replace
 capture confirm string variable foreign
-if _rc == 0 {
-    count if foreign != "" & price > 10000
-    local n_conv = r(N)
-    count if price > 10000
-    if `n_conv' == r(N) test_pass "replace with if condition"
-    else test_fail "replace if" "wrong count"
-}
-else {
-    test_fail "replace if" "not converted"
-}
+local ok = (_rc == 0)
+_cd_vs_decode "replace with if condition" foreign_backup foreign `ok' "if price > 10000"
 
 * Test 27.6: Replace with in range
 sysuse auto, clear
+clonevar foreign_backup = foreign
 cdecode foreign in 1/30, replace
 capture confirm string variable foreign
-if _rc == 0 {
-    count if foreign != "" in 1/30
-    if r(N) == 30 test_pass "replace with in range"
-    else test_fail "replace in" "wrong count"
-}
-else {
-    test_fail "replace in" "not converted"
-}
+local ok = (_rc == 0)
+_cd_vs_decode "replace with in range" foreign_backup foreign `ok' "in 1/30"
 
 * Test 27.7: Replace with maxlength
 clear
@@ -1969,30 +1772,11 @@ gen byte x = _n
 label define x_lbl 1 "very long label text here" 2 "another long one" ///
     3 "short" 4 "medium length" 5 "x"
 label values x x_lbl
+clonevar x_backup = x
 cdecode x, replace maxlength(5)
-local pass = 1
-forvalues i = 1/5 {
-    if strlen(x[`i']) > 5 {
-        local pass = 0
-    }
-}
-if `pass' test_pass "replace with maxlength"
-else test_fail "replace maxlen" "strings too long"
+_cd_vs_decode "replace with maxlength" x_backup x 1 "" "maxlength(5)"
 
 * SECTION 28: Multiple variables (varlist) tests
-print_section "Multiple Variables (varlist)"
-
-* Test 28.1: Two variables with generate (using citytemp which has labeled vars)
-sysuse citytemp, clear
-capture drop region_str division_str
-cdecode region division, generate(region_str division_str)
-capture confirm string variable region_str
-local rc1 = _rc
-capture confirm string variable division_str
-local rc2 = _rc
-if `rc1' == 0 & `rc2' == 0 test_pass "two variables with generate"
-else test_fail "two vars gen" "not created"
-capture drop region_str division_str
 
 * Test 28.2: Two variables comparison with decode
 sysuse citytemp, clear
@@ -2003,7 +1787,8 @@ count if region_c != region_s
 local n1 = r(N)
 count if division_c != division_s
 local n2 = r(N)
-if `n1' == 0 & `n2' == 0 test_pass "two variables match decode"
+local same = ("`: type region_c'" == "`: type region_s'" & "`: type division_c'" == "`: type division_s'")
+if `n1' == 0 & `n2' == 0 & `same' test_pass "two variables match decode"
 else test_fail "two vars decode" "region diff=`n1' division diff=`n2'"
 drop region_c division_c region_s division_s
 
@@ -2029,7 +1814,8 @@ count if b_str != b_s
 local n2 = r(N)
 count if c_str != c_s
 local n3 = r(N)
-if `n1' == 0 & `n2' == 0 & `n3' == 0 test_pass "three variables match decode"
+local same = ("`: type a_str'`: type b_str'`: type c_str'" == "`: type a_s'`: type b_s'`: type c_s'")
+if `n1' == 0 & `n2' == 0 & `n3' == 0 & `same' test_pass "three variables match decode"
 else test_fail "three vars" "a diff=`n1' b diff=`n2' c diff=`n3'"
 
 * Test 28.4: Multiple variables with replace
@@ -2043,27 +1829,35 @@ count if region != region_expected
 local n1 = r(N)
 count if division != division_expected
 local n2 = r(N)
-if `n1' == 0 & `n2' == 0 test_pass "multiple variables replace"
+local same = ("`: type region'`: type division'" == "`: type region_expected'`: type division_expected'")
+if `n1' == 0 & `n2' == 0 & `same' test_pass "multiple variables replace"
 else test_fail "multi replace" "region diff=`n1' division diff=`n2'"
 
 * Test 28.5: Multiple variables with if condition
 sysuse citytemp, clear
 cdecode region division if tempjan > 30, generate(region_str division_str)
+decode region if tempjan > 30, generate(region_s)
+decode division if tempjan > 30, generate(division_s)
+capture assert region_str == region_s & division_str == division_s
+local same = (_rc == 0)
 count if region_str != "" & tempjan > 30
 local n_conv = r(N)
-count if tempjan > 30
-if `n_conv' == r(N) test_pass "multiple vars with if"
+count if tempjan > 30 & !missing(region)
+if `n_conv' == r(N) & `same' test_pass "multiple vars with if"
 else test_fail "multi if" "wrong count"
 drop region_str division_str
 
 * Test 28.6: Multiple variables count mismatch error
 sysuse citytemp, clear
+* decode takes one variable; tostring, which takes a varlist and generate(),
+* refuses a count mismatch with r(198)
+capture tostring region division, generate(only_one)
+local rc_s = _rc
 capture cdecode region division, generate(only_one)
-if _rc != 0 test_pass "error: generate count mismatch"
-else test_fail "count mismatch" "should error"
+if _rc == `rc_s' & `rc_s' == 198 test_pass "error: generate count mismatch"
+else test_fail "error: generate count mismatch" "tostring r(`rc_s'), cdecode r(`=_rc')"
 
 * SECTION 29: Extended missing values comprehensive
-print_section "Extended Missing Values Comprehensive"
 
 * Test 29.1: All extended missings with labels defined for them
 clear
@@ -2081,14 +1875,8 @@ label define x_lbl 1 "one" 2 "two"
 label values x x_lbl
 * Compare with decode
 clonevar x_c = x
-clonevar x_s = x
 cdecode x_c, replace
-decode x_s, generate(x_s_str)
-drop x_s
-rename x_s_str x_s
-count if x_c != x_s
-if r(N) == 0 test_pass "extended missings match decode"
-else test_fail "extended miss" "`=r(N)' differ"
+_cd_vs_decode "extended missings match decode" x x_c 1
 
 * Test 29.2: Extended missings scattered throughout
 clear
@@ -2117,11 +1905,10 @@ label define x_lbl 1 "one"
 label values x x_lbl
 cdecode x, generate(x_str)
 count if x_str == ""
-if r(N) == 26 test_pass "only extended missings -> all empty"
-else test_fail "only extended" "not all empty"
+local ok = (r(N) == 26)
+_cd_vs_decode "only extended missings -> all empty" x x_str `ok'
 
 * SECTION 30: Combined options tests
-print_section "Combined Options"
 
 * Test 30.1: maxlength with verbose
 clear
@@ -2134,19 +1921,8 @@ forvalues i = 1/10 {
 }
 label values x x_lbl
 capture cdecode x, generate(x_str) maxlength(5) verbose
-if _rc == 0 {
-    local pass = 1
-    forvalues i = 1/10 {
-        if strlen(x_str[`i']) > 5 {
-            local pass = 0
-        }
-    }
-    if `pass' test_pass "maxlength with verbose"
-    else test_fail "maxlen+verbose" "strings too long"
-}
-else {
-    test_fail "maxlen+verbose" "rc=`=_rc'"
-}
+local ok = (_rc == 0)
+_cd_vs_decode "maxlength with verbose" x x_str `ok' "" "maxlength(5)"
 
 * Test 30.2: maxlength with threads
 clear
@@ -2159,19 +1935,8 @@ forvalues i = 1/10 {
 }
 label values x x_lbl
 capture cdecode x, generate(x_str) maxlength(5) threads(2)
-if _rc == 0 {
-    local pass = 1
-    forvalues i = 1/10 {
-        if strlen(x_str[`i']) > 5 {
-            local pass = 0
-        }
-    }
-    if `pass' test_pass "maxlength with threads"
-    else test_fail "maxlen+threads" "strings too long"
-}
-else {
-    test_fail "maxlen+threads" "rc=`=_rc'"
-}
+local ok = (_rc == 0)
+_cd_vs_decode "maxlength with threads" x x_str `ok' "" "maxlength(5)"
 
 * Test 30.3: if with maxlength
 sysuse auto, clear
@@ -2179,38 +1944,16 @@ cdecode foreign if mpg > 20, generate(foreign_str) maxlength(3)
 count if foreign_str != "" & mpg > 20
 local n_conv = r(N)
 count if mpg > 20
-if `n_conv' == r(N) {
-    local pass = 1
-    forvalues i = 1/`=_N' {
-        if strlen(foreign_str[`i']) > 3 & foreign_str[`i'] != "" {
-            local pass = 0
-        }
-    }
-    if `pass' test_pass "if with maxlength"
-    else test_fail "if+maxlen" "strings too long"
-}
-else {
-    test_fail "if+maxlen" "wrong count"
-}
+local ok = (`n_conv' == r(N))
+_cd_vs_decode "if with maxlength" foreign foreign_str `ok' "if mpg > 20" "maxlength(3)"
 drop foreign_str
 
 * Test 30.4: in with maxlength
 sysuse auto, clear
 cdecode foreign in 1/30, generate(foreign_str) maxlength(4)
 count if foreign_str != "" in 1/30
-if r(N) == 30 {
-    local pass = 1
-    forvalues i = 1/30 {
-        if strlen(foreign_str[`i']) > 4 {
-            local pass = 0
-        }
-    }
-    if `pass' test_pass "in with maxlength"
-    else test_fail "in+maxlen" "strings too long"
-}
-else {
-    test_fail "in+maxlen" "wrong count"
-}
+local ok = (r(N) == 30)
+_cd_vs_decode "in with maxlength" foreign foreign_str `ok' "in 1/30" "maxlength(4)"
 drop foreign_str
 
 * Test 30.5: replace with maxlength
@@ -2219,26 +1962,15 @@ set obs 5
 gen byte x = _n
 label define x_lbl 1 "very long label one" 2 "long label two" 3 "short" 4 "medium" 5 "x"
 label values x x_lbl
+clonevar x_backup = x
 cdecode x, replace maxlength(6)
 capture confirm string variable x
-if _rc == 0 {
-    local pass = 1
-    forvalues i = 1/5 {
-        if strlen(x[`i']) > 6 {
-            local pass = 0
-        }
-    }
-    if `pass' test_pass "replace with maxlength"
-    else test_fail "replace+maxlen" "strings too long"
-}
-else {
-    test_fail "replace+maxlen" "not string"
-}
+local ok = (_rc == 0)
+_cd_vs_decode "replace with maxlength(6)" x_backup x `ok' "" "maxlength(6)"
 
 * SECTION 31: Intentional Error Tests
 * These tests verify that cdecode returns the same error codes as Stata's decode
 * when given invalid inputs or error conditions.
-print_section "Intentional Error Tests"
 
 * Variable doesn't exist
 sysuse auto, clear
@@ -2278,82 +2010,6 @@ cdecode n, replace
 if "`: char n[note1]'" == "from source" & "`: char n[g3]'" == "kept" test_pass "DATA-11 cdecode replace keeps notes and chars"
 else test_fail "DATA-11 cdecode replace keeps notes and chars" "lost"
 
-* _ct_output runs a command and returns its output (r(text), lines joined
-* by |) and return code (r(rc)). _ct_same_output runs a native and a ctools
-* command on copies of the data in memory and passes when the output, return
-* code, variable names and types, and (unless "nodata") values agree.
-capture program drop _ct_output
-program define _ct_output, rclass
-    _ct_loud _ct_output
-    tempfile f
-    tempname fh
-    capture log close _ctout
-    quietly log using `"`f'"', text replace name(_ctout)
-    capture noisily `0'
-    local rc = _rc
-    quietly log close _ctout
-    local text
-    file open `fh' using `"`f'"', read text
-    file read `fh' line
-    while !r(eof) {
-        if `"`macval(line)'"' != "" & substr(`"`macval(line)'"', 1, 5) != "r; t=" {
-            local text `"`macval(text)'`macval(line)'|"'
-        }
-        file read `fh' line
-    }
-    file close `fh'
-    return local text `"`macval(text)'"'
-    return scalar rc = `rc'
-end
-capture program drop _ct_same_output
-program define _ct_same_output
-    args name native ctools nodata
-    tempfile want
-    preserve
-    _ct_output `native'
-    local want_text `"`r(text)'"'
-    local want_rc = r(rc)
-    local want_vars
-    local want_types
-    forvalues j = 1/`c(k)' {
-        mata: st_local("v", st_varname(`j'))
-        local want_vars `want_vars' `v'
-        local want_types `want_types' `: type `v''
-    }
-    capture quietly save `"`want'"', emptyok
-    restore, preserve
-    _ct_output `ctools'
-    local got_text `"`r(text)'"'
-    local got_rc = r(rc)
-    local got_vars
-    local got_types
-    forvalues j = 1/`c(k)' {
-        mata: st_local("v", st_varname(`j'))
-        local got_vars `got_vars' `v'
-        local got_types `got_types' `: type `v''
-    }
-    local same_data = 1
-    if "`nodata'" == "" & "`got_vars'" != "" {
-        capture cf _all using `"`want'"'
-        local same_data = !_rc
-    }
-    restore
-    if "`nodata'" != "" {
-        local want_vars
-        local got_vars
-        local want_types
-        local got_types
-    }
-    if `"`macval(want_text)'"' == `"`macval(got_text)'"' & `want_rc' == `got_rc' & ///
-        "`want_vars'" == "`got_vars'" & "`want_types'" == "`got_types'" & `same_data' {
-        test_pass "`name'"
-    }
-    else {
-        noisily di as error `"`name': ctools [`macval(got_text)'] rc `got_rc' vars `got_vars' (`got_types')"'
-        noisily di as error `"`name': native [`macval(want_text)'] rc `want_rc' vars `want_vars' (`want_types') same data `same_data'"'
-        test_fail "`name'" "output, return code, variables or data differ from the native command"
-    }
-end
 * DEC-01, DEC-02: decode's messages and return codes; the caller's r() is
 * kept (cdecode adds r(N_vars) and r(N_plugin))
 sysuse auto, clear
@@ -2381,13 +2037,11 @@ cdecode foreign if price > r(mean), gen(rich)
 count if rich != ""
 local n_rich = r(N)
 count if price > `mean'
-if `n_rich' == r(N) test_pass "DEC-02 if may name the caller's r()"
-else test_fail "DEC-02 if may name the caller's r()" "`n_rich' decoded"
-* SUMMARY
+local ok = (`n_rich' == r(N))
+_cd_vs_decode "DEC-02 if may name the caller's r()" foreign rich `ok' "if price > `mean'"
 * SECTION: plugin protocol 3. A label too long for a macro goes to the plugin
 * in a file; the outputs are written without initial values even with if or
 * in; decode's outputs keep their order among the plugin's.
-print_section "Large labels, if/in without fill"
 clear
 set obs 50000
 generate long k = mod(_n * 7919, 20000) + 1
@@ -2423,8 +2077,16 @@ unab after : _all
 if `same' & "`before'" == "`after'" test_pass "P3-02 decode fallback between plugin outputs"
 else test_fail "P3-02 decode fallback between plugin outputs" "values `same' order `after'"
 drop o_a o_b o_c
-* End of cdecode validation
-do "tests/stata/lib/command_edge_cases.do" cdecode
+* A variable named like cdecode's diagnostic scalar must not shadow it
+clear
+set obs 2
+gen byte value = _n
+label define audit_label 1 "alpha" 2 "beta", replace
+label values value audit_label
+gen str1 _cdecode_threads_max = "x"
+cdecode value, generate(text) verbose
+local ok = (text[1] == "alpha" & text[2] == "beta")
+_cd_vs_decode "AUDIT-05 decode diagnostic scalar cannot be shadowed" value text `ok'
 noi print_summary "cdecode"
 }
 

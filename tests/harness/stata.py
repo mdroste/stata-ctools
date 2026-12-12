@@ -152,9 +152,10 @@ def write_workload(name, destination):
 def cases():
     """{name: (path, counted)} for every test file under tests/stata.
 
-    A test's name is its path there without .do. It ends by setting
-    CTOOLS_TEST_COMPLETE to "checks" (at least one check must pass) or
-    "asserts" (it stops at its first failed assertion).
+    A test's name is its path there without .do. It reports every check
+    through test_pass/test_fail and ends by setting CTOOLS_TEST_COMPLETE to
+    "checks"; at least one check must pass. (counted is always True: the
+    bare-assert kind "asserts" is no longer accepted.)
     """
     found = {}
     folder = ROOT / "tests/stata"
@@ -165,8 +166,8 @@ def cases():
         kinds = set(
             re.findall(r'^[ \t]*global CTOOLS_TEST_COMPLETE "(\w*)"', path.read_text(encoding="utf-8"), re.M)
         )
-        if len(kinds) != 1 or not kinds <= {"checks", "asserts"}:
-            raise ValueError(f"{relative}: end with one kind of CTOOLS_TEST_COMPLETE, not {sorted(kinds)}")
+        if kinds != {"checks"}:
+            raise ValueError(f'{relative}: end with global CTOOLS_TEST_COMPLETE "checks", not {sorted(kinds)}')
         found[relative.with_suffix("").as_posix()] = (path, kinds == {"checks"})
     public = {p.stem for p in (ROOT / "build").glob("*.sthlp")} - {"ctools", "ctools_licenses"}
     missing = public - {name.split("/")[1] for name in found if name.startswith("commands/")}
@@ -240,10 +241,10 @@ def run_groups(names, out, *, fixture_args=None, cwd=ROOT, check=True):
     available = cases()
     expected = {name: available[name][1] for name in names}
     fixture_args = fixture_args or {}
-    if "shared/io_encoding" in names and "shared/io_encoding" not in fixture_args:
+    if "shared/io/encoding" in names and "shared/io/encoding" not in fixture_args:
         from tests.harness.io_encoding_fixtures import make
 
-        fixture_args = {**fixture_args, "shared/io_encoding": [make(out / "io_encoding_fixtures")]}
+        fixture_args = {**fixture_args, "shared/io/encoding": [make(out / "io_encoding_fixtures")]}
     log = out / ("stata.log" if len(names) > 1 else names[0].replace("/", "_") + ".log")
     lines = [
         "clear all",
@@ -292,11 +293,17 @@ def run_groups(names, out, *, fixture_args=None, cwd=ROOT, check=True):
             "    }",
             "}",
         ]
+    # CTOOLS_TEST_FINGERPRINT names a file that receives every check's name
+    # (tests/stata/lib/fingerprint.do), to compare two runs check by check.
+    fingerprint = os.environ.get("CTOOLS_TEST_FINGERPRINT", "")
+    target = quote(Path(fingerprint).resolve()) if fingerprint else '""'
+    lines += ["global CTOOLS_TEST_FINGERPRINT " + target]
     lines += ["if !`rc' {"]
     for name in names:
         path, counted = available[name]
         args = list(fixture_args.get(name, ()))
         lines += [
+            f'global CTOOLS_TEST_CASE "{name}"',
             "global TESTS_PASSED = 0",
             "global TESTS_FAILED = 0",
             "global TESTS_SKIPPED = 0",
@@ -335,12 +342,12 @@ def run_groups(names, out, *, fixture_args=None, cwd=ROOT, check=True):
 # which set of files each needs.
 FIXTURE_CASES = {
     "commands/cimport/malformed_files": "office_files",
-    "shared/io_delimited_options": "io_delimited_options",
-    "shared/io_excel_options": "io_excel_options",
-    "shared/io_formats": "io_formats",
-    "shared/io_integrity": "integrity_files",
-    "shared/io_parity": "io_parity",
-    "shared/xlsx_text_nodes": "office_files",
+    "shared/io/delimited_options": "io_delimited_options",
+    "shared/io/excel_options": "io_excel_options",
+    "shared/io/formats": "io_formats",
+    "shared/io/integrity": "integrity_files",
+    "shared/io/parity": "io_parity",
+    "shared/io/xlsx_text_nodes": "office_files",
 }
 
 
@@ -407,7 +414,8 @@ def run_session(names, out):
     subprocess.run(
         [sys.executable, "scripts/fetch_test_data.py", "--check-only"], cwd=ROOT, check=True
     )
-    shared = [n for n in names if available[n][1] and n not in FIXTURE_CASES]
+    # strl_transfer takes its transport fixture as an argument, so it runs alone
+    shared = [n for n in names if available[n][1] and n not in FIXTURE_CASES and n != "shared/strl_transfer"]
     groups = ([shared] if shared else []) + [[n] for n in names if n not in shared]
     problems = {}
     for group in groups:

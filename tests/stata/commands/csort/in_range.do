@@ -1,4 +1,5 @@
-/* Targeted regression tests for audit findings A18--A29. */
+* csort refuses if, sorts in ranges as sort does, and gives sort's stable
+* order with every algorithm and with the stream path
 do tests/stata/lib/validate_setup.do
 set seed 516083
 program p2_sort

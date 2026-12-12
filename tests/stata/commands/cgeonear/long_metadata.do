@@ -1,0 +1,43 @@
+/* cgeonear long keeps what geonear keeps of the master's value labels, data
+   label, notes and characteristics. */
+do "tests/stata/lib/validate_setup.do"
+tempfile usingdata
+* Long geonear metadata: native deliberately drops unrelated value labels.
+clear
+set obs 2
+gen uid=_n
+gen double lat=0
+gen double lon=_n
+label define neighbor_label 1 "near one" 2 "near two"
+label values uid neighbor_label
+quietly save `usingdata', replace
+rename uid mid
+label define base_label 1 "base one" 2 "base two"
+label values mid base_label
+gen byte payload=1
+label define other_label 1 "unretained payload"
+label values payload other_label
+label define orphan_label 1 "unattached"
+label data "geo master label"
+char _dta[source] "geo master source"
+notes: geo master note
+preserve
+quietly geonear mid lat lon using `usingdata', neighbors(uid lat lon) long nearcount(1)
+quietly label dir
+local expected_labels `r(names)'
+local expected_data : data label
+local expected_note : char _dta[note1]
+local expected_char : char _dta[source]
+restore
+quietly cgeonear mid lat lon using `usingdata', neighbors(uid lat lon) long nearcount(1)
+quietly label dir
+capture noisily {
+    assert "`r(names)'"=="`expected_labels'"
+    assert `"`: data label'"'==`"`expected_data'"'
+    assert `"`: char _dta[note1]'"'==`"`expected_note'"'
+    assert `"`: char _dta[source]'"'==`"`expected_char'"'
+}
+if _rc test_fail "long keeps geonear's labels, data label, notes and characteristics" "r(`=_rc')"
+else test_pass "long keeps geonear's labels, data label, notes and characteristics"
+print_summary "cgeonear long metadata"
+global CTOOLS_TEST_COMPLETE "checks"

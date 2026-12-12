@@ -23,4 +23,4 @@ else test_pass "P1 sample"
 print_summary "qualifiers"
 
 * Reached only after the complete component script.
-    global CTOOLS_TEST_COMPLETE "checks"
+global CTOOLS_TEST_COMPLETE "checks"

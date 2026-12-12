@@ -1,5 +1,6 @@
 * Reference comparisons for ctools linear interpolation.
 do "tests/stata/lib/validate_setup.do"
+do "tests/stata/lib/logged_output.do"
 quietly {
 clear
 set seed 40217
@@ -25,8 +26,9 @@ foreach groups in "" "g" "s" "g s" {
             * Restore original order so in refers to the same rows.
             sort id
             cinterpolate y x `sample', gen(got) `byopt' `ep' threads(1)
-            assert_var_equal got ref $DEFAULT_SIGFIGS "ipolate `groups' `ep' `sample'"
-            assert id == _n
+            capture assert id == _n
+            if _rc test_fail "ipolate `groups' `ep' `sample'" "rows reordered"
+            else assert_var_equal got ref $DEFAULT_SIGFIGS "ipolate `groups' `ep' `sample'"
             drop ref got
         }
     }
@@ -54,105 +56,56 @@ end
 cinterpolate y x, gen(got) by(g) epolate
 assert_var_equal got expected $DEFAULT_SIGFIGS "known interpolation and endpoint extrapolation"
 drop got
-cinterpolate y x if 0, gen(got)
-assert missing(got)
-test_pass "empty selected sample"
-capture cinterpolate y x, gen(got)
-assert _rc == 110
-test_pass "existing destination rejected"
-capture by g, sort: cinterpolate y x, gen(bad) by(g)
-assert _rc == 190
-capture confirm variable bad
-assert _rc == 111
-test_pass "by option conflict leaves no output"
-capture cinterpolate y x, gen(bad) threads(-1)
-assert _rc == 198
-test_pass "invalid thread count"
+capture {
+    cinterpolate y x if 0, gen(got)
+    ipolate y x if 0, gen(ref)
+    assert missing(got) & missing(ref)
+    assert "`: type got'" == "`: type ref'"
+    drop ref
+}
+if _rc test_fail "empty selected sample" "r(`=_rc')"
+else test_pass "empty selected sample"
+capture {
+    capture ipolate y x, gen(got)
+    assert _rc == 110
+    capture cinterpolate y x, gen(got)
+    assert _rc == 110
+}
+if _rc test_fail "existing destination rejected" "r(`=_rc')"
+else test_pass "existing destination rejected"
+capture {
+    capture by g, sort: cinterpolate y x, gen(bad) by(g)
+    assert _rc == 190
+    capture confirm variable bad
+    assert _rc == 111
+}
+if _rc test_fail "by option conflict leaves no output" "r(`=_rc')"
+else test_pass "by option conflict leaves no output"
+capture {
+    capture cinterpolate y x, gen(bad) threads(-1)
+    assert _rc == 198
+    capture confirm variable bad
+    assert _rc == 111
+}
+if _rc test_fail "invalid thread count" "r(`=_rc')"
+else test_pass "invalid thread count"
 clear
 set obs 0
 gen double y=.
 gen double x=.
-cinterpolate y x, gen(z)
-assert _N==0
-test_pass "zero-observation data"
+capture {
+    * ipolate itself stops with r(111) on an empty dataset (its by-group
+    * generate finds no observations); the result is checked against what
+    * ipolate makes on any data: a double variable with its label
+    cinterpolate y x, gen(z)
+    assert _N==0
+    assert "`: type z'" == "double"
+    assert `"`: variable label z'"' == "Interpolation of y on x"
+}
+if _rc test_fail "zero-observation data" "r(`=_rc')"
+else test_pass "zero-observation data"
 }
 quietly {
-* _ct_output runs a command and returns its output (r(text), lines joined
-* by |) and return code (r(rc)). _ct_same_output runs a native and a ctools
-* command on copies of the data in memory and passes when the output, return
-* code, variable names and types, and (unless "nodata") values agree.
-capture program drop _ct_output
-program define _ct_output, rclass
-    _ct_loud _ct_output
-    tempfile f
-    tempname fh
-    capture log close _ctout
-    quietly log using `"`f'"', text replace name(_ctout)
-    capture noisily `0'
-    local rc = _rc
-    quietly log close _ctout
-    local text
-    file open `fh' using `"`f'"', read text
-    file read `fh' line
-    while !r(eof) {
-        if `"`macval(line)'"' != "" & substr(`"`macval(line)'"', 1, 5) != "r; t=" {
-            local text `"`macval(text)'`macval(line)'|"'
-        }
-        file read `fh' line
-    }
-    file close `fh'
-    return local text `"`macval(text)'"'
-    return scalar rc = `rc'
-end
-capture program drop _ct_same_output
-program define _ct_same_output
-    args name native ctools nodata
-    tempfile want
-    preserve
-    _ct_output `native'
-    local want_text `"`r(text)'"'
-    local want_rc = r(rc)
-    local want_vars
-    local want_types
-    forvalues j = 1/`c(k)' {
-        mata: st_local("v", st_varname(`j'))
-        local want_vars `want_vars' `v'
-        local want_types `want_types' `: type `v''
-    }
-    capture quietly save `"`want'"', emptyok
-    restore, preserve
-    _ct_output `ctools'
-    local got_text `"`r(text)'"'
-    local got_rc = r(rc)
-    local got_vars
-    local got_types
-    forvalues j = 1/`c(k)' {
-        mata: st_local("v", st_varname(`j'))
-        local got_vars `got_vars' `v'
-        local got_types `got_types' `: type `v''
-    }
-    local same_data = 1
-    if "`nodata'" == "" & "`got_vars'" != "" {
-        capture cf _all using `"`want'"'
-        local same_data = !_rc
-    }
-    restore
-    if "`nodata'" != "" {
-        local want_vars
-        local got_vars
-        local want_types
-        local got_types
-    }
-    if `"`macval(want_text)'"' == `"`macval(got_text)'"' & `want_rc' == `got_rc' & ///
-        "`want_vars'" == "`got_vars'" & "`want_types'" == "`got_types'" & `same_data' {
-        test_pass "`name'"
-    }
-    else {
-        noisily di as error `"`name': ctools [`macval(got_text)'] rc `got_rc' vars `got_vars' (`got_types')"'
-        noisily di as error `"`name': native [`macval(want_text)'] rc `want_rc' vars `want_vars' (`want_types') same data `same_data'"'
-        test_fail "`name'" "output, return code, variables or data differ from the native command"
-    }
-end
 * IPOL-01, IPOL-02: r(N) and the "(# missing value(s) generated)" message
 clear
 input double(x y g)
@@ -168,8 +121,11 @@ quietly summarize x
 foreach pair in `"y x, gen(z)"' `"y x, gen(z) epolate"' `"y x, gen(z) by(g)"' ///
     `"y x if g == 1, gen(z)"' `"y x in 1/3, gen(z)"' `"y x if 0, gen(z)"' `"y x, gen(z) by(g) epolate"' {
     noisily _ct_same_output "IPOL-02 message: `pair'" `"ipolate `pair'"' `"cinterpolate `pair'"'
+    * r(N) is the number of missing values generated: counted in ipolate's
+    * result (ipolate itself returns nothing; r() is what it left)
     preserve
     ipolate `pair'
+    quietly count if missing(z)
     local want = r(N)
     restore, preserve
     quietly summarize g
@@ -184,7 +140,9 @@ keep in 1/3
 replace x = . in 2
 quietly summarize g
 ipolate y x, gen(z)
+quietly count if missing(z)
 local want = r(N)
+quietly summarize g
 cinterpolate y x, gen(z2)
 if r(N) == `want' & `want' == 1 test_pass "IPOL-01 r(N) one missing value"
 else test_fail "IPOL-01 r(N) one missing value" "r(N)=`r(N)', ipolate `want'"
@@ -220,8 +178,9 @@ foreach groups in "" "g" "s" {
         cipolate y x `sample', gen(ref) `byopt'
         sort id
         cinterpolate y x `sample', gen(got) `byopt' cubic
-        assert_var_equal got ref $DEFAULT_SIGFIGS "SSC cubic `groups' `sample'"
-        assert id == _n
+        capture assert id == _n
+        if _rc test_fail "SSC cubic `groups' `sample'" "rows reordered"
+        else assert_var_equal got ref $DEFAULT_SIGFIGS "SSC cubic `groups' `sample'"
         drop got ref
     }
 }
@@ -243,18 +202,21 @@ replace y = . if mod(floor((_n-1)/30), 3) == 1
 replace expected = . if missing(y) & (x < 2 | x > 998)
 cinterpolate y x, gen(got) by(group) cubic threads(1)
 assert_var_equal got expected $DEFAULT_SIGFIGS "cubic polynomial on irregular grouped x"
-assert id == _n
-* Exercise fresh/reused workers and return to the caller's serial thread.
-foreach nt in 4 16 4 1 {
-    cinterpolate y x, gen(parallel) by(group) cubic threads(`nt') verbose
-    assert got == parallel
-    drop parallel
+capture {
+    assert id == _n
+    * Exercise fresh/reused workers and return to the caller's serial thread.
+    foreach nt in 4 16 4 1 {
+        cinterpolate y x, gen(parallel) by(group) cubic threads(`nt') verbose
+        assert got == parallel
+        drop parallel
+    }
+    bysort group: cinterpolate y x, gen(prefix) cubic
+    assert prefix == got
+    sort id
+    assert id == _n
 }
-bysort group: cinterpolate y x, gen(prefix) cubic
-assert prefix == got
-sort id
-assert id == _n
-test_pass "cubic threads, by prefix, and input order"
+if _rc test_fail "cubic threads, by prefix, and input order" "r(`=_rc')"
+else test_pass "cubic threads, by prefix, and input order"
 * Restriction must remove anchors as well as output observations.
 replace expected = . if x < 300 | x > 700
 replace expected = . if missing(y) & (x < 302 | x > 698)
@@ -308,20 +270,26 @@ assert_var_equal shifted expected $DEFAULT_SIGFIGS "cubic translated x"
 replace x = (x - 1e12)*8e100 if x < .
 cinterpolate y x, gen(scaled) by(g) cubic
 assert_var_equal scaled expected $DEFAULT_SIGFIGS "cubic large x scale"
-cinterpolate y x if 0, gen(empty) cubic
-assert missing(empty)
-capture cinterpolate y x, gen(bad) cubic epolate
-assert _rc == 198
-capture confirm variable bad
-assert _rc == 111
-test_pass "cubic rejects extrapolation without creating output"
+capture {
+    cinterpolate y x if 0, gen(empty) cubic
+    assert missing(empty)
+    capture cinterpolate y x, gen(bad) cubic epolate
+    assert _rc == 198
+    capture confirm variable bad
+    assert _rc == 111
+}
+if _rc test_fail "cubic rejects extrapolation without creating output" "r(`=_rc')"
+else test_pass "cubic rejects extrapolation without creating output"
 clear
 set obs 0
 gen double x = .
 gen double y = .
-cinterpolate y x, gen(empty) cubic
-assert _N == 0
-test_pass "cubic empty data"
+capture {
+    cinterpolate y x, gen(empty) cubic
+    assert _N == 0
+}
+if _rc test_fail "cubic empty data" "r(`=_rc')"
+else test_pass "cubic empty data"
 }
 * Rejected options say why
 do "tests/stata/lib/message_helpers.do"
@@ -330,4 +298,4 @@ _ct_says "threads() may not be negative" 198 : cinterpolate price mpg, generate(
 sort foreign
 _ct_says "may not be combined with the by prefix" 190 : by foreign: cinterpolate price mpg, generate(z) by(rep78)
 print_summary "cinterpolate"
-    global CTOOLS_TEST_COMPLETE "checks"
+global CTOOLS_TEST_COMPLETE "checks"

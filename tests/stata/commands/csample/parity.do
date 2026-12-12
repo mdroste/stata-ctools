@@ -1,58 +1,74 @@
-* validate_csample.do
-* Validation tests for csample command
-* Tests random sampling without replacement functionality
-
-* Load setup (works from project root or tests dir)
+* csample: random sampling without replacement
 do "tests/stata/lib/validate_setup.do"
+do "tests/stata/lib/logged_output.do"
 
 quietly {
 
 noi di as text "Running validation tests for csample..."
 
 * Plugin functionality check
+* (sample keeps 50 of 100 observations for 50 percent)
 clear
 set obs 100
 gen id = _n
 set seed 12345
-local N_before = _N
+preserve
+sample 50
+local want = _N
+restore
+set seed 12345
 capture csample 50
-if _rc != 0 {
-    test_fail "csample plugin load" "plugin returned error `=_rc'"
-    exit 1
-}
-if _N == 50 {
-    test_pass "csample plugin loads and runs (50% of 100 = `=_N' obs)"
-}
-else {
-    test_fail "csample plugin load" "expected 50 observations, got `=_N'"
-    exit 1
-}
+local rc = _rc
+if `rc' == 0 & _N == `want' test_pass "csample plugin loads and runs"
+else test_fail "csample plugin loads and runs" "r(`rc'), kept `=_N' of 100, sample keeps `want'"
+
+* _cs_differ obs "csample arguments" seed1 seed2 name: on obs observations of
+* id, the draws after set seed seed1 and set seed seed2 keep different
+* observations (for the draws below, the chance that two seeds keep the same
+* set is below 1e-29)
+capture program drop _cs_differ
+program define _cs_differ
+    args obs call seed1 seed2 name
+    clear
+    set obs `obs'
+    gen long id = _n
+    set seed `seed1'
+    csample `call'
+    sort id
+    tempfile first
+    save `first'
+    clear
+    set obs `obs'
+    gen long id = _n
+    set seed `seed2'
+    csample `call'
+    sort id
+    merge 1:1 id using `first'
+    count if _merge != 3
+    if r(N) > 0 test_pass `"`name'"'
+    else test_fail `"`name'"' "seeds `seed1' and `seed2' kept the same observations"
+end
+
+* _cs_kept obs "csample arguments" want name [failname]: csample on obs
+* observations of id, after set seed 12345, keeps want of them
+capture program drop _cs_kept
+program define _cs_kept
+    args obs call want name failname
+    if `"`failname'"' == "" local failname `"`name'"'
+    clear
+    set obs `obs'
+    gen id = _n
+    set seed 12345
+    csample `call'
+    if _N == `want' test_pass `"`name'"'
+    else test_fail `"`failname'"' "got `=_N'"
+end
 
 * SECTION 2: Basic percentage sampling
-print_section "Basic Percentage Sampling"
-
-* 50% sample
-clear
-set obs 1000
-gen id = _n
-set seed 12345
-csample 50
-local n_after = _N
-if `n_after' == 500 test_pass "50% sample yields exactly 500 obs"
-else test_fail "50% sample yields exactly 500 obs" "got `n_after'"
-
-* 25% sample
-clear
-set obs 1000
-gen id = _n
-set seed 12345
-csample 25
-local n_after = _N
-if `n_after' == 250 test_pass "25% sample yields exactly 250 obs"
-else test_fail "25% sample yields exactly 250 obs" "got `n_after'"
+_cs_kept 1000 50 500 "50% sample yields exactly 500 obs"
+_cs_kept 1000 25 250 "25% sample yields exactly 250 obs"
 
 * SECTION 2b: Self-consistency with set seed
-print_section "Self-Consistency with set seed"
 
 * csample with same seed should produce identical results
 clear
@@ -82,25 +98,11 @@ else {
     test_fail "csample reproducible with same seed" "N differ: run1=`N1' run2=`N2'"
 }
 restore
+_cs_differ 1000 50 54321 54322 "csample with another seed draws other observations (50%)"
 
 * SECTION 3: Fixed count sampling
-print_section "Fixed Count Sampling"
-
-clear
-set obs 1000
-gen id = _n
-set seed 12345
-csample, count(100)
-if _N == 100 test_pass "count(100) yields exactly 100 obs"
-else test_fail "count(100) yields exactly 100 obs" "got `=_N'"
-
-clear
-set obs 500
-gen id = _n
-set seed 12345
-csample, count(50)
-if _N == 50 test_pass "count(50) yields exactly 50 obs"
-else test_fail "count(50) yields exactly 50 obs" "got `=_N'"
+_cs_kept 1000 ", count(100)" 100 "count(100) yields exactly 100 obs"
+_cs_kept 500 ", count(50)" 50 "count(50) yields exactly 50 obs"
 
 * Deterministic comparison: count(100) csample vs itself
 clear
@@ -125,9 +127,9 @@ quietly count if _merge != 3
 if r(N) == 0 test_pass "count(100) reproducible with same seed"
 else test_fail "count(100) reproducible with same seed" "`=r(N)' observations differ"
 restore
+_cs_differ 1000 ", count(100)" 99999 99998 "count(100) with another seed draws other observations"
 
 * SECTION 4: By-group sampling
-print_section "By-Group Sampling"
 
 * By-group percentage
 clear
@@ -169,7 +171,6 @@ if `all_ok' & _N == 100 test_pass "count(10) by-group yields 10 per group, 100 t
 else test_fail "count(10) by-group" "expected 100 total, got `=_N'"
 
 * SECTION 5: Reproducibility with set seed
-print_section "Reproducibility"
 
 clear
 set obs 1000
@@ -200,39 +201,14 @@ count if _merge != 3
 local n_diff = r(N)
 if `n_diff' == 0 test_pass "same seed yields identical samples"
 else test_fail "same seed yields identical samples" "`n_diff' obs differ"
+_cs_differ 1000 30 99999 12345 "another seed yields a different sample"
 
 * SECTION 6: Edge cases
-print_section "Edge Cases"
-
-* 100% sample
-clear
-set obs 100
-gen id = _n
-set seed 12345
-csample 100
-if _N == 100 test_pass "100% sample keeps all obs"
-else test_fail "100% sample keeps all obs" "got `=_N'"
-
-* 0% sample
-clear
-set obs 100
-gen id = _n
-set seed 12345
-csample 0
-if _N == 0 test_pass "0% sample drops all obs"
-else test_fail "0% sample drops all obs" "got `=_N'"
-
-* Small dataset
-clear
-set obs 10
-gen id = _n
-set seed 12345
-csample 50
-if _N == 5 test_pass "small dataset sample (N=10, 50%)"
-else test_fail "small dataset sample" "got `=_N', expected 5"
+_cs_kept 100 100 100 "100% sample keeps all obs"
+_cs_kept 100 0 0 "0% sample drops all obs"
+_cs_kept 10 50 5 "small dataset sample (N=10, 50%)" "small dataset sample"
 
 * SECTION 7: if/in conditions
-print_section "If/In Conditions"
 
 * if condition test
 clear
@@ -304,7 +280,6 @@ if `n_wrong_in' == `expected_outside_in' & `n_wrong_if' == `expected_outside_if'
 else test_fail "combined if/in conditions" "n_kept=`n_kept', wrong_in=`n_wrong_in', wrong_if=`n_wrong_if'"
 
 * SECTION 8: Multiple by-variables
-print_section "Multiple By-Variables"
 
 clear
 set obs 1000
@@ -334,16 +309,25 @@ if `all_ok' test_pass "multiple by-vars: 5 per cell"
 else test_fail "multiple by-vars: 5 per cell" "some cells don't have 5"
 
 * SECTION 9: Verbose and threads options
-print_section "Verbose and Threads Options"
 
-* Verbose option should not crash
+* verbose draws what the same call without it draws (its output is checked
+* by the layout checks below)
 clear
-set obs 100
-gen id = _n
+set obs 1000
+gen long id = _n
+set seed 12345
+csample 50
+tempfile plain
+save `plain'
+clear
+set obs 1000
+gen long id = _n
 set seed 12345
 capture noisily csample 50, verbose
-if _rc == 0 test_pass "verbose option runs without error"
-else test_fail "verbose option runs without error" "rc=`=_rc'"
+local rc = _rc
+capture cf _all using `plain'
+if `rc' == 0 & _rc == 0 & _N == 500 test_pass "verbose option runs without error"
+else test_fail "verbose option runs without error" "r(`rc'), kept `=_N', same draw as without verbose r(`=_rc')"
 
 * verbose prints the deletion message and then one standard timing
 * breakdown, and changes nothing else (10% of the whole dataset is moved to
@@ -359,17 +343,28 @@ foreach call in "50" "10" "30, by(g)" "20 if g < 3, count" "40 in 100/2000" {
         `"csample `call'"' `"csample `call'`comma' verbose"'
 }
 
-* Threads option should not crash
+* threads(2) draws what the default draws (by groups split the work)
 clear
-set obs 100
-gen id = _n
+set obs 200000
+gen long id = _n
+gen int g = mod(_n * 13, 500)
+tempfile base
+save `base'
 set seed 12345
-capture csample 50, threads(2)
-if _rc == 0 test_pass "threads option runs without error"
-else test_fail "threads option runs without error" "rc=`=_rc'"
+csample 37, by(g)
+sort id
+tempfile plain
+save `plain'
+use `base', clear
+set seed 12345
+capture csample 37, by(g) threads(2)
+local rc = _rc
+sort id
+capture cf _all using `plain'
+if `rc' == 0 & _rc == 0 test_pass "threads option runs without error"
+else test_fail "threads option runs without error" "r(`rc'), same draw as the default r(`=_rc')"
 
 * SECTION 10: Error handling
-print_section "Error Handling"
 
 * count > N should still work (samples all available)
 clear
@@ -382,25 +377,38 @@ if _rc == 0 & _N == 50 test_pass "count > group size samples all available"
 else test_fail "count > group size samples all available" "rc=`=_rc', N=`=_N'"
 
 * Invalid percent should error
+* sample keeps everything for a percent above 100 (SAMP-01 compares its
+* message): the same return code and data
+clear
+set obs 100
+gen id = _n
+capture sample 150
+local stata_rc = _rc
+local stata_n = _N
 clear
 set obs 100
 gen id = _n
 capture csample 150
-if _rc != 0 test_pass "invalid percent (>100) errors correctly"
-else test_fail "invalid percent (>100) errors correctly" "should have errored"
+if _rc == `stata_rc' & _N == `stata_n' test_pass "invalid percent (>100) errors correctly"
+else test_fail "invalid percent (>100) errors correctly" "csample r(`=_rc') N=`=_N', sample r(`stata_rc') N=`stata_n'"
 
 * Negative percent should error
 clear
 set obs 100
 gen id = _n
+capture sample -10
+local stata_rc = _rc
+local stata_n = _N
+clear
+set obs 100
+gen id = _n
 capture csample -10
-if _rc != 0 test_pass "negative percent errors correctly"
-else test_fail "negative percent errors correctly" "should have errored"
+if _rc == `stata_rc' & _N == `stata_n' test_pass "negative percent errors correctly"
+else test_fail "negative percent errors correctly" "csample r(`=_rc') N=`=_N', sample r(`stata_rc') N=`stata_n'"
 
 * SECTION: Additional Intentional Error Tests
 * These tests verify that csample returns the same error codes as Stata's sample
 * when given invalid inputs or error conditions.
-print_section "Additional Intentional Error Tests"
 
 * Empty dataset
 clear
@@ -410,7 +418,7 @@ capture sample 50
 local stata_rc = _rc
 capture csample 50
 local ctools_rc = _rc
-if `stata_rc' == `ctools_rc' test_pass "[error] empty dataset (rc=`stata_rc')"
+if `stata_rc' == `ctools_rc' test_pass "[error] empty dataset"
 else test_fail "[error] empty dataset" "stata rc=`stata_rc', csample rc=`ctools_rc'"
 
 * Zero percent
@@ -426,17 +434,19 @@ gen id = _n
 capture csample 0
 local ctools_rc = _rc
 local ctools_n = _N
-if `stata_rc' == `ctools_rc' test_pass "[error] zero percent (rc=`stata_rc')"
-else test_fail "[error] zero percent" "stata rc=`stata_rc', csample rc=`ctools_rc'"
+if `stata_rc' == `ctools_rc' & `stata_n' == `ctools_n' test_pass "[error] zero percent"
+else test_fail "[error] zero percent" "stata rc=`stata_rc' N=`stata_n', csample rc=`ctools_rc' N=`ctools_n'"
 
 * By variable doesn't exist
 * Native sample also supports by(); these cases test csample group sizes.
 clear
 set obs 100
 gen id = _n
+capture sample 50, by(nonexistent_var)
+local stata_rc = _rc
 capture csample 50, by(nonexistent_var)
-if _rc != 0 test_pass "[error] nonexistent by variable (rc=`=_rc')"
-else test_fail "[error] nonexistent by variable" "should have errored"
+if _rc == `stata_rc' & _rc test_pass "[error] nonexistent by variable"
+else test_fail "[error] nonexistent by variable" "csample r(`=_rc'), sample r(`stata_rc')"
 
 * By-groups . and .a stay distinct: count(1) keeps one observation per group
 clear
@@ -448,7 +458,6 @@ local rc = _rc
 if `rc' == 0 & _N == 3 test_pass "count(1) by(g) with . and .a groups"
 else test_fail "count(1) by(g) with . and .a groups" "rc=`rc', kept `=_N' obs (expected 3)"
 
-* End of csample validation
 * DATA-07: the by prefix and count(0), as sample
 clear
 set obs 100
@@ -474,82 +483,6 @@ capture by g: csample 10, by(g)
 if _rc == 190 test_pass "DATA-07 by: with by() refused (r(190))"
 else test_fail "DATA-07 by: with by() refused" "r(`=_rc')"
 
-* _ct_output runs a command and returns its output (r(text), lines joined
-* by |) and return code (r(rc)). _ct_same_output runs a native and a ctools
-* command on copies of the data in memory and passes when the output, return
-* code, variable names and types, and (unless "nodata") values agree.
-capture program drop _ct_output
-program define _ct_output, rclass
-    _ct_loud _ct_output
-    tempfile f
-    tempname fh
-    capture log close _ctout
-    quietly log using `"`f'"', text replace name(_ctout)
-    capture noisily `0'
-    local rc = _rc
-    quietly log close _ctout
-    local text
-    file open `fh' using `"`f'"', read text
-    file read `fh' line
-    while !r(eof) {
-        if `"`macval(line)'"' != "" & substr(`"`macval(line)'"', 1, 5) != "r; t=" {
-            local text `"`macval(text)'`macval(line)'|"'
-        }
-        file read `fh' line
-    }
-    file close `fh'
-    return local text `"`macval(text)'"'
-    return scalar rc = `rc'
-end
-capture program drop _ct_same_output
-program define _ct_same_output
-    args name native ctools nodata
-    tempfile want
-    preserve
-    _ct_output `native'
-    local want_text `"`r(text)'"'
-    local want_rc = r(rc)
-    local want_vars
-    local want_types
-    forvalues j = 1/`c(k)' {
-        mata: st_local("v", st_varname(`j'))
-        local want_vars `want_vars' `v'
-        local want_types `want_types' `: type `v''
-    }
-    capture quietly save `"`want'"', emptyok
-    restore, preserve
-    _ct_output `ctools'
-    local got_text `"`r(text)'"'
-    local got_rc = r(rc)
-    local got_vars
-    local got_types
-    forvalues j = 1/`c(k)' {
-        mata: st_local("v", st_varname(`j'))
-        local got_vars `got_vars' `v'
-        local got_types `got_types' `: type `v''
-    }
-    local same_data = 1
-    if "`nodata'" == "" & "`got_vars'" != "" {
-        capture cf _all using `"`want'"'
-        local same_data = !_rc
-    }
-    restore
-    if "`nodata'" != "" {
-        local want_vars
-        local got_vars
-        local want_types
-        local got_types
-    }
-    if `"`macval(want_text)'"' == `"`macval(got_text)'"' & `want_rc' == `got_rc' & ///
-        "`want_vars'" == "`got_vars'" & "`want_types'" == "`got_types'" & `same_data' {
-        test_pass "`name'"
-    }
-    else {
-        noisily di as error `"`name': ctools [`macval(got_text)'] rc `got_rc' vars `got_vars' (`got_types')"'
-        noisily di as error `"`name': native [`macval(want_text)'] rc `want_rc' vars `want_vars' (`want_types') same data `same_data'"'
-        test_fail "`name'" "output, return code, variables or data differ from the native command"
-    }
-end
 * SAMP-01 to SAMP-05: sample's syntax (# with count, pduplicates()), its
 * messages and return codes, sort order after by(), and version 6 draws
 clear
@@ -597,9 +530,11 @@ gen long orig = _n
 csample 50, by(g)
 gen long n = _n
 sort g orig
-assert n == _n
+capture assert n == _n
+local rc = _rc
 restore
-test_pass "SAMP-03 order within groups"
+if `rc' test_fail "SAMP-03 order within groups" "kept observations reordered within a group"
+else test_pass "SAMP-03 order within groups"
 * SAMP-05: one observation is singular
 clear
 set obs 2
@@ -694,9 +629,23 @@ capture assert id > id[_n - 1] in 2/l
 if !_rc & "`sorted'" == "id" & scalar(_csample_compacted) == 1 test_pass "compact: order and sort marker kept"
 else test_fail "compact: order and sort marker kept" "sortedby=`sorted' compacted=`=scalar(_csample_compacted)'"
 
-do "tests/stata/lib/command_edge_cases.do" csample
+* Variables named like csample's result scalars do not break its reporting.
+clear
+set obs 20
+gen id = _n
+foreach suffix in kept dropped ngroups threads time_load time_sort time_sample time_store time_total {
+    gen str1 _csample_`suffix' = "x"
+}
+capture csample 50
+local rc1 = _rc
+local n1 = _N
+capture csample 50, verbose
+local rc2 = _rc
+capture confirm string variable _csample_kept _csample_time_total
+if !`rc1' & !`rc2' & `n1' == 10 & _N == 5 & !_rc test_pass "AUDIT-05 sample reporting succeeds with scalar-name variables"
+else test_fail "AUDIT-05 sample reporting succeeds with scalar-name variables" "r(`rc1') N=`n1', verbose r(`rc2') N=`=_N'"
 noi print_summary "csample"
 }
 
 * Reached only after the complete component script.
-    global CTOOLS_TEST_COMPLETE "checks"
+global CTOOLS_TEST_COMPLETE "checks"

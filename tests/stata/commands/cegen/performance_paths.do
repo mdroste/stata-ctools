@@ -1,49 +1,40 @@
 * Exact egen comparisons for work-aware row scheduling and shared cut selection.
 do "tests/stata/lib/validate_setup.do"
+do "tests/stata/lib/cegen_helpers.do"
 
+* _cegen_perf_cmp "expression" "options" "qualifier" "type" [fails]: egen
+* once, and cegen with threads(1), (2) and (16), each compared with egen
+* (_cegen_why); egen must succeed unless fails is given, and then both must
+* fail with the same return code
 capture program drop _cegen_perf_cmp
 program define _cegen_perf_cmp
-    args expression options qualifier dtype
-    foreach v in __ep __cp __ed __cd {
+    args expression options qualifier dtype fails
+    foreach v in __ep __cp {
         capture drop `v'
+        capture label drop `v'
     }
-    capture label drop __ep
-    capture label drop __cp
     capture egen `dtype' __ep = `expression' `qualifier', `options'
     local erc = _rc
     foreach th in 1 2 16 {
-        foreach v in __cp __ed __cd {
-            capture drop `v'
-        }
+        capture drop __cp
         capture label drop __cp
         capture cegen `dtype' __cp = `expression' `qualifier', `options' threads(`th')
         local crc = _rc
         local why ""
         if `crc' != `erc' local why "rc egen=`erc' cegen=`crc'"
+        else if `erc' & "`fails'" != "fails" local why "egen failed r(`erc'), so nothing was compared"
+        else if !`erc' & "`fails'" == "fails" local why "both succeeded where an error was expected"
         else if !`erc' {
-            capture assert __ep == __cp
-            if _rc local why "values"
-            if "`: type __ep'" != "`: type __cp'" local why "`why' storage type"
-            if "`: format __ep'" != "`: format __cp'" local why "`why' format"
-            if `"`: variable label __ep'"' != `"`: variable label __cp'"' local why "`why' variable label"
-            local le : value label __ep
-            local lc : value label __cp
-            if ("`le'"=="") != ("`lc'"=="") local why "`why' value label"
-            else if "`le'" != "" {
-                decode __ep, gen(__ed)
-                decode __cp, gen(__cd)
-                capture assert __ed == __cd
-                if _rc local why "`why' label text"
-            }
+            _cegen_why __ep __cp 0
+            local why `"`diff'"'
         }
         if `"`why'"' == "" test_pass "cegen performance `expression' `options' `qualifier' `dtype' threads(`th')"
         else test_fail "cegen performance `expression' `options' `qualifier' `dtype' threads(`th')" "`why'"
     }
-    foreach v in __ep __cp __ed __cd {
+    foreach v in __ep __cp {
         capture drop `v'
+        capture label drop `v'
     }
-    capture label drop __ep
-    capture label drop __cp
 end
 
 quietly {
@@ -112,13 +103,15 @@ quietly {
             _cegen_perf_cmp "cut(x)" "group(100) label" "if sample" "float"
             _cegen_perf_cmp "cut(x)" "group(1000)" "in 1/2" "float"
             _cegen_perf_cmp "cut(x)" "group(1000)" "in 1/1" "float"
-            _cegen_perf_cmp "cut(x)" "group(10)" "if 0" "float"
+            * an empty sample is egen's r(2000)
+            _cegen_perf_cmp "cut(x)" "group(10)" "if 0" "float" fails
         }
     }
     set type float
     replace x = .z
-    _cegen_perf_cmp "cut(x)" "group(1000)" "" "float"
-    _cegen_perf_cmp "cut(x)" "group(2050)" "" "float"
+    * no nonmissing value: egen's r(2000)
+    _cegen_perf_cmp "cut(x)" "group(1000)" "" "float" fails
+    _cegen_perf_cmp "cut(x)" "group(2050)" "" "float" fails
     replace x = _n/128-8
     _cegen_perf_cmp "cut(x)" "at(-8 -2 0 1 8)" "" "double"
     _cegen_perf_cmp "cut(x)" "at(-8 -2 0 1 8) icodes label" "if sample" "float"

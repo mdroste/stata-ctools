@@ -1,14 +1,12 @@
 /*******************************************************************************
  * validate_cimport_helper.do
  *
- * Helper file for validate_cimport.do - creates test data files
- * This file is called by validate_cimport.do to create test CSV files
+ * Writes the CSV files that commands/cimport/parity.do reads.
  ******************************************************************************/
 
 /*******************************************************************************
  * Create Test Data Files
  ******************************************************************************/
-print_section "Creating Test Data Files"
 
 capture file close _all
 
@@ -87,9 +85,9 @@ file close fh
 * UTF-8 international
 file open fh using "temp/utf8_intl.csv", write replace
 file write fh "name,city,country" _n
-file write fh "Jose Garcia,Sao Paulo,Brasil" _n
-file write fh "Francois Muller,Zurich,Schweiz" _n
-file write fh "Soren Orsted,Kobenhavn,Danmark" _n
+file write fh "José García,São Paulo,Brasil" _n
+file write fh "François Müller,Zürich,Schweiz" _n
+file write fh "Søren Ørsted,København,Danmark" _n
 file close fh
 
 * Large file (10K rows)

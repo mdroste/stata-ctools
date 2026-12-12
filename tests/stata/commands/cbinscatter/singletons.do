@@ -1,47 +1,49 @@
-* Additional parity against installed reference ado commands.
-* Install ivreg2/ranktest, binscatter and psmatch2 before running.
+* Singleton fit requirements differ from retaining singleton scatter points.
+do "tests/stata/lib/validate_setup.do"
 version 16
-clear all
-set more off
-adopath ++ build
-local candidate : environment CTOOLS_TEST_PLUGIN_DIR
-if `"`candidate'"' != "" adopath ++ `"`candidate'"'
 local reference : environment CTOOLS_TEST_REFERENCE_DIR
 if `"`reference'"' != "" adopath ++ `"`reference'"'
-set obs 100
-set seed 2345
-gen double z=rnormal()
-gen double z2=rnormal()
-gen double x=z+.5*z2+rnormal()
-gen double y=10+.2*x+rnormal()
-gen cl=ceil(_n/5)
-foreach options in "" "small" "robust" "robust small" "cluster(cl)" "cluster(cl) small" ///
-    "dofminus(2)" "small dofminus(2) sdofminus(3)" "robust dofminus(2) sdofminus(3)" ///
-    "small robust dofminus(2) sdofminus(3)" "gmm2s robust" "gmm2s robust small" ///
-    "gmm2s robust dofminus(2) sdofminus(3)" "gmm2s robust small dofminus(2) sdofminus(3)" ///
-    "noconstant small" "cluster(cl) small dofminus(2) sdofminus(3)" {
-    quietly ivreg2 y (x=z z2), `options'
-    matrix expected=e(V)
-    scalar expected_F=e(F)
-    scalar expected_rmse=e(rmse)
-    scalar expected_r2a=e(r2_a)
-    quietly civreghdfe y (x=z z2), `options'
-    matrix actual=e(V)
-    assert mreldif(actual,expected)<1e-8
-    assert reldif(e(F),expected_F)<1e-8
-    assert reldif(e(rmse),expected_rmse)<1e-8
-    assert reldif(e(r2_a),expected_r2a)<1e-8
-}
-* Singleton fit requirements differ from retaining singleton scatter points.
 clear
 set obs 8
 gen x=mod(_n,2)
 gen y=_n
 gen g=(_n==8)
+* Without a fit both keep the singleton group's point (binscatter's saved
+* bins, x and y by group, equal e(bindata)); a fit line needs two points in
+* every group, so with lfit and qfit both stop with r(2001)
 foreach line in none lfit qfit {
-    capture quietly binscatter y x, by(g) discrete linetype(`line') nodraw
+    local want = cond("`line'" == "none", 0, 2001)
+    capture erase _cbs_sg.csv
+    capture quietly binscatter y x, by(g) discrete linetype(`line') nodraw savedata(_cbs_sg) replace
     local expected_rc=_rc
+    local bad
+    if `expected_rc' != `want' local bad binscatter r(`expected_rc'), expected r(`want')
+    if !`expected_rc' {
+        preserve
+        quietly import delimited _cbs_sg.csv, clear asdouble
+        * (columns x_by1 x_by2 y_by1 y_by2: group, x, y rows, by group then x)
+        quietly expand 2
+        bysort x_by1 x_by2 y_by1 y_by2: gen byte _grp = _n
+        gen double _x = cond(_grp == 1, x_by1, x_by2)
+        gen double _y = cond(_grp == 1, y_by1, y_by2)
+        quietly drop if missing(_x)
+        sort _grp _x
+        mkmat _grp _x _y, matrix(sg_ref)
+        restore
+    }
+    capture erase _cbs_sg.csv
+    capture erase _cbs_sg.do
     capture quietly cbinscatter y x, by(g) discrete linetype(`line') nograph
-    assert _rc==`expected_rc'
+    if _rc != `expected_rc' local bad `bad' cbinscatter r(`=_rc') vs binscatter r(`expected_rc')
+    else if !_rc {
+        mata: _sg = st_matrix("e(bindata)"); _sg = _sg[selectindex(_sg[., 2] :!= .), (1, 3, 4)]
+        mata: _sg = sort(_sg, (1, 2)); st_local("sgd", strofreal(rows(_sg) == rows(st_matrix("sg_ref")) ? mreldif(_sg, st_matrix("sg_ref")) : .))
+        mata: mata drop _sg
+        if !(`sgd' < 1e-12) local bad `bad' bins differ from binscatter's (`sgd')
+    }
+    if "`bad'" == "" test_pass "cbinscatter singleton by() group, linetype(`line'): binscatter's r(`want')"
+    else test_fail "cbinscatter singleton by() group, linetype(`line'): binscatter's r(`want')" "`bad'"
 }
-    global CTOOLS_TEST_COMPLETE "asserts"
+capture matrix drop sg_ref
+print_summary "cbinscatter_singletons"
+    global CTOOLS_TEST_COMPLETE "checks"

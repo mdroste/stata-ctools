@@ -27,31 +27,36 @@ foreach cmd in cdestring cencode cdecode {
         local opt "generate(bb aa)"
         if "`mode'" == "replace" local opt "replace"
         * Reverse the inputs, including one at the end and one in the middle.
-        `cmd' b a if mod(id, 2) in 9/110, `opt'
-        local x = cond("`mode'" == "replace", "a", "aa")
-        local y = cond("`mode'" == "replace", "b", "bb")
-        assert id == _n & keep == id / 7
-        assert missing(`x') & missing(`y') if !mod(id, 2) | id < 9 | id > 110
-        if "`cmd'" == "cdecode" {
-            assert `x' == string(mod(id, 3) + 1) if mod(id, 2) & inrange(id, 9, 110)
-            assert `y' == string(mod(id + 1, 3) + 1) if mod(id, 2) & inrange(id, 9, 110)
+        capture noisily {
+            `cmd' b a if mod(id, 2) in 9/110, `opt'
+            local x = cond("`mode'" == "replace", "a", "aa")
+            local y = cond("`mode'" == "replace", "b", "bb")
+            assert id == _n & keep == id / 7
+            assert missing(`x') & missing(`y') if !mod(id, 2) | id < 9 | id > 110
+            if "`cmd'" == "cdecode" {
+                assert `x' == string(mod(id, 3) + 1) if mod(id, 2) & inrange(id, 9, 110)
+                assert `y' == string(mod(id + 1, 3) + 1) if mod(id, 2) & inrange(id, 9, 110)
+            }
+            else {
+                assert `x' == mod(id, 3) + 1 if mod(id, 2) & inrange(id, 9, 110)
+                assert `y' == mod(id + 1, 3) + 1 if mod(id, 2) & inrange(id, 9, 110)
+                * destring stores the values 1-3 as byte
+                if "`cmd'" == "cdestring" assert "`: type `x''`: type `y''" == "bytebyte"
+            }
+            assert "`: variable label `x''" == "first source"
+            assert "`: variable label `y''" == "second source"
+            assert "`: sortedby'" == "id"
+            unab actual : _all
+            if "`mode'" == "replace" {
+                assert "`actual'" == "id a keep b"
+                assert "`: char a[user]'" == "first characteristic"
+                assert "`: char b[user]'" == "second characteristic"
+            }
+            else if "`cmd'" == "cdestring" assert "`actual'" == "id a aa keep b bb"
+            else assert "`actual'" == "id a keep b bb aa"
         }
-        else {
-            assert `x' == mod(id, 3) + 1 if mod(id, 2) & inrange(id, 9, 110)
-            assert `y' == mod(id + 1, 3) + 1 if mod(id, 2) & inrange(id, 9, 110)
-        }
-        assert "`: variable label `x''" == "first source"
-        assert "`: variable label `y''" == "second source"
-        assert "`: sortedby'" == "id"
-        unab actual : _all
-        if "`mode'" == "replace" {
-            assert "`actual'" == "id a keep b"
-            assert "`: char a[user]'" == "first characteristic"
-            assert "`: char b[user]'" == "second characteristic"
-        }
-        else if "`cmd'" == "cdestring" assert "`actual'" == "id a aa keep b bb"
-        else assert "`actual'" == "id a keep b bb aa"
-        test_pass "`cmd' `mode': staged columns, sample and metadata"
+        if _rc test_fail "`cmd' `mode': staged columns, sample and metadata" "r(`=_rc')"
+        else test_pass "`cmd' `mode': staged columns, sample and metadata"
     }
     * Repeated replacement inputs retain the previous sequential behavior.
     clear
@@ -63,13 +68,16 @@ foreach cmd in cdestring cencode cdecode {
     }
     else generate str1 x = "1"
     char x[user] "retained"
-    `cmd' x x, replace
-    if "`cmd'" == "cdecode" assert x == "1"
-    else assert x == 1
-    assert "`: char x[user]'" == "retained"
-    unab actual : _all
-    assert "`actual'" == "x"
-    test_pass "`cmd': repeated replacement source"
+    capture noisily {
+        `cmd' x x, replace
+        if "`cmd'" == "cdecode" assert x == "1"
+        else assert x == 1
+        assert "`: char x[user]'" == "retained"
+        unab actual : _all
+        assert "`actual'" == "x"
+    }
+    if _rc test_fail "`cmd': repeated replacement source" "r(`=_rc')"
+    else test_pass "`cmd': repeated replacement source"
 }
 
 print_summary "string conversion publication"

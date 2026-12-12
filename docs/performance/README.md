@@ -294,10 +294,10 @@ Freeze the baseline and candidate ado files in separate directories, with an
 identical, protocol-compatible plugin binary in both. From the repository root:
 
 ```stata
-do tests/stata/lib/hdfe_ado_sample.do "path/to/baseline" "path/to/candidate"
-do tests/stata/lib/hdfe_ado_buffers.do "path/to/baseline" "path/to/candidate"
-do tests/stata/lib/hdfe_native_screen.do "path/to/baseline" "path/to/candidate"
-do tests/stata/lib/hdfe_native_expanded.do "path/to/baseline" "path/to/candidate"
+do benchmarks/hdfe_ado_sample.do "path/to/baseline" "path/to/candidate"
+do benchmarks/hdfe_ado_buffers.do "path/to/baseline" "path/to/candidate"
+do benchmarks/hdfe_native_screen.do "path/to/baseline" "path/to/candidate"
+do benchmarks/hdfe_native_expanded.do "path/to/baseline" "path/to/candidate"
 ```
 
 The sample check compares coefficients, covariance matrices, coefficient names,

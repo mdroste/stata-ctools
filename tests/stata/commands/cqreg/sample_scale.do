@@ -39,7 +39,8 @@ foreach vce in iid robust "cluster scale_cluster" {
         if "`vce'" != "cluster scale_cluster" ///
             assert_same_qreg y x, vce(`vce') denmethod(`density') ///
                 testname("scale reference `vce' `density'")
-        quietly cqreg y x, vce(`vce') denmethod(`density')
+        local qvce = cond("`vce'" == "cluster scale_cluster", "excluster scale_cluster", "`vce'")
+        quietly qreg y x, vce(`qvce', `density')
         matrix scale_b = e(b)
         matrix scale_V = e(V)
         foreach stat in sum_adev sum_rdev q_v sparsity kbwidth {
@@ -164,10 +165,14 @@ foreach factor in 1e-100 {
     }
     test_pass "preserve or reject covariance at host posting scale `factor'"
 }
+* The density of a constant response is undefined: r(498), as qreg stops
+* when its arithmetic is exact. qreg is not the reference here: on these
+* data its start leaves residuals of 1e-29, and it posts x as omitted and a
+* zero e(V) with rc 0 (see cqreg/parity.do, constant y).
 replace scaled_y = 1e-14
 capture cqreg scaled_y x
-assert _rc == 198
-test_pass "truly constant response remains rejected"
+if _rc == 498 test_pass "truly constant response remains rejected"
+else test_fail "truly constant response remains rejected" "cqreg r(`=_rc'), expected r(498)"
 * A covariance that underflows to subnormal values or zero, or overflows
 * Stata's largest double, in the units of y is refused with r(498) before
 * anything is posted (it would otherwise post a zero matrix, or stop with
@@ -185,6 +190,98 @@ foreach vce in iid robust {
         else test_fail "reject unrepresentable covariance `vce' `factor'" "rc `scale_rc'"
     }
 }
-do "tests/stata/lib/numerics_oracles.do" cqreg
+* Analytic oracles: a translated or rescaled design, common weight scales and
+* unrepresentable inputs, independent of qreg.
+clear
+set seed 71234
+set obs 240
+generate double x0 = rnormal()
+generate double y = 3 + 2*x0 + rnormal()
+generate double x = x0
+generate int cluster = ceil(_n/8)
+generate double w = 1
+foreach vce in "iid" "iid, residual" "iid, kernel(epan)" "robust" "robust, kernel(epan)" "cluster cluster" {
+    replace x = x0
+    quietly cqreg y x, vce(`vce')
+    scalar audit_b = _b[x]
+    scalar audit_se = _se[x]
+    scalar audit_obj = e(sum_adev)
+    foreach offset in 1e6 1e8 1e12 {
+        replace x = x0 + `offset'
+        quietly cqreg y x, vce(`vce')
+        * At 1e12 the double input itself loses about 1e-4 precision.
+        local tol = cond(`offset'==1e12, 5e-4, 1e-6)
+        assert reldif(_b[x], audit_b) < `tol'
+        assert reldif(_se[x], audit_se) < `tol'
+        assert reldif(e(sum_adev), audit_obj) < `tol'
+        assert e(convcode)==0
+        test_pass "cqreg translated design `offset' `vce'"
+    }
+    foreach scale in 1e-100 1e100 {
+        replace x = x0 * `scale'
+        quietly cqreg y x, vce(`vce')
+        assert reldif(_b[x]*`scale', audit_b) < 1e-6
+        assert reldif(_se[x]*`scale', audit_se) < 1e-6
+        assert reldif(e(sum_adev), audit_obj) < 1e-6
+        test_pass "cqreg design units `scale' `vce'"
+    }
+}
+replace x = x0
+foreach weight in iw pw {
+    quietly cqreg y x [`weight'=w]
+    scalar audit_b = _b[x]
+    scalar audit_se = _se[x]
+    scalar audit_obj = e(sum_adev)
+    foreach scale in 1e-20 1e-10 1 1e10 {
+        replace w = `scale'
+        quietly cqreg y x [`weight'=w]
+        assert reldif(_b[x], audit_b) < 1e-7
+        * qreg's IID iweight VCE uses X'diag(w^2)X; retain its units.
+        if "`weight'"=="iw" assert reldif(_se[x]*`scale', audit_se) < 1e-7
+        else assert reldif(_se[x], audit_se) < 1e-7
+        assert reldif(e(sum_adev)/`scale', audit_obj) < 1e-7
+        test_pass "cqreg common weight scale `scale' `weight'"
+    }
+    replace w=1
+}
+replace w=1+mod(_n,7)
+quietly cqreg y x [iw=w], vce(robust)
+scalar audit_b=_b[x]
+scalar audit_se=_se[x]
+scalar audit_obj=e(sum_adev)
+replace w=w*1e-20
+quietly cqreg y x [iw=w], vce(robust)
+assert reldif(_b[x],audit_b)<1e-7
+assert reldif(_se[x],audit_se)<1e-7
+assert reldif(e(sum_adev)/1e-20,audit_obj)<1e-7
+test_pass "cqreg heterogeneous weight scale preserves robust inference"
+generate double z=rnormal()
+quietly cqreg y x z, vce(robust)
+matrix audit_b0=e(b)
+matrix audit_v0=e(V)
+matrix audit_T=I(3)
+matrix audit_T[1,1]=1/100
+matrix audit_T[3,1]=-1e6
+replace x=100*(x0+1e6)
+quietly cqreg y x z, vce(robust)
+matrix audit_expected_b=audit_b0*audit_T'
+matrix audit_expected_v=audit_T*audit_v0*audit_T'
+assert mreldif(e(b),audit_expected_b)<1e-6
+assert mreldif(e(V),audit_expected_v)<1e-6
+test_pass "cqreg full coefficient and covariance unit transformation"
+replace w=1e307
+capture cqreg y x [iw=w]
+assert _rc==498
+test_pass "cqreg rejects unrepresentable weight sums"
+* Unrepresentable covariance must fail without replacing prior estimates.
+quietly cqreg y x0
+matrix audit_prior=e(b)
+foreach scale in 1e-200 1e200 {
+    replace x=x0*`scale'
+    capture cqreg y x
+    assert _rc==498
+    assert mreldif(e(b), audit_prior)==0
+    test_pass "cqreg rejects unrepresentable regressor units `scale'"
+}
 print_summary "cqreg sample and response scales"
 global CTOOLS_TEST_COMPLETE "checks"

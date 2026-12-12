@@ -1,4 +1,5 @@
-/* Targeted regression tests for audit findings A18--A29. */
+/* cimport file paths and syntax forms (positional, using, compound quotes),
+   and other edge cases, against the native import commands. */
 do tests/stata/lib/validate_setup.do
 set seed 516083
 program p2_import

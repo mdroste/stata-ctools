@@ -15,7 +15,11 @@ set seed 20261104
    for ties with neighbor(k) or ai(k), k > 1, with replacement,
    _s2psm_ties_rule replaces the affected part of that reference with the
    rule cpsmatch documents, so those calls are compared with the rule and
-   not with psmatch2. */
+   not with psmatch2.
+
+   A call is expected to succeed: a psmatch2 error is a failure, so a typo
+   that makes both commands fail cannot pass. A call ending in "=> r(<rc>)"
+   is one psmatch2 rejects with r(<rc>); cpsmatch must return the same code. */
 
 /* psmatch2's ties adds the donors tied with the nearest one and then takes
    the k - 1 next positions around the nearest: a tied donor is listed (and
@@ -213,6 +217,11 @@ program define _s2psm_cmp
     gettoken name 0 : 0, parse(":")
     gettoken colon 0 : 0, parse(":")
     local name = strtrim(`"`name'"')
+    local expect 0
+    if regexm(`"`0'"', "^(.*)=> r\(([0-9]+)\) *$") {
+        local expect = regexs(2)
+        local 0 = regexs(1)
+    }
     local tol 1e-9
     capture drop _*
     capture drop S2REF_*
@@ -245,7 +254,8 @@ program define _s2psm_cmp
     capture quietly cpsmatch `0'
     local rc_ct = _rc
     local bad
-    if `rc_ref' != `rc_ct' local bad rc:`rc_ref'/`rc_ct'
+    if `rc_ref' != `expect' local bad psmatch2:r(`rc_ref') expected:r(`expect') cpsmatch:r(`rc_ct')
+    else if `rc_ref' != `rc_ct' local bad rc:`rc_ref'/`rc_ct'
     else if !`rc_ref' {
         foreach s of local scalars {
             local a = scalar(S2R_`s')
@@ -357,10 +367,10 @@ foreach o in "noreplacement" "noreplacement ties" "noreplacement descending" ///
     _s2psm_cmp PSM-11 `o', estimated: t x1 x2 xb, outcome(y y2) `o'
     _s2psm_cmp PSM-11 `o', tied score: t, pscore(ps) outcome(y) `o'
 }
-_s2psm_cmp PSM-11 noreplacement neighbor(2) rejected: t x1 x2, outcome(y) noreplacement neighbor(2)
-_s2psm_cmp PSM-11 noreplacement kernel rejected: t x1 x2, outcome(y) noreplacement kernel
-_s2psm_cmp PSM-11 noreplacement mahalanobis rejected: t, mahalanobis(x1 x2) outcome(y) noreplacement
-_s2psm_cmp PSM-11 descending without noreplacement: t x1 x2, outcome(y) descending
+_s2psm_cmp PSM-11 noreplacement neighbor(2) rejected: t x1 x2, outcome(y) noreplacement neighbor(2) => r(198)
+_s2psm_cmp PSM-11 noreplacement kernel rejected: t x1 x2, outcome(y) noreplacement kernel => r(198)
+_s2psm_cmp PSM-11 noreplacement mahalanobis rejected: t, mahalanobis(x1 x2) outcome(y) noreplacement => r(198)
+_s2psm_cmp PSM-11 descending without noreplacement: t x1 x2, outcome(y) descending => r(198)
 * psmatch2 accepts noreplacement with radius, which ignores it
 _s2psm_cmp PSM-11 noreplacement radius: t x1 x2, outcome(y) noreplacement radius caliper(.02)
 * Treated outnumbering the controls: without replacement the controls run out
@@ -401,8 +411,8 @@ foreach o in "llr" "llr bwidth(.1)" "llr kerneltype(normal)" "llr kerneltype(biw
     _s2psm_cmp PSM-04 `o', estimated: t x1 x2 xb, outcome(y y2) `o'
     _s2psm_cmp PSM-04 `o', tied score: t, pscore(ps) outcome(y) `o'
 }
-_s2psm_cmp PSM-04 llr without outcome: t x1 x2, llr
-_s2psm_cmp PSM-04 llr with kernel rejected: t x1 x2, outcome(y) llr kernel
+_s2psm_cmp PSM-04 llr without outcome: t x1 x2, llr => r(100)
+_s2psm_cmp PSM-04 llr with kernel rejected: t x1 x2, outcome(y) llr kernel => r(198)
 
 * PSM-03: mahalanobis() (nearest neighbor, kernel, llr, radius) and w()
 foreach o in "" "neighbor(3)" "caliper(.5)" "ate" "ate neighbor(2) caliper(.5)" "kernel" ///
@@ -412,7 +422,7 @@ foreach o in "" "neighbor(3)" "caliper(.5)" "ate" "ate neighbor(2) caliper(.5)" 
     _s2psm_cmp PSM-03 mahalanobis `o', with score: t x1 x2, mahalanobis(x1 xb) outcome(y) `o'
 }
 _s2psm_cmp PSM-03 mahalanobis common: t x1, mahalanobis(x1 x2) outcome(y) common
-_s2psm_cmp PSM-03 mahalanobis common without score: t, mahalanobis(x1 x2) outcome(y) common
+_s2psm_cmp PSM-03 mahalanobis common without score: t, mahalanobis(x1 x2) outcome(y) common => r(198)
 matrix S2W = (2, .5 \ .5, 1)
 matrix colnames S2W = x1 x2
 matrix rownames S2W = x1 x2
@@ -429,7 +439,8 @@ _s2psm_cmp PSM-03 w() ate: t, mahalanobis(x1 x2) w(S2W) outcome(y) ate
 foreach o in "ai(1)" "ai(2)" "ai(2) ate" "ai(2) samplevar" "ai(3) samplevar ate neighbor(2)" ///
     "ai(2) ties" "ai(2) caliper(.01) ate" "ai(2) noreplacement" {
     _s2psm_cmp PSM-06 `o', score: t x1 x2 xb, outcome(y y2) `o'
-    _s2psm_cmp PSM-06 `o', mahalanobis: t, mahalanobis(x1 x2) outcome(y y2) `o'
+    if "`o'" == "ai(2) noreplacement" _s2psm_cmp PSM-06 `o', mahalanobis: t, mahalanobis(x1 x2) outcome(y y2) `o' => r(198)
+    else _s2psm_cmp PSM-06 `o', mahalanobis: t, mahalanobis(x1 x2) outcome(y y2) `o'
 }
 foreach o in "ai(2) altvariance" "ai(3) altvariance ate" "ai(2) altvariance samplevar ate" ///
     "ai(2) altvariance ties" {
@@ -503,12 +514,13 @@ capture noisily {
 }
 if _rc test_fail "PSM-06 ai with a one-row arm and no row to borrow: r(2001)" "r(`=_rc')"
 else test_pass "PSM-06 ai with a one-row arm and no row to borrow: r(2001)"
-_s2psm_cmp PSM-06 one control, mahalanobis: one1c, mahalanobis(x1 x2) outcome(y) ai(2) ate
-_s2psm_cmp PSM-06 one treated, mahalanobis: last1t, mahalanobis(x1 x2) outcome(y) ai(2)
-_s2psm_cmp PSM-06 ai with kernel rejected: t x1 x2, outcome(y) ai(2) kernel
-_s2psm_cmp PSM-06 ai with radius: t x1 x2, outcome(y) ai(2) radius caliper(.1)
+_s2psm_cmp PSM-06 one control, mahalanobis: one1c, mahalanobis(x1 x2) outcome(y) ai(2) ate => r(2001)
+_s2psm_cmp PSM-06 one treated, mahalanobis: last1t, mahalanobis(x1 x2) outcome(y) ai(2) => r(2001)
+_s2psm_cmp PSM-06 ai with kernel rejected: t x1 x2, outcome(y) ai(2) kernel => r(198)
+* psmatch2 4.1.0 stops on ai() with radius: "_self_y not found", r(111)
+_s2psm_cmp PSM-06 ai with radius: t x1 x2, outcome(y) ai(2) radius caliper(.1) => r(111)
 * psmatch2 4.1.0 has samplevar where 4.0.12 had population
-_s2psm_cmp PSM-06 population rejected: t x1 x2, outcome(y) ai(2) population
+_s2psm_cmp PSM-06 population rejected: t x1 x2, outcome(y) ai(2) population => r(198)
 _s2psm_cmp PSM-06 samplevar without ai: t x1 x2, outcome(y) samplevar
 _s2psm_cmp PSM-06 samplevar, given score: t, pscore(ps) outcome(y) ai(2) samplevar ate
 
@@ -524,7 +536,7 @@ foreach o in "ai(2) debug" "ai(2) ate debug" "ai(1) logit" "ai(3) neighbor(3)" /
 _s2psm_cmp PSM-17 correction, factor variables: t x1 c.x2##i.xb, outcome(y) ai(2) ate debug
 _s2psm_cmp PSM-17 correction, if: t x1 x2 if half, outcome(y) ai(2) debug
 _s2psm_cmp PSM-17 correction, in range: t x1 x2 xb in 20/350, outcome(y2) ai(2) ate
-_s2psm_cmp PSM-17 correction, no outcome: t x1 x2, ai(2)
+_s2psm_cmp PSM-17 correction, no outcome: t x1 x2, ai(2) => r(100)
 _s2psm_cmp PSM-17 correction, no outcome, ate: t x1 x2, ai(2) ate
 gen double x1twice = 2*x1
 _s2psm_cmp PSM-17 correction, omitted covariate: t x1 x1twice x2, outcome(y) ai(2) ate debug
@@ -548,9 +560,9 @@ foreach o in "trim(5)" "trim(0)" "trim(20) ate" "trim(10) kernel" "trim(10) comm
     _s2psm_cmp PSM-07 `o', estimated: t x1 x2 xb, outcome(y y2) `o'
     _s2psm_cmp PSM-07 `o', given score: t, pscore(ps) outcome(y) `o'
 }
-_s2psm_cmp PSM-07 trim out of range: t, pscore(ps) outcome(y) trim(-5)
-_s2psm_cmp PSM-07 trim above 100 with common: t, pscore(ps) outcome(y) trim(150) common
-_s2psm_cmp PSM-07 trim without a score: t, mahalanobis(x1) outcome(y) trim(5)
+_s2psm_cmp PSM-07 trim out of range: t, pscore(ps) outcome(y) trim(-5) => r(198)
+_s2psm_cmp PSM-07 trim above 100 with common: t, pscore(ps) outcome(y) trim(150) common => r(198)
+_s2psm_cmp PSM-07 trim without a score: t, mahalanobis(x1) outcome(y) trim(5) => r(198)
 
 * S3: odds, index, quietly, warnings, logit
 foreach o in "odds" "odds logit" "odds logit trim(5) ate" "index" "index common" "quietly" ///
@@ -563,7 +575,7 @@ _s2psm_cmp S3 warnings, tied score, ate: t, pscore(ps) outcome(y) warnings ate
 * PSM-05: spline needs the -spline- package, as in psmatch2
 capture which spline
 if _rc {
-    _s2psm_cmp PSM-05 spline without the spline package: t x1 x2, outcome(y) spline
+    _s2psm_cmp PSM-05 spline without the spline package: t x1 x2, outcome(y) spline => r(198)
 }
 else {
     _s2psm_cmp PSM-05 spline: t x1 x2, outcome(y) spline
@@ -582,10 +594,10 @@ _s2psm_cmp no treated, ate: t0, pscore(ps) outcome(y) ate
 _s2psm_cmp no controls, ate kernel: t1, pscore(ps) outcome(y) ate kernel
 
 * Option checks in psmatch2's order
-_s2psm_cmp checks: no score: t, outcome(y)
-_s2psm_cmp checks: score and covariates: t x1, pscore(ps) outcome(y)
-_s2psm_cmp checks: kerneltype: t, pscore(ps) outcome(y) kernel kerneltype(foo)
-_s2psm_cmp checks: neighbor(0): t, pscore(ps) outcome(y) neighbor(0)
+_s2psm_cmp option checks, no score: t, outcome(y) => r(198)
+_s2psm_cmp option checks, score and covariates: t x1, pscore(ps) outcome(y) => r(198)
+_s2psm_cmp option checks, kerneltype: t, pscore(ps) outcome(y) kernel kerneltype(foo) => r(198)
+_s2psm_cmp option checks, neighbor(0): t, pscore(ps) outcome(y) neighbor(0) => r(111)
 
 * Contracts: value labels, _weight's characteristic, _nn on support
 capture noisily {
@@ -641,5 +653,4 @@ _s2psm_cmp PSM-01 several outcomes, common, controls run out: t2, pscore(ps) out
 capture drop _*
 capture drop S2REF_*
 print_summary s2_psm
-if $TESTS_FAILED > 0 exit 9
     global CTOOLS_TEST_COMPLETE "checks"

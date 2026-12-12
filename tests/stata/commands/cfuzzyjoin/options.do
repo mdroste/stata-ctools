@@ -77,6 +77,7 @@ if "`1'" == "child" {
 }
 
 do "tests/stata/lib/validate_setup.do"
+do "tests/stata/lib/cfuzzyjoin_helpers.do"
 foreach ref in reclink matchit strgroup {
     capture which `ref'
     if _rc {
@@ -84,28 +85,6 @@ foreach ref in reclink matchit strgroup {
         exit 601
     }
 }
-
-* _cfx_rows v1 [v2 ...] : "a" "b" ... : string variables from quoted values,
-* row by row
-capture program drop _cfx_rows
-program define _cfx_rows
-    gettoken vars 0 : 0, parse(":")
-    gettoken colon 0 : 0, parse(":")
-    clear
-    foreach v of local vars {
-        quietly gen str244 `v' = ""
-    }
-    local i 0
-    while `"`0'"' != "" {
-        local ++i
-        quietly set obs `i'
-        foreach v of local vars {
-            gettoken s 0 : 0
-            quietly replace `v' = `"`s'"' in `i'
-        }
-    }
-    quietly compress
-end
 
 * _cfx_names n seed: name (str) and id 1..n from a small vocabulary with
 * accented syllables (many near names), with typos made by characters
@@ -136,185 +115,6 @@ program define _cfx_names
     quietly gen long id = _n
     drop u p
     quietly compress name
-end
-
-capture program drop _cfx_gpar
-program define _cfx_gpar
-    * strgroup and cfuzzyjoin group: same return code and group numbers
-    syntax anything(name=var) [if] [in], testname(string) [opts(string asis) by(varlist)]
-    tempfile data ref
-    quietly save `data'
-    local byp
-    if "`by'" != "" local byp by `by':
-    capture `byp' strgroup `var' `if' `in', gen(__g1) `opts' force
-    local rc1 = _rc
-    if !`rc1' {
-        keep __g1
-        quietly save `ref'
-    }
-    quietly use `data', clear
-    capture `byp' cfuzzyjoin group `var' `if' `in', gen(__g2) `opts'
-    local rc2 = _rc
-    if `rc1' != `rc2' {
-        test_fail "`testname'" "strgroup r(`rc1'), cfuzzyjoin r(`rc2')"
-        exit
-    }
-    if `rc1' {
-        test_pass "`testname'"
-        exit
-    }
-    quietly merge 1:1 _n using `ref', nogen
-    capture assert __g1 == __g2
-    if _rc {
-        quietly count if __g1 != __g2
-        test_fail "`testname'" "`r(N)' group numbers differ from strgroup"
-    }
-    else test_pass "`testname'"
-end
-
-capture program drop _cfx_cpar
-program define _cfx_cpar
-    * matchit and cfuzzyjoin match on two columns: the same scores
-    syntax varlist(min=2 max=2), testname(string) [opts(string asis) tol(real 0)]
-    tempfile data ref
-    quietly save `data'
-    capture matchit `varlist', `opts' gen(__s1)
-    local rc1 = _rc
-    if `rc1' {
-        quietly use `data', clear
-        capture cfuzzyjoin match `varlist', `opts' gen(__s2)
-        if _rc == `rc1' test_pass "`testname'"
-        else test_fail "`testname'" "matchit r(`rc1'), cfuzzyjoin r(`=_rc')"
-        quietly use `data', clear
-        exit
-    }
-    keep __s1
-    quietly save `ref'
-    quietly use `data', clear
-    capture cfuzzyjoin match `varlist', `opts' gen(__s2)
-    if _rc {
-        test_fail "`testname'" "cfuzzyjoin r(`=_rc')"
-        quietly use `data', clear
-        exit
-    }
-    quietly merge 1:1 _n using `ref', nogen
-    if `tol' == 0 capture assert __s1 == __s2
-    else capture assert reldif(__s1, __s2) <= `tol'
-    if _rc {
-        quietly count if !(reldif(__s1, __s2) <= `tol')
-        test_fail "`testname'" "`r(N)' scores differ from matchit"
-    }
-    else test_pass "`testname'"
-    quietly use `data', clear
-end
-
-capture program drop _cfx_ipar
-program define _cfx_ipar
-    * matchit and cfuzzyjoin match with using: the same return code, pairs,
-    * scores, variable names, storage types and formats (rows sorted on all
-    * variables, so duplicated identifiers are compared too)
-    syntax anything(name=vars), using(string) testname(string) [opts(string asis) tol(real 0)]
-    tempfile data ref
-    quietly save `data'
-    capture matchit `vars' using `"`using'"', `opts' override
-    local rc1 = _rc
-    if !`rc1' {
-        quietly describe, varlist
-        local v1 `r(varlist)'
-        local t1
-        foreach v of local v1 {
-            local t1 `t1' `: type `v'':`: format `v''
-        }
-        local N1 = _N
-        local sortv : word 1 of `v1'
-        local sortu : word 3 of `v1'
-        if `tol' == 0 sort _all
-        else sort `sortv' `sortu'
-        quietly save `ref'
-    }
-    quietly use `data', clear
-    capture cfuzzyjoin match `vars' using `"`using'"', `opts' override
-    local rc2 = _rc
-    if `rc1' != `rc2' {
-        test_fail "`testname'" "matchit r(`rc1'), cfuzzyjoin r(`rc2')"
-        quietly use `data', clear
-        exit
-    }
-    if `rc1' {
-        test_pass "`testname'"
-        quietly use `data', clear
-        exit
-    }
-    quietly describe, varlist
-    local v2 `r(varlist)'
-    local t2
-    foreach v of local v2 {
-        local t2 `t2' `: type `v'':`: format `v''
-    }
-    if "`v1'" != "`v2'" | "`t1'" != "`t2'" | `N1' != _N {
-        test_fail "`testname'" "variables [`v1'] [`t1'] N=`N1' vs [`v2'] [`t2'] N=`=_N'"
-        quietly use `data', clear
-        exit
-    }
-    if `tol' == 0 {
-        sort _all
-        capture cf _all using `ref'
-        local rc = _rc
-    }
-    else {
-        sort `sortv' `sortu'
-        local sc : word 5 of `v2'
-        rename `sc' __mine
-        quietly merge 1:1 `sortv' `sortu' using `ref'
-        capture assert _merge == 3 & reldif(__mine, `sc') <= `tol'
-        local rc = _rc
-    }
-    if `rc' test_fail "`testname'" "pairs or scores differ from matchit"
-    else test_pass "`testname'"
-    quietly use `data', clear
-end
-
-capture program drop _cfx_lpar
-program define _cfx_lpar
-    * reclink and cfuzzyjoin link: the same return code, variables (order,
-    * types, formats, labels) and observations
-    syntax anything(name=vars), using(string) testname(string) opts(string asis) ///
-        idm(name) idu(name)
-    tempfile data ref
-    quietly save `data'
-    capture reclink `vars' using `"`using'"', idm(`idm') idu(`idu') `opts'
-    local rc1 = _rc
-    if !`rc1' {
-        _cfx_describe
-        local d1 `"`r(desc)'"'
-        sort `idm' `idu'
-        quietly save `ref'
-    }
-    quietly use `data', clear
-    capture cfuzzyjoin link `vars' using `"`using'"', idm(`idm') idu(`idu') `opts'
-    local rc2 = _rc
-    if `rc1' != `rc2' {
-        test_fail "`testname'" "reclink r(`rc1'), cfuzzyjoin r(`rc2')"
-        quietly use `data', clear
-        exit
-    }
-    if `rc1' {
-        test_pass "`testname'"
-        quietly use `data', clear
-        exit
-    }
-    _cfx_describe
-    local d2 `"`r(desc)'"'
-    if `"`d1'"' != `"`d2'"' {
-        test_fail "`testname'" `"variables differ: [`d1'] [`d2']"'
-        quietly use `data', clear
-        exit
-    }
-    sort `idm' `idu'
-    capture cf _all using `ref'
-    if _rc test_fail "`testname'" "observations differ from reclink"
-    else test_pass "`testname'"
-    quietly use `data', clear
 end
 
 capture program drop _cfx_child
@@ -362,24 +162,6 @@ program define _cfx_child
     else test_fail "`testname'" `"`why'"'
 end
 
-capture program drop _cfx_describe
-program define _cfx_describe, rclass
-    local d
-    foreach v of varlist _all {
-        local d `d' `v':`: type `v'':`: format `v'':`: value label `v'':`: var label `v''
-        local chars : char `v'[]
-        local chars : list sort chars
-        foreach c of local chars {
-            local d `d' `v'[`c']=`: char `v'[`c']'
-        }
-    }
-    quietly label dir
-    local labels `r(names)'
-    local labels : list sort labels
-    local d `d' labels:`labels'
-    return local desc `"`d'"'
-end
-
 * =============================================================================
 * group: strgroup
 * =============================================================================
@@ -387,26 +169,26 @@ end
 * (strgroup stops with r(198) when if/in selects nothing, from its warning
 * about duplicates, which reads results that duplicates report did not leave:
 * the contract is that of all-empty strings, a missing group for each)
-_cfx_rows s : "abc" "abd" "xyz"
+_cfj_rows s : "abc" "abd" "xyz"
 capture cfuzzyjoin group s if s == "none", gen(g) threshold(0.4)
 local rc = _rc
 capture assert missing(g)
 if !`rc' & !_rc test_pass "extra group: no observation selected gives missing groups"
 else test_fail "extra group: no observation selected gives missing groups" "r(`rc')"
 _cfx_child group "extra group without observations"
-_cfx_rows s : "abc"
-_cfx_gpar s, testname("extra group: one observation") opts(threshold(0.4))
-_cfx_rows s : "" "" ""
-_cfx_gpar s, testname("extra group: all strings empty") opts(threshold(0.4))
-_cfx_rows s : "same" "same" "same" "same"
-_cfx_gpar s, testname("extra group: identical strings") opts(threshold(0.01))
+_cfj_rows s : "abc"
+_cfj_gpar s, testname("extra group: one observation") opts(threshold(0.4))
+_cfj_rows s : "" "" ""
+_cfj_gpar s, testname("extra group: all strings empty") opts(threshold(0.4))
+_cfj_rows s : "same" "same" "same" "same"
+_cfj_gpar s, testname("extra group: identical strings") opts(threshold(0.01))
 quietly cfuzzyjoin group s, gen(g) threshold(0.01)
 capture assert g == 1
 if _rc == 0 & r(groups) == 1 & r(distinct) == 1 & r(N) == 4 test_pass "extra group: identical strings form one group"
 else test_fail "extra group: identical strings form one group" "r(groups)=`r(groups)'"
 
 * case, punctuation and unicode (distances count bytes)
-_cfx_rows s : "Smith" "smith" "SMITH" "smiTh" "Smyth" "O'Brien" "OBrien" "o brien" "A.B.C." "ABC" ///
+_cfj_rows s : "Smith" "smith" "SMITH" "smiTh" "Smyth" "O'Brien" "OBrien" "o brien" "A.B.C." "ABC" ///
     "a-b-c" "abc" "café" "cafe" "cafè" "CAFÉ" "naïve" "naive" "Zürich" "Zurich" "東京" "東京都" ///
     "Straße" "Strasse" "ñandú" "nandu" "😀 smile" "😀 smiles" "x,y;z" "x y z"
 tempfile gu
@@ -414,12 +196,12 @@ quietly save `gu'
 foreach o in "threshold(0.2)" "threshold(0.34)" "threshold(0.5) normalize(longer)" ///
     "threshold(2) normalize(none)" "threshold(0.5) first" {
     quietly use `gu', clear
-    _cfx_gpar s, testname("extra group: case, punctuation, unicode: `o'") opts(`o')
+    _cfj_gpar s, testname("extra group: case, punctuation, unicode: `o'") opts(`o')
 }
 * first: strings that start with digits, punctuation, blanks, upper case and
 * bytes above 127
-_cfx_rows s : "1abc" "1abd" "_x" "-x" "Abc" "abc" "Zed" "zed" "zee" "éa" "éb" "[a]" "a" " a" " b"
-_cfx_gpar s, testname("extra group: first with non-letters") opts(threshold(0.5) first noclean)
+_cfj_rows s : "1abc" "1abd" "_x" "-x" "Abc" "abc" "Zed" "zed" "zee" "éa" "éb" "[a]" "a" " a" " b"
+_cfj_gpar s, testname("extra group: first with non-letters") opts(threshold(0.5) first noclean)
 
 * very long strings (the banded distance), up to 2,045 bytes
 clear
@@ -477,20 +259,20 @@ else test_fail "extra group: oversize strL refused intact" "unexpected result"
 
 * thresholds at the cutoff (normalize(longer): 1/4 and 1/8; none: 1 edit;
 * shorter: 1/3)
-_cfx_rows s : "abcd" "abce" "wxyz" "wxy" "pqrstuvw" "pqrstuvx" "klm" "klmn"
+_cfj_rows s : "abcd" "abce" "wxyz" "wxy" "pqrstuvw" "pqrstuvx" "klm" "klmn"
 tempfile gb
 quietly save `gb'
 foreach t in 0.25 0.2499999 0.24999995 0.24999994 0.2500001 0.125 0.1249999 0.12499995 0.12499994 {
     quietly use `gb', clear
-    _cfx_gpar s, testname("extra group: longer at the cutoff `t'") opts(threshold(`t') normalize(longer))
+    _cfj_gpar s, testname("extra group: longer at the cutoff `t'") opts(threshold(`t') normalize(longer))
 }
 foreach t in 1 0.9999999 0.99999995 0.99999994 1.0000001 {
     quietly use `gb', clear
-    _cfx_gpar s, testname("extra group: none at the cutoff `t'") opts(threshold(`t') normalize(none))
+    _cfj_gpar s, testname("extra group: none at the cutoff `t'") opts(threshold(`t') normalize(none))
 }
 foreach t in 0.3333333 0.33333333 0.3333334 {
     quietly use `gb', clear
-    _cfx_gpar s, testname("extra group: shorter at the cutoff `t'") opts(threshold(`t'))
+    _cfj_gpar s, testname("extra group: shorter at the cutoff `t'") opts(threshold(`t'))
 }
 
 * random data over several sizes and seeds
@@ -504,7 +286,7 @@ foreach spec in "1 7201 1" "7 7202 2" "60 7203 3" "400 7204 1" "3000 7205 1 2 3"
     foreach j of local which {
         local o : word `j' of `gopts'
         quietly use `gr', clear
-        _cfx_gpar name, testname("extra group: random n=`n': `o'") opts(`o')
+        _cfj_gpar name, testname("extra group: random n=`n': `o'") opts(`o')
     }
 }
 * shuffled order: groups are numbered by first observation
@@ -513,7 +295,7 @@ set seed 7207
 quietly gen double u = runiform()
 sort u
 drop u
-_cfx_gpar name, testname("extra group: shuffled order") opts(threshold(0.25))
+_cfj_gpar name, testname("extra group: shuffled order") opts(threshold(0.25))
 * by with if, an all-empty by-group and a one-string by-group
 _cfx_names 1500 7208
 quietly gen byte grp = mod(id, 3)
@@ -521,27 +303,28 @@ quietly replace grp = 9 if id <= 20
 quietly replace name = "" if grp == 9
 quietly replace grp = 8 if id == 21
 sort grp id
-_cfx_gpar name if id > 10, by(grp) testname("extra group: by with if, empty and single by-groups") ///
+_cfj_gpar name if id > 10, by(grp) testname("extra group: by with if, empty and single by-groups") ///
     opts(threshold(0.3))
 * abbreviations and a threshold larger than any distance
 _cfx_names 500 7209
 tempfile ga
 quietly save `ga'
-_cfx_gpar name, testname("extra group: abbreviated options") opts(thresh(.3) norm(Longer))
+_cfj_gpar name, testname("extra group: abbreviated options") opts(thresh(.3) norm(Longer))
 quietly use `ga', clear
-_cfx_gpar name, testname("extra group: threshold above every distance") opts(threshold(1000))
+_cfj_gpar name, testname("extra group: threshold above every distance") opts(threshold(1000))
 * errors leave the data as they were
 quietly use `ga', clear
 quietly datasignature
 local sig `r(datasignature)'
+* strgroup exits with r(198) for each of these (threads() is cfuzzyjoin's)
 foreach o in "threshold(-1)" "threshold(0.2) normalize(bad)" "threshold(0.2) threads(999)" "" {
     capture cfuzzyjoin group name, gen(g) `o'
     local rc = _rc
     quietly datasignature
     local sig2 `r(datasignature)'
     capture confirm variable g
-    if `rc' & _rc & "`sig2'" == "`sig'" test_pass "extra group: error leaves the data: `o'"
-    else test_fail "extra group: error leaves the data: `o'" "r(`rc')"
+    if `rc' == 198 & _rc & "`sig2'" == "`sig'" test_pass "extra group: error leaves the data: `o'"
+    else test_fail "extra group: error leaves the data: `o'" "r(`rc'), expected r(198)"
 }
 * stored results: strings, distinct strings, groups numbered 1..r(groups)
 quietly use `ga', clear
@@ -562,9 +345,9 @@ if `N' == `eN' & `d' == `ed' & `G' == `eg' & r(max) == `G' & r(min) == 1 test_pa
 else test_fail "extra group: r(N), r(distinct), r(groups)" "`N'/`eN' `d'/`ed' `G'/`eg'"
 * names of temporary variables already in the data (Stata's tempvar does not
 * skip them: both commands stop with r(110))
-_cfx_rows s : "abc" "abd" "xyz"
+_cfj_rows s : "abc" "abd" "xyz"
 quietly gen byte __000000 = 7
-_cfx_gpar s, testname("extra group: temporary names in the data, as strgroup") opts(threshold(0.4))
+_cfj_gpar s, testname("extra group: temporary names in the data, as strgroup") opts(threshold(0.4))
 * threads on long strings and a large dataset
 _cfx_names 3000 7210
 quietly replace name = name + " " + name + " " + name + " " + name + " " + name if name != ""
@@ -587,7 +370,7 @@ else test_fail "extra group: 100,000 strings, threads give the same groups" ""
 * =============================================================================
 * match: matchit, two columns
 * =============================================================================
-_cfx_rows s1 s2 : "Zürich" "Zurich" "東京" "東京都" "naïve café" "naive cafe" "" "abc" "abc" "" "" "" ///
+_cfj_rows s1 s2 : "Zürich" "Zurich" "東京" "東京都" "naïve café" "naive cafe" "" "abc" "abc" "" "" "" ///
     "ÉCOLE" "école" "😀 smile" "😀 smiles" "straße" "STRASSE" "same text" "same text" "Ab" "ab" "a" "a" ///
     "O'Brien & Co." "OBrien and Co" "x,y;z" "x y z" "  lead" "lead  " "MÜLLER" "Mueller" ///
     "the the the" "the" "aaaa" "aa"
@@ -597,20 +380,26 @@ foreach sim in "bigram" "ngram, 3" "ngram_circ, 3" "token" "cotoken" "scotoken" 
     "tkngram, 2" "soundex" "soundex_nara" "soundex_fk" "soundex_ext" "nysiis_fk" "token_soundex" ///
     `"tokenwrap, "nysiis_fk""' {
     quietly use `cu', clear
-    _cfx_cpar s1 s2, testname(`"extra match columns unicode, case, punctuation: `sim' minsimple"') ///
+    _cfj_cpar s1 s2, testname(`"extra match columns unicode, case, punctuation: `sim' minsimple"') ///
         opts(sim(`sim') score(minsimple))
 }
+* identical strings score 1, and every score is matchit's
 quietly use `cu', clear
+quietly matchit s1 s2, gen(rb)
+quietly matchit s1 s2, gen(rt) sim(token)
 quietly cfuzzyjoin match s1 s2, gen(b)
 quietly cfuzzyjoin match s1 s2, gen(t) sim(token)
-capture assert b == 1 & t == 1 if s1 == s2 & length(s1) > 1
-if _rc test_fail "extra match columns: identical strings score 1" ""
+capture {
+    assert b == 1 & t == 1 if s1 == s2 & length(s1) > 1
+    assert b == rb & t == rt
+}
+if _rc test_fail "extra match columns: identical strings score 1" "a score is not 1 or differs from matchit"
 else test_pass "extra match columns: identical strings score 1"
 * strL columns
 quietly use `cu', clear
 quietly recast strL s1 s2
 foreach sim in "bigram" "token" {
-    _cfx_cpar s1 s2, testname("extra match columns strL: `sim'") opts(sim(`sim'))
+    _cfj_cpar s1 s2, testname("extra match columns strL: `sim'") opts(sim(`sim'))
 }
 * STR-07: reject oversize strL instead of returning truncated values.
 clear
@@ -618,15 +407,15 @@ quietly set obs 2
 quietly gen strL s1 = "abcdefghij" * 300
 quietly gen strL s2 = s1 + "tail"
 quietly replace s2 = "zz" in 2
-_cfx_cpar s1 s2, testname("extra match columns: complete long strL equals matchit")
-assert strlen(s1[1]) == 3000
+_cfj_cpar s1 s2, testname("extra match columns: complete long strL equals matchit")
+if strlen(s1[1]) != 3000 test_fail "extra match columns: complete long strL equals matchit" "s1 changed to `=strlen(s1[1])' bytes"
 * all strings empty
 clear
 quietly set obs 3
 quietly gen str1 s1 = ""
 quietly gen str1 s2 = ""
 foreach sim in "bigram" "token" "soundex" {
-    _cfx_cpar s1 s2, testname("extra match columns all empty: `sim'") opts(sim(`sim'))
+    _cfj_cpar s1 s2, testname("extra match columns all empty: `sim'") opts(sim(`sim'))
 }
 * very long strings
 clear
@@ -643,7 +432,7 @@ tempfile clong
 quietly save `clong'
 foreach sim in "bigram" "ngram, 4" "token" "soundex_ext" "tkngram, 3" {
     quietly use `clong', clear
-    _cfx_cpar s1 s2, testname("extra match columns long strings: `sim'") opts(sim(`sim'))
+    _cfj_cpar s1 s2, testname("extra match columns long strings: `sim'") opts(sim(`sim'))
 }
 * gram sizes, weights with every score, abbreviations
 _cfx_names 800 7301
@@ -658,13 +447,13 @@ quietly save `cols'
 foreach sim in "ngram, 4" "ngram, 6" "ngram_circ, 2" "ngram_circ, 5" "firstgram, 1" "firstgram, 4" ///
     "tkngram, 1" "tkngram, 4" {
     quietly use `cols', clear
-    _cfx_cpar name1 name2, testname("extra match columns gram size: `sim'") opts(sim(`sim'))
+    _cfj_cpar name1 name2, testname("extra match columns gram size: `sim'") opts(sim(`sim'))
 }
 foreach o in "weights(log) score(simple)" "sim(token) weights(root) score(minsimple)" ///
     "sim(ngram, 4) weights(simple) score(minsimple)" "sim(soundex_fk) weights(log) score(simple)" ///
     "sim(tkngram, 2) weights(root)" "sim(token) s(minsimple) w(log)" {
     quietly use `cols', clear
-    _cfx_cpar name1 name2, testname("extra match columns: `o'") opts(`o') tol(1e-13)
+    _cfj_cpar name1 name2, testname("extra match columns: `o'") opts(`o') tol(1e-13)
 }
 quietly use `cols', clear
 capture matchit name1 name2, gen(name1)
@@ -678,55 +467,55 @@ else test_fail "extra match columns: existing score variable refused" "r(`=_rc')
 * =============================================================================
 * scores at the threshold: "abc"/"abd" 0.5 (jaccard), "abc"/"abcd" 0.8
 * (simple), "abc"/"abcde" 1 (minsimple)
-_cfx_rows name : "abc" "abcd" "wxyz"
+_cfj_rows name : "abc" "abcd" "wxyz"
 quietly gen long id = _n
 tempfile mb ub
 quietly save `mb'
-_cfx_rows uname : "abd" "abc" "abcde" "wxyy" "zzzz"
+_cfj_rows uname : "abd" "abc" "abcde" "wxyy" "zzzz"
 quietly gen long uid = _n + 10
 quietly save `ub'
 foreach o in "threshold(0.5)" "threshold(0.5000001)" "threshold(0.4999999)" "score(simple) threshold(0.8)" ///
     "score(simple) threshold(0.8000001)" "score(minsimple) threshold(1)" {
     quietly use `mb', clear
-    _cfx_ipar id name, using(`ub') testname("extra match at the threshold: `o'") opts(idu(uid) txtu(uname) `o')
+    _cfj_ipar id name, using(`ub') testname("extra match at the threshold: `o'") opts(idu(uid) txtu(uname) `o')
 }
 * many-to-many: duplicated strings and identifiers on both sides, empty strings
-_cfx_rows name : "acme corp" "acme corp" "acme co" "beta" "beta" "" "gamma"
+_cfj_rows name : "acme corp" "acme corp" "acme co" "beta" "beta" "" "gamma"
 quietly gen long id = _n
 quietly replace id = 1 in 2
 tempfile mm uu
 quietly save `mm'
-_cfx_rows uname : "acme corp" "acme corp" "acme corporation" "beta" "betas" "" "beta"
+_cfj_rows uname : "acme corp" "acme corp" "acme corporation" "beta" "betas" "" "beta"
 quietly gen long uid = _n
 quietly replace uid = 2 in 2
 quietly replace uid = 4 in 7
 quietly save `uu'
 foreach o in "threshold(0)" "threshold(0.5)" "sim(token) threshold(0)" {
     quietly use `mm', clear
-    _cfx_ipar id name, using(`uu') testname("extra match many-to-many: `o'") opts(idu(uid) txtu(uname) `o')
+    _cfj_ipar id name, using(`uu') testname("extra match many-to-many: `o'") opts(idu(uid) txtu(uname) `o')
 }
 * one record each; no master records and no using records (in a separate
 * Stata process, see _cfx_child)
-_cfx_rows name : "hello world"
+_cfj_rows name : "hello world"
 quietly gen long id = 1
 tempfile m1 u1
 quietly save `m1'
-_cfx_rows uname : "hello word"
+_cfj_rows uname : "hello word"
 quietly gen long uid = 1
 quietly save `u1'
 quietly use `m1', clear
-_cfx_ipar id name, using(`u1') testname("extra match one record each") opts(idu(uid) txtu(uname))
-_cfx_rows name : "" "" ""
+_cfj_ipar id name, using(`u1') testname("extra match one record each") opts(idu(uid) txtu(uname))
+_cfj_rows name : "" "" ""
 quietly gen long id = _n
 tempfile me
 quietly save `me'
-_cfx_ipar id name, using(`u1') testname("extra match all master strings empty") opts(idu(uid) txtu(uname))
+_cfj_ipar id name, using(`u1') testname("extra match all master strings empty") opts(idu(uid) txtu(uname))
 quietly use `me', clear
 rename (id name) (uid uname)
 tempfile ue
 quietly save `ue'
 quietly use `m1', clear
-_cfx_ipar id name, using(`ue') testname("extra match all using strings empty") opts(idu(uid) txtu(uname))
+_cfj_ipar id name, using(`ue') testname("extra match all using strings empty") opts(idu(uid) txtu(uname))
 _cfx_child match_master "extra match without master records equals matchit"
 _cfx_child match_using "extra match without using records equals matchit"
 _cfx_child columns "extra match columns without observations"
@@ -742,7 +531,7 @@ keep uid s2
 quietly save `uu2'
 foreach sim in "bigram" "token" "soundex" "nysiis_fk" "ngram_circ, 3" "tkngram, 2" {
     quietly use `mu', clear
-    _cfx_ipar id s1, using(`uu2') testname("extra match unicode, case, punctuation: `sim'") ///
+    _cfj_ipar id s1, using(`uu2') testname("extra match unicode, case, punctuation: `sim'") ///
         opts(idu(uid) txtu(s2) sim(`sim') threshold(0))
 }
 * strL text variables (the result holds str#)
@@ -754,7 +543,7 @@ tempfile uul
 quietly save `uul'
 quietly use `mu', clear
 quietly recast strL s1
-_cfx_ipar id s1, using(`uul') testname("extra match strL text variables") opts(idu(uid) txtu(s2) threshold(0))
+_cfj_ipar id s1, using(`uul') testname("extra match strL text variables") opts(idu(uid) txtu(s2) threshold(0))
 * long strings
 quietly use `clong', clear
 quietly gen long id = _n
@@ -767,7 +556,7 @@ keep uid s2
 quietly save `ul'
 foreach sim in "bigram" "token" {
     quietly use `ml', clear
-    _cfx_ipar id s1, using(`ul') testname("extra match long strings: `sim'") opts(idu(uid) txtu(s2) sim(`sim') threshold(0))
+    _cfj_ipar id s1, using(`ul') testname("extra match long strings: `sim'") opts(idu(uid) txtu(s2) sim(`sim') threshold(0))
 }
 * other similarity functions and scores on random names
 _cfx_names 300 7303
@@ -782,7 +571,7 @@ foreach o in "sim(tkngram, 2) threshold(0.3)" "sim(firstgram, 3) score(simple) t
     "sim(token_soundex) score(minsimple)" "sim(soundex_ext) threshold(0.6)" "sim(cotoken) threshold(0.2)" ///
     "sim(ngram_circ, 4) score(simple) threshold(0.4)" "sim(ngram, 1) score(minsimple) threshold(0.9)" {
     quietly use `mr', clear
-    _cfx_ipar id name, using(`ur') testname("extra match random names: `o'") opts(idu(uid) txtu(uname) `o')
+    _cfj_ipar id name, using(`ur') testname("extra match random names: `o'") opts(idu(uid) txtu(uname) `o')
 }
 * weights and stopwords with other scores (matchit's weighted path is slow:
 * few records)
@@ -794,21 +583,21 @@ foreach o in "weights(log) score(minsimple) threshold(0.4)" "weights(root) score
     "sim(token) stopwordsauto swthreshold(0.3) threshold(0.3)" {
     quietly use `mr', clear
     quietly keep in 1/150
-    _cfx_ipar id name, using(`urs') testname("extra match: `o'") opts(idu(uid) txtu(uname) `o') tol(1e-13)
+    _cfj_ipar id name, using(`urs') testname("extra match: `o'") opts(idu(uid) txtu(uname) `o') tol(1e-13)
 }
 * abbreviated options and a float identifier that is not an integer
 quietly use `mr', clear
-_cfx_ipar id name, using(`ur') testname("extra match abbreviated options") ///
+_cfj_ipar id name, using(`ur') testname("extra match abbreviated options") ///
     opts(idu(uid) txtu(uname) sim(token) s(minsimple) t(0.4) gen(sc))
 quietly use `mr', clear
 quietly gen float fid = id + 0.5
 drop id
 order fid
-_cfx_ipar fid name, using(`ur') testname("extra match non-integer float identifier") opts(idu(uid) txtu(uname))
+_cfj_ipar fid name, using(`ur') testname("extra match non-integer float identifier") opts(idu(uid) txtu(uname))
 * a string identifier is refused as by matchit
 quietly use `mr', clear
 quietly tostring id, replace
-_cfx_ipar id name, using(`ur') testname("extra match string identifier refused") opts(idu(uid) txtu(uname))
+_cfj_ipar id name, using(`ur') testname("extra match string identifier refused") opts(idu(uid) txtu(uname))
 * the result does not depend on the order of the master data
 quietly use `mr', clear
 quietly cfuzzyjoin match id name using `ur', idu(uid) txtu(uname) threshold(0.4)
@@ -829,13 +618,21 @@ else test_pass "extra match: master order does not change the pairs"
 quietly use `mr', clear
 quietly datasignature
 local sig `r(datasignature)'
+* The codes are matchit's, except two: matchit accepts sim(ngram, 0), which
+* has no grams, and cfuzzyjoin refuses it (r(198)); matchit's using form exits
+* r(1) for an unknown score() function, and cfuzzyjoin gives r(3499) there,
+* the code matchit itself gives for it with two columns.
+local codes 3499 198 111 3499 601
+local i 0
 foreach o in "idu(uid) txtu(uname) sim(nosuch)" "idu(uid) txtu(uname) sim(ngram, 0)" "idu(uid) txtu(nosuch)" ///
     "idu(uid) txtu(uname) score(bad)" "idu(uid) txtu(uname) weights(log) wgtfile(nosuchfile)" {
+    local ++i
+    local want : word `i' of `codes'
     capture cfuzzyjoin match id name using `ur', `o' override
     local rc = _rc
     quietly datasignature
-    if `rc' & "`r(datasignature)'" == "`sig'" test_pass "extra match: error leaves the data: `o'"
-    else test_fail "extra match: error leaves the data: `o'" "r(`rc')"
+    if `rc' == `want' & "`r(datasignature)'" == "`sig'" test_pass "extra match: error leaves the data: `o'"
+    else test_fail "extra match: error leaves the data: `o'" "r(`rc'), expected r(`want')"
 }
 * the index scores equal the column scores of the same pairs, and threads
 * give the same pairs (larger data)
@@ -890,7 +687,7 @@ foreach spec in "name|minscore(0.3)" "name city|minbigram(0.3)" "name city|minbi
     gettoken vars opts : spec, parse("|")
     local opts = substr(`"`opts'"', 2, .)
     quietly use `xm', clear
-    _cfx_lpar `vars', using(`xu') idm(id) idu(uid) testname("extra link: `spec'") opts(gen(score) `opts')
+    _cfj_lpar `vars', using(`xu') idm(id) idu(uid) testname("extra link: `spec'") opts(gen(score) `opts')
 }
 * scores at minscore(): the lowest fuzzy score of a first run as the cutoff
 quietly use `xm', clear
@@ -900,7 +697,7 @@ local s : di %21.17g r(min)
 local s2 : di %21.17g r(min) - 1e-7
 foreach m in `s' `s2' {
     quietly use `xm', clear
-    _cfx_lpar name city, using(`xu') idm(id) idu(uid) testname("extra link: minscore at a score (`m')") ///
+    _cfj_lpar name city, using(`xu') idm(id) idu(uid) testname("extra link: minscore at a score (`m')") ///
         opts(gen(score) minscore(`m'))
 }
 * identical datasets: every record a perfect match
@@ -909,7 +706,7 @@ rename id uid
 tempfile xsame
 quietly save `xsame'
 quietly use `xm', clear
-_cfx_lpar name city zip, using(`xsame') idm(id) idu(uid) testname("extra link: identical datasets") opts(gen(score))
+_cfj_lpar name city zip, using(`xsame') idm(id) idu(uid) testname("extra link: identical datasets") opts(gen(score))
 quietly use `xm', clear
 quietly cfuzzyjoin link name city zip using `xsame', idm(id) idu(uid) gen(score)
 local nm = r(matched)
@@ -920,25 +717,25 @@ else test_fail "extra link: identical datasets are perfect matches" "matched `nm
 * one master record; no master records, no using records (separate process)
 quietly use `xm', clear
 quietly keep in 5
-_cfx_lpar name city, using(`xu') idm(id) idu(uid) testname("extra link: one master record") opts(gen(score) minscore(0.3))
+_cfj_lpar name city, using(`xu') idm(id) idu(uid) testname("extra link: one master record") opts(gen(score) minscore(0.3))
 quietly use `xm', clear
 quietly replace name = ""
-_cfx_lpar name city, using(`xu') idm(id) idu(uid) testname("extra link: all master names empty") opts(gen(score) minscore(0.3))
+_cfj_lpar name city, using(`xu') idm(id) idu(uid) testname("extra link: all master names empty") opts(gen(score) minscore(0.3))
 _cfx_child link_master "extra link without master records equals reclink"
 _cfx_child link_using "extra link without using records equals reclink"
 * unicode, case and punctuation
-_cfx_rows name city : "Zürich Versicherung" "Zürich" "MÜLLER GmbH" "Köln" "O'Brien & Co." "Dublin" ///
+_cfj_rows name city : "Zürich Versicherung" "Zürich" "MÜLLER GmbH" "Köln" "O'Brien & Co." "Dublin" ///
     "café de flore" "Paris" "東京電力" "東京" "Straße 5" "Berlin"
 quietly gen long id = _n
 tempfile um uu3
 quietly save `um'
-_cfx_rows name city : "Zurich Versicherung" "Zürich" "Mueller GmbH" "Köln" "OBrien and Co" "Dublin" ///
+_cfj_rows name city : "Zurich Versicherung" "Zürich" "Mueller GmbH" "Köln" "OBrien and Co" "Dublin" ///
     "Cafe de Flore" "Paris" "東京電力株式会社" "東京" "Strasse 5" "Berlin" "zürich versicherung" "Zürich"
 quietly gen long uid = _n + 100
 quietly save `uu3'
 foreach o in "minscore(0.2)" "minscore(0.2) required(city)" {
     quietly use `um', clear
-    _cfx_lpar name city, using(`uu3') idm(id) idu(uid) testname("extra link: unicode, case, punctuation: `o'") ///
+    _cfj_lpar name city, using(`uu3') idm(id) idu(uid) testname("extra link: unicode, case, punctuation: `o'") ///
         opts(gen(score) `o')
 }
 * long strings
@@ -955,7 +752,7 @@ quietly rename id uid
 quietly replace uid = uid + 10
 quietly save `lgu'
 quietly use `lgm', clear
-_cfx_lpar name, using(`lgu') idm(id) idu(uid) testname("extra link: long strings") opts(gen(score) minscore(0.1))
+_cfj_lpar name, using(`lgu') idm(id) idu(uid) testname("extra link: long strings") opts(gen(score) minscore(0.1))
 * a using variable the master has and a strL using variable; a prefixed name
 * the using data already has (reclink stops with r(110) on its rename)
 quietly use `xu', clear
@@ -967,14 +764,14 @@ quietly save `xu2'
 quietly gen str5 Uname = "taken"
 quietly save `xu3'
 quietly use `xm', clear
-_cfx_lpar name city, using(`xu1') idm(id) idu(uid) testname("extra link: strL using variable") ///
+_cfj_lpar name city, using(`xu1') idm(id) idu(uid) testname("extra link: strL using variable") ///
     opts(gen(score) minscore(0.3))
 quietly use `xm', clear
 quietly gen str2 extra = "m"
-_cfx_lpar name city, using(`xu2') idm(id) idu(uid) testname("extra link: using variable the master has (wider)") ///
+_cfj_lpar name city, using(`xu2') idm(id) idu(uid) testname("extra link: using variable the master has (wider)") ///
     opts(gen(score) minscore(0.3))
 quietly use `xm', clear
-_cfx_lpar name city, using(`xu3') idm(id) idu(uid) testname("extra link: prefixed name taken in the using data") ///
+_cfj_lpar name city, using(`xu3') idm(id) idu(uid) testname("extra link: prefixed name taken in the using data") ///
     opts(gen(score) minscore(0.3))
 * the order of the master and using data does not change the result
 quietly use `xm', clear
@@ -1014,13 +811,18 @@ else test_fail "extra link: r(N), r(matched), r(unmatched)" "`rN' `rm'/`em' `ru'
 quietly use `xm', clear
 quietly datasignature
 local sig `r(datasignature)'
+* reclink's codes (threads() is cfuzzyjoin's: r(198) as for any bad option)
+local codes 198 601 111 198 198
+local i 0
 foreach o in "gen(score) wmatch(0.5 1)" "gen(score) exclude(nosuchfile)" "gen(score) uvarlist(name nosuch)" ///
     "gen(score) required(zip)" "gen(score) threads(999)" {
+    local ++i
+    local want : word `i' of `codes'
     capture cfuzzyjoin link name city using `xu', idm(id) idu(uid) `o'
     local rc = _rc
     quietly datasignature
-    if `rc' & "`r(datasignature)'" == "`sig'" test_pass "extra link: error leaves the data: `o'"
-    else test_fail "extra link: error leaves the data: `o'" "r(`rc')"
+    if `rc' == `want' & "`r(datasignature)'" == "`sig'" test_pass "extra link: error leaves the data: `o'"
+    else test_fail "extra link: error leaves the data: `o'" "r(`rc'), expected r(`want')"
 }
 * threads on larger data with or-blocking
 _cfx_names 4000 7404
@@ -1046,4 +848,4 @@ if _rc test_fail "extra link: threads(1) equals threads(16), or-blocking" "cf r(
 else test_pass "extra link: threads(1) equals threads(16), or-blocking"
 
 print_summary "cfuzzyjoin_extra"
-    global CTOOLS_TEST_COMPLETE "checks"
+global CTOOLS_TEST_COMPLETE "checks"

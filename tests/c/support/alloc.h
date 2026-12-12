@@ -18,6 +18,21 @@ typedef struct {
 } Entry;
 static Entry blocks[100000];
 static int calls, fail_at, alive;
+/* What a program publishes (scalars, matrix cells, stored values), folded into one
+ * order-independent digest: a run that recovers from a failed allocation must publish
+ * exactly what an undisturbed run publishes. */
+static unsigned long long output_digest;
+static inline void output_record(const char *key, long long i, long long j, double x) {
+    unsigned long long h = 1469598103934665603ULL, bits;
+    for (const char *c = key ? key : ""; *c; c++)
+        h = (h ^ (unsigned char)*c) * 1099511628211ULL;
+    memcpy(&bits, &x, sizeof(bits));
+    h ^= (unsigned long long)i * 0x9e3779b97f4a7c15ULL;
+    h = (h ^ (h >> 31)) * 0xbf58476d1ce4e5b9ULL;
+    h ^= (unsigned long long)j * 0x94d049bb133111ebULL ^ bits;
+    h = (h ^ (h >> 29)) * 0x94d049bb133111ebULL;
+    __atomic_add_fetch(&output_digest, h ^ (h >> 32), __ATOMIC_RELAXED);
+}
 static void record(void *p, size_t n, const char *f, int l) {
     if (!p)
         return;

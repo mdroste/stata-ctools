@@ -11,8 +11,11 @@ foreach shape in random tied biased missing {
     foreach cuts in "0 100" "1 99" "12.5 87.5" "50 50" "49.9999 50" "0 0" "100 100" {
         quietly gstats winsor x, cuts(`cuts') gen(ref)
         quietly cwinsor x, compat(gstats) cuts(`cuts') gen(got)
-        assert got == cond(missing(ref), ., ref)
+        capture assert got == cond(missing(ref), ., ref)
+        if _rc test_fail "gstats tail ranks `shape' cuts(`cuts')" "r(`=_rc')"
+        else test_pass "gstats tail ranks `shape' cuts(`cuts')"
         drop got ref
     }
 }
-global CTOOLS_TEST_COMPLETE "asserts"
+print_summary "cwinsor tail ranks"
+global CTOOLS_TEST_COMPLETE "checks"

@@ -1,4 +1,5 @@
 do tests/stata/lib/validate_setup.do
+do tests/stata/lib/logged_output.do
 set seed 20261104
 
 * QREG-01: cqreg accepts fweights, iweights and pweights as qreg does.
@@ -76,9 +77,7 @@ gen fw = 1 + floor(runiform()*4)
 gen double iw = 0.2 + runiform()*3
 gen grp = mod(_n, 7)
 
-* -------------------------------------------------------------------------
 * Weight type x VCE x density method x bandwidth
-* -------------------------------------------------------------------------
 foreach w in fw iw pw {
     local wv = cond("`w'" == "fw", "fw", "iw")
     foreach v in iid robust {
@@ -169,9 +168,7 @@ capture noisily {
 if _rc test_fail "QREG-01 [fw] non-unique optimum: e(sum_adev)" "r(`=_rc')"
 else test_pass "QREG-01 [fw] non-unique optimum: e(sum_adev)"
 
-* -------------------------------------------------------------------------
 * Rejected combinations, with qreg's error codes
-* -------------------------------------------------------------------------
 foreach spec in ///
     "[pw=iw], vce(iid)|[pw=iw], vce(iid)|404" ///
     "[pw=iw], vce(iid, residual)|[pw=iw], vce(iid) denmethod(residual)|404" ///
@@ -208,9 +205,7 @@ local left : all scalars "__cqreg_*"
 if "`left'" == "" test_pass "QREG-01 no scalars left after a rejected weight"
 else test_fail "QREG-01 no scalars left after a rejected weight" "`left'"
 
-* -------------------------------------------------------------------------
 * predict after a weighted fit
-* -------------------------------------------------------------------------
 capture noisily {
     quietly qreg price weight length [pw=iw]
     quietly predict double q_xb, xb
@@ -233,20 +228,30 @@ capture noisily {
 if _rc test_fail "QREG-01 predict xb, stdp, residuals after [pw]" "r(`=_rc')"
 else test_pass "QREG-01 predict xb, stdp, residuals after [pw]"
 
-* -------------------------------------------------------------------------
-* by: and mi estimate with weights
-* -------------------------------------------------------------------------
+* by: and mi estimate with weights. e() holds the last group's fit only;
+* every group's coefficient table is compared through the log.
 foreach w in fw iw pw {
     local wv = cond("`w'" == "fw", "fw", "iw")
     capture noisily {
         sort foreign, stable
-        quietly by foreign: qreg price weight [`w'=`wv']
+        tempfile byq byc
+        noisily run_logged `byq' : by foreign: qreg price weight [`w'=`wv']
         _s2q_save
-        quietly by foreign: cqreg price weight [`w'=`wv']
+        noisily run_logged `byc' : by foreign: cqreg price weight [`w'=`wv']
         _s2q_check
         if "`r(msg)'" != "" {
             di as error "differs:`r(msg)'"
             error 9
+        }
+        foreach row in "weight |" "_cons |" "Number of obs" "Min sum of deviations" {
+            log_lines `byq' "`row'"
+            local q_lines `"`r(lines)'"'
+            local q_n = r(n)
+            log_lines `byc' "`row'"
+            if `q_n' != 2 | r(n) != 2 | `"`r(lines)'"' != `"`q_lines'"' {
+                di as error `"by-group rows `row': qreg `q_lines' cqreg `r(lines)'"'
+                error 9
+            }
         }
     }
     if _rc test_fail "QREG-01 by: with [`w']" "r(`=_rc')"
@@ -274,9 +279,7 @@ foreach w in fw iw pw {
 }
 restore
 
-* -------------------------------------------------------------------------
 * A larger panel: nlswork
-* -------------------------------------------------------------------------
 ctools_fixture nlswork, clear
 keep if !missing(ln_wage, age, tenure, ttl_exp, grade)
 gen fw = 1 + floor(runiform()*5)
@@ -298,12 +301,10 @@ foreach w in fw iw pw {
         "cqreg ln_wage age tenure ttl_exp grade [`w'=`wv'], vce(cluster idcode)"
 }
 
-* -------------------------------------------------------------------------
 * QREG-07/08/10/11/13: qreg's
 * vce(type, density bandwidth) syntax and abbreviations, wlsiter(),
 * iterate() and trace, and the hidden e(basis), e(tolerance) and the $S_E_*
 * globals, against qreg
-* -------------------------------------------------------------------------
 sysuse auto, clear
 set seed 20261109
 generate grp = mod(_n, 7)
@@ -364,7 +365,6 @@ foreach m in "price weight length" "price weight length [fw=fw]" "price weight l
         quietly qreg `m'
         local q_basis `e(basis)'
         local q_basis : list sort q_basis
-        local q_globals
         foreach g in S_E_mdf S_E_tdf S_E_rd S_E_nobs S_E_q S_E_rq S_E_rsd S_E_msd S_E_vl S_E_frc {
             local q_`g' `"${`g'}"'
         }
@@ -426,5 +426,4 @@ capture matrix drop __s2q_b __s2q_V
 macro drop S2Q_m_*
 
 print_summary s2_qreg
-if $TESTS_FAILED > 0 exit 9
     global CTOOLS_TEST_COMPLETE "checks"

@@ -1772,10 +1772,11 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
         ppml_copy_rows(offset_arr, filtered.data.vars[offset_pos].data.dbl, N_orig);
     }
 
-    /* Validate y >= 0 (found by its copy) */
+    /* Validate y >= 0 (found by its copy); r(459), as ppmlhdfe's
+     * "y must be greater than or equal to zero" */
     if (negative_outcome) {
-        SF_error("cppmlhdfe: dependent variable must be non-negative\n");
-        output_rc = 198;
+        SF_error("cppmlhdfe: dependent variable must be greater than or equal to zero\n");
+        output_rc = 459;
         goto ppml_cleanup;
     }
 

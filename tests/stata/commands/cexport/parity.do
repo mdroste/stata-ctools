@@ -1,5 +1,4 @@
-* validate_cexport.do
-* Comprehensive validation tests for cexport delimited vs export delimited
+* cexport delimited against export delimited.
 * Tests all export options: delimiter, novarnames, quote, nolabel, if/in
 * VERIFICATION: Exports both CSVs, imports them back into Stata, and compares:
 * - First attempts cf _all for byte-for-byte comparison
@@ -10,6 +9,7 @@
 
 * Load setup (works from project root or tests dir)
 do "tests/stata/lib/validate_setup.do"
+do "tests/stata/lib/byte_files.do"
 
 * Single numeric column: compare every CSV cell, including the exact missing
 * token. Numeric formatting may differ, but must retain seven significant digits.
@@ -70,64 +70,51 @@ quietly {
 noi di as text "Running validation tests for cexport..."
 
 * SECTION 1: Plugin check
-print_section "Plugin Check"
 
 sysuse auto, clear
 capture cexport delimited using "temp/test.csv", replace
 if _rc != 0 {
     test_fail "cexport plugin load" "returned error `=_rc'"
     print_summary "cexport"
-    exit 1
 }
 test_pass "cexport plugin loads and runs"
 
 * SECTION 2: Basic comma-delimited export
-print_section "Basic Comma-Delimited Export"
 
 sysuse auto, clear
 assert_same_export, testname("basic export")
 
 * SECTION 3: Tab delimiter
-print_section "Tab Delimiter"
 
 sysuse auto, clear
 assert_same_export, testname("tab delimiter") exportopts(delimiter(tab)) importopts(delimiters(tab))
 
 * SECTION 4: Semicolon delimiter
-print_section "Semicolon Delimiter"
 
 sysuse auto, clear
 assert_same_export, testname("semicolon delimiter") exportopts(delimiter(";")) importopts(delimiters(";"))
 
 * SECTION 5: novarnames option
-print_section "novarnames Option"
 
 sysuse auto, clear
 assert_same_export, testname("novarnames") exportopts(novarnames) importopts(varnames(nonames))
 
 * SECTION 6: quote option
-print_section "quote Option"
 
 sysuse auto, clear
 assert_same_export, testname("quote option")  exportopts(quote)
 
-* SECTION 7: nolabel option
-print_section "nolabel Option"
-
-sysuse auto, clear
-assert_same_export, testname("with labels")
+* SECTION 7: nolabel option (with labels is "basic export" above)
 
 sysuse auto, clear
 assert_same_export, testname("nolabel") exportopts(nolabel)
 
 * SECTION 8: Variable selection
-print_section "Variable Selection"
 
 sysuse auto, clear
 assert_same_export make price mpg, testname("variable selection (3 vars)")
 
 * SECTION 9: if condition
-print_section "if Condition"
 
 sysuse auto, clear
 assert_same_export, testname("if foreign==1") ifcond(foreign == 1)
@@ -136,7 +123,6 @@ sysuse auto, clear
 assert_same_export, testname("if price>10000") ifcond(price > 10000)
 
 * SECTION 10: in condition
-print_section "in Condition"
 
 sysuse auto, clear
 assert_same_export, testname("in 1/20") incond(1/20)
@@ -145,19 +131,16 @@ sysuse auto, clear
 assert_same_export, testname("in 30/50") incond(30/50)
 
 * SECTION 11: Combined if and in
-print_section "Combined if and in"
 
 sysuse auto, clear
 assert_same_export, testname("if and in combined") ifcond(price > 5000) incond(1/50)
 
 * SECTION 12: Census dataset
-print_section "Census Dataset"
 
 sysuse census, clear
 assert_same_export, testname("census")
 
 * SECTION 13: Large dataset export
-print_section "Large Dataset Export"
 
 clear
 set seed 12345
@@ -171,7 +154,6 @@ gen str20 label = "item" + string(runiformint(1, 1000))
 assert_same_export, testname("large dataset (50K)")
 
 * SECTION 14: Panel data (nlswork)
-print_section "Panel Data (nlswork)"
 
 ctools_fixture nlswork, clear
 keep in 1/10000
@@ -179,7 +161,6 @@ keep in 1/10000
 assert_same_export, testname("panel data")
 
 * SECTION 15: verbose option
-print_section "verbose Option"
 
 sysuse auto, clear
 
@@ -188,7 +169,6 @@ if _rc == 0 test_pass "verbose option accepted"
 else test_fail "verbose option" "returned error `=_rc'"
 
 * SECTION 16: replace behavior
-print_section "replace Behavior"
 
 sysuse auto, clear
 cexport delimited using "temp/repl.csv", replace
@@ -202,7 +182,6 @@ if _rc == 0 test_pass "with replace: overwrites file"
 else test_fail "with replace" "failed"
 
 * SECTION 17: Edge cases - Basic
-print_section "Edge Cases - Basic"
 
 * Single observation
 clear
@@ -227,7 +206,6 @@ end
 assert_same_export, testname("strings with commas")
 
 * SECTION: Pathological Data - Empty/Minimal Datasets
-print_section "Pathological - Empty/Minimal Datasets"
 
 * Empty dataset (0 observations)
 clear
@@ -272,7 +250,6 @@ gen str10 s = "row" + string(_n)
 assert_same_export, testname("2 observations")
 
 * SECTION: Pathological Data - Missing Value Patterns
-print_section "Pathological - Missing Value Patterns"
 
 * All missing numeric
 clear
@@ -398,7 +375,6 @@ if !_rc test_pass "extended missing CSV cells (.a-.z) match native"
 else test_fail "extended missing CSV cells" "r(`=_rc')"
 
 * SECTION: Pathological Data - String Edge Cases
-print_section "Pathological - String Edge Cases"
 
 * Empty strings
 clear
@@ -464,15 +440,14 @@ assert_same_export, testname("mixed string and numeric")
 * Unicode characters (basic Latin extended)
 clear
 input id str50 name
-1 "Jose Garcia"
-2 "Francois Muller"
-3 "Soren Jensen"
-4 "Cafe Creme"
+1 "José García"
+2 "François Müller"
+3 "Søren Jensen"
+4 "Café Crème"
 end
 assert_same_export, testname("basic Latin extended chars")
 
 * SECTION: Pathological Data - Numeric Edge Cases
-print_section "Pathological - Numeric Edge Cases"
 
 * Zero values
 clear
@@ -567,7 +542,6 @@ replace sci = -0 in 8
 assert_same_export, testname("scientific notation values")
 
 * SECTION: Pathological Data - Dimensions
-print_section "Pathological - Dimensions"
 
 * Very wide (many columns)
 clear
@@ -593,7 +567,6 @@ forvalues i = 1/10 {
 assert_same_export, testname("square dataset (50x10)")
 
 * SECTION: Pathological Data - Data Patterns
-print_section "Pathological - Data Patterns"
 
 * All same value (numeric)
 clear
@@ -648,7 +621,6 @@ gen z = runiformint(1, 100)
 assert_same_export, testname("random with seed")
 
 * SECTION: Option Combinations
-print_section "Option Combinations"
 
 * quote + tab delimiter
 sysuse auto, clear
@@ -667,7 +639,6 @@ sysuse auto, clear
 assert_same_export make price mpg, testname("varlist + if + quote + nolabel") ifcond(price > 5000) exportopts(quote nolabel)
 
 * SECTION: Date Formatting (datafmt and datestring)
-print_section "Date Formatting (datafmt/datestring)"
 
 * Create test data with various date formats
 clear
@@ -897,7 +868,6 @@ else {
 }
 
 * SECTION 18: Missing values
-print_section "Missing Values"
 
 clear
 set obs 10
@@ -936,7 +906,6 @@ replace x = . in 3/6
 assert_same_export, testname("consecutive missing (rows 3-6)")
 
 * SECTION 19: Numeric precision
-print_section "Numeric Precision"
 
 clear
 set obs 100
@@ -948,7 +917,6 @@ gen byte tinyint = runiformint(-127, 127)
 assert_same_export, testname("numeric precision")
 
 * SECTION 20: Special characters in strings
-print_section "Special Characters"
 
 clear
 input id str50 text
@@ -957,11 +925,11 @@ input id str50 text
 3 "Text with newlines here"
 4 "Text with ""quotes"""
 end
+replace text = "Text with" + char(10) + "newlines here" in 3
 
 assert_same_export, testname("special characters")
 
 * SECTION: Large Dataset Tests
-print_section "Large Datasets"
 
 * 10K rows export - full comparison
 clear
@@ -994,7 +962,6 @@ forvalues i = 1/20 {
 assert_same_export, testname("20 columns export")
 
 * SECTION: Pathological Data (Original)
-print_section "Pathological Data"
 
 * All missing values
 clear
@@ -1061,7 +1028,6 @@ if _rc == 0 test_pass "extreme numeric values"
 else test_fail "extreme nums" "rc=`=_rc'"
 
 * SECTION: Additional Pathological - Comparison Tests
-print_section "Pathological Comparison Tests"
 
 * All missing vs Stata
 clear
@@ -1141,11 +1107,7 @@ forvalues i = 1/30 {
 assert_same_export, testname("30 columns matches Stata")
 
 * SECTION: Real-World Datasets
-print_section "Real-World Datasets"
-
-* auto dataset
-sysuse auto, clear
-assert_same_export, testname("auto dataset full")
+* (auto in full and in 1/20, and census in full, are in sections 2, 10 and 12)
 
 * auto dataset subsets
 sysuse auto, clear
@@ -1153,13 +1115,6 @@ assert_same_export make price mpg weight, testname("auto: select variables")
 
 sysuse auto, clear
 assert_same_export, testname("auto: domestic only") ifcond(foreign == 0)
-
-sysuse auto, clear
-assert_same_export, testname("auto: first 20 rows") incond(1/20)
-
-* census dataset
-sysuse census, clear
-assert_same_export, testname("census dataset")
 
 * census subsets
 sysuse census, clear
@@ -1208,7 +1163,6 @@ else {
 }
 
 * SECTION: Synthetic Datasets for Testing
-print_section "Synthetic Test Datasets"
 
 * Panel data structure
 clear
@@ -1274,22 +1228,6 @@ gen year = runiformint(1, 4)
 assert_same_export, testname("education student data")
 
 * SECTION: Comparison Tests
-print_section "Comparison with export delimited"
-
-* Basic comparison
-sysuse auto, clear
-export delimited using "temp/compare_stata.csv", replace
-cexport delimited using "temp/compare_cexport.csv", replace
-
-* Compare file sizes (should be similar)
-capture file open f1 using "temp/compare_stata.csv", read
-local rc1 = _rc
-capture file open f2 using "temp/compare_cexport.csv", read
-local rc2 = _rc
-capture file close f1
-capture file close f2
-if `rc1' == 0 & `rc2' == 0 test_pass "comparison files created"
-else test_fail "comparison files" "file open errors: stata_rc=`rc1' cexport_rc=`rc2'"
 
 * Round-trip test: export then import
 clear
@@ -1308,7 +1246,6 @@ if `imported_N' == 100 test_pass "round-trip export/import"
 else test_fail "round-trip" "wrong N"
 
 * SECTION: Edge Cases
-print_section "Edge Cases"
 
 * Variable names with underscores
 clear
@@ -1344,7 +1281,6 @@ if _rc == 0 test_pass "mixed variable types"
 else test_fail "mixed types" "rc=`=_rc'"
 
 * SECTION: Excel Export Tests
-print_section "Excel Export Tests"
 
 * Helper: assert_same_export_excel - Export with both methods and compare
 capture program drop assert_same_export_excel
@@ -1357,8 +1293,6 @@ program define assert_same_export_excel
         test_fail "`testname'" "Stata export excel failed with rc=`=_rc'"
         exit
     }
-    local stata_n = _N
-    local stata_k = c(k)
 
     * Export with cexport excel
     capture cexport excel using "temp/cexport_export.xlsx", `exportopts' replace
@@ -1367,100 +1301,27 @@ program define assert_same_export_excel
         exit
     }
 
-    * Re-import Stata output
+    * Re-import both outputs and compare them by position, exactly
     clear
     capture import excel using "temp/stata_export.xlsx", firstrow clear
     if _rc != 0 {
         test_fail "`testname'" "Failed to re-import Stata export"
         exit
     }
-    local reimport_stata_n = _N
-    local reimport_stata_k = c(k)
-    tempfile stata_reimport
+    tempfile stata_reimport cexport_reimport
     quietly save `stata_reimport', replace
-
-    * Re-import cexport output
     clear
     capture import excel using "temp/cexport_export.xlsx", firstrow clear
     if _rc != 0 {
         test_fail "`testname'" "Failed to re-import cexport output"
         exit
     }
-    local reimport_cexport_n = _N
-    local reimport_cexport_k = c(k)
-
-    * Check dimensions match
-    if `reimport_stata_n' != `reimport_cexport_n' | `reimport_stata_k' != `reimport_cexport_k' {
-        test_fail "`testname'" "dimensions differ: Stata N=`reimport_stata_n' K=`reimport_stata_k', cexport N=`reimport_cexport_n' K=`reimport_cexport_k'"
-        exit
-    }
-
-    * Rename variables for positional comparison
-    quietly ds
-    local cexport_vars `r(varlist)'
-    local i = 1
-    foreach v of local cexport_vars {
-        quietly rename `v' __cmp_v`i'
-        local i = `i' + 1
-    }
-    tempfile cexport_reimport
     quietly save `cexport_reimport', replace
-
-    use `stata_reimport', clear
-    quietly ds
-    local stata_vars `r(varlist)'
-    local i = 1
-    foreach v of local stata_vars {
-        quietly rename `v' __cmp_v`i'
-        local i = `i' + 1
-    }
-
-    * Compare data
-    capture cf _all using `cexport_reimport'
-    if _rc == 0 test_pass "`testname'"
-    else test_fail "`testname'" "cf _all comparison failed - data not identical"
+    assert_same_positional `stata_reimport' `cexport_reimport', testname("`testname'")
 
     * Clean up temp files
     capture erase "temp/stata_export.xlsx"
     capture erase "temp/cexport_export.xlsx"
-end
-
-* Helper: cexport_excel_test - Test cexport excel standalone
-capture program drop cexport_excel_test
-program define cexport_excel_test
-    syntax, testname(string) [EXPORTopts(string) expectn(integer 0) expectk(integer 0)]
-
-    capture cexport excel using "temp/test_export.xlsx", `exportopts' firstrow(variables) replace
-    if _rc != 0 {
-        test_fail "`testname'" "rc=`=_rc'"
-        exit
-    }
-
-    * Re-import and check
-    local orig_n = _N
-    local orig_k = c(k)
-
-    clear
-    capture import excel using "temp/test_export.xlsx", firstrow clear
-    if _rc != 0 {
-        test_fail "`testname'" "Failed to re-import"
-        exit
-    }
-
-    if `expectn' > 0 & _N != `expectn' {
-        test_fail "`testname'" "expected N=`expectn', got N=`=_N'"
-        exit
-    }
-
-    if `expectk' > 0 & c(k) != `expectk' {
-        test_fail "`testname'" "expected K=`expectk', got K=`=c(k)'"
-        exit
-    }
-
-    * Clean up
-    capture erase "temp/test_export.xlsx"
-
-    test_pass "`testname'"
 end
 
 * Create test data for Excel export
@@ -1528,9 +1389,15 @@ if _N == 5 test_pass "Excel export without firstrow"
 else test_fail "Excel export without firstrow" "expected N=5, got N=`=_N'"
 capture erase "temp/excel_nofirstrow.xlsx"
 
-* Export with sheet name
+* Export with sheet name: the data read back from that sheet by name
 use `excel_basic_data', clear
-cexport_excel_test, testname("Excel export with sheet name") exportopts(sheet("TestData")) expectn(5) expectk(4)
+capture erase "temp/excel_sheet.xlsx"
+cexport excel using "temp/excel_sheet.xlsx", sheet("TestData") firstrow(variables) replace
+capture import excel using "temp/excel_sheet.xlsx", sheet("TestData") firstrow clear
+if !_rc capture cf _all using `excel_basic_data'
+if !_rc test_pass "Excel export with sheet name"
+else test_fail "Excel export with sheet name" "sheet TestData read back: r(`=_rc')"
+capture erase "temp/excel_sheet.xlsx"
 
 * Variable selection
 use `excel_basic_data', clear
@@ -1619,7 +1486,6 @@ capture erase "temp/cexport_export.xlsx"
 capture erase "temp/test_export.xlsx"
 
 * SECTION: Excel Export - New Options (cell, missing, keepcellfmt)
-print_section "Excel Export - New Options"
 
 * Test cell() option - starting cell offset
 use `excel_basic_data', clear
@@ -1771,7 +1637,6 @@ program drop assert_excel_readback
 * SECTION: Comprehensive Excel Export Round-Trip Tests
 * These tests export with both Stata's export excel and cexport excel,
 * re-import both files with import excel, and compare to ensure identical data.
-print_section "Comprehensive Excel Export Round-Trip Tests"
 
 * Enhanced helper: supports varlist, if/in conditions
 * Always exports with firstrow(variables) and re-imports with firstrow
@@ -1807,122 +1672,24 @@ program define assert_same_xlsx_export
         exit
     }
 
+    * Re-import both outputs and compare them by position; numbers may
+    * differ past $DEFAULT_SIGFIGS significant figures. A sheet() in the
+    * export options is read back by name, so the data must be on that sheet.
+    local readsheet
+    if regexm(`"`exportopts'"', `"sheet\("([^"]*)""') local readsheet `"sheet("`=regexs(1)'")"'
     preserve
-
-    * Re-import Stata's output
-    import excel using "temp/__s_xlsx.xlsx", firstrow clear
-    local sn = _N
-    local sk = c(k)
-    tempfile stata_ri
+    tempfile stata_ri cexport_ri
+    import excel using "temp/__s_xlsx.xlsx", firstrow `readsheet' clear
     quietly save `stata_ri', replace
-
-    * Re-import cexport's output
-    import excel using "temp/__c_xlsx.xlsx", firstrow clear
-    local cn = _N
-    local ck = c(k)
-
-    if `sn' != `cn' | `sk' != `ck' {
+    capture import excel using "temp/__c_xlsx.xlsx", firstrow `readsheet' clear
+    if _rc {
         restore
-        test_fail "`testname'" "dims differ: Stata N=`sn' K=`sk', cexport N=`cn' K=`ck'"
-        capture erase "temp/__s_xlsx.xlsx"
-        capture erase "temp/__c_xlsx.xlsx"
+        test_fail "`testname'" `"cexport output not readable with `readsheet': r(`=_rc')"'
         exit
     }
-
-    * Try exact comparison first
-    quietly ds
-    local cvars `r(varlist)'
-    local nvars : word count `cvars'
-    local i = 1
-    foreach v of local cvars {
-        quietly rename `v' __cmp_c`i'
-        local i = `i' + 1
-    }
-    tempfile cexport_ri
     quietly save `cexport_ri', replace
-
-    use `stata_ri', clear
-    quietly ds
-    local svars `r(varlist)'
-    local i = 1
-    foreach v of local svars {
-        quietly rename `v' __cmp_s`i'
-        local i = `i' + 1
-    }
-
-    gen long __row = _n
-    quietly save `stata_ri', replace
-    use `cexport_ri', clear
-    gen long __row = _n
-    merge 1:1 __row using `stata_ri', nogen
-
-    * Compare each variable pair with tolerance fallback for numerics
-    local all_match = 1
-    local fail_reason ""
-    local min_sigfigs = 99
-
-    forvalues j = 1/`nvars' {
-        capture confirm string variable __cmp_s`j'
-        if _rc == 0 {
-            * String variable - must be exactly equal
-            quietly count if __cmp_s`j' != __cmp_c`j'
-            if r(N) > 0 {
-                local all_match = 0
-                local fail_reason "string var `j' has `r(N)' mismatches"
-                continue, break
-            }
-        }
-        else {
-            * Numeric variable - compare with tolerance
-            quietly gen double __v1 = __cmp_s`j'
-            quietly gen double __v2 = __cmp_c`j'
-
-            quietly count if missing(__v1) != missing(__v2)
-            if r(N) > 0 {
-                local all_match = 0
-                local fail_reason "var `j' has `r(N)' missing value mismatches"
-                drop __v1 __v2
-                continue, break
-            }
-
-            quietly count if !missing(__v1) & !missing(__v2)
-            local n_pairs = r(N)
-            if `n_pairs' > 0 {
-                quietly gen double __rel = abs(__v1 - __v2) / max(abs(__v1), abs(__v2), 1e-300) if !missing(__v1) & !missing(__v2)
-                quietly summarize __rel
-                if r(max) != . & r(max) > 0 {
-                    local var_sf = -log10(r(max))
-                    if `var_sf' < `min_sigfigs' {
-                        local min_sigfigs = `var_sf'
-                    }
-                    if `var_sf' < $DEFAULT_SIGFIGS {
-                        local all_match = 0
-                        local sf_fmt : display %4.1f `var_sf'
-                        local fail_reason "var `j' has only `sf_fmt' sigfigs agreement"
-                        drop __v1 __v2 __rel
-                        continue, break
-                    }
-                }
-                drop __rel
-            }
-            drop __v1 __v2
-        }
-    }
-
+    assert_same_positional `stata_ri' `cexport_ri', testname("`testname'") tolerance sigfigsname
     restore
-
-    if `all_match' == 1 {
-        if `min_sigfigs' < 99 {
-            local sf_fmt : display %4.1f `min_sigfigs'
-            test_pass "`testname' (min_sigfigs=`sf_fmt')"
-        }
-        else {
-            test_pass "`testname'"
-        }
-    }
-    else {
-        test_fail "`testname'" "`fail_reason'"
-    }
 
     capture erase "temp/__s_xlsx.xlsx"
     capture erase "temp/__c_xlsx.xlsx"
@@ -2274,89 +2041,19 @@ capture cexport excel using "temp/__c_nn.xlsx", firstrow(nonames) replace
 local cnn_rc = _rc
 if `snn_rc' == 0 & `cnn_rc' == 0 {
     preserve
+    tempfile s_nn c_nn
     import excel using "temp/__s_nn.xlsx", clear
-    local sn = _N
-    local sk = c(k)
-    quietly ds
-    local svars `r(varlist)'
-    local nvars : word count `svars'
-    local i = 1
-    foreach v of local svars {
-        quietly rename `v' __cmp_s`i'
-        local i = `i' + 1
-    }
-    gen long __row = _n
-    tempfile s_nn
-    quietly save `s_nn', replace
+    quietly save `s_nn'
     import excel using "temp/__c_nn.xlsx", clear
-    local cn = _N
-    local ck = c(k)
-    quietly ds
-    local cvars `r(varlist)'
-    local i = 1
-    foreach v of local cvars {
-        quietly rename `v' __cmp_c`i'
-        local i = `i' + 1
-    }
-    gen long __row = _n
-    merge 1:1 __row using `s_nn', nogen
-    if `sn' == `cn' & `sk' == `ck' {
-        local all_match = 1
-        local fail_reason ""
-        forvalues j = 1/`nvars' {
-            capture confirm string variable __cmp_s`j'
-            if _rc == 0 {
-                quietly count if __cmp_s`j' != __cmp_c`j'
-                if r(N) > 0 {
-                    local all_match = 0
-                    local fail_reason "string var `j' has `r(N)' mismatches"
-                    continue, break
-                }
-            }
-            else {
-                quietly gen double __v1 = __cmp_s`j'
-                quietly gen double __v2 = __cmp_c`j'
-                quietly count if missing(__v1) != missing(__v2)
-                if r(N) > 0 {
-                    local all_match = 0
-                    local fail_reason "var `j' has `r(N)' missing value mismatches"
-                    drop __v1 __v2
-                    continue, break
-                }
-                quietly count if !missing(__v1) & !missing(__v2)
-                if r(N) > 0 {
-                    quietly gen double __rel = abs(__v1 - __v2) / max(abs(__v1), abs(__v2), 1e-300) if !missing(__v1) & !missing(__v2)
-                    quietly summarize __rel
-                    if r(max) != . & r(max) > 0 {
-                        local var_sf = -log10(r(max))
-                        if `var_sf' < $DEFAULT_SIGFIGS {
-                            local all_match = 0
-                            local sf_fmt : display %4.1f `var_sf'
-                            local fail_reason "var `j' has only `sf_fmt' sigfigs"
-                            drop __v1 __v2 __rel
-                            continue, break
-                        }
-                    }
-                    drop __rel
-                }
-                drop __v1 __v2
-            }
-        }
-        if `all_match' test_pass "xlsx export: firstrow(nonames)"
-        else test_fail "xlsx export: firstrow(nonames)" "`fail_reason'"
-    }
-    else {
-        test_fail "xlsx export: firstrow(nonames)" "dims differ: Stata N=`sn' K=`sk', cexport N=`cn' K=`ck'"
-    }
+    quietly save `c_nn'
+    assert_same_positional `s_nn' `c_nn', testname("xlsx export: firstrow(nonames)") tolerance
     restore
 }
+else if `cnn_rc' != 0 {
+    test_fail "xlsx export: firstrow(nonames)" "cexport failed rc=`cnn_rc'"
+}
 else {
-    if `cnn_rc' != 0 {
-        test_fail "xlsx export: firstrow(nonames)" "cexport failed rc=`cnn_rc'"
-    }
-    else {
-        test_fail "xlsx export: firstrow(nonames)" "Stata failed rc=`snn_rc'"
-    }
+    test_fail "xlsx export: firstrow(nonames)" "Stata failed rc=`snn_rc'"
 }
 capture erase "temp/__s_nn.xlsx"
 capture erase "temp/__c_nn.xlsx"
@@ -2391,7 +2088,6 @@ assert_same_xlsx_export, testname("xlsx export: ecommerce data") exportopts(firs
 * SECTION: Intentional Error Tests
 * These tests verify that cexport returns the same error codes as export delimited
 * when given invalid inputs or error conditions.
-print_section "Intentional Error Tests"
 
 * Variable doesn't exist
 sysuse auto, clear
@@ -2419,7 +2115,6 @@ capture erase "temp/exist_test.csv"
 
 * datafmt with comma formats: export delimited writes a decimal-comma format
 * with a decimal point and drops other formats' thousands separators.
-print_section "datafmt comma formats"
 clear
 set seed 3
 set obs 300
@@ -2453,7 +2148,6 @@ if `same' test_pass "datafmt bytes: auto (price %8.0gc)"
 else test_fail "datafmt bytes: auto (price %8.0gc)" "file differs from export delimited"
 
 * Value labels: any variable name, and no str2045 copies of the decoded text
-print_section "value labels: long names and memory"
 clear
 set obs 3
 gen byte respondent_employment_status_cat = _n
@@ -2504,16 +2198,6 @@ set max_memory .
 * Regressions for bugs fixed on 2026-11-08;
 * each is compared with the native command. Delimited output is compared
 * byte for byte (native ends lines with CRLF on Windows: option crlf).
-print_section "audit regressions"
-capture program drop audit_samefile
-program define audit_samefile, rclass
-    args a b
-    mata: __n = fopen(st_local("a"), "r"); __x = fread(__n, 100000000); fclose(__n); ///
-        __n = fopen(st_local("b"), "r"); __y = fread(__n, 100000000); fclose(__n); ///
-        st_local("same", strofreal(__x == __y))
-    mata: mata drop __n __x __y
-    return scalar same = `same'
-end
 local audit_crlf = cond(c(os) == "Windows", "crlf", "")
 
 * Values just below a power of ten keep all their digits (floor(log10())
@@ -2538,8 +2222,8 @@ export delimited using "temp/audit_digits_native.csv", replace
 capture cexport delimited using "temp/audit_digits.csv", replace `audit_crlf'
 if _rc test_fail "values just below a power of ten" "cexport rc=`=_rc'"
 else {
-    audit_samefile "temp/audit_digits_native.csv" "temp/audit_digits.csv"
-    if r(same) test_pass "values just below a power of ten"
+    mata: st_local("same", strofreal(cio_same_file("temp/audit_digits_native.csv", "temp/audit_digits.csv")))
+    if `same' test_pass "values just below a power of ten"
     else test_fail "values just below a power of ten" "output differs from export delimited"
 }
 
@@ -2573,8 +2257,8 @@ foreach q in "" quote {
     capture cexport delimited using "temp/audit_labels.csv", replace `q' `audit_crlf'
     if _rc test_fail "unlabeled values of labeled variables `q'" "cexport rc=`=_rc'"
     else {
-        audit_samefile "temp/audit_labels_native.csv" "temp/audit_labels.csv"
-        if r(same) test_pass "unlabeled values of labeled variables `q'"
+        mata: st_local("same", strofreal(cio_same_file("temp/audit_labels_native.csv", "temp/audit_labels.csv")))
+        if `same' test_pass "unlabeled values of labeled variables `q'"
         else test_fail "unlabeled values of labeled variables `q'" "output differs from export delimited"
     }
 }
@@ -2644,8 +2328,8 @@ export delimited using "temp/audit_skew_native.csv", replace
 capture cexport delimited using "temp/audit_skew.csv", replace threads(4) `audit_crlf'
 if _rc test_fail "parallel export of skewed row widths" "cexport rc=`=_rc'"
 else {
-    audit_samefile "temp/audit_skew_native.csv" "temp/audit_skew.csv"
-    if r(same) test_pass "parallel export of skewed row widths"
+    mata: st_local("same", strofreal(cio_same_file("temp/audit_skew_native.csv", "temp/audit_skew.csv")))
+    if `same' test_pass "parallel export of skewed row widths"
     else test_fail "parallel export of skewed row widths" "output differs from export delimited"
 }
 
@@ -2673,11 +2357,11 @@ local urc = _rc
 local xfs = .
 local fmts = .
 if !`urc' {
-    mata: __f = fopen("xl/styles.xml", "r"); __s = fread(__f, 10000000); fclose(__f)
+    mata: __s = cio_read_file("xl/styles.xml")
     mata: __c = substr(__s, strpos(__s, "<cellXfs"), .); __c = substr(__c, 1, strpos(__c, "</cellXfs>"))
     mata: st_local("xfs", strofreal((strlen(__c) - strlen(subinstr(__c, "<xf ", ""))) / 4))
     mata: st_local("fmts", strofreal((strlen(__s) - strlen(subinstr(__s, "<numFmt ", ""))) / 8))
-    mata: mata drop __s __f __c
+    mata: mata drop __s __c
 }
 quietly cd `"`here'"'
 if !`urc' & `xfs' == 11 & `fmts' == 1 test_pass "repeated excel edits reuse cell styles"
@@ -2975,7 +2659,6 @@ clear
 * The plugin writes %t formats and value-label text itself, from the numeric
 * variable; a format or label it does not handle is formatted in Stata first.
 * Either way the file is export delimited's.
-print_section "Plugin-written dates and value labels"
 
 clear
 set obs 400

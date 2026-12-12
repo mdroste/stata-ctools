@@ -1,7 +1,6 @@
 * Regression coverage for cross-group scheduling, tied windows, and sparse-key
 * sliding scans. Reference comparisons retain the suite's seven-digit policy.
-capture do "tests/stata/lib/validate_setup.do"
-if _rc do "validate_setup.do"
+do "tests/stata/lib/validate_setup.do"
 quietly {
     foreach size in 63 64 499 500 999 1000 9999 10000 {
         foreach exclude in 0 1 {

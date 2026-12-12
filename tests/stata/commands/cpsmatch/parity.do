@@ -1,56 +1,59 @@
-* validate_cpsmatch.do
-* Validation tests for cpsmatch propensity score matching
-* Compares cpsmatch results with psmatch2 for all matching methods
-
-* Load setup (works from project root or tests dir)
+* cpsmatch against psmatch2 (ssc install psmatch2), all matching methods
 do "tests/stata/lib/validate_setup.do"
+set seed 12345
 
 quietly {
 
 noi di as text "Running validation tests for cpsmatch..."
 
-* SECTION 1: Plugin functionality check
-print_section "Plugin Check"
-
-* Check psmatch2 is installed
+* psmatch2 is the reference: without it the file stops here
 capture which psmatch2
 if _rc != 0 {
     noi di as error "psmatch2 not installed - skipping comparison tests"
     noi di as error "Install with: ssc install psmatch2"
     test_fail "psmatch2 availability" "not installed"
     noi print_summary "cpsmatch"
-    exit 1
 }
 test_pass "psmatch2 available"
 
-* Plugin test
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.5 + 0.3*x1 + 0.2*x2 + rnormal() > 0.5)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
+* The common design: obs() rows from seed(), treatment where treat() holds
+capture program drop _cpsm_data
+program define _cpsm_data
+    syntax [, obs(integer 500) seed(integer 12345) treat(string)]
+    if `"`treat'"' == "" local treat "0.3*x1 + 0.2*x2 + rnormal() > 0"
+    clear
+    set obs `obs'
+    set seed `seed'
+    gen x1 = rnormal()
+    gen x2 = rnormal()
+    gen treat = (`treat')
+    gen y = 2*treat + x1 + 0.5*x2 + rnormal()
+end
 
+* Plugin test: it runs and gives psmatch2's score, weights and support
+_cpsm_data, treat(0.5 + 0.3*x1 + 0.2*x2 + rnormal() > 0.5)
+quietly psmatch2 treat x1 x2
+foreach v in _pscore _weight _support {
+    quietly gen double ref`v' = `v'
+}
+capture drop _pscore _weight _treated _support _nn _id _n1 _pdif
 capture noisily cpsmatch treat x1 x2
 if _rc != 0 {
     local errc = _rc
     test_fail "cpsmatch plugin load" "plugin returned error `errc'"
     noi print_summary "cpsmatch"
-    exit 1
 }
-test_pass "cpsmatch plugin loads and runs"
+local bad
+foreach v in _pscore _weight _support {
+    quietly count if !(`v' == ref`v' | reldif(`v', ref`v') <= 10^-$DEFAULT_SIGFIGS)
+    if r(N) local bad `bad' `v':`r(N)'
+}
+if "`bad'" == "" test_pass "cpsmatch plugin loads and runs"
+else test_fail "cpsmatch plugin loads and runs" "differs from psmatch2: `bad'"
 
-* SECTION 2: Basic functionality and return values
-print_section "Basic Functionality & Return Values"
+* Basic functionality and return values
 
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.5 + 0.3*x1 + 0.2*x2 + rnormal() > 0.5)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
+_cpsm_data, treat(0.5 + 0.3*x1 + 0.2*x2 + rnormal() > 0.5)
 
 * Run psmatch2 first to get ground-truth values for comparison
 psmatch2 treat x1 x2, outcome(y)
@@ -62,11 +65,28 @@ quietly count if _treated == 0 & _support == 1
 local psm2_n_controls = r(N)
 quietly count if _weight != . & _weight > 0 & _treated == 1
 local psm2_n_matched = r(N)
+* The other returns, from psmatch2's outputs: the rows used, each arm, the
+* treated rows on and off support, the control score range
+quietly count if _treated < .
+local psm2_N = r(N)
+quietly count if _treated == 1
+local psm2_treated_all = r(N)
+quietly count if _treated == 0
+local psm2_controls_all = r(N)
+quietly count if _treated == 1 & _support == 0
+local psm2_off = r(N)
+quietly summarize _pscore if _treated == 0, meanonly
+local psm2_cmin = r(min)
+local psm2_cmax = r(max)
+foreach v in _pscore _weight _support {
+    quietly gen double psm2`v' = `v'
+}
 
 * Clean up psmatch2 variables before running cpsmatch
-capture drop _pscore _weight _treated _support _nn _id _n1 _pdif
+capture drop _pscore _weight _treated _support _nn _id _n1 _pdif _y
 
-cpsmatch treat x1 x2, outcome(y)
+capture noisily cpsmatch treat x1 x2, outcome(y)
+local cps_rc = _rc
 
 * Store ALL r() values before they get overwritten
 local cps_N = r(N)
@@ -83,70 +103,51 @@ local cps_method = "`r(method)'"
 local cps_treatvar = "`r(treatvar)'"
 local cps_outcome = "`r(outcome)'"
 
-* Test variable creation
-capture confirm numeric variable _pscore
-if _rc == 0 test_pass "creates _pscore variable"
-else test_fail "creates _pscore" "variable not created"
-
-capture confirm numeric variable _weight
-if _rc == 0 test_pass "creates _weight variable"
-else test_fail "creates _weight" "variable not created"
-
-capture confirm numeric variable _support
-if _rc == 0 test_pass "creates _support variable"
-else test_fail "creates _support" "variable not created"
-
-sum _pscore, meanonly
-local pmin = r(min)
-local pmax = r(max)
-if `pmin' >= 0 & `pmax' <= 1 test_pass "pscores in [0,1] range"
-else test_fail "pscores range" "min=`pmin', max=`pmax'"
-
-* Test ALL scalar return values
-local all_scalars_ok = 1
-
-* r(N) - should equal number of observations
-if `cps_N' != 500 {
-    local all_scalars_ok = 0
+* The variables it creates are psmatch2's
+foreach v in _pscore _weight _support {
+    capture confirm numeric variable `v'
+    if !_rc {
+        quietly count if !(`v' == psm2`v' | reldif(`v', psm2`v') <= 10^-$DEFAULT_SIGFIGS)
+        if r(N) local nbad = r(N)
+        else local nbad 0
+    }
+    else local nbad "absent"
+    if "`nbad'" == "0" test_pass "creates `v' variable"
+    else test_fail "creates `v'" "`nbad' rows differ from psmatch2's"
 }
 
-* r(n_treated) + r(n_controls) should equal N (approximately, excluding missings)
-if `cps_n_treated' <= 0 | `cps_n_controls' <= 0 {
-    local all_scalars_ok = 0
+capture {
+    sum _pscore, meanonly
+    assert r(min) >= 0 & r(max) <= 1
+    sum psm2_pscore, meanonly
+    local pmin = r(min)
+    local pmax = r(max)
+    sum _pscore, meanonly
+    assert reldif(r(min), `pmin') <= 10^-$DEFAULT_SIGFIGS & reldif(r(max), `pmax') <= 10^-$DEFAULT_SIGFIGS
 }
+if !_rc test_pass "pscores in [0,1] range"
+else test_fail "pscores range" "outside [0,1] or not psmatch2's range"
 
-* r(n_matched) should be positive
-if `cps_n_matched' <= 0 {
-    local all_scalars_ok = 0
+* Every scalar return against psmatch2's results: the counts exactly, the
+* score range, ATT, its standard error and t to DEFAULT_SIGFIGS
+local all_scalars_ok = `cps_rc' == 0
+local psm2_att_t = `psm2_att' / `psm2_att_se'
+foreach pair in "N N" "n_treated treated_all" "n_controls controls_all" "n_matched n_treated" ///
+    "n_off_support off" {
+    gettoken c r : pair
+    local r = strtrim("`r'")
+    if `cps_`c'' != `psm2_`r'' local all_scalars_ok = 0
 }
-
-* r(n_off_support) should be non-negative
-if `cps_n_off_support' < 0 | `cps_n_off_support' == . {
-    local all_scalars_ok = 0
-}
-
-* r(common_min) and r(common_max) should be valid pscores
-if `cps_common_min' < 0 | `cps_common_min' > 1 | `cps_common_max' < 0 | `cps_common_max' > 1 {
-    local all_scalars_ok = 0
-}
-
-* r(att) should be defined (we specified outcome)
-if `cps_att' == . {
-    local all_scalars_ok = 0
-}
-
-* r(att_se) should be positive
-if `cps_att_se' <= 0 | `cps_att_se' == . {
-    local all_scalars_ok = 0
-}
-
-* r(att_t) should be defined
-if `cps_att_t' == . {
-    local all_scalars_ok = 0
+foreach pair in "common_min cmin" "common_max cmax" "att att" "att_se att_se" "att_t att_t" {
+    gettoken c r : pair
+    local r = strtrim("`r'")
+    if missing(`cps_`c'') | missing(`psm2_`r'') local all_scalars_ok = 0
+    else if reldif(`cps_`c'', `psm2_`r'') > 10^-$DEFAULT_SIGFIGS local all_scalars_ok = 0
 }
 
 if `all_scalars_ok' test_pass "returns all scalar values (N, n_treated, n_controls, n_matched, n_off_support, common_min, common_max, att, att_se, att_t)"
-else test_fail "scalar returns" "N=`cps_N' n_treated=`cps_n_treated' n_controls=`cps_n_controls' n_matched=`cps_n_matched' n_off=`cps_n_off_support' att=`cps_att'"
+else test_fail "scalar returns" "rc=`cps_rc' N=`cps_N'/`psm2_N' n_treated=`cps_n_treated'/`psm2_treated_all' n_controls=`cps_n_controls'/`psm2_controls_all' n_matched=`cps_n_matched'/`psm2_n_treated' n_off=`cps_n_off_support'/`psm2_off' common=`cps_common_min',`cps_common_max'/`psm2_cmin',`psm2_cmax' att=`cps_att'/`psm2_att' se=`cps_att_se'/`psm2_att_se' t=`cps_att_t'/`psm2_att_t'"
+capture drop psm2_*
 
 * Compare scalar return values against psmatch2 ground truth
 assert_scalar_equal `cps_n_treated' `psm2_n_treated' $DEFAULT_SIGFIGS "r(n_treated) matches psmatch2"
@@ -175,136 +176,40 @@ if "`cps_outcome'" != "y" {
 if `all_locals_ok' test_pass "returns all local values (method, treatvar, outcome)"
 else test_fail "local returns" "method=`cps_method' treatvar=`cps_treatvar' outcome=`cps_outcome'"
 
-* SECTION 3: psmatch2 comparison - Nearest Neighbor
-print_section "Nearest Neighbor (vs psmatch2)"
-
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
-
+* One method each, on data drawn afresh
+_cpsm_data
 assert_same_psmatch2 treat x1 x2, outcome(y) testname("NN: vs psmatch2")
-
-* SECTION 4: psmatch2 comparison - Multiple Neighbors
-print_section "Multiple Neighbors (vs psmatch2)"
-
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
-
+_cpsm_data
 assert_same_psmatch2 treat x1 x2, outcome(y) neighbor(3) testname("NN(3): vs psmatch2")
-
-* SECTION 5: psmatch2 comparison - Kernel Matching
-print_section "Kernel Matching (vs psmatch2)"
-
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
-
+_cpsm_data
 assert_same_psmatch2 treat x1 x2, outcome(y) kernel testname("Kernel: vs psmatch2")
-
-* SECTION 6: psmatch2 comparison - Radius Matching
-print_section "Radius Matching (vs psmatch2)"
-
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
-
+_cpsm_data
 assert_same_psmatch2 treat x1 x2, outcome(y) radius caliper(0.1) testname("Radius: vs psmatch2")
-
-* SECTION 7: psmatch2 comparison - Common Support
-print_section "Common Support (vs psmatch2)"
-
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
-
+_cpsm_data
 assert_same_psmatch2 treat x1 x2, outcome(y) common testname("Common support: vs psmatch2")
-
-* SECTION 8: psmatch2 comparison - Without Replacement
-print_section "Without Replacement (vs psmatch2)"
-
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
-
+_cpsm_data
 assert_same_psmatch2 treat x1 x2, outcome(y) noreplacement testname("Noreplacement: vs psmatch2")
-
-* SECTION 9: psmatch2 comparison - Logit
-print_section "Logit Estimation (vs psmatch2)"
-
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
-
+_cpsm_data
 assert_same_psmatch2 treat x1 x2, outcome(y) logit testname("Logit: vs psmatch2")
 
-* SECTION 10: Large datasets
-print_section "Large Datasets"
+* Large datasets
 
-clear
-set obs 10000
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
+_cpsm_data, obs(10000)
 
 assert_same_psmatch2 treat x1 x2, outcome(y) testname("10K obs: vs psmatch2")
 
-* SECTION 11: if/in Conditions
-print_section "if/in Conditions"
+* if/in Conditions
 
-clear
-set obs 1000
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
+_cpsm_data, obs(1000)
 gen group = mod(_n, 2)
 
 assert_same_psmatch2 treat x1 x2 if group == 1, outcome(y) testname("if condition: vs psmatch2")
 assert_same_psmatch2 treat x1 x2 in 1/400, outcome(y) testname("in condition: vs psmatch2")
 assert_same_psmatch2 treat x1 x2 if group == 1 in 1/600, outcome(y) testname("if/in combined: vs psmatch2")
 
-* SECTION 13: Pre-estimated Propensity Score
-print_section "Pre-estimated Propensity Score"
+* Pre-estimated Propensity Score
 
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
+_cpsm_data
 
 * Estimate propensity score externally
 probit treat x1 x2
@@ -312,79 +217,43 @@ predict double pscore_ext, pr
 
 assert_same_psmatch2 treat, pscore(pscore_ext) outcome(y) testname("pscore(): vs psmatch2")
 
-* SECTION 14: Kernel Types
-print_section "Kernel Types"
+* Kernel Types
 
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
+_cpsm_data
 
 assert_same_psmatch2 treat x1 x2, outcome(y) kernel kerneltype(normal) testname("kernel(normal): vs psmatch2")
 assert_same_psmatch2 treat x1 x2, outcome(y) kernel kerneltype(biweight) testname("kernel(biweight): vs psmatch2")
 assert_same_psmatch2 treat x1 x2, outcome(y) kernel kerneltype(uniform) testname("kernel(uniform): vs psmatch2")
 assert_same_psmatch2 treat x1 x2, outcome(y) kernel kerneltype(tricube) testname("kernel(tricube): vs psmatch2")
 
-* SECTION 15: Bandwidth
-print_section "Bandwidth"
+* Bandwidth
 
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
+_cpsm_data
 
 assert_same_psmatch2 treat x1 x2, outcome(y) kernel bwidth(0.08) testname("bwidth(0.08): vs psmatch2")
 assert_same_psmatch2 treat x1 x2, outcome(y) kernel bwidth(0.03) testname("bwidth(0.03): vs psmatch2")
 
-* SECTION 16: Ties
-print_section "Ties"
+* Ties
 
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
+_cpsm_data
 
 assert_same_psmatch2 treat x1 x2, outcome(y) ties testname("ties: vs psmatch2")
 
-* SECTION 17: Descending
-print_section "Descending"
+* Descending
 
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
+_cpsm_data
 
 assert_same_psmatch2 treat x1 x2, outcome(y) noreplacement descending testname("descending: vs psmatch2")
 
-* SECTION 18: Combined Options
-print_section "Combined Options"
+* Combined Options
 
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
+_cpsm_data
 
 assert_same_psmatch2 treat x1 x2, outcome(y) neighbor(3) common logit testname("neighbor(3) common logit: vs psmatch2")
 assert_same_psmatch2 treat x1 x2, outcome(y) kernel common testname("kernel common: vs psmatch2")
 assert_same_psmatch2 treat x1 x2, outcome(y) radius caliper(0.05) common testname("radius caliper(0.05) common: vs psmatch2")
 
-* SECTION 19: cpsmatch-only Features
-print_section "cpsmatch-only Features"
+* cpsmatch-only Features
 
 clear
 set obs 500
@@ -392,45 +261,56 @@ set seed 12345
 gen x1 = rnormal()
 gen treat = (0.3*x1 + rnormal() > 0)
 
-capture cpsmatch treat x1, verbose
-if _rc == 0 test_pass "verbose option"
-else test_fail "verbose option" "rc=`=_rc'"
+gen y = 2*treat + x1 + rnormal()
+* verbose and threads(2) change nothing: psmatch2's outputs and ATT, and the
+* same bits as cpsmatch without the option
+quietly psmatch2 treat x1, outcome(y)
+local ref_att = r(att)
+foreach v in _pscore _weight _support _nn _n1 _y {
+    quietly gen double psm2`v' = `v'
+}
+capture drop _pscore _weight _treated _support _nn _id _n1 _pdif _y
+quietly cpsmatch treat x1, outcome(y)
+local plain_att = r(att)
+foreach v in _pscore _weight _support _nn _n1 _y {
+    quietly gen double plain`v' = `v'
+}
+foreach opt in verbose threads(2) {
+    capture drop _pscore _weight _treated _support _nn _id _n1 _pdif _y
+    capture noisily cpsmatch treat x1, outcome(y) `opt'
+    local rc = _rc
+    local bad
+    if `rc' local bad rc=`rc'
+    else {
+        if reldif(r(att), `ref_att') > 10^-$DEFAULT_SIGFIGS local bad `bad' att:`=r(att)'/`ref_att'
+        if r(att) != `plain_att' local bad `bad' att_plain
+        foreach v in _pscore _weight _support _nn _n1 _y {
+            quietly count if !(`v' == psm2`v' | reldif(`v', psm2`v') <= 10^-$DEFAULT_SIGFIGS)
+            if r(N) local bad `bad' `v':`r(N)'
+            quietly count if !(`v' == plain`v')
+            if r(N) local bad `bad' `v'_plain:`r(N)'
+        }
+    }
+    local label = cond("`opt'" == "verbose", "verbose option", "threads(2) option")
+    if "`bad'" == "" test_pass "`label'"
+    else test_fail "`label'" "`bad'"
+}
+capture drop psm2_* plain_* _pscore _weight _treated _support _nn _id _n1 _pdif _y
 
-capture drop _pscore _weight _treated _support _nn _id
+* Default Epanechnikov Kernel (vs psmatch2)
 
-capture cpsmatch treat x1, threads(2)
-if _rc == 0 test_pass "threads(2) option"
-else test_fail "threads option" "rc=`=_rc'"
-
-* SECTION 20: Default Epanechnikov Kernel (vs psmatch2)
-print_section "Epanechnikov Kernel (vs psmatch2)"
-
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
+_cpsm_data
 
 assert_same_psmatch2 treat x1 x2, outcome(y) kernel kerneltype(epan) testname("kernel(epan): vs psmatch2")
 
-* SECTION 21: NN with Caliper (vs psmatch2)
-print_section "NN with Caliper (vs psmatch2)"
+* NN with Caliper (vs psmatch2)
 
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
+_cpsm_data
 
 assert_same_psmatch2 treat x1 x2, outcome(y) caliper(0.1) testname("NN caliper(0.1): vs psmatch2")
 assert_same_psmatch2 treat x1 x2, outcome(y) caliper(0.01) testname("NN caliper(0.01): vs psmatch2")
 
-* SECTION 22: Multiple Covariates (vs psmatch2)
-print_section "Multiple Covariates (vs psmatch2)"
+* Multiple Covariates (vs psmatch2)
 
 clear
 set obs 1000
@@ -446,69 +326,28 @@ gen y = 3*treat + x1 + 0.5*x2 - 0.3*x3 + x4 + rnormal()
 assert_same_psmatch2 treat x1 x2 x3 x4 x5, outcome(y) testname("5 covariates: vs psmatch2")
 assert_same_psmatch2 treat x1 x2 x3 x4 x5, outcome(y) kernel testname("5 covariates kernel: vs psmatch2")
 
-* SECTION 23: Many Neighbors (vs psmatch2)
-print_section "Many Neighbors (vs psmatch2)"
+* Many Neighbors (vs psmatch2)
 
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
+_cpsm_data
 
 assert_same_psmatch2 treat x1 x2, outcome(y) neighbor(5) testname("NN(5): vs psmatch2")
 assert_same_psmatch2 treat x1 x2, outcome(y) neighbor(10) testname("NN(10): vs psmatch2")
 
-* SECTION 24: Unbalanced Treatment Groups (vs psmatch2)
-print_section "Unbalanced Treatment (vs psmatch2)"
+* Unbalanced Treatment Groups (vs psmatch2)
 
 * Many treated, few controls
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > -0.5)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
+_cpsm_data, treat(0.3*x1 + 0.2*x2 + rnormal() > -0.5)
 
 assert_same_psmatch2 treat x1 x2, outcome(y) testname("unbalanced (many treated): vs psmatch2")
 
 * Few treated, many controls
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 1.0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
+_cpsm_data, treat(0.3*x1 + 0.2*x2 + rnormal() > 1.0)
 
 assert_same_psmatch2 treat x1 x2, outcome(y) testname("unbalanced (few treated): vs psmatch2")
 
-* SECTION 25: Weight Variable Comparison (vs psmatch2)
-print_section "Weight Variable Comparison (vs psmatch2)"
+* pscore() with Different Methods (vs psmatch2)
 
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
-
-* Comprehensive comparison via benchmark helper (checks _weight for controls too)
-assert_same_psmatch2 treat x1 x2, outcome(y) testname("NN: weight comparison via benchmark")
-
-* SECTION 26: pscore() with Different Methods (vs psmatch2)
-print_section "pscore() with Methods (vs psmatch2)"
-
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
+_cpsm_data
 
 * Estimate propensity score externally
 logit treat x1 x2
@@ -517,8 +356,7 @@ predict double pscore_ext, pr
 assert_same_psmatch2 treat, pscore(pscore_ext) outcome(y) kernel testname("pscore() kernel: vs psmatch2")
 assert_same_psmatch2 treat, pscore(pscore_ext) outcome(y) radius caliper(0.1) testname("pscore() radius: vs psmatch2")
 
-* SECTION 27: Larger Dataset (vs psmatch2)
-print_section "Larger Dataset (vs psmatch2)"
+* Larger Dataset (vs psmatch2)
 
 clear
 set obs 25000
@@ -532,43 +370,7 @@ gen y = 2*treat + x1 + 0.5*x2 - 0.3*x3 + rnormal()
 assert_same_psmatch2 treat x1 x2 x3, outcome(y) testname("25K obs: vs psmatch2")
 assert_same_psmatch2 treat x1 x2 x3, outcome(y) kernel testname("25K kernel: vs psmatch2")
 
-* SECTION 28: assert_same_psmatch2 Helper Tests
-print_section "assert_same_psmatch2 Helper"
-
-* Use the assert_same_psmatch2 helper for comprehensive comparison
-
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
-
-assert_same_psmatch2 treat x1 x2, outcome(y) testname("benchmark: NN default")
-
-preserve
-assert_same_psmatch2 treat x1 x2, outcome(y) neighbor(3) testname("benchmark: NN(3)")
-restore
-capture drop _pscore _weight _treated _support _nn _id _n1 _pdif
-
-preserve
-assert_same_psmatch2 treat x1 x2, outcome(y) kernel testname("benchmark: kernel default")
-restore
-capture drop _pscore _weight _treated _support _nn _id _n1 _pdif
-
-preserve
-assert_same_psmatch2 treat x1 x2, outcome(y) radius caliper(0.1) testname("benchmark: radius 0.1")
-restore
-capture drop _pscore _weight _treated _support _nn _id _n1 _pdif
-
-preserve
-assert_same_psmatch2 treat x1 x2, outcome(y) logit testname("benchmark: logit")
-restore
-capture drop _pscore _weight _treated _support _nn _id _n1 _pdif
-
-* SECTION 29: Small Sample Edge Cases
-print_section "Small Sample Edge Cases"
+* Small Sample Edge Cases
 
 * Minimal sample
 clear
@@ -590,140 +392,48 @@ gen y = 2*treat + x1 + rnormal()
 
 assert_same_psmatch2 treat x1, outcome(y) testname("single covariate: vs psmatch2")
 
-* SECTION 30: Combined Options with assert_same_psmatch2
-print_section "Additional Combined Options"
+* Combined Options with assert_same_psmatch2
 
-clear
-set obs 500
-set seed 12345
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
+_cpsm_data
 
 assert_same_psmatch2 treat x1 x2, outcome(y) noreplacement ties testname("noreplacement ties: vs psmatch2")
 assert_same_psmatch2 treat x1 x2, outcome(y) kernel bwidth(0.2) testname("kernel bwidth(0.2): vs psmatch2")
 assert_same_psmatch2 treat x1 x2, outcome(y) radius caliper(0.1) common logit testname("radius common logit: vs psmatch2")
 assert_same_psmatch2 treat x1 x2, outcome(y) noreplacement descending common ties testname("descending common ties: vs psmatch2")
 
-* SECTION: Intentional Error Tests
-* These tests verify that cpsmatch returns the same error codes as psmatch2
-* when given invalid inputs or error conditions.
-* Note: psmatch2 is a user-written command (ssc install psmatch2).
-* If psmatch2 is not installed, tests compare against expected behavior.
-print_section "Intentional Error Tests"
-
-* Check if psmatch2 is installed
-capture which psmatch2
-local psmatch2_installed = (_rc == 0)
-
+* Error tests: cpsmatch returns the same error codes as psmatch2 on invalid input
 * Variable doesn't exist (expected rc=111: variable not found)
 clear
 set obs 100
 gen treat = runiform() > 0.5
 gen x = rnormal()
-if `psmatch2_installed' {
-    test_error_match, stata_cmd(psmatch2 treat nonexistent_var) ctools_cmd(cpsmatch treat nonexistent_var) testname("nonexistent variable")
-}
-else {
-    capture cpsmatch treat nonexistent_var
-    local ctools_rc = _rc
-    if `ctools_rc' == 111 {
-        test_pass "[error] nonexistent variable (rc=`ctools_rc') [psmatch2 not installed]"
-    }
-    else if `ctools_rc' != 0 {
-        test_fail "[error] nonexistent variable" "expected rc=111, got rc=`ctools_rc' [psmatch2 not installed]"
-    }
-    else {
-        test_fail "[error] nonexistent variable" "should have errored [psmatch2 not installed]"
-    }
-}
+test_error_match, stata_cmd(psmatch2 treat nonexistent_var) ctools_cmd(cpsmatch treat nonexistent_var) testname("nonexistent variable")
 
 * Treatment variable doesn't exist (expected rc=111: variable not found)
 clear
 set obs 100
 gen x = rnormal()
-if `psmatch2_installed' {
-    test_error_match, stata_cmd(psmatch2 nonexistent_treat x) ctools_cmd(cpsmatch nonexistent_treat x) testname("nonexistent treatment variable")
-}
-else {
-    capture cpsmatch nonexistent_treat x
-    local ctools_rc = _rc
-    if `ctools_rc' == 111 {
-        test_pass "[error] nonexistent treatment variable (rc=`ctools_rc') [psmatch2 not installed]"
-    }
-    else if `ctools_rc' != 0 {
-        test_fail "[error] nonexistent treatment variable" "expected rc=111, got rc=`ctools_rc' [psmatch2 not installed]"
-    }
-    else {
-        test_fail "[error] nonexistent treatment variable" "should have errored [psmatch2 not installed]"
-    }
-}
+test_error_match, stata_cmd(psmatch2 nonexistent_treat x) ctools_cmd(cpsmatch nonexistent_treat x) testname("nonexistent treatment variable")
 
 * String treatment variable (expected rc=109: type mismatch, or rc=198: syntax)
 clear
 set obs 100
 gen str10 treat = cond(runiform() > 0.5, "yes", "no")
 gen x = rnormal()
-if `psmatch2_installed' {
-    test_error_match, stata_cmd(psmatch2 treat x) ctools_cmd(cpsmatch treat x) testname("string treatment variable")
-}
-else {
-    capture cpsmatch treat x
-    local ctools_rc = _rc
-    if `ctools_rc' == 109 | `ctools_rc' == 198 {
-        test_pass "[error] string treatment variable (rc=`ctools_rc') [psmatch2 not installed]"
-    }
-    else if `ctools_rc' != 0 {
-        test_fail "[error] string treatment variable" "expected rc=109 or 198, got rc=`ctools_rc' [psmatch2 not installed]"
-    }
-    else {
-        test_fail "[error] string treatment variable" "should have errored [psmatch2 not installed]"
-    }
-}
+test_error_match, stata_cmd(psmatch2 treat x) ctools_cmd(cpsmatch treat x) testname("string treatment variable")
 
 * No covariates specified (expected rc=198: syntax error, or rc=100)
 clear
 set obs 100
 gen treat = runiform() > 0.5
-if `psmatch2_installed' {
-    test_error_match, stata_cmd(psmatch2 treat) ctools_cmd(cpsmatch treat) testname("no covariates specified")
-}
-else {
-    capture cpsmatch treat
-    local ctools_rc = _rc
-    if `ctools_rc' == 198 | `ctools_rc' == 100 {
-        test_pass "[error] no covariates specified (rc=`ctools_rc') [psmatch2 not installed]"
-    }
-    else if `ctools_rc' != 0 {
-        test_fail "[error] no covariates specified" "expected rc=198 or 100, got rc=`ctools_rc' [psmatch2 not installed]"
-    }
-    else {
-        test_fail "[error] no covariates specified" "should have errored [psmatch2 not installed]"
-    }
-}
+test_error_match, stata_cmd(psmatch2 treat) ctools_cmd(cpsmatch treat) testname("no covariates specified")
 
 * All treated or all control (expected rc=459: no observations, or rc=198, or rc=2000+)
 clear
 set obs 100
 gen treat = 1
 gen x = rnormal()
-if `psmatch2_installed' {
-    test_error_match, stata_cmd(psmatch2 treat x) ctools_cmd(cpsmatch treat x) testname("all treated observations")
-}
-else {
-    capture cpsmatch treat x
-    local ctools_rc = _rc
-    if `ctools_rc' == 459 | `ctools_rc' == 198 | `ctools_rc' == 2000 | `ctools_rc' == 2001 | `ctools_rc' == 480 {
-        test_pass "[error] all treated observations (rc=`ctools_rc') [psmatch2 not installed]"
-    }
-    else if `ctools_rc' != 0 {
-        test_fail "[error] all treated observations" "expected rc=459/198/2000/2001/480, got rc=`ctools_rc' [psmatch2 not installed]"
-    }
-    else {
-        test_fail "[error] all treated observations" "should have errored [psmatch2 not installed]"
-    }
-}
+test_error_match, stata_cmd(psmatch2 treat x) ctools_cmd(cpsmatch treat x) testname("all treated observations")
 
 /* Reused control: s1^2=4, n1=3, sum(w0^2)=5. As in psmatch2 4.1.0, s0^2 is
    the variance of every control on support, the unused third one (y=1000)
@@ -841,14 +551,7 @@ set linesize `caller_linesize'
 
 * _weight is missing for unused controls and rows off support, as psmatch2
 * leaves it, so "if _weight<." selects the matched sample.
-print_section "_weight missing pattern"
-clear
-set obs 600
-set seed 4242
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen treat = (0.3*x1 + 0.2*x2 + rnormal() > 0)
-gen y = 2*treat + x1 + 0.5*x2 + rnormal()
+_cpsm_data, obs(600) seed(4242)
 gen byte half = mod(_n, 2)
 foreach opts in "" "neighbor(3)" "caliper(0.01)" "radius caliper(0.1)" "kernel" ///
     "kernel kerneltype(biweight)" "kernel kerneltype(uniform)" "kernel kerneltype(tricube)" ///
@@ -864,7 +567,7 @@ foreach opts in "" "neighbor(3)" "caliper(0.01)" "radius caliper(0.1)" "kernel" 
     }
 }
 capture drop _pscore _weight _treated _support _nn _id _n1 _n2 _n3 _pdif _y ref_weight
-* SECTION: psmatch2's matching rules, match by match
+* psmatch2's matching rules, match by match
 * _cpsm_parity runs psmatch2 and cpsmatch with the same options and compares
 * r(att) and its standard error, _support, the control weights (psmatch2's
 * missing as 0), and for nearest-neighbor matching each treated row's first
@@ -874,7 +577,7 @@ capture drop _pscore _weight _treated _support _nn _id _n1 _n2 _n3 _pdif _y ref_
 * caliper() ignored.
 capture program drop _cpsm_parity
 program define _cpsm_parity
-    syntax varlist(numeric fv), testname(string) [OUTcome(varname) OPTions(string)]
+    syntax varlist(numeric fv), testname(string) [OUTcome(varname) OPTions(string) RC(integer 0)]
     gettoken treat covars : varlist
     tempvar obs ref_w ref_s ref_nn ref_m byid
     quietly gen long `obs' = _n
@@ -902,9 +605,17 @@ program define _cpsm_parity
     if "`outcome'" != "" capture drop _`outcome'
     capture quietly cpsmatch `treat' `covars', `outopt' `options'
     local rc_ct = _rc
+    * rc() is psmatch2's documented outcome: a call meant to succeed is
+    * compared on its values, one meant to fail on the code alone
+    if `rc_ref' != `rc' {
+        test_fail "`testname'" "psmatch2 r(`rc_ref'), expected r(`rc'); cpsmatch r(`rc_ct')"
+        capture drop _pscore _weight _treated _support _nn _id
+        exit
+    }
     if `rc_ref' | `rc_ct' {
         if `rc_ref' == `rc_ct' test_pass "`testname': same error"
         else test_fail "`testname'" "rc psmatch2=`rc_ref' cpsmatch=`rc_ct'"
+        capture drop _pscore _weight _treated _support _nn _id
         exit
     }
     local att_ct = r(att)
@@ -1044,9 +755,9 @@ gen y = 1 + t + x + rnormal()
 gen ps = invlogit(x)
 gen dx = floor(3*runiform())
 replace x = . in 1/20
-_cpsm_parity t x, outcome(y) options(pscore(ps)) testname("pscore() with covariates rejected")
-_cpsm_parity t, outcome(y) options(pscore(ps) descending) testname("descending without noreplacement rejected")
-_cpsm_parity t, outcome(y) options(pscore(ps) descending ties) testname("descending ties without noreplacement rejected")
+_cpsm_parity t x, outcome(y) options(pscore(ps)) rc(198) testname("pscore() with covariates rejected")
+_cpsm_parity t, outcome(y) options(pscore(ps) descending) rc(198) testname("descending without noreplacement rejected")
+_cpsm_parity t, outcome(y) options(pscore(ps) descending ties) rc(198) testname("descending ties without noreplacement rejected")
 foreach o in "" "noreplacement" "radius" "ties" "neighbor(2)" {
     _cpsm_parity t, outcome(y) options(pscore(ps) caliper(-.1) `o') testname("negative caliper: `o'")
 }
@@ -1059,9 +770,15 @@ _cpsm_parity t, outcome(y) options(pscore(ps) radius kernel kerneltype(normal) c
 _cpsm_parity t i.dx, outcome(y) testname("factor-variable covariates")
 _cpsm_parity t i.dx c.ps#c.ps, outcome(y) options(logit) testname("factor-variable interactions, logit")
 capture drop _*
+quietly psmatch2 t, pscore(ps) outcome(y)
+local ref_att_y = r(att_y)
+local ref_seatt_y = r(seatt_y)
+capture drop _*
 capture quietly cpsmatch t, pscore(ps) outcome(y)
-if _rc == 0 & r(att_y) == r(att) & r(seatt_y) == r(seatt) & !missing(r(att_y)) test_pass "r(att_y) and r(seatt_y)"
-else test_fail "r(att_y) and r(seatt_y)" "rc=`=_rc' att_y=`=r(att_y)' att=`=r(att)' seatt_y=`=r(seatt_y)'"
+if _rc == 0 & !missing(r(att_y), r(seatt_y), `ref_att_y', `ref_seatt_y') & ///
+    reldif(r(att_y), `ref_att_y') <= 10^-$DEFAULT_SIGFIGS & reldif(r(seatt_y), `ref_seatt_y') <= 10^-$DEFAULT_SIGFIGS & ///
+    r(att_y) == r(att) & r(seatt_y) == r(seatt) test_pass "r(att_y) and r(seatt_y)"
+else test_fail "r(att_y) and r(seatt_y)" "rc=`=_rc' att_y=`=r(att_y)' (psmatch2 `ref_att_y') seatt_y=`=r(seatt_y)' (psmatch2 `ref_seatt_y')"
 * No treated observations (treatment coded 0/2), in a fresh scalar state
 clear
 set seed 32
@@ -1091,13 +808,14 @@ else test_fail "no treated observations: fresh session" "rc=`rc' common_min=`cmi
 * ATT. Every generated variable is compared on every row, with the results.
 capture program drop _cpsm_codes
 program define _cpsm_codes
-    syntax varname, testname(string) [OPTions(string) REFerence(string) ROWS(string)]
+    syntax varname, testname(string) [OPTions(string) REFerence(string) ROWS(string) RC(integer 0) ///
+        COVariates(varlist numeric)]
     if `"`rows'"' == "" local rows 1
     local treat `varlist'
     tempvar obs ref_tr ref_s ref_w ref_ps ref_nn ref_m byid
     quietly gen long `obs' = _n
     if "`reference'" == "" local reference `treat'
-    capture quietly psmatch2 `reference', outcome(y) `options'
+    capture quietly psmatch2 `reference' `covariates', outcome(y) `options'
     local rc_ref = _rc
     foreach r in att seatt att_y seatt_y {
         local `r'_ref = r(`r')
@@ -1119,8 +837,13 @@ program define _cpsm_codes
         }
     }
     capture drop _pscore _weight _treated _support _nn _id _n* _pdif _y
-    capture quietly cpsmatch `treat', outcome(y) `options'
+    capture quietly cpsmatch `treat' `covariates', outcome(y) `options'
     local rc_ct = _rc
+    if `rc_ref' != `rc' {
+        test_fail "`testname'" "psmatch2 r(`rc_ref'), expected r(`rc'); cpsmatch r(`rc_ct')"
+        capture drop _pscore _weight _treated _support _nn _id
+        exit
+    }
     if `rc_ref' | `rc_ct' {
         if `rc_ref' == `rc_ct' test_pass "`testname': same error"
         else test_fail "`testname'" "rc psmatch2=`rc_ref' cpsmatch=`rc_ct'"
@@ -1187,7 +910,7 @@ quietly set obs 40
 gen x = rnormal()
 gen y = rnormal()
 gen t = 0
-_cpsm_codes t, options(x) testname("P3-9 all-zero treatment, estimated score")
+_cpsm_codes t, covariates(x) rc(2000) testname("P3-9 all-zero treatment, estimated score")
 * psmatch2 assumes every other code sorts after the controls: a code below
 * zero enters its positional control and treated ranges (rows coded -1 are
 * matched as controls and high-score controls as treated), so its results are
@@ -1206,13 +929,108 @@ foreach method in "" "kernel" "radius caliper(.2)" "noreplacement" {
         testname("P3-10 negative code: `method'")
 }
 capture drop _*
-cpsmatch t, pscore(ps) outcome(y)
-capture assert _support == 1 & _weight == -1 & _nn == 0 & missing(_n1) if t == -1
-if _rc test_fail "P3-10 negative code: generated variables" "rows coded -1"
+capture noisily {
+    cpsmatch t, pscore(ps) outcome(y)
+    assert _support == 1 & _weight == -1 & _nn == 0 & missing(_n1) if t == -1
+}
+if _rc test_fail "P3-10 negative code: generated variables" "rows coded -1, r(`=_rc')"
 else test_pass "P3-10 negative code: generated variables"
 
-* SUMMARY
-do "tests/stata/lib/numerics_oracles.do" cpsmatch
+* Analytic checks that need no psmatch2: inputs named like the generated
+* variables are refused and left alone, tied donors count once, and
+* Mahalanobis matching does not change when the covariate is translated
+clear
+input double(t ps y _y)
+0 .1 10 100
+0 .8 20 200
+1 .2 30 300
+1 .7 40 400
+end
+capture noisily {
+    capture cpsmatch t, pscore(ps) outcome(y _y)
+    assert _rc==111
+    assert _y==100*_n
+    rename ps _n1
+    capture cpsmatch t, pscore(_n1) outcome(y)
+    assert _rc==111
+    assert _n1==cond(_n==1,.1,cond(_n==2,.8,cond(_n==3,.2,.7)))
+    rename _n1 ps
+    generate double _weight=ps
+    capture cpsmatch t c._weight, outcome(y)
+    assert _rc==111
+    assert _weight==ps
+    generate double _s_y=y+7
+    capture cpsmatch t, pscore(ps) outcome(y _s_y) llr kerneltype(epan)
+    assert _rc==111
+    assert _s_y==y+7
+    generate double _self_y=y+9
+    capture cpsmatch t, mahal(ps) outcome(y _self_y) ai(1)
+    assert _rc==111
+    assert _self_y==y+9
+}
+if _rc test_fail "cpsmatch preserves aliased outcome, score, FV, smooth and AI inputs" "r(`=_rc')"
+else test_pass "cpsmatch preserves aliased outcome, score, FV, smooth and AI inputs"
+
+clear
+input double(t ps y)
+0 .1 10
+0 .1 100
+0 .1 1000
+1 .2 2000
+end
+foreach k in 1 2 3 {
+    capture noisily {
+        quietly cpsmatch t, pscore(ps) outcome(y) ties neighbor(`k')
+        assert _nn==3 if t==1
+        assert abs(_weight-1/3)<1e-12 if t==0
+        assert _y==370 if t==1
+        assert r(att)==1630
+    }
+    if _rc test_fail "cpsmatch unique tied donors neighbor(`k')" "r(`=_rc')"
+    else test_pass "cpsmatch unique tied donors neighbor(`k')"
+}
+replace ps=.2 in 2/3
+replace ps=.1 in 4
+capture noisily {
+    quietly cpsmatch t, pscore(ps) outcome(y) ties neighbor(2)
+    assert _nn==3 if t==1
+    assert _y==370 if t==1
+}
+if _rc test_fail "cpsmatch includes kth boundary ties" "r(`=_rc')"
+else test_pass "cpsmatch includes kth boundary ties"
+
+clear
+input double(t x y)
+0 0 10
+0 2 20
+0 5 50
+1 .1 100
+1 1.9 200
+1 4.9 500
+end
+generate double original=x
+matrix metric=(2)
+foreach opt in "" "w(metric)" "kernel kerneltype(normal) bwidth(2)" "llr kerneltype(normal) bwidth(2)" {
+    replace x=original
+    capture drop base_y
+    capture noisily {
+        quietly cpsmatch t, mahal(x) outcome(y) `opt'
+        scalar base_att=r(att)
+        generate double base_y=_y
+    }
+    local base_rc=_rc
+    foreach shift in 1e6 1e8 {
+        capture noisily {
+            assert !`base_rc'
+            quietly replace x=original+`shift'
+            quietly cpsmatch t, mahal(x) outcome(y) `opt'
+            assert reldif(r(att), base_att)<1e-7
+            assert reldif(_y,base_y)<1e-7 if t==1
+        }
+        if _rc test_fail "cpsmatch translated Mahalanobis `shift' `opt'" "r(`=_rc')"
+        else test_pass "cpsmatch translated Mahalanobis `shift' `opt'"
+    }
+}
 * odds and common: scores of 0 or 1 still bound the support, as psmatch2
 capture noisily {
     clear
@@ -1237,5 +1055,4 @@ else test_pass "odds and common: scores of 0 or 1 still bound the support, as ps
 noi print_summary "cpsmatch"
 }
 
-* Reached only after the complete component script.
     global CTOOLS_TEST_COMPLETE "checks"

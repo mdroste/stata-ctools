@@ -1,15 +1,84 @@
-* validate_cbsample.do
 * Validation tests for cbsample command
 * Tests bootstrap sampling with replacement functionality
 
 * Load setup (works from project root or tests dir)
 do "tests/stata/lib/validate_setup.do"
+do "tests/stata/lib/logged_output.do"
 
 quietly {
 
 noi di as text "Running validation tests for cbsample..."
 
-* Plugin functionality check
+/* _cbs_vs_bsample [exp] [if] [in], name() [strata() cluster() seed() nodiffer]
+   draws with bsample and cbsample, weight(), from the same seed on the same
+   data. cbsample draws with its own generator (docs/COMPATIBILITY.md), so
+   the rows drawn differ from bsample's; what does not depend on the
+   generator must be bsample's: the return code, and in every stratum of
+   the selected rows the number of draws (each row, or each cluster once,
+   times its weight). Each command's weights are nonnegative integers, 0
+   outside the selection and one per cluster. Another seed must give
+   cbsample another draw (nodiffer where only one draw is possible). */
+capture program drop _cbs_vs_bsample
+program define _cbs_vs_bsample
+    syntax [anything] [if] [in], NAME(string) [STRata(varlist) CLuster(varlist) SEED(integer 12345) NODIFFer]
+    marksample touse, novarlist
+    tempvar row refw w w2 unit tot reftot
+    tempfile ref
+    gen long `row' = _n
+    local opts
+    if "`strata'" != "" local opts `opts' strata(`strata')
+    if "`cluster'" != "" local opts `opts' cluster(`cluster')
+    preserve
+    gen double `refw' = .
+    set seed `seed'
+    capture bsample `anything' `if' `in', `opts' weight(`refw')
+    local rc_ref = _rc
+    keep `row' `refw'
+    save `ref'
+    restore
+    sort `row'
+    merge 1:1 `row' using `ref', nogenerate
+    gen double `w' = .
+    set seed `seed'
+    capture cbsample `anything' `if' `in', `opts' weight(`w')
+    local rc = _rc
+    sort `row'
+    local bad
+    if `rc_ref' | `rc' local bad rc `rc', bsample `rc_ref' (expected a draw)
+    else {
+        foreach v in `refw' `w' {
+            local lab = cond("`v'" == "`w'", "cbsample", "bsample")
+            count if missing(`v') | `v' < 0 | `v' != floor(`v')
+            if r(N) local bad `bad' `lab':`r(N)' invalid
+            count if `v' != 0 & !`touse'
+            if r(N) local bad `bad' `lab':`r(N)' outside
+            if "`cluster'" != "" {
+                capture bysort `touse' `strata' `cluster' (`row'): assert `v' == `v'[1]
+                if _rc local bad `bad' `lab':cluster
+            }
+        }
+        if "`cluster'" != "" bysort `touse' `strata' `cluster' (`row'): gen byte `unit' = _n == 1
+        else gen byte `unit' = 1
+        bysort `touse' `strata': egen double `tot' = total(`w' * `unit')
+        by `touse' `strata': egen double `reftot' = total(`refw' * `unit')
+        count if `touse' & `tot' != `reftot'
+        if r(N) local bad `bad' draws:`r(N)' rows
+        if "`nodiffer'" == "" {
+            gen double `w2' = .
+            set seed `=`seed' + 1'
+            capture cbsample `anything' `if' `in', `opts' weight(`w2')
+            local rc2 = _rc
+            count if `w2' != `w'
+            if `rc2' | r(N) == 0 local bad `bad' seed+1:same draw (r(`rc2'))
+        }
+    }
+    sort `row'
+    if "`bad'" == "" test_pass "`name'"
+    else test_fail "`name'" "`bad'"
+end
+
+* Plugin functionality check: it runs and draws bsample's number of rows,
+* each an original row
 clear
 set obs 100
 gen id = _n
@@ -19,10 +88,17 @@ if _rc != 0 {
     test_fail "cbsample plugin load" "plugin returned error `=_rc'"
     exit 1
 }
-test_pass "cbsample plugin loads and runs"
+capture assert _N == 100 & inrange(id, 1, 100) & id == floor(id)
+local ok = !_rc
+if !`ok' test_fail "cbsample plugin loads and runs" "N=`=_N' or ids outside 1..100"
+else {
+    clear
+    set obs 100
+    gen id = _n
+    _cbs_vs_bsample, name("cbsample plugin loads and runs")
+}
 
 * SECTION 2: Basic bootstrap sample
-print_section "Basic Bootstrap Sample"
 
 * Default n (same as original)
 clear
@@ -36,6 +112,11 @@ local N_after = _N
 * An unstratified bootstrap draws exactly the original sample size.
 if `N_after' == `N_before' test_pass "basic bootstrap sample (N=`N_after' from `N_before')"
 else test_fail "basic bootstrap sample" "N=`N_after' from `N_before' (unexpected size)"
+clear
+set obs 100
+gen id = _n
+_cbs_vs_bsample, name("basic bootstrap sample: bsample's draw counts")
+_cbs_vs_bsample 50, name("bootstrap with n=50: bsample's draw counts")
 
 * Explicit n (positional argument, like bsample)
 clear
@@ -47,7 +128,6 @@ if _N == 50 test_pass "bootstrap with n=50 (N=`=_N')"
 else test_fail "bootstrap with n=50" "N=`=_N', expected 50"
 
 * SECTION 2b: Self-consistency with set seed
-print_section "Self-Consistency with set seed"
 
 * Check every bootstrap weight, not the unchanged number of source rows.
 clear
@@ -65,6 +145,12 @@ cbsample, weight(w)
 capture cf _all using `weights_first'
 if _rc == 0 test_pass "cbsample reproducible weights with same seed"
 else test_fail "cbsample reproducible weights with same seed" "bootstrap weights differ"
+gen w_other = .
+set seed 12346
+cbsample, weight(w_other)
+count if w_other != w
+if r(N) test_pass "cbsample weights differ with another seed"
+else test_fail "cbsample weights differ with another seed" "seeds 12345 and 12346 draw the same weights"
 
 * Compare the sampled observations, not the fixed requested sample size.
 clear
@@ -75,15 +161,20 @@ preserve
 cbsample 50
 tempfile sample_first
 save `sample_first'
-restore
+restore, preserve
 set seed 54321
 cbsample 50
 capture cf _all using `sample_first'
 if _rc == 0 test_pass "cbsample 50 reproducible observations with same seed"
 else test_fail "cbsample 50 reproducible observations with same seed" "sampled observations differ"
+restore
+set seed 54322
+cbsample 50
+capture cf _all using `sample_first'
+if _rc test_pass "cbsample 50 observations differ with another seed"
+else test_fail "cbsample 50 observations differ with another seed" "seeds 54321 and 54322 draw the same rows"
 
 * SECTION 3: Weight variable (matches bsample syntax: requires existing var)
-print_section "Weight Variable"
 
 clear
 set obs 100
@@ -106,9 +197,9 @@ summarize bsweight, meanonly
 local total_weight = r(sum)
 if `total_weight' == 100 test_pass "total weight exactly 100"
 else test_fail "total weight exactly 100" "got `total_weight'"
+_cbs_vs_bsample, name("weight option: bsample's draw counts")
 
 * SECTION 4: Stratified bootstrap
-print_section "Stratified Bootstrap"
 
 clear
 set obs 1000
@@ -118,7 +209,9 @@ gen bsweight = .
 set seed 12345
 cbsample, strata(stratum) weight(bsweight)
 
-assert !missing(bsweight) & bsweight >= 0 & bsweight == floor(bsweight)
+count if missing(bsweight) | bsweight < 0 | bsweight != floor(bsweight)
+if r(N) test_fail "stratified bootstrap: weights are nonnegative integers" "`r(N)' invalid weights"
+else test_pass "stratified bootstrap: weights are nonnegative integers"
 * Every stratum draws exactly its original number of observations.
 local all_ok = 1
 forvalues s = 0/9 {
@@ -129,9 +222,9 @@ forvalues s = 0/9 {
 }
 if `all_ok' test_pass "stratified bootstrap has exactly 100 draws in every stratum"
 else test_fail "stratified bootstrap" "incorrect per-stratum draw count"
+_cbs_vs_bsample, strata(stratum) name("stratified bootstrap: bsample's draw counts")
 
 * SECTION 5: Cluster bootstrap
-print_section "Cluster Bootstrap"
 
 clear
 set obs 1000
@@ -141,7 +234,9 @@ gen bsweight = .
 set seed 12345
 cbsample, cluster(cluster_id) weight(bsweight)
 
-assert !missing(bsweight) & bsweight >= 0 & bsweight == floor(bsweight)
+count if missing(bsweight) | bsweight < 0 | bsweight != floor(bsweight)
+if r(N) test_fail "cluster bootstrap: weights are nonnegative integers" "`r(N)' invalid weights"
+else test_pass "cluster bootstrap: weights are nonnegative integers"
 * Within each cluster, all obs should have same weight
 local all_ok = 1
 levelsof cluster_id, local(clusters)
@@ -153,9 +248,9 @@ foreach cl of local clusters {
 }
 if `all_ok' test_pass "cluster bootstrap: uniform weights within clusters"
 else test_fail "cluster bootstrap" "weights vary within some clusters"
+_cbs_vs_bsample, cluster(cluster_id) name("cluster bootstrap: bsample's draw counts")
 
 * SECTION 6: Reproducibility with set seed
-print_section "Reproducibility"
 
 clear
 set obs 100
@@ -181,9 +276,14 @@ local n_diff = r(N)
 
 if `n_diff' == 0 test_pass "same seed yields identical weights"
 else test_fail "same seed yields identical weights" "`n_diff' weights differ"
+gen w3 = .
+set seed 99998
+cbsample, weight(w3)
+count if w3 != w2
+if r(N) test_pass "another seed yields other weights"
+else test_fail "another seed yields other weights" "seeds 99999 and 99998 draw the same weights"
 
 * SECTION 7: Edge cases
-print_section "Edge Cases"
 
 * Small dataset
 clear
@@ -194,9 +294,12 @@ set seed 12345
 cbsample, weight(bsweight)
 summarize bsweight, meanonly
 local total = r(sum)
-assert !missing(bsweight) & bsweight >= 0 & bsweight == floor(bsweight)
+count if missing(bsweight) | bsweight < 0 | bsweight != floor(bsweight)
+if r(N) test_fail "small dataset bootstrap: weights are nonnegative integers" "`r(N)' invalid weights"
+else test_pass "small dataset bootstrap: weights are nonnegative integers"
 if `total' == 10 test_pass "small dataset bootstrap (total weight exactly 10)"
 else test_fail "small dataset bootstrap" "total weight=`total'"
+_cbs_vs_bsample, name("small dataset bootstrap: bsample's draw counts")
 
 * Large n (positional argument, like bsample)
 clear
@@ -207,7 +310,6 @@ set seed 12345
 test_error_match, stata_cmd(bsample 200, weight(bsweight)) ctools_cmd(cbsample 200, weight(bsweight)) testname("oversized bootstrap draw rejected")
 
 * SECTION 8: If/In Conditions
-print_section "If/In Conditions"
 
 * if condition test
 clear
@@ -225,8 +327,12 @@ local n_wrong = r(N)
 count if bsweight > 0 & id <= 100
 local n_sampled = r(N)
 
-if `n_wrong' == 0 & `n_sampled' > 0 test_pass "if condition respected (weights only in valid range)"
-else test_fail "if condition respected" "n_wrong=`n_wrong', n_sampled=`n_sampled'"
+* bsample draws as many rows as the condition selects: 100
+summarize bsweight if id <= 100, meanonly
+local n_draws = r(sum)
+if `n_wrong' == 0 & `n_draws' == 100 test_pass "if condition respected (weights only in valid range)"
+else test_fail "if condition respected" "n_wrong=`n_wrong', draws=`n_draws' (expected 100), rows drawn=`n_sampled'"
+_cbs_vs_bsample if keep_flag == 1, name("if condition: bsample's draw counts")
 
 * in condition test
 clear
@@ -243,8 +349,11 @@ local n_wrong = r(N)
 count if bsweight > 0 & id <= 100
 local n_sampled = r(N)
 
-if `n_wrong' == 0 & `n_sampled' > 0 test_pass "in condition respected (weights only in valid range)"
-else test_fail "in condition respected" "n_wrong=`n_wrong', n_sampled=`n_sampled'"
+summarize bsweight if id <= 100, meanonly
+local n_draws = r(sum)
+if `n_wrong' == 0 & `n_draws' == 100 test_pass "in condition respected (weights only in valid range)"
+else test_fail "in condition respected" "n_wrong=`n_wrong', draws=`n_draws' (expected 100), rows drawn=`n_sampled'"
+_cbs_vs_bsample in 1/100, name("in condition: bsample's draw counts")
 
 * Combined if/in test
 clear
@@ -264,11 +373,16 @@ local n_wrong_if = r(N)
 count if bsweight > 0 & id <= 200 & group == 1
 local n_sampled = r(N)
 
-if `n_wrong_in' == 0 & `n_wrong_if' == 0 & `n_sampled' > 0 test_pass "combined if/in conditions"
-else test_fail "combined if/in conditions" "n_sampled=`n_sampled', wrong_in=`n_wrong_in', wrong_if=`n_wrong_if'"
+* 67 rows of the first 200 have group 1
+count if id <= 200 & group == 1
+local n_eligible = r(N)
+summarize bsweight if id <= 200 & group == 1, meanonly
+local n_draws = r(sum)
+if `n_wrong_in' == 0 & `n_wrong_if' == 0 & `n_draws' == `n_eligible' test_pass "combined if/in conditions"
+else test_fail "combined if/in conditions" "draws=`n_draws' (expected `n_eligible'), rows drawn=`n_sampled', wrong_in=`n_wrong_in', wrong_if=`n_wrong_if'"
+_cbs_vs_bsample if group == 1 in 1/200, name("combined if/in: bsample's draw counts")
 
 * SECTION 9: Multiple strata/cluster variables
-print_section "Multiple Strata/Cluster Variables"
 
 * Multiple strata variables
 clear
@@ -281,7 +395,9 @@ set seed 12345
 
 cbsample, strata(strata1 strata2) weight(bsweight)
 
-assert !missing(bsweight) & bsweight >= 0 & bsweight == floor(bsweight)
+count if missing(bsweight) | bsweight < 0 | bsweight != floor(bsweight)
+if r(N) test_fail "multiple strata variables: weights are nonnegative integers" "`r(N)' invalid weights"
+else test_pass "multiple strata variables: weights are nonnegative integers"
 * Each of the 20 combinations has exactly 50 observations and draws.
 local all_ok = 1
 forvalues s1 = 0/4 {
@@ -294,6 +410,7 @@ forvalues s1 = 0/4 {
 }
 if `all_ok' test_pass "multiple strata variables: exactly 50 draws per combination"
 else test_fail "multiple strata variables" "incorrect per-combination draw count"
+_cbs_vs_bsample, strata(strata1 strata2) name("multiple strata variables: bsample's draw counts")
 
 * Multiple cluster variables (treated as compound cluster ID)
 clear
@@ -306,7 +423,9 @@ set seed 12345
 
 cbsample, cluster(cluster1 cluster2) weight(bsweight)
 
-assert !missing(bsweight) & bsweight >= 0 & bsweight == floor(bsweight)
+count if missing(bsweight) | bsweight < 0 | bsweight != floor(bsweight)
+if r(N) test_fail "multiple cluster variables: weights are nonnegative integers" "`r(N)' invalid weights"
+else test_pass "multiple cluster variables: weights are nonnegative integers"
 * Within each compound cluster, weights should be uniform
 local all_ok = 1
 forvalues c1 = 1/50 {
@@ -319,9 +438,9 @@ forvalues c1 = 1/50 {
 }
 if `all_ok' test_pass "multiple cluster variables: uniform weights within compound clusters"
 else test_fail "multiple cluster variables" "weights vary within some compound clusters"
+_cbs_vs_bsample, cluster(cluster1 cluster2) name("multiple cluster variables: bsample's draw counts")
 
 * SECTION 10: Combined strata and cluster
-print_section "Combined Strata and Cluster"
 
 * Create data where clusters are NESTED within strata
 * 4 strata, each with 25 clusters of 20 obs each = 2000 obs
@@ -335,7 +454,9 @@ set seed 12345
 
 cbsample, strata(stratum) cluster(cluster_id) weight(bsweight)
 
-assert !missing(bsweight) & bsweight >= 0 & bsweight == floor(bsweight)
+count if missing(bsweight) | bsweight < 0 | bsweight != floor(bsweight)
+if r(N) test_fail "combined strata+cluster: weights are nonnegative integers" "`r(N)' invalid weights"
+else test_pass "combined strata+cluster: weights are nonnegative integers"
 * Within each cluster, weights should be uniform
 local cluster_ok = 1
 levelsof cluster_id, local(clusters)
@@ -357,34 +478,9 @@ forvalues s = 0/3 {
 
 if `cluster_ok' & `strata_ok' test_pass "combined strata+cluster: both respected"
 else test_fail "combined strata+cluster" "cluster_ok=`cluster_ok', strata_ok=`strata_ok'"
-
-* SECTION 11: Without weight option (expand behavior)
-print_section "Without Weight Option (Expand)"
-
-clear
-set obs 100
-gen id = _n
-set seed 12345
-local N_before = _N
-
-cbsample
-
-* Without clusters, the draw count equals the original number of rows.
-local N_after = _N
-if `N_after' == `N_before' test_pass "without weight(): exact bootstrap draw count"
-else test_fail "without weight(): data modified" "N=`N_after' from `N_before' (unexpected size)"
-
-* With explicit n, expanded data must contain exactly n observations.
-clear
-set obs 100
-gen id = _n
-set seed 12345
-cbsample 50
-assert _N == 50
-test_pass "explicit count expands to exactly 50 observations"
+_cbs_vs_bsample, strata(stratum) cluster(cluster_id) name("combined strata+cluster: bsample's draw counts")
 
 * SECTION 12: Strata independence verification
-print_section "Strata Independence Verification"
 
 * Verify that strata are truly sampled independently
 * Each stratum must have total weight exactly equal to its size.
@@ -398,7 +494,9 @@ set seed 12345
 
 cbsample, strata(stratum) weight(bsweight)
 
-assert !missing(bsweight) & bsweight >= 0 & bsweight == floor(bsweight)
+count if missing(bsweight) | bsweight < 0 | bsweight != floor(bsweight)
+if r(N) test_fail "strata independence: weights are nonnegative integers" "`r(N)' invalid weights"
+else test_pass "strata independence: weights are nonnegative integers"
 * These are fixed draw counts, not estimated population proportions.
 local all_ok = 1
 summarize bsweight if stratum == 0, meanonly
@@ -416,9 +514,9 @@ if r(N) != 400 | r(sum) != 400 {
 
 if `all_ok' test_pass "strata independence: exact draw count in each stratum"
 else test_fail "strata independence" "incorrect per-stratum draw count"
+_cbs_vs_bsample, strata(stratum) name("strata independence: bsample's draw counts")
 
 * SECTION 13: Cluster sampling verification
-print_section "Cluster Sampling Verification"
 
 * Verify clusters are sampled as units (all or nothing within cluster)
 clear
@@ -430,7 +528,9 @@ set seed 12345
 
 cbsample, cluster(cluster_id) weight(bsweight)
 
-assert !missing(bsweight) & bsweight >= 0 & bsweight == floor(bsweight)
+count if missing(bsweight) | bsweight < 0 | bsweight != floor(bsweight)
+if r(N) test_fail "cluster sampling: weights are nonnegative integers" "`r(N)' invalid weights"
+else test_pass "cluster sampling: weights are nonnegative integers"
 * For each cluster, either all have same weight or all have zero
 * (With bootstrap, a cluster may be sampled multiple times, so weight can vary
 *  but within a cluster, all obs should have the same weight)
@@ -444,24 +544,34 @@ forvalues cl = 1/100 {
 if `all_ok' test_pass "cluster sampling: all obs in cluster have same weight"
 else test_fail "cluster sampling" "weights vary within some clusters"
 
-* Verify some clusters have zero weight (weren't selected)
-count if bsweight == 0
+* Clusters not drawn: 100 draws of 100 clusters leave each out with
+* probability .99^100, so 36.6 expected with a standard deviation near 3; the
+* bounds are about five of them either side.
+bysort cluster_id (id): gen byte first_row = _n == 1
+count if bsweight == 0 & first_row
 local n_zero = r(N)
-if `n_zero' > 0 test_pass "cluster sampling: some obs have zero weight (clusters not selected)"
-else test_fail "cluster sampling" "all obs have non-zero weight (unlikely for n=100 clusters)"
+drop first_row
+sort id
+if inrange(`n_zero', 20, 55) test_pass "cluster sampling: some obs have zero weight (clusters not selected)"
+else test_fail "cluster sampling: some obs have zero weight (clusters not selected)" "`n_zero' of 100 clusters not drawn, expected 20 to 55"
+_cbs_vs_bsample, cluster(cluster_id) name("cluster sampling: bsample's draw counts")
 
 * SECTION 14: Verbose and threads options
-print_section "Verbose and Threads Options"
 
 * Verbose option should not crash
 clear
 set obs 100
 gen id = _n
 gen bsweight = .
+gen plain = .
+set seed 12345
+cbsample, weight(plain)
 set seed 12345
 capture noisily cbsample, weight(bsweight) verbose
-if _rc == 0 test_pass "verbose option runs without error"
-else test_fail "verbose option runs without error" "rc=`=_rc'"
+local rc = _rc
+count if bsweight != plain
+if `rc' == 0 & r(N) == 0 test_pass "verbose option runs without error"
+else test_fail "verbose option runs without error" "rc=`rc', `r(N)' weights differ from the draw without verbose"
 
 * verbose prints one standard timing breakdown and changes nothing else:
 * the draw, the expanded or weighted data, idcluster() and the stored scalars
@@ -484,15 +594,19 @@ clear
 set obs 100
 gen id = _n
 gen bsweight = .
+gen plain = .
+set seed 12345
+cbsample, weight(plain)
 set seed 12345
 capture cbsample, weight(bsweight) threads(2)
-if _rc == 0 test_pass "threads option runs without error"
-else test_fail "threads option runs without error" "rc=`=_rc'"
+local rc = _rc
+count if bsweight != plain
+if `rc' == 0 & r(N) == 0 test_pass "threads option runs without error"
+else test_fail "threads option runs without error" "rc=`rc', `r(N)' weights differ from the draw without threads()"
 
 * SECTION: Intentional Error Tests
 * These tests verify that cbsample returns the same error codes as Stata's bsample
 * when given invalid inputs or error conditions.
-print_section "Intentional Error Tests"
 
 * Weight variable doesn't exist
 clear
@@ -505,12 +619,19 @@ clear
 set obs 0
 gen id = .
 gen bsweight = .
+* bsample accepts the empty dataset (r(0)) and leaves it as it is
+preserve
 capture bsample, weight(bsweight)
 local stata_rc = _rc
+tempfile empty_ref
+save `empty_ref', emptyok
+restore
 capture cbsample, weight(bsweight)
 local ctools_rc = _rc
-if `stata_rc' == `ctools_rc' test_pass "[error] empty dataset (rc=`stata_rc')"
-else test_fail "[error] empty dataset" "stata rc=`stata_rc', cbsample rc=`ctools_rc'"
+capture cf _all using `empty_ref', all
+local same = !_rc
+if `stata_rc' == `ctools_rc' & `same' test_pass "[error] empty dataset (rc=`stata_rc')"
+else test_fail "[error] empty dataset" "stata rc=`stata_rc', cbsample rc=`ctools_rc', same data `same'"
 
 * Strata variable doesn't exist
 clear
@@ -547,30 +668,41 @@ foreach mode in empty ifzero nstrata sstrata {
         local rng_before `c(rngstate)'
         capture cbsample `select', `opts'
         local rc = _rc
-        assert `rc' == `reference_rc'
-        cf _all using `expected'
-        assert "`c(rngstate)'" == "`rng_before'"
-        if `rc' {
-            capture confirm scalar _cbsample_total_weight
-            assert _rc == 111
+        capture noisily {
+            assert `rc' == `reference_rc'
+            cf _all using `expected'
+            assert "`c(rngstate)'" == "`rng_before'"
+            if `rc' {
+                capture confirm scalar _cbsample_total_weight
+                assert _rc == 111
+            }
+            else assert scalar(_cbsample_total_weight) == 0
         }
-        else assert scalar(_cbsample_total_weight) == 0
-        test_pass "empty sample parity: `mode', weight=`weighted'"
+        if _rc test_fail "empty sample parity: `mode', weight=`weighted'" "rc `rc', bsample `reference_rc', r(`=_rc')"
+        else test_pass "empty sample parity: `mode', weight=`weighted'"
     }
 }
+* bsample's codes: r(198) for a valid size on the empty range, r(111) for
+* an unknown name in it, r(198) before a string weight() with an empty
+* selection and r(109) for a string weight() otherwise
 clear
 set obs 3
 gen id = _n
 gen str1 w = "a"
-foreach count in 0 invalid {
-    capture cbsample `count' if 0
-    assert _rc == 198
-    assert _N == 3 & id == _n & w == "a"
+local bad
+foreach call in "0 if 0" "invalid if 0" "if 0, weight(w)" ", weight(w)" {
+    preserve
+    capture bsample `call'
+    local rc_b = _rc
+    restore
+    capture cbsample `call'
+    local rc_c = _rc
+    capture assert _N == 3 & w == "a"
+    if _rc | `rc_c' != `rc_b' | !`rc_b' local bad `bad' [`call': r(`rc_c') vs bsample r(`rc_b')]
+    sort id
 }
-capture cbsample if 0, weight(w)
-assert _rc == 7
-assert _N == 3 & id == _n & w == "a"
-test_pass "empty selection still validates count and weight type"
+if "`bad'" == "" test_pass "empty selection still validates count and weight type"
+else test_fail "empty selection still validates count and weight type" "`bad'"
 
 * Even on zero rows, native's explicit selection/count paths can error.
 foreach command in "if 0" "if 1" "1" ", strata(sn)" ", cluster(id)" {
@@ -583,9 +715,8 @@ foreach command in "if 0" "if 1" "1" ", strata(sn)" ", cluster(id)" {
     restore
     capture cbsample `command'
     local rc = _rc
-    assert `rc' == `reference_rc'
-    assert _N == 0 & c(k) == 2
-    test_pass "zero-row explicit syntax parity: `command'"
+    if `rc' == `reference_rc' & _N == 0 & c(k) == 2 test_pass "zero-row explicit syntax parity: `command'"
+    else test_fail "zero-row explicit syntax parity: `command'" "rc `rc', bsample `reference_rc', N `=_N', k `=c(k)'"
 }
 
 * DATA-06: the resample size is an expression; DAT-06: singleton clusters
@@ -865,82 +996,6 @@ foreach call in "sz, strata(s)" "sz, strata(s) weight(w)" "sz, strata(s) cluster
     else test_fail "P3-13 per-stratum sizes: `call'" "bsample r(`rc_bsample') [`draws_bsample'], cbsample r(`rc_cbsample') [`draws_cbsample']"
 }
 
-* _ct_output runs a command and returns its output (r(text), lines joined
-* by |) and return code (r(rc)). _ct_same_output runs a native and a ctools
-* command on copies of the data in memory and passes when the output, return
-* code, variable names and types, and (unless "nodata") values agree.
-capture program drop _ct_output
-program define _ct_output, rclass
-    _ct_loud _ct_output
-    tempfile f
-    tempname fh
-    capture log close _ctout
-    quietly log using `"`f'"', text replace name(_ctout)
-    capture noisily `0'
-    local rc = _rc
-    quietly log close _ctout
-    local text
-    file open `fh' using `"`f'"', read text
-    file read `fh' line
-    while !r(eof) {
-        if `"`macval(line)'"' != "" & substr(`"`macval(line)'"', 1, 5) != "r; t=" {
-            local text `"`macval(text)'`macval(line)'|"'
-        }
-        file read `fh' line
-    }
-    file close `fh'
-    return local text `"`macval(text)'"'
-    return scalar rc = `rc'
-end
-capture program drop _ct_same_output
-program define _ct_same_output
-    args name native ctools nodata
-    tempfile want
-    preserve
-    _ct_output `native'
-    local want_text `"`r(text)'"'
-    local want_rc = r(rc)
-    local want_vars
-    local want_types
-    forvalues j = 1/`c(k)' {
-        mata: st_local("v", st_varname(`j'))
-        local want_vars `want_vars' `v'
-        local want_types `want_types' `: type `v''
-    }
-    capture quietly save `"`want'"', emptyok
-    restore, preserve
-    _ct_output `ctools'
-    local got_text `"`r(text)'"'
-    local got_rc = r(rc)
-    local got_vars
-    local got_types
-    forvalues j = 1/`c(k)' {
-        mata: st_local("v", st_varname(`j'))
-        local got_vars `got_vars' `v'
-        local got_types `got_types' `: type `v''
-    }
-    local same_data = 1
-    if "`nodata'" == "" & "`got_vars'" != "" {
-        capture cf _all using `"`want'"'
-        local same_data = !_rc
-    }
-    restore
-    if "`nodata'" != "" {
-        local want_vars
-        local got_vars
-        local want_types
-        local got_types
-    }
-    if `"`macval(want_text)'"' == `"`macval(got_text)'"' & `want_rc' == `got_rc' & ///
-        "`want_vars'" == "`got_vars'" & "`want_types'" == "`got_types'" & `same_data' {
-        test_pass "`name'"
-    }
-    else {
-        noisily di as error `"`name': ctools [`macval(got_text)'] rc `got_rc' vars `got_vars' (`got_types')"'
-        noisily di as error `"`name': native [`macval(want_text)'] rc `want_rc' vars `want_vars' (`want_types') same data `same_data'"'
-        test_fail "`name'" "output, return code, variables or data differ from the native command"
-    }
-end
 * BSAMP-02: under version 7 or earlier, bsample's old algorithm (bsample_7)
 * draws the same resample, with its messages and return codes
 clear
@@ -972,13 +1027,105 @@ foreach pair in `""' `"20"' `", cluster(c)"' `"4, cluster(c)"' `"4, cluster(c) i
     }
     else test_fail "BSAMP-02 version 7 resample: `pair'" "rc `got_rc' vs `want_rc', same data `same'"
 }
-* Version 8 and later use the ctools draw; version 7 does not leak into it
+* The reference above is bsample_7, not today's bsample: under the user
+* version 7 bsample has no strata() (r(198)), which today's bsample accepts.
+* (Both draw the same rows from the same seed, so draws cannot tell them apart.)
+clear
+set obs 30
+gen long id = _n
+gen byte s = mod(_n, 2)
+preserve
+noisily _ct_output version 7: bsample, strata(s)
+local rc7 = r(rc)
+restore, preserve
+capture bsample, strata(s)
+local rc19 = _rc
+restore
+if `rc7' == 198 & `rc19' == 0 test_pass "BSAMP-02 version 7 reference is bsample_7's draw"
+else test_fail "BSAMP-02 version 7 reference is bsample_7's draw" "strata() under version 7 r(`rc7'), today r(`rc19')"
+* Version 8 and later use the ctools draw; version 7 does not leak into it.
+* Under user version 8 runiform() is kiss32 (set rng default), so the draw is
+* the ctools draw from kiss32 with that seed, which is not bsample's.
+preserve
+set rng kiss32
 set seed 23
+cbsample 10
+set rng default
+tempfile k32
+save `k32'
+restore, preserve
+version 8: set seed 23
+version 8: bsample 10
+tempfile b8
+save `b8'
+restore, preserve
+version 8: set seed 23
 version 8: cbsample 10
-if _N == 10 test_pass "BSAMP-02 version 8 uses cbsample"
-else test_fail "BSAMP-02 version 8 uses cbsample" "N=`=_N'"
-* End of cbsample validation
-do "tests/stata/lib/command_edge_cases.do" cbsample
+capture cf _all using `k32'
+local same = !_rc
+capture cf _all using `b8'
+local notb = _rc != 0
+if _N == 10 & `same' & `notb' test_pass "BSAMP-02 version 8 uses cbsample"
+else test_fail "BSAMP-02 version 8 uses cbsample" "N=`=_N', the ctools draw `same', differs from bsample `notb'"
+restore
+* A size expression read on the data as cbsample sorts it by cluster, the
+* same draws with and without strata and an if
+foreach strata in 0 1 {
+    foreach filter in 0 1 {
+        clear
+        set obs 6
+        gen c = 7 - _n
+        gen s = 1
+        gen double w = .
+        local st = cond(`strata', "strata(s)", "")
+        local selection = cond(`filter', "if c > 1", "")
+        local expected = 1 + `filter'
+        capture noisily {
+            cbsample c[1] `selection', cluster(c) `st' weight(w)
+            summarize w, meanonly
+            assert r(sum) == `expected'
+        }
+        if _rc test_fail "AUDIT-03 cluster-sorted expression: strata `strata', filter `filter'" "r(`=_rc')"
+        else test_pass "AUDIT-03 cluster-sorted expression: strata `strata', filter `filter'"
+    }
+}
+* User variables named like cbsample's diagnostic scalars do not shadow them
+clear
+set obs 20
+gen id = _n
+foreach suffix in idmax idrandom n_selected total_weight nclusters nstrata threads time_load time_sort time_sample time_store time_total {
+    gen str1 _cbsample_`suffix' = "x"
+}
+capture noisily {
+    cbsample 10, cluster(id) idcluster(newid) verbose
+    assert _N == 10 & !missing(newid)
+}
+if _rc test_fail "AUDIT-05 bootstrap diagnostic and id scalars cannot be shadowed" "r(`=_rc')"
+else test_pass "AUDIT-05 bootstrap diagnostic and id scalars cannot be shadowed"
+* cbsample keeps no copy of the data, as bsample does not. A failure
+* before the sample is drawn must still leave every row in place and no
+* idcluster() variable behind: here maxvar has no room for it.
+clear
+local oldmax = c(maxvar)
+set maxvar 2048
+set obs 12
+gen c = _n
+forvalues j = 1/2041 {
+    gen byte v`j' = 1
+}
+capture noisily {
+    capture cbsample 6, cluster(c) idcluster(newid)
+    local rc = _rc
+    assert `rc' == 900 & _N == 12 & c(k) == 2042
+    assert c == _n
+    capture confirm variable newid
+    assert _rc == 111
+}
+local maxvar_rc = _rc
+clear
+set maxvar `oldmax'
+if `maxvar_rc' test_fail "AUDIT-09 maxvar failure preserves bootstrap input" "rc `rc', r(`maxvar_rc')"
+else test_pass "AUDIT-09 maxvar failure preserves bootstrap input"
 noi print_summary "cbsample"
 }
 

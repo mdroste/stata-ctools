@@ -1,8 +1,9 @@
 * cppmlhdfe, vce(bootstrap).
-* Oracle: the bootstrap prefix on cppmlhdfe itself with the same seed
-* (draws(stata) reproduces bsample's draws), saving the replicates in
-* double. The prefix refits each replicate from scratch; the plugin
-* warm-starts from the full fit, so the two agree to the IRLS tolerance.
+* Oracles: the bootstrap prefix with the same seed (draws(stata) reproduces
+* bsample's draws), saving the replicates in double, around cppmlhdfe itself
+* (the draws, missing replicates and RNG state, to the IRLS tolerance: the
+* prefix refits each replicate from scratch, the plugin warm-starts from the
+* full fit) and around ppmlhdfe (an independent IRLS, to its tolerance).
 
 do "tests/stata/lib/validate_setup.do"
 do "tests/stata/lib/bootstrap_reference.do"
@@ -33,7 +34,6 @@ program define _pb_data
     gen sepx = (y == 0 & mod(_n, 97) == 0)
 end
 
-print_section "Parity with the bootstrap prefix (draws(stata))"
 
 local d1 "observations|y x1 x2, absorb(id t)|"
 local d2 "clusters|y x1 x2, absorb(id t)|cluster(cl)"
@@ -54,33 +54,32 @@ forvalues d = 1/5 {
     local mis1 = e(N_misreps)
     local state1 = c(rngstate)
     tempfile bsr
-    local popts = cond(`"`design'"' == "", "", `"`design'"')
-    bootstrap _b, reps(25) seed(41) `popts' nodots saving(`bsr', double): cppmlhdfe `model' nolog
+    bootstrap _b, reps(25) seed(41) `design' nodots saving(`bsr', double): cppmlhdfe `model' nolog
     matrix V2 = e(V)
     local reps2 = e(N_reps)
     local mis2 = e(N_misreps)
     local state2 = c(rngstate)
-    if mreldif(V1, V2) < 1e-8 & `reps1' == `reps2' & `mis1' == `mis2' & "`state1'" == "`state2'" ///
+    _pb_data
+    bootstrap _b, reps(25) seed(41) `design' nodots saving(`bsr', double replace): ppmlhdfe `model'
+    matrix V3 = e(V)
+    local mis3 = e(N_misreps)
+    if mreldif(V1, V2) < 1e-8 & mreldif(V1, V3) < 1e-6 & `reps1' == `reps2' & `mis1' == `mis2' & ///
+        `mis1' == `mis3' & "`state1'" == "`state2'" ///
         test_pass "`label': e(V), N_reps, N_misreps and RNG state equal the prefix's"
-    else test_fail "`label'" "mreldif `=mreldif(V1, V2)'; reps `reps1'/`reps2'; misreps `mis1'/`mis2'; state `=("`state1'"=="`state2'")'"
+    else test_fail "`label': e(V), N_reps, N_misreps and RNG state equal the prefix's" "mreldif `=mreldif(V1, V2)' (ppmlhdfe `=mreldif(V1, V3)'); reps `reps1'/`reps2'; misreps `mis1'/`mis2'/`mis3'; state `=("`state1'"=="`state2'")'"
 }
 
 * An independent estimator: the prefix on ppmlhdfe (its own IRLS, cold
 * starts and convergence rule), equal to its tolerance
-capture which ppmlhdfe
-if _rc test_skip "parity with ppmlhdfe" "ppmlhdfe is not installed"
-else {
-    _pb_data
-    cppmlhdfe y x1 x2, absorb(id t) vce(bootstrap, reps(25) seed(44) draws(stata) cluster(cl) nodots)
-    matrix V1 = e(V)
-    tempfile bsr
-    bootstrap _b, reps(25) seed(44) cluster(cl) nodots saving(`bsr', double): ppmlhdfe y x1 x2, absorb(id t)
-    matrix V2 = e(V)
-    if mreldif(V1, V2) < 1e-6 test_pass "clusters: e(V) equals the prefix on ppmlhdfe (mreldif `=string(mreldif(V1, V2), "%9.2e")')"
-    else test_fail "ppmlhdfe parity" "mreldif `=mreldif(V1, V2)'"
-}
+_pb_data
+cppmlhdfe y x1 x2, absorb(id t) vce(bootstrap, reps(25) seed(44) draws(stata) cluster(cl) nodots)
+matrix V1 = e(V)
+tempfile bsr
+bootstrap _b, reps(25) seed(44) cluster(cl) nodots saving(`bsr', double): ppmlhdfe y x1 x2, absorb(id t)
+matrix V2 = e(V)
+if mreldif(V1, V2) < 1e-6 test_pass "clusters: e(V) equals the prefix on ppmlhdfe"
+else test_fail "clusters: e(V) equals the prefix on ppmlhdfe" "mreldif `=mreldif(V1, V2)'"
 
-print_section "Outputs, modes and errors"
 
 * draws(fast): reproducible from the seed, independent of threads
 _pb_data
@@ -88,31 +87,49 @@ cppmlhdfe y x1 x2, absorb(id t) vce(bootstrap, reps(30) seed(42) draws(fast) nod
 matrix Va = e(V)
 cppmlhdfe y x1 x2, absorb(id t) vce(bootstrap, reps(30) seed(42) draws(fast) nodots) threads(1)
 matrix Vb = e(V)
-if mreldif(Va, Vb) == 0 test_pass "draws(fast): same seed, same e(V), with any thread count"
-else test_fail "draws(fast)" "mreldif `=mreldif(Va, Vb)'"
+cppmlhdfe y x1 x2, absorb(id t) vce(bootstrap, reps(30) seed(142) draws(fast) nodots)
+if mreldif(Va, Vb) == 0 & mreldif(Va, e(V)) > 0 test_pass "draws(fast): same seed, same e(V), with any thread count"
+else test_fail "draws(fast): same seed, same e(V), with any thread count" "same seed mreldif `=mreldif(Va, Vb)'; another seed `=mreldif(Va, e(V))'"
 
-* e(): what vce(bootstrap) posts; e(b) is the fit's
+* e(): what vce(bootstrap) posts; e(b) is the fit's. The summaries estat
+* bootstrap and the replay table read (e(b_bs), e(bias), e(se), e(z0) and the
+* intervals) are the prefix's around ppmlhdfe, same seed and draws.
 cppmlhdfe y x1 x2, absorb(id t)
 matrix b0 = e(b)
 matrix V0 = e(V)
+bootstrap _b, reps(30) seed(43) nodots: ppmlhdfe y x1 x2, absorb(id t)
+local worst = 0
+foreach m in V b_bs bias se z0 ci_normal ci_percentile ci_bc {
+    matrix pf_`m' = e(`m')
+}
 cppmlhdfe y x1 x2, absorb(id t) vce(bootstrap, reps(30) seed(43) nodots)
+foreach m in V b_bs bias se z0 ci_normal ci_percentile ci_bc {
+    local worst = max(`worst', mreldif(pf_`m', e(`m')))
+}
 local ok = mreldif(b0, e(b)) == 0 & mreldif(V0, e(V_modelbased)) == 0 & "`e(vce)'" == "bootstrap" & ///
-    "`e(vcetype)'" == "Bootstrap" & e(N_reps) == 30 & "`e(prefix)'" == "bootstrap" & "`e(rngstate)'" != ""
+    "`e(vcetype)'" == "Bootstrap" & e(N_reps) == 30 & "`e(prefix)'" == "bootstrap" & "`e(rngstate)'" != "" & ///
+    `worst' < 1e-6
+tempname fit_table
+matrix `fit_table' = r(table)
 capture noisily estat bootstrap, percentile
 local rc1 = _rc
 capture noisily cppmlhdfe
-if `ok' & `rc1' == 0 & _rc == 0 test_pass "e(b) the fit's, e(V_modelbased) the robust V; estat bootstrap and replay"
-else test_fail "posted results" "ok `ok' estat `rc1' replay `=_rc'"
+local rc2 = _rc
+if !`rc2' local ok = `ok' & mreldif(r(table), `fit_table') == 0
+if `ok' & `rc1' == 0 & `rc2' == 0 test_pass "e(b) the fit's, e(V_modelbased) the robust V; estat bootstrap and replay"
+else test_fail "e(b) the fit's, e(V_modelbased) the robust V; estat bootstrap and replay" "ok `ok' (prefix summaries `worst') estat `rc1' replay `rc2'"
 
-* mse: the variance about e(b)
+* mse: the variance about e(b), as the prefix's mse around ppmlhdfe
+bootstrap _b, reps(30) seed(43) mse nodots: ppmlhdfe y x1 x2, absorb(id t)
+matrix Vpf = e(V)
 cppmlhdfe y x1 x2, absorb(id t) vce(bootstrap, reps(30) seed(43) nodots)
 matrix Vd = e(V)
 cppmlhdfe y x1 x2, absorb(id t) vce(bootstrap, reps(30) seed(43) mse nodots)
 matrix Vm = e(V)
 matrix bias = e(bias)
 local x = Vm[1, 1] - Vd[1, 1] * 29 / 30 - bias[1, 1]^2
-if abs(`x') < 1e-12 * Vm[1, 1] test_pass "mse: V = (R-1)/R V + bias^2"
-else test_fail "mse" "difference `x'"
+if abs(`x') < 1e-12 * Vm[1, 1] & mreldif(Vm, Vpf) < 1e-6 test_pass "mse: V = (R-1)/R V + bias^2"
+else test_fail "mse: V = (R-1)/R V + bias^2" "difference `x'; prefix mreldif `=mreldif(Vm, Vpf)'"
 
 * fweights with clusters: the bootstrap of the expanded data, whose clusters
 * are drawn with all their copies (the prefix, same seed and draws). Each
@@ -126,22 +143,28 @@ expand fw
 tempfile bsr
 bootstrap _b, reps(25) seed(45) cluster(cl) nodots saving(`bsr', double): cppmlhdfe y x1 x2, absorb(id t) nolog
 matrix V2 = e(V)
-if mreldif(V1, V2) < 1e-8 test_pass "fweighted clusters: e(V) equals the prefix on the expanded data"
-else test_fail "fweighted clusters" "mreldif `=mreldif(V1, V2)'"
+bootstrap _b, reps(25) seed(45) cluster(cl) nodots saving(`bsr', double replace): ppmlhdfe y x1 x2, absorb(id t)
+matrix V3 = e(V)
+if mreldif(V1, V2) < 1e-8 & mreldif(V1, V3) < 1e-6 test_pass "fweighted clusters: e(V) equals the prefix on the expanded data"
+else test_fail "fweighted clusters: e(V) equals the prefix on the expanded data" "mreldif `=mreldif(V1, V2)' (ppmlhdfe `=mreldif(V1, V3)')"
 
 * fweighted rows: the observations they stand for are drawn, and a row
 * weighs what was drawn of it (drawing each row as one unit weighted by its
-* fweight gave an SE 3.7 times the expanded data's here)
+* fweight gave an SE 3.7 times the expanded data's here). The draws are
+* bsample's on the expanded data in expand's order, so the replicates are the
+* prefix's there, around ppmlhdfe.
 sysuse auto, clear
 gen fw = cond(mod(_n, 4) == 0, 30, 1)
 cppmlhdfe price mpg weight [fw=fw], absorb(foreign) vce(bootstrap, reps(300) seed(1) nodots)
-local bias = el(e(bias), 1, 1)
-local se = _se[mpg]
+matrix V1 = e(V)
+matrix B1 = e(b_bs)
+local s1 = c(rngstate)
 expand fw
-cppmlhdfe price mpg weight, absorb(foreign) vce(bootstrap, reps(300) seed(1) nodots)
-if abs(`bias') < 4 * `se' / sqrt(300) & abs(`se' / _se[mpg] - 1) < 0.2 ///
+bootstrap _b, reps(300) seed(1) nodots: ppmlhdfe price mpg weight, absorb(foreign)
+local s2 = c(rngstate)
+if mreldif(V1, e(V)) < 1e-6 & mreldif(B1, e(b_bs)) < 1e-6 & "`s1'" == "`s2'" ///
     test_pass "fweighted rows: replicates centered on e(b), SEs as the expanded data's"
-else test_fail "fweighted rows" "bias `bias' se `se' vs expanded `=_se[mpg]'"
+else test_fail "fweighted rows: replicates centered on e(b), SEs as the expanded data's" "V `=mreldif(V1, e(V))' b_bs `=mreldif(B1, e(b_bs))' rng `=("`s1'" == "`s2'")'"
 
 * Refusals
 foreach bad in "absorb(id t) vce(bootstrap, seed(1)) tagsep(ts)" ///

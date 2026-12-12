@@ -113,13 +113,3 @@ def documentation_errors():
                 if f'"{name}##{required}"' not in text:
                     errors.append(f"build/{name}.sthlp: missing {required} navigation")
     return errors
-
-
-def test_documentation():
-    errors = documentation_errors()
-    assert not errors, "\n".join(errors)
-
-
-if __name__ == "__main__":
-    test_documentation()
-    print("Documentation links, tables, command index, and help navigation checked")

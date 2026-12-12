@@ -191,7 +191,7 @@ the plugin reports another protocol, or none, the loader stops with r(9) before
 the caller changes data or files, and asks the user to reinstall ctools and
 restart Stata. Change the protocol in `config/release.json` whenever an ado-to-plugin
 argument or result format changes. The `loader` case in
-`tests/stata/shared/ctools_loader.do` covers mismatched, missing and damaged plugins.
+`tests/stata/commands/ctools/loader.do` covers mismatched, missing and damaged plugins.
 The loader is not rclass and leaves the caller's `r()` in place; it returns the
 plugin file and identity in the caller's locals `__ctools_plugin`,
 `__ctools_plugin_version`, `__ctools_plugin_revision` and
@@ -418,7 +418,7 @@ the pthread count or CPU count. OpenMP loops must cover every row even when the
 runtime supplies fewer threads than requested. Sorting runs with one worker
 when OpenMP is disabled.
 
-The tests under `tests/stata/shared/` and
+`tests/stata/commands/ctools/threads.do` and
 `tests/c/sort/test_sort.py` check these behaviors. The C test
 accepts `CTOOLS_TEST_OPENMP_PREFIX` to test a limited number of OpenMP workers
 and `CTOOLS_SANITIZERS` (see [Testing data transfers](RUNTIME.md#testing-data-transfers)).

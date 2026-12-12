@@ -16,16 +16,24 @@ foreach layout in sorted interleaved {
     if "`layout'"=="sorted" sort g row
     else sort row g
     foreach threads in 1 4 {
-        cegen double got = mdev(x), by(g) threads(`threads')
-        assert got==expected | reldif(got,expected)<1e-14
-        drop got
+        capture noisily {
+            cegen double got = mdev(x), by(g) threads(`threads')
+            assert got==expected | reldif(got,expected)<1e-14
+        }
+        if _rc test_fail "mdev(x), by(g) with overflowing sums, `layout', threads(`threads')" "r(`=_rc')"
+        else test_pass "mdev(x), by(g) with overflowing sums, `layout', threads(`threads')"
+        capture drop got
     }
 }
 foreach group in 1 2 3 4 5 6 {
     preserve
     keep if g==`group'
-    cegen double got = mdev(x)
-    assert got==expected | reldif(got,expected)<1e-14
+    capture noisily {
+        cegen double got = mdev(x)
+        assert got==expected | reldif(got,expected)<1e-14
+    }
+    if _rc test_fail "mdev(x) of group `group' alone" "r(`=_rc')"
+    else test_pass "mdev(x) of group `group' alone"
     restore
 }
 * Cross the worker threshold as well: normal and overflowing groups share
@@ -35,9 +43,13 @@ foreach layout in sorted interleaved {
     if "`layout'"=="sorted" sort g row
     else sort row g
     foreach threads in 1 4 {
-        cegen double got = mdev(x), by(g) threads(`threads')
-        assert got==expected | reldif(got,expected)<1e-14
-        drop got
+        capture noisily {
+            cegen double got = mdev(x), by(g) threads(`threads')
+            assert got==expected | reldif(got,expected)<1e-14
+        }
+        if _rc test_fail "mdev(x), by(g) with overflowing sums, 240,000 rows, `layout', threads(`threads')" "r(`=_rc')"
+        else test_pass "mdev(x), by(g) with overflowing sums, 240,000 rows, `layout', threads(`threads')"
+        capture drop got
     }
 }
 
@@ -50,14 +62,18 @@ generate double x = cond(g,8e307,-8e307)
 foreach layout in interleaved sorted {
     if "`layout'"=="sorted" sort g
     foreach type in float double {
-        cegen `type' med = median(x), by(g)
-        cegen `type' mad = mad(x), by(g)
-        cegen `type' iqr = iqr(x), by(g)
-        cegen `type' sd = sd(x), by(g)
-        if "`type'"=="double" assert med==x
-        else assert missing(med)
-        assert mad==0 & iqr==0 & missing(sd)
-        drop med mad iqr sd
+        capture noisily {
+            cegen `type' med = median(x), by(g)
+            cegen `type' mad = mad(x), by(g)
+            cegen `type' iqr = iqr(x), by(g)
+            cegen `type' sd = sd(x), by(g)
+            if "`type'"=="double" assert med==x
+            else assert missing(med)
+            assert mad==0 & iqr==0 & missing(sd)
+        }
+        if _rc test_fail "median, mad, iqr and sd by(g) of 8e307 and -8e307, `layout', `type'" "r(`=_rc')"
+        else test_pass "median, mad, iqr and sd by(g) of 8e307 and -8e307, `layout', `type'"
+        capture drop med mad iqr sd
     }
 }
 
@@ -70,18 +86,28 @@ foreach fn in mean total {
     quietly summarize x, meanonly
     egen double ref=`fn'(x) if x<r(mean) & x>=sqrt(r(min))
     quietly summarize x, meanonly
-    cegen double got=`fn'(x) if x<r(mean) & x>=sqrt(r(min))
-    assert got==ref
-    drop got ref
+    capture noisily {
+        cegen double got=`fn'(x) if x<r(mean) & x>=sqrt(r(min))
+        assert got==ref
+    }
+    if _rc test_fail "`fn'(x) if naming r() matches egen" "r(`=_rc')"
+    else test_pass "`fn'(x) if naming r() matches egen"
+    capture drop got
+    drop ref
     quietly summarize x, meanonly
     local cutoff=r(mean)
     egen double ref=`fn'(x) if x<`cutoff'
-    cegen double got=`fn'(x) if x<`cutoff'
-    assert got==ref
-    if "`fn'"=="mean" assert got==3 in 1/5
-    else assert got==15 in 1/5
-    assert missing(got) in 6/10
-    drop got ref
+    capture noisily {
+        cegen double got=`fn'(x) if x<`cutoff'
+        assert got==ref
+        if "`fn'"=="mean" assert got==3 in 1/5
+        else assert got==15 in 1/5
+        assert missing(got) in 6/10
+    }
+    if _rc test_fail "`fn'(x) if with a fixed cutoff matches egen" "r(`=_rc')"
+    else test_pass "`fn'(x) if with a fixed cutoff matches egen"
+    capture drop got
+    drop ref
 }
 
 * Row functions and ungrouped MAD also retain representable results when
@@ -94,32 +120,54 @@ foreach type in float double {
     egen `type' native_mean=rowmean(a b)
     egen `type' native_sd=rowsd(a b)
     egen `type' native_mad=mad(a)
-    cegen `type' got_mean=rowmean(a b)
-    cegen `type' got_sd=rowsd(a b)
-    cegen `type' got_mad=mad(a)
-    assert missing(native_mean) & missing(native_sd) & missing(native_mad)
-    if "`type'"=="double" assert got_mean==8e307
-    else assert missing(got_mean)
-    assert got_sd==0 & got_mad==0
-    drop native_* got_*
+    capture noisily {
+        cegen `type' got_mean=rowmean(a b)
+        cegen `type' got_sd=rowsd(a b)
+        cegen `type' got_mad=mad(a)
+        assert missing(native_mean) & missing(native_sd) & missing(native_mad)
+        if "`type'"=="double" assert got_mean==8e307
+        else assert missing(got_mean)
+        assert got_sd==0 & got_mad==0
+    }
+    if _rc test_fail "rowmean, rowsd and mad of 8e307 keep representable results, `type'" "r(`=_rc')"
+    else test_pass "rowmean, rowsd and mad of 8e307 keep representable results, `type'"
+    capture drop native_* got_*
 }
 replace b=-8e307
-cegen double got=rowmean(a b)
-assert got==0
-drop got
+capture noisily {
+    cegen double got=rowmean(a b)
+    assert got==0
+}
+if _rc test_fail "rowmean of 8e307 and -8e307 is 0" "r(`=_rc')"
+else test_pass "rowmean of 8e307 and -8e307 is 0"
+capture drop got
 replace b=.
-cegen double got=rowmean(a b)
-cegen double sd=rowsd(a b)
-assert got==a & missing(sd)
-drop got sd
+capture noisily {
+    cegen double got=rowmean(a b)
+    cegen double sd=rowsd(a b)
+    assert got==a & missing(sd)
+}
+if _rc test_fail "rowmean and rowsd of 8e307 and a missing value" "r(`=_rc')"
+else test_pass "rowmean and rowsd of 8e307 and a missing value"
+capture drop got sd
 replace a=.
-cegen double got=rowmean(a b)
-assert missing(got)
-drop got
+capture noisily {
+    cegen double got=rowmean(a b)
+    assert missing(got)
+}
+if _rc test_fail "rowmean of missing values is missing" "r(`=_rc')"
+else test_pass "rowmean of missing values is missing"
+capture drop got
 replace a=8e307
 replace b=8e307
 generate double c=8e307
-cegen double got=rowmean(a b c)
-assert missing(got) // true IEEE overflow is not promised a finite result
+* true IEEE overflow is not promised a finite result
+capture noisily {
+    cegen double got=rowmean(a b c)
+    assert missing(got)
+}
+if _rc test_fail "rowmean whose sum overflows is missing" "r(`=_rc')"
+else test_pass "rowmean whose sum overflows is missing"
 
-global CTOOLS_TEST_COMPLETE "asserts"
+print_summary "cegen numerics"
+global CTOOLS_TEST_COMPLETE "checks"

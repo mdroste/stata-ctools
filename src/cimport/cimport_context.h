@@ -57,6 +57,8 @@ typedef struct {
     CImportColumnType type;
     int max_strlen;
     int inference_width;
+    uint64_t pre_range_bytes; /* text bytes of the rows between an explicit header and rowrange() */
+    int pre_range_width;      /* the widest of those rows' values */
     bool use_strl;
     CImportNumericSubtype num_subtype;
     bool is_integer;
@@ -130,6 +132,7 @@ typedef struct CImportContext {
     char delimiter;
     char quote_char;
     bool has_header;
+    size_t pre_range_rows;  /* rows between an explicit header and rowrange(): in native's mean width */
     int header_row;         /* 1-based row number for header (1 = first row, 0 = no header) */
     int skip_rows;          /* Number of rows to skip at start of file */
     size_t first_row_offset; /* File offset of the first row read: header or first data row */

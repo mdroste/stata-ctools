@@ -1,4 +1,5 @@
-/* Regression contracts for SEP22_ASTRA_AUDIT.md. No network data required. */
+* Duplicate keys where the merge type forbids them: cmerge fails with merge's
+* r(459) and leaves the master exactly as merge does (values and metadata)
 do tests/stata/lib/validate_setup.do
 capture noisily {
     tempfile using_data
@@ -18,8 +19,8 @@ capture noisily {
             gen long row = _n
             quietly datasignature
             local before "`r(datasignature)'"
-            capture cmerge `relation' id using `using_data'
-            assert _rc == 459
+            merge_vs_cmerge `relation' id using `using_data'
+            assert `cm_rc' == 459
             quietly datasignature
             assert "`r(datasignature)'" == "`before'"
         }
@@ -30,14 +31,13 @@ capture noisily {
     gen str5 key = ""
     gen row = _n
     save `using_data', replace
-    capture cmerge 1:1 key using `using_data'
-    assert _rc == 459
+    merge_vs_cmerge 1:1 key using `using_data'
+    assert `cm_rc' == 459
     assert _N == 2 & row == _n
 }
 if _rc test_fail "S01 merge cardinality and rollback" "r(`=_rc')"
 else test_pass "S01 merge cardinality and rollback"
 print_summary "rollback"
-if $TESTS_FAILED > 0 exit 9
 
 * Reached only after the complete component script.
     global CTOOLS_TEST_COMPLETE "checks"

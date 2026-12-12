@@ -58,52 +58,44 @@ quietly {
 
 noi di as text "Running creghdfe fevce(bootstrap) checks..."
 
-capture which reghdfe
-if _rc test_skip "creghdfe fevce oracle" "reghdfe is not installed"
-else {
-    print_section "Fixed-effect standard errors against the oracle"
+* One effect, cluster bootstrap; some levels drop out of replicates
+sysuse auto, clear
+gen cl = mod(_n * 7, 11)
+creghdfe price mpg weight, absorb(rep78, savefe) ///
+    fevce(bootstrap, reps(25) seed(21) cluster(cl) draws(stata) nreps dse(dse) nodots)
+local fe_reps = e(fe_N_reps)
+keep if e(sample)
+keep price mpg weight rep78 cl __hdfe1__ __fese1__ __fenrep1__ dse
+set seed 21
+bsref_draws, reps(25) generate(m) cluster(cl)
+_fe_oracle, reps(25) absorb(rep78) model(price mpg weight)
+count if reldif(__fese1__, o_se1) > 1e-6 | __fenrep1__ != o_n1 | reldif(dse, o_dse) > 1e-6
+if r(N) == 0 & `fe_reps' == 25 ///
+    test_pass "one effect: SE, valid replicates and d's SE equal the oracle"
+else test_fail "one effect" "`r(N)' rows differ"
 
-    * One effect, cluster bootstrap; some levels drop out of replicates
-    sysuse auto, clear
-    gen cl = mod(_n * 7, 11)
-    creghdfe price mpg weight, absorb(rep78, savefe) ///
-        fevce(bootstrap, reps(25) seed(21) cluster(cl) draws(stata) nreps dse(dse) nodots)
-    local fe_reps = e(fe_N_reps)
-    keep if e(sample)
-    keep price mpg weight rep78 cl __hdfe1__ __fese1__ __fenrep1__ dse
-    set seed 21
-    bsref_draws, reps(25) generate(m) cluster(cl)
-    _fe_oracle, reps(25) absorb(rep78) model(price mpg weight)
-    count if reldif(__fese1__, o_se1) > 1e-6 | __fenrep1__ != o_n1 | reldif(dse, o_dse) > 1e-6
-    if r(N) == 0 & `fe_reps' == 25 ///
-        test_pass "one effect: SE, valid replicates and d's SE equal the oracle"
-    else test_fail "one effect" "`r(N)' rows differ"
-
-    * Two crossed effects, observation bootstrap, aweights
-    clear
-    set seed 99
-    set obs 320
-    gen id = ceil(_n / 8)
-    gen yr = mod(_n - 1, 8) + 1
-    gen x = rnormal() + id / 40
-    gen w = 0.5 + runiform()
-    gen y = 0.4 * x + id / 10 + yr / 5 + rnormal()
-    creghdfe y x [aw=w], absorb(id yr, savefe) ///
-        fevce(bootstrap, reps(20) seed(22) draws(stata) nreps dse(dse) nodots)
-    local warned = e(fe_norm_warning)
-    local splits = e(fe_split_reps)
-    keep if e(sample)
-    set seed 22
-    bsref_draws, reps(20) generate(m)
-    _fe_oracle, reps(20) absorb(id yr) model(y x) weight(w)
-    count if reldif(__fese1__, o_se1) > 1e-6 | reldif(__fese2__, o_se2) > 1e-6 | ///
-        __fenrep1__ != o_n1 | __fenrep2__ != o_n2 | reldif(dse, o_dse) > 1e-6
-    if r(N) == 0 & `warned' == 1 & `splits' == 0 ///
-        test_pass "two effects: per-level and d SEs equal the oracle; normalization warning set"
-    else test_fail "two effects" "`r(N)' rows differ; warning `warned'; splits `splits'"
-}
-
-print_section "Modes, outputs and errors"
+* Two crossed effects, observation bootstrap, aweights
+clear
+set seed 99
+set obs 320
+gen id = ceil(_n / 8)
+gen yr = mod(_n - 1, 8) + 1
+gen x = rnormal() + id / 40
+gen w = 0.5 + runiform()
+gen y = 0.4 * x + id / 10 + yr / 5 + rnormal()
+creghdfe y x [aw=w], absorb(id yr, savefe) ///
+    fevce(bootstrap, reps(20) seed(22) draws(stata) nreps dse(dse) nodots)
+local warned = e(fe_norm_warning)
+local splits = e(fe_split_reps)
+keep if e(sample)
+set seed 22
+bsref_draws, reps(20) generate(m)
+_fe_oracle, reps(20) absorb(id yr) model(y x) weight(w)
+count if reldif(__fese1__, o_se1) > 1e-6 | reldif(__fese2__, o_se2) > 1e-6 | ///
+    __fenrep1__ != o_n1 | __fenrep2__ != o_n2 | reldif(dse, o_dse) > 1e-6
+if r(N) == 0 & `warned' == 1 & `splits' == 0 ///
+    test_pass "two effects: per-level and d SEs equal the oracle; normalization warning set"
+else test_fail "two effects" "`r(N)' rows differ; warning `warned'; splits `splits'"
 
 * Both targets from one set of replicates: e(V) as with vce(bootstrap) alone,
 * the SEs as with fevce(bootstrap) alone

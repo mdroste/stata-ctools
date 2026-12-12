@@ -1,34 +1,107 @@
-* validate_cdestring.do
-* Comprehensive validation tests for cdestring vs native Stata destring
-* Tests all options, data types, and edge cases
-* cdestring: C-accelerated string to numeric conversion
-* Syntax: cdestring varlist [if] [in], {generate(newvarlist) | replace}
-* [ignore("chars") force float percent dpcomma verbose threads(#)]
-
-* Load setup (works from project root or tests dir)
+* cdestring against destring: every option, data types, if and in, edge
+* cases, return codes and messages.
 do "tests/stata/lib/validate_setup.do"
+do "tests/stata/lib/logged_output.do"
+
+* _cds_values strW name "v1" "v2" ...: new data holding one string variable
+* with one observation per value (clear, set obs, generate, replace ... in #)
+capture program drop _cds_values
+program define _cds_values
+    gettoken type 0 : 0
+    gettoken name 0 : 0
+    clear
+    local n : word count `0'
+    quietly set obs `n'
+    quietly gen `type' `name' = ""
+    forvalues i = 1/`n' {
+        quietly replace `name' = `"`: word `i' of `0''"' in `i'
+    }
+end
+
+* _cds_vs_destring "name" rc "outputs" "sources" [, qualifier(if/in) options]:
+* the cdestring call that wrote outputs from sources returned rc. It must have
+* succeeded, and each output must have the storage type of destring's output
+* (same options, run on the whole variable) and its values: in every row, or
+* with qualifier(), in the rows it selects and system missing in the others.
+capture program drop _cds_vs_destring
+program define _cds_vs_destring
+    gettoken name 0 : 0
+    gettoken rc 0 : 0
+    gettoken outs 0 : 0
+    gettoken srcs 0 : 0
+    syntax [, QUALifier(string asis) *]
+    if `rc' {
+        test_fail "`name'" "cdestring r(`rc')"
+        exit
+    }
+    tempvar sel
+    quietly gen byte `sel' = 1
+    if `"`qualifier'"' != "" {
+        quietly replace `sel' = 0
+        quietly replace `sel' = 1 `qualifier'
+    }
+    local why ""
+    local k = 0
+    foreach out of local outs {
+        local ++k
+        local src : word `k' of `srcs'
+        tempvar ref
+        capture destring `src', generate(`ref') `options'
+        if _rc {
+            local why "`why' destring of `src' r(`=_rc')"
+            continue
+        }
+        if "`: type `out''" != "`: type `ref''" {
+            local why "`why' `out' is `: type `out'', destring makes `: type `ref''"
+        }
+        quietly count if `out' != cond(`sel', `ref', .)
+        if r(N) local why "`why' `out' differs in `r(N)' rows"
+        drop `ref'
+    }
+    if "`why'" == "" test_pass "`name'"
+    else test_fail "`name'" "`why'"
+end
+
+* _cds_same_run "name" rc : arguments: destring and cdestring with the same
+* arguments on the same input both exit with r(rc) and leave the same data
+* (variables, order, storage types, values)
+capture program drop _cds_same_run
+program define _cds_same_run
+    gettoken name 0 : 0
+    gettoken want 0 : 0
+    gettoken colon 0 : 0
+    tempfile input ref
+    quietly save `"`input'"'
+    capture destring `0'
+    local rc_s = _rc
+    local meta_s ""
+    foreach v of varlist _all {
+        local meta_s "`meta_s' `v':`: type `v''"
+    }
+    quietly save `"`ref'"'
+    quietly use `"`input'"', clear
+    capture cdestring `0'
+    local rc_c = _rc
+    local meta_c ""
+    foreach v of varlist _all {
+        local meta_c "`meta_c' `v':`: type `v''"
+    }
+    local why ""
+    if `rc_s' != `want' local why "destring r(`rc_s'), expected r(`want')"
+    else if `rc_c' != `rc_s' local why "cdestring r(`rc_c'), destring r(`rc_s')"
+    else if "`meta_c'" != "`meta_s'" local why "variables [`meta_c'] vs destring's [`meta_s']"
+    else {
+        capture cf _all using `"`ref'"'
+        if _rc local why "data differ from destring's"
+    }
+    quietly use `"`input'"', clear
+    if "`why'" == "" test_pass "`name'"
+    else test_fail "`name'" "`why'"
+end
 
 quietly {
 
-noi di as text "Running validation tests for cdestring..."
-
-* SECTION 1: Plugin functionality check
-print_section "Plugin Check"
-
-clear
-set obs 10
-gen str10 numstr = string(_n)
-capture noisily cdestring numstr, generate(numval)
-if _rc != 0 {
-    test_fail "cdestring plugin load" "plugin returned error `=_rc'"
-    print_summary "cdestring"
-    exit 1
-}
-test_pass "cdestring plugin loads and runs"
-drop numval
-
-* SECTION 2: Basic functionality (10 tests)
-print_section "Basic Functionality"
+* SECTION 2: Basic functionality
 
 * Test 2.1: Basic conversion creates numeric variable
 clear
@@ -66,38 +139,8 @@ clear
 set obs 1
 gen str10 x = "42"
 cdestring x, generate(x_num)
-if x_num[1] == 42 test_pass "single observation"
-else test_fail "single observation" "got `=x_num[1]'"
-
-* Test 2.5: verbose option
-clear
-set obs 10
-gen str10 x = string(_n)
-capture cdestring x, generate(x_num_c) verbose
-local rc_c = _rc
-capture destring x, generate(x_num_s)
-local rc_s = _rc
-if `rc_c' != 0 | `rc_s' != 0 {
-    test_fail "verbose option" "cdestring rc=`rc_c', destring rc=`rc_s'"
-}
-else {
-    assert_var_equal x_num_c x_num_s $DEFAULT_SIGFIGS "verbose option"
-}
-
-* Test 2.6: threads option
-clear
-set obs 100
-gen str10 x = string(_n)
-capture cdestring x, generate(x_num_c) threads(2)
-local rc_c = _rc
-capture destring x, generate(x_num_s)
-local rc_s = _rc
-if `rc_c' != 0 | `rc_s' != 0 {
-    test_fail "threads(2) option" "cdestring rc=`rc_c', destring rc=`rc_s'"
-}
-else {
-    assert_var_equal x_num_c x_num_s $DEFAULT_SIGFIGS "threads(2) option"
-}
+if x_num[1] == 42 test_pass "single observation: value 42"
+else test_fail "single observation: value 42" "got `=x_num[1]'"
 
 * Test 2.7: Negative numbers
 clear
@@ -114,18 +157,9 @@ gen str10 x = string(_n - 25)
 assert_same_destring x, testname("vs destring: negative integers") generate(x)
 
 * Test 2.9: Decimals
-clear
-set obs 5
-gen str20 x = ""
-replace x = "1.5" in 1
-replace x = "2.25" in 2
-replace x = "3.125" in 3
-replace x = "0.001" in 4
-replace x = "-99.99" in 5
-cdestring x, generate(x_num)
-local pass = (abs(x_num[1] - 1.5) < $DEFAULT_TOL) & (abs(x_num[3] - 3.125) < $DEFAULT_TOL)
-if `pass' test_pass "decimal numbers"
-else test_fail "decimal numbers" "wrong values"
+_cds_values str20 x "1.5" "2.25" "3.125" "0.001" "-99.99"
+capture cdestring x, generate(x_num)
+_cds_vs_destring "decimal numbers" `=_rc' "x_num" "x"
 
 * Test 2.10: Compare decimals with destring
 clear
@@ -133,8 +167,7 @@ set obs 100
 gen str20 x = string(_n / 7, "%20.10f")
 assert_same_destring x, testname("vs destring: decimal numbers") generate(x)
 
-* SECTION 3: Replace option (10 tests)
-print_section "Replace Option"
+* SECTION 3: Replace option
 
 * Test 3.1: Replace converts in place
 clear
@@ -185,31 +218,19 @@ clear
 set obs 50
 gen str10 x = string(_n)
 gen flag = mod(_n, 2)
-cdestring x if flag == 1, replace
-* Should only convert odd observations (flag==1)
-* Even observations (flag==0) become missing after replace
-count if missing(x) & flag == 0
-local n_missing = r(N)
-count if !missing(x) & flag == 1
-local n_converted = r(N)
-if `n_missing' == 25 & `n_converted' == 25 test_pass "replace with if condition"
-else test_fail "replace if" "missing=`n_missing' converted=`n_converted'"
+clonevar x0 = x
+capture cdestring x if flag == 1, replace
+* Odd observations (flag==1) are converted; even ones become missing
+_cds_vs_destring "replace with if condition" `=_rc' "x" "x0", qualifier(if flag == 1)
 
 * Test 3.8: Replace with in range
 clear
 set obs 100
 gen str10 x = string(_n)
-cdestring x in 1/50, replace
-* Only first 50 should be converted
-capture confirm numeric variable x
-if _rc == 0 {
-    count if !missing(x) in 1/50
-    if r(N) == 50 test_pass "replace with in range"
-    else test_fail "replace in" "wrong count"
-}
-else {
-    test_fail "replace in" "not converted"
-}
+clonevar x0 = x
+capture cdestring x in 1/50, replace
+* The first 50 are converted, the rest become missing
+_cds_vs_destring "replace with in range" `=_rc' "x" "x0", qualifier(in 1/50)
 
 * Test 3.9: Replace float option
 clear
@@ -226,8 +247,7 @@ set obs 50
 gen str20 x = string(_n / 2)
 assert_same_destring x, testname("vs destring: replace float") replace float
 
-* SECTION 4: Ignore option (10 tests)
-print_section "Ignore Option"
+* SECTION 4: Ignore option
 
 * Test 4.1: Ignore single character
 clear
@@ -244,14 +264,7 @@ gen str20 x = "$" + string(_n)
 assert_same_destring x, testname("vs destring: ignore $") generate(x) ignore("$")
 
 * Test 4.3: Ignore multiple characters
-clear
-set obs 5
-gen str30 x = ""
-replace x = "$1,000" in 1
-replace x = "$2,500" in 2
-replace x = "$10,000" in 3
-replace x = "$25,000" in 4
-replace x = "$100,000" in 5
+_cds_values str30 x "$1,000" "$2,500" "$10,000" "$25,000" "$100,000"
 cdestring x, generate(x_num) ignore("$,")
 * Should strip $ and , to get numeric values
 local pass = (x_num[1] == 1000) & (x_num[2] == 2500) & (x_num[3] == 10000)
@@ -259,36 +272,15 @@ if `pass' test_pass "ignore multiple characters"
 else test_fail "ignore multiple" "wrong values"
 
 * Test 4.4: Ignore comma in numbers
-clear
-set obs 5
-gen str20 x = ""
-replace x = "1,000" in 1
-replace x = "2,500" in 2
-replace x = "10,000" in 3
-replace x = "100,000" in 4
-replace x = "1,234,567" in 5
+_cds_values str20 x "1,000" "2,500" "10,000" "100,000" "1,234,567"
 assert_same_destring x, testname("vs destring: ignore comma") generate(x) ignore(",")
 
 * Test 4.5: Ignore space
-clear
-set obs 5
-gen str20 x = ""
-replace x = "1 000" in 1
-replace x = "2 500" in 2
-replace x = "10 000" in 3
-replace x = "100 000" in 4
-replace x = "1 234 567" in 5
+_cds_values str20 x "1 000" "2 500" "10 000" "100 000" "1 234 567"
 assert_same_destring x, testname("vs destring: ignore space") generate(x) ignore(" ")
 
 * Test 4.6: Ignore letters (force may be needed)
-clear
-set obs 5
-gen str20 x = ""
-replace x = "100kg" in 1
-replace x = "200kg" in 2
-replace x = "300kg" in 3
-replace x = "400kg" in 4
-replace x = "500kg" in 5
+_cds_values str20 x "100kg" "200kg" "300kg" "400kg" "500kg"
 assert_same_destring x, testname("vs destring: ignore kg") generate(x) ignore("kg")
 
 * Test 4.7: Ignore percent sign
@@ -304,14 +296,7 @@ gen str20 x = "$" + string(_n * 100)
 assert_same_destring x, testname("vs destring: ignore $ replace") replace ignore("$")
 
 * Test 4.9: Ignore parentheses (negative numbers)
-clear
-set obs 5
-gen str20 x = ""
-replace x = "(100)" in 1
-replace x = "(200)" in 2
-replace x = "300" in 3
-replace x = "(400)" in 4
-replace x = "500" in 5
+_cds_values str20 x "(100)" "(200)" "300" "(400)" "500"
 * Note: destring doesn't interpret () as negative, just strips them
 assert_same_destring x, testname("vs destring: ignore parens") generate(x) ignore("()")
 
@@ -321,18 +306,10 @@ set obs 20
 gen str10 x = string(_n)
 assert_same_destring x, testname("vs destring: empty ignore") generate(x) ignore("")
 
-* SECTION 5: Force option (10 tests)
-print_section "Force Option"
+* SECTION 5: Force option
 
 * Test 5.1: Force converts non-numeric to missing
-clear
-set obs 5
-gen str20 x = ""
-replace x = "100" in 1
-replace x = "abc" in 2
-replace x = "300" in 3
-replace x = "def" in 4
-replace x = "500" in 5
+_cds_values str20 x "100" "abc" "300" "def" "500"
 cdestring x, generate(x_num) force
 local pass = (x_num[1] == 100) & missing(x_num[2]) & (x_num[3] == 300) & missing(x_num[4])
 if `pass' test_pass "force converts non-numeric to missing"
@@ -362,14 +339,7 @@ replace x = "text" + string(_n) if mod(_n, 2) == 0
 assert_same_destring x, testname("vs destring: force mixed") generate(x) force
 
 * Test 5.5: Force with leading/trailing spaces
-clear
-set obs 5
-gen str20 x = ""
-replace x = " 100" in 1
-replace x = "200 " in 2
-replace x = " 300 " in 3
-replace x = "  400  " in 4
-replace x = "500" in 5
+_cds_values str20 x " 100" "200 " " 300 " "  400  " "500"
 assert_same_destring x, testname("vs destring: force spaces") generate(x) force
 
 * Test 5.6: Force with replace
@@ -393,39 +363,18 @@ count if x_num == real(x)
 if r(N) == 100 test_pass "force preserves valid numbers"
 else test_fail "force valid" "some values changed"
 
-* Test 5.9: Force with empty strings
-clear
-set obs 10
-gen str10 x = cond(mod(_n, 2) == 0, "", string(_n))
-assert_same_destring x, testname("vs destring: force empty") generate(x) force
-
 * Test 5.10: Force with special characters
-clear
-set obs 10
-gen str20 x = ""
-replace x = "100" in 1
-replace x = "200!" in 2
-replace x = "300" in 3
-replace x = "@400" in 4
-replace x = "500" in 5
-replace x = "600#" in 6
-replace x = "700" in 7
-replace x = "800*" in 8
-replace x = "900" in 9
-replace x = "1000" in 10
+_cds_values str20 x "100" "200!" "300" "@400" "500" "600#" "700" "800*" "900" "1000"
 assert_same_destring x, testname("vs destring: force special chars") generate(x) force
 
-* SECTION 6: Percent option (10 tests)
-print_section "Percent Option"
+* SECTION 6: Percent option
 
 * Test 6.1: Percent strips % and divides by 100
 clear
 set obs 5
 gen str10 x = string(_n * 10) + "%"
-cdestring x, generate(x_num) percent
-local pass = (abs(x_num[1] - 0.1) < $DEFAULT_TOL) & (abs(x_num[5] - 0.5) < $DEFAULT_TOL)
-if `pass' test_pass "percent option basic"
-else test_fail "percent option" "wrong values"
+capture cdestring x, generate(x_num) percent
+_cds_vs_destring "percent option basic" `=_rc' "x_num" "x", percent
 
 * Test 6.2: Compare percent with destring
 clear
@@ -434,14 +383,7 @@ gen str10 x = string(_n) + "%"
 assert_same_destring x, testname("vs destring: percent option") generate(x) percent
 
 * Test 6.3: Percent with decimals
-clear
-set obs 5
-gen str10 x = ""
-replace x = "10.5%" in 1
-replace x = "25.25%" in 2
-replace x = "50.125%" in 3
-replace x = "75.0%" in 4
-replace x = "99.99%" in 5
+_cds_values str10 x "10.5%" "25.25%" "50.125%" "75.0%" "99.99%"
 assert_same_destring x, testname("vs destring: percent decimal") generate(x) percent
 
 * Test 6.4: Percent with replace
@@ -466,14 +408,7 @@ gen str10 x = string(_n)
 assert_same_destring x, testname("vs destring: percent no %") generate(x) percent
 
 * Test 6.7: Percent with negative values
-clear
-set obs 5
-gen str10 x = ""
-replace x = "-10%" in 1
-replace x = "-25%" in 2
-replace x = "0%" in 3
-replace x = "50%" in 4
-replace x = "-100%" in 5
+_cds_values str10 x "-10%" "-25%" "0%" "50%" "-100%"
 assert_same_destring x, testname("vs destring: percent negative") generate(x) percent
 
 * Test 6.8: Percent with force
@@ -486,37 +421,20 @@ assert_same_destring x, testname("vs destring: percent force") generate(x) perce
 clear
 set obs 5
 gen str10 x = "100%"
-cdestring x, generate(x_num) percent
-if abs(x_num[1] - 1.0) < $DEFAULT_TOL test_pass "100% converts to 1.0"
-else test_fail "100% value" "got `=x_num[1]'"
+capture cdestring x, generate(x_num) percent
+if _rc == 0 & x_num[1] == 1 _cds_vs_destring "100% converts to 1.0" 0 "x_num" "x", percent
+else test_fail "100% converts to 1.0" "r(`=_rc'), got `=x_num[1]'"
 
 * Test 6.10: Percent with small values
-clear
-set obs 5
-gen str10 x = ""
-replace x = "0.1%" in 1
-replace x = "0.01%" in 2
-replace x = "0.001%" in 3
-replace x = "1%" in 4
-replace x = "0.5%" in 5
+_cds_values str10 x "0.1%" "0.01%" "0.001%" "1%" "0.5%"
 assert_same_destring x, testname("vs destring: percent small") generate(x) percent
 
-* SECTION 7: dpcomma option (10 tests)
-print_section "dpcomma Option"
+* SECTION 7: dpcomma option
 
 * Test 7.1: dpcomma uses comma as decimal point
-clear
-set obs 5
-gen str10 x = ""
-replace x = "1,5" in 1
-replace x = "2,25" in 2
-replace x = "3,125" in 3
-replace x = "10,0" in 4
-replace x = "0,5" in 5
-cdestring x, generate(x_num) dpcomma
-local pass = (abs(x_num[1] - 1.5) < $DEFAULT_TOL) & (abs(x_num[3] - 3.125) < $DEFAULT_TOL)
-if `pass' test_pass "dpcomma basic"
-else test_fail "dpcomma option" "wrong values"
+_cds_values str10 x "1,5" "2,25" "3,125" "10,0" "0,5"
+capture cdestring x, generate(x_num) dpcomma
+_cds_vs_destring "dpcomma basic" `=_rc' "x_num" "x", dpcomma
 
 * Test 7.2: Compare dpcomma with destring
 clear
@@ -525,14 +443,7 @@ gen str20 x = subinstr(string(_n / 3, "%10.3f"), ".", ",", 1)
 assert_same_destring x, testname("vs destring: dpcomma option") generate(x) dpcomma
 
 * Test 7.3: dpcomma with negative numbers
-clear
-set obs 5
-gen str10 x = ""
-replace x = "-1,5" in 1
-replace x = "-2,25" in 2
-replace x = "0,0" in 3
-replace x = "1,5" in 4
-replace x = "-0,5" in 5
+_cds_values str10 x "-1,5" "-2,25" "0,0" "1,5" "-0,5"
 assert_same_destring x, testname("vs destring: dpcomma negative") generate(x) dpcomma
 
 * Test 7.4: dpcomma with replace
@@ -556,36 +467,17 @@ gen str20 x = cond(mod(_n, 3) == 0, "abc", subinstr(string(_n / 2, "%10.2f"), ".
 assert_same_destring x, testname("vs destring: dpcomma force") generate(x) dpcomma force
 
 * Test 7.7: dpcomma with ignore (period as thousand separator)
-clear
-set obs 5
-gen str20 x = ""
-replace x = "1.000,50" in 1
-replace x = "2.500,25" in 2
-replace x = "10.000,00" in 3
-replace x = "100.000,99" in 4
-replace x = "1.234.567,89" in 5
+_cds_values str20 x "1.000,50" "2.500,25" "10.000,00" "100.000,99" "1.234.567,89"
 assert_same_destring x, testname("vs destring: dpcomma + ignore .") generate(x) dpcomma ignore(".")
 
 * Test 7.8: dpcomma zero
-clear
-set obs 3
-gen str10 x = ""
-replace x = "0,0" in 1
-replace x = "0,00" in 2
-replace x = "0,000" in 3
+_cds_values str10 x "0,0" "0,00" "0,000"
 cdestring x, generate(x_num) dpcomma
 if x_num[1] == 0 & x_num[2] == 0 & x_num[3] == 0 test_pass "dpcomma zero values"
 else test_fail "dpcomma zero" "not zero"
 
 * Test 7.9: dpcomma with percent
-clear
-set obs 5
-gen str10 x = ""
-replace x = "10,5%" in 1
-replace x = "25,25%" in 2
-replace x = "50,0%" in 3
-replace x = "75,75%" in 4
-replace x = "99,99%" in 5
+_cds_values str10 x "10,5%" "25,25%" "50,0%" "75,75%" "99,99%"
 assert_same_destring x, testname("vs destring: dpcomma percent") generate(x) dpcomma percent
 
 * Test 7.10: Compare standard decimal with dpcomma
@@ -597,37 +489,26 @@ gen str20 x_dot = string(_n / 7, "%10.4f")
 gen str20 x_comma = subinstr(x_dot, ".", ",", 1)
 destring x_dot, generate(x_dot_num)
 cdestring x_comma, generate(x_comma_num) dpcomma
-count if abs(x_dot_num - x_comma_num) > $DEFAULT_TOL
-if r(N) == 0 test_pass "dpcomma equals standard decimal"
-else test_fail "dpcomma vs dot" "values differ"
+count if x_dot_num != x_comma_num
+if r(N) == 0 & "`: type x_dot_num'" == "`: type x_comma_num'" test_pass "dpcomma equals standard decimal"
+else test_fail "dpcomma equals standard decimal" "`r(N)' values differ; types `: type x_dot_num' and `: type x_comma_num'"
 
-* SECTION 8: if/in conditions (10 tests)
-print_section "if/in Conditions"
+* SECTION 8: if/in conditions
 
 * Test 8.1: if condition subset
 clear
 set obs 100
 gen str10 x = string(_n)
 gen flag = (_n > 50)
-cdestring x if flag == 1, generate(x_num)
-count if !missing(x_num) & flag == 1
-local n_conv = r(N)
-count if missing(x_num) & flag == 0
-local n_miss = r(N)
-if `n_conv' == 50 & `n_miss' == 50 test_pass "if condition subset"
-else test_fail "if condition" "wrong pattern"
+capture cdestring x if flag == 1, generate(x_num)
+_cds_vs_destring "if condition subset" `=_rc' "x_num" "x", qualifier(if flag == 1)
 
 * Test 8.2: in range
 clear
 set obs 100
 gen str10 x = string(_n)
-cdestring x in 1/30, generate(x_num)
-count if !missing(x_num) in 1/30
-local in_range = r(N)
-count if missing(x_num) in 31/100
-local out_range = r(N)
-if `in_range' == 30 & `out_range' == 70 test_pass "in range"
-else test_fail "in range" "wrong counts"
+capture cdestring x in 1/30, generate(x_num)
+_cds_vs_destring "in range" `=_rc' "x_num" "x", qualifier(in 1/30)
 
 * Test 8.3: if condition works correctly (destring doesn't support if/in)
 clear
@@ -635,90 +516,63 @@ set seed 12345
 set obs 100
 gen str10 x = string(_n)
 gen value = runiform()
-cdestring x if value > 0.5, generate(x_num)
-* Count how many observations match the condition
-count if value > 0.5
-local n_expected = r(N)
-count if !missing(x_num)
-local n_converted = r(N)
-if `n_converted' == `n_expected' test_pass "if condition filters observations"
-else test_fail "if condition" "expected `n_expected' converted, got `n_converted'"
+capture cdestring x if value > 0.5, generate(x_num)
+_cds_vs_destring "if condition filters observations" `=_rc' "x_num" "x", qualifier(if value > 0.5)
 
 * Test 8.4: in range works correctly
 clear
 set obs 100
 gen str10 x = string(_n)
-cdestring x in 20/80, generate(x_num)
-count if !missing(x_num) in 20/80
-local in_range = r(N)
-count if missing(x_num) in 1/19
-local miss_before = r(N)
-count if missing(x_num) in 81/100
-local miss_after = r(N)
-if `in_range' == 61 & `miss_before' == 19 & `miss_after' == 20 test_pass "in range works correctly"
-else test_fail "in range" "in=`in_range' miss_before=`miss_before' miss_after=`miss_after'"
+capture cdestring x in 20/80, generate(x_num)
+_cds_vs_destring "in range works correctly" `=_rc' "x_num" "x", qualifier(in 20/80)
 
 * Test 8.5: Combined if and in
 clear
 set obs 100
 gen str10 x = string(_n)
 gen flag = mod(_n, 3) == 0
-cdestring x if flag == 1 in 1/50, generate(x_num)
-* Should convert only obs 3,6,9,...,48 (multiples of 3 up to 50) = 16 values
-count if !missing(x_num)
-local n_converted = r(N)
-if `n_converted' == 16 test_pass "combined if and in"
-else test_fail "if+in" "expected 16, got `n_converted'"
+capture cdestring x if flag == 1 in 1/50, generate(x_num)
+* Only obs 3,6,9,...,48 (multiples of 3 up to 50) are converted
+_cds_vs_destring "combined if and in" `=_rc' "x_num" "x", qualifier(if flag == 1 in 1/50)
 
 * Test 8.6: Single observation in
 clear
 set obs 100
 gen str10 x = string(_n)
-cdestring x in 50/50, generate(x_num)
-count if !missing(x_num)
-if r(N) == 1 & x_num[50] == 50 test_pass "single observation in"
-else test_fail "single in" "wrong result"
+capture cdestring x in 50/50, generate(x_num)
+_cds_vs_destring "single observation in" `=_rc' "x_num" "x", qualifier(in 50/50)
 
 * Test 8.7: if that matches no observations
 clear
 set obs 50
 gen str10 x = string(_n)
 gen value = _n
-cdestring x if value > 1000, generate(x_num)
-count if !missing(x_num)
-if r(N) == 0 test_pass "if matches no observations"
-else test_fail "if none" "some values converted"
+capture cdestring x if value > 1000, generate(x_num)
+_cds_vs_destring "if matches no observations" `=_rc' "x_num" "x", qualifier(if value > 1000)
 
 * Test 8.8: if with string comparison on another variable
 clear
 set obs 50
 gen str10 x = string(_n)
 gen str10 group = cond(mod(_n, 2) == 0, "even", "odd")
-cdestring x if group == "even", generate(x_num)
-count if !missing(x_num)
-if r(N) == 25 test_pass "if with string comparison"
-else test_fail "if string" "wrong count"
+capture cdestring x if group == "even", generate(x_num)
+_cds_vs_destring "if with string comparison" `=_rc' "x_num" "x", qualifier(if group == "even")
 
 * Test 8.9: in first observations
 clear
 set obs 100
 gen str10 x = string(_n)
-cdestring x in 1/10, generate(x_num)
-count if !missing(x_num)
-if r(N) == 10 test_pass "in first 10"
-else test_fail "in first" "wrong count"
+capture cdestring x in 1/10, generate(x_num)
+_cds_vs_destring "in first 10" `=_rc' "x_num" "x", qualifier(in 1/10)
 
 * Test 8.10: in last observations
 clear
 set obs 100
 gen str10 x = string(_n)
-cdestring x in 91/100, generate(x_num)
-count if !missing(x_num) in 91/100
-if r(N) == 10 test_pass "in last 10"
-else test_fail "in last" "wrong count"
+capture cdestring x in 91/100, generate(x_num)
+_cds_vs_destring "in last 10" `=_rc' "x_num" "x", qualifier(in 91/100)
 
-* SECTION 9: Multiple variables (10 tests)
-print_section "Multiple Variables"
+* SECTION 9: Multiple variables
 
 * Test 9.1: Two variables with generate
 clear
@@ -795,17 +649,10 @@ set obs 50
 gen str10 a = string(_n)
 gen str10 b = string(_n * 2)
 gen flag = mod(_n, 2)
-cdestring a b if flag == 1, generate(a_num b_num)
-count if !missing(a_num)
-local n_a = r(N)
-count if !missing(b_num)
-local n_b = r(N)
-* Should convert 25 observations (where flag==1)
-if `n_a' == 25 & `n_b' == 25 test_pass "multiple vars with if condition"
-else test_fail "multi if" "expected 25 each, got a=`n_a' b=`n_b'"
+capture cdestring a b if flag == 1, generate(a_num b_num)
+_cds_vs_destring "multiple vars with if condition" `=_rc' "a_num b_num" "a b", qualifier(if flag == 1)
 
-* SECTION 10: Large datasets (10 tests)
-print_section "Large Datasets"
+* SECTION 10: Large datasets
 
 * Test 10.1: 10K observations
 clear
@@ -854,22 +701,14 @@ clear
 set obs 50000
 gen str20 x = string(_n / 7, "%15.8f")
 capture cdestring x, generate(x_num)
-if _rc == 0 test_pass "50K with decimals"
-else test_fail "50K decimals" "rc=`=_rc'"
+_cds_vs_destring "50K with decimals" `=_rc' "x_num" "x"
 
 * Test 10.5: Large with force
 clear
 set obs 50000
 gen str20 x = cond(mod(_n, 100) == 0, "NA", string(_n))
 capture cdestring x, generate(x_num) force
-if _rc == 0 {
-    count if missing(x_num)
-    if r(N) == 500 test_pass "50K with force"
-    else test_fail "50K force" "wrong missing count"
-}
-else {
-    test_fail "50K force" "rc=`=_rc'"
-}
+_cds_vs_destring "50K with force" `=_rc' "x_num" "x", force
 
 * Test 10.6: Large with ignore
 clear
@@ -890,23 +729,14 @@ clear
 set obs 50000
 gen str15 x = string(_n) + "%"
 capture cdestring x, generate(x_num) percent
-if _rc == 0 {
-    * Values should be _n / 100
-    count if abs(x_num - _n/100) < $DEFAULT_TOL
-    if r(N) == 50000 test_pass "50K with percent"
-    else test_fail "50K percent" "only `r(N)' correct"
-}
-else {
-    test_fail "50K percent" "rc=`=_rc'"
-}
+_cds_vs_destring "50K with percent" `=_rc' "x_num" "x", percent
 
 * Test 10.8: Large with threads
 clear
 set obs 100000
 gen str10 x = string(_n)
 capture cdestring x, generate(x_num) threads(4)
-if _rc == 0 test_pass "100K with threads(4)"
-else test_fail "100K threads" "rc=`=_rc'"
+_cds_vs_destring "100K with threads(4)" `=_rc' "x_num" "x"
 
 * Test 10.9: Large dataset comparison with destring
 clear
@@ -921,200 +751,72 @@ gen str10 a = string(_n)
 gen str10 b = string(_n * 2)
 gen str10 c = string(_n * 3)
 capture cdestring a b c, generate(a_num b_num c_num)
-if _rc == 0 test_pass "20K with 3 variables"
-else test_fail "20K 3 vars" "rc=`=_rc'"
+_cds_vs_destring "20K with 3 variables" `=_rc' "a_num b_num c_num" "a b c"
 
-* SECTION 11: Edge cases and special values (10 tests)
-print_section "Edge Cases"
+* SECTION 11: Edge cases and special values
 
 * Test 11.1: Scientific notation
-clear
-set obs 5
-gen str20 x = ""
-replace x = "1e5" in 1
-replace x = "1E5" in 2
-replace x = "1.5e3" in 3
-replace x = "2.5E-2" in 4
-replace x = "-1e10" in 5
+_cds_values str20 x "1e5" "1E5" "1.5e3" "2.5E-2" "-1e10"
 assert_same_destring x, testname("vs destring: scientific notation") generate(x)
 
 * Test 11.2: Leading zeros
-clear
-set obs 5
-gen str10 x = ""
-replace x = "001" in 1
-replace x = "010" in 2
-replace x = "0123" in 3
-replace x = "00001" in 4
-replace x = "000" in 5
+_cds_values str10 x "001" "010" "0123" "00001" "000"
 assert_same_destring x, testname("vs destring: leading zeros") generate(x)
 
 * Test 11.3: Trailing zeros after decimal
-clear
-set obs 5
-gen str10 x = ""
-replace x = "1.0" in 1
-replace x = "2.00" in 2
-replace x = "3.000" in 3
-replace x = "4.0000" in 4
-replace x = "0.10" in 5
+_cds_values str10 x "1.0" "2.00" "3.000" "4.0000" "0.10"
 assert_same_destring x, testname("vs destring: trailing zeros") generate(x)
 
 * Test 11.4: Just decimal point
-clear
-set obs 5
-gen str10 x = ""
-replace x = ".5" in 1
-replace x = ".25" in 2
-replace x = ".125" in 3
-replace x = ".0" in 4
-replace x = "-.5" in 5
+_cds_values str10 x ".5" ".25" ".125" ".0" "-.5"
 assert_same_destring x, testname("vs destring: leading decimal") generate(x)
 
 * Test 11.5: Very large numbers
-clear
-set obs 5
-gen str30 x = ""
-replace x = "999999999999" in 1
-replace x = "1234567890123" in 2
-replace x = "9999999999999999" in 3
-replace x = "-999999999999" in 4
-replace x = "123456789012345678" in 5
+_cds_values str30 x "999999999999" "1234567890123" "9999999999999999" "-999999999999" "123456789012345678"
 assert_same_destring x, testname("vs destring: large numbers") generate(x)
 
 * Test 11.6: Very small decimals
-clear
-set obs 5
-gen str30 x = ""
-replace x = "0.000001" in 1
-replace x = "0.0000001" in 2
-replace x = "0.00000001" in 3
-replace x = "1.23e-10" in 4
-replace x = "-0.000001" in 5
+_cds_values str30 x "0.000001" "0.0000001" "0.00000001" "1.23e-10" "-0.000001"
 assert_same_destring x, testname("vs destring: small decimals") generate(x)
 
 * Test 11.7: Plus sign prefix
-clear
-set obs 5
-gen str10 x = ""
-replace x = "+1" in 1
-replace x = "+100" in 2
-replace x = "+0.5" in 3
-replace x = "+1e5" in 4
-replace x = "5" in 5
+_cds_values str10 x "+1" "+100" "+0.5" "+1e5" "5"
 assert_same_destring x, testname("vs destring: plus prefix") generate(x)
 
 * Test 11.8: Zero variations
-clear
-set obs 6
-gen str10 x = ""
-replace x = "0" in 1
-replace x = "00" in 2
-replace x = "0.0" in 3
-replace x = "-0" in 4
-replace x = "+0" in 5
-replace x = "0.00" in 6
+_cds_values str10 x "0" "00" "0.0" "-0" "+0" "0.00"
 cdestring x, generate(x_num)
 count if x_num == 0
 if r(N) == 6 test_pass "zero variations"
 else test_fail "zeros" "not all zero"
 
-* Test 11.9: Empty strings
-clear
-set obs 10
-gen str10 x = cond(mod(_n, 2) == 0, "", string(_n))
-cdestring x, generate(x_num) force
-count if missing(x_num) & mod(_n, 2) == 0
-if r(N) == 5 test_pass "empty strings -> missing"
-else test_fail "empty strings" "wrong missing count"
-
 * Test 11.10: Whitespace only strings
-clear
-set obs 5
-gen str10 x = ""
-replace x = " " in 1
-replace x = "  " in 2
-replace x = "   " in 3
-replace x = " 1 " in 4
-replace x = "2" in 5
+_cds_values str10 x " " "  " "   " " 1 " "2"
 assert_same_destring x, testname("vs destring: whitespace") generate(x) force
 
-* SECTION 12: Error handling (5 tests)
-print_section "Error Handling"
-
-* Test 12.1: Generate var exists
-clear
-set obs 10
-gen str10 x = string(_n)
-gen x_num = 1
-capture cdestring x, generate(x_num)
-if _rc == 110 test_pass "error: generate var exists"
-else test_fail "var exists" "expected rc=110, got `=_rc'"
+* SECTION 12: Error handling
 
 * Test 12.2: Source is numeric (match destring behavior - succeed gracefully)
 clear
 set obs 10
 gen x = _n
-capture destring x, generate(x_stata)
-local stata_rc = _rc
-capture cdestring x, generate(x_ctools)
-local ctools_rc = _rc
-if `stata_rc' == `ctools_rc' {
-    if `ctools_rc' == 0 {
-        * destring on numeric input may succeed without creating the variable;
-        * check whether both variables exist before comparing values
-        capture confirm variable x_stata
-        local has_stata = (_rc == 0)
-        capture confirm variable x_ctools
-        local has_ctools = (_rc == 0)
-        if `has_stata' & `has_ctools' {
-            quietly count if x_stata != x_ctools & !missing(x_stata) & !missing(x_ctools)
-            if r(N) == 0 test_pass "numeric source handled (matches destring)"
-            else test_fail "numeric source" "`=r(N)' values differ"
-        }
-        else if `has_stata' == `has_ctools' {
-            test_pass "numeric source handled (matches destring, no var created)"
-        }
-        else {
-            test_fail "numeric source" "var creation mismatch: destring=`has_stata' cdestring=`has_ctools'"
-        }
-        capture drop x_stata x_ctools
-    }
-    else {
-        test_pass "numeric source (both error rc=`ctools_rc')"
-    }
-}
-else {
-    test_fail "numeric source" "rc differ: destring=`stata_rc' cdestring=`ctools_rc'"
-}
-
-* Test 12.3: Missing generate and replace
-clear
-set obs 10
-gen str10 x = string(_n)
-capture cdestring x
-if _rc != 0 test_pass "error: missing generate/replace"
-else test_fail "missing option" "should error"
+* destring says "x already numeric; no generate", exits r(0) and creates nothing
+_cds_same_run "numeric source handled (matches destring, no var created)" 0 : x, generate(x_new)
 
 * Test 12.4: Both generate and replace
 clear
 set obs 10
 gen str10 x = string(_n)
-capture cdestring x, generate(x_num) replace
-if _rc != 0 test_pass "error: both generate and replace"
-else test_fail "both options" "should error"
+_cds_same_run "error: both generate and replace" 198 : x, generate(x_num) replace
 
 * Test 12.5: Generate count mismatch
 clear
 set obs 10
 gen str10 a = string(_n)
 gen str10 b = string(_n * 2)
-capture cdestring a b, generate(x_num)
-if _rc != 0 test_pass "error: generate count mismatch"
-else test_fail "count mismatch" "should error"
+_cds_same_run "error: generate count mismatch" 198 : a b, generate(x_num)
 
-* SECTION 13: Float option (5 tests)
-print_section "Float Option"
+* SECTION 13: Float option
 
 * Test 13.1: Float creates float variable
 clear
@@ -1151,42 +853,22 @@ if "`vtype_c'" == "`vtype_s'" test_pass "float with integers (matches destring)"
 else test_fail "float int" "cdestring type `vtype_c' != destring type `vtype_s'"
 
 * Test 13.5: Float precision
-clear
-set obs 5
-gen str30 x = ""
-replace x = "1.23456789" in 1
-replace x = "9.87654321" in 2
-replace x = "0.123456789" in 3
-replace x = "123.456789" in 4
-replace x = "0.000123456789" in 5
+_cds_values str30 x "1.23456789" "9.87654321" "0.123456789" "123.456789" "0.000123456789"
 assert_same_destring x, testname("vs destring: float precision") generate(x) float
 
 * SECTION 14: Empty dataset and boundary tests
-print_section "Empty Dataset and Boundary Tests"
 
 * Test 14.1: Empty dataset with generate - compare with Stata
 clear
 set obs 0
 gen str10 x = ""
-capture destring x, generate(x_num_s)
-local stata_rc = _rc
-capture cdestring x, generate(x_num_c)
-local cdestring_rc = _rc
-if `stata_rc' == `cdestring_rc' test_pass "empty dataset with generate - matches Stata"
-else test_fail "empty gen" "cdestring rc=`cdestring_rc' but destring rc=`stata_rc'"
+_cds_same_run "empty dataset with generate - matches Stata" 0 : x, generate(x_num)
 
 * Test 14.2: Empty dataset with replace - compare with Stata
 clear
 set obs 0
 gen str10 x = ""
-capture clonevar x_s = x
-capture destring x_s, replace
-local stata_rc = _rc
-capture clonevar x_c = x
-capture cdestring x_c, replace
-local cdestring_rc = _rc
-if `stata_rc' == `cdestring_rc' test_pass "empty dataset with replace - matches Stata"
-else test_fail "empty replace" "cdestring rc=`cdestring_rc' but destring rc=`stata_rc'"
+_cds_same_run "empty dataset with replace - matches Stata" 0 : x, replace
 
 * Test 14.3: Single observation
 clear
@@ -1207,7 +889,6 @@ gen str10 x = string(_n)
 assert_same_destring x, testname("two observations") generate(x)
 
 * SECTION 15: Comprehensive option combinations
-print_section "Option Combinations"
 
 * Test 15.1: ignore + force
 clear
@@ -1270,7 +951,6 @@ gen str30 x = cond(mod(_n, 7) == 0, "NA", "£" + string(_n / 5, "%10.2f"))
 assert_same_destring x, testname("ignore + force + float") generate(x) ignore("£") force float
 
 * SECTION 16: Missing string patterns
-print_section "Missing String Patterns"
 
 * Test 16.1: All empty strings
 clear
@@ -1313,243 +993,136 @@ clear
 set obs 20
 gen str10 x = ""
 replace x = "42" in 1
-cdestring x, generate(x_num) force
-if x_num[1] == 42 & missing(x_num[2]) test_pass "only first non-empty"
-else test_fail "only first" "wrong pattern"
+capture cdestring x, generate(x_num) force
+_cds_vs_destring "only first non-empty" `=_rc' "x_num" "x", force
 
 * Test 16.7: Only last non-empty
 clear
 set obs 20
 gen str10 x = ""
 replace x = "99" in 20
-cdestring x, generate(x_num) force
-if x_num[20] == 99 & missing(x_num[1]) test_pass "only last non-empty"
-else test_fail "only last" "wrong pattern"
+capture cdestring x, generate(x_num) force
+_cds_vs_destring "only last non-empty" `=_rc' "x_num" "x", force
 
 * SECTION 17: Special number formats
-print_section "Special Number Formats"
 
 * Test 17.1: Hexadecimal-looking strings (treated as non-numeric)
-clear
-set obs 5
-gen str10 x = ""
-replace x = "0x10" in 1
-replace x = "0xFF" in 2
-replace x = "1A2B" in 3
-replace x = "CAFE" in 4
-replace x = "100" in 5
+_cds_values str10 x "0x10" "0xFF" "1A2B" "CAFE" "100"
 assert_same_destring x, testname("hex-looking strings") generate(x) force
 
 * Test 17.2: Infinity-looking strings
-clear
-set obs 5
-gen str10 x = ""
-replace x = "Inf" in 1
-replace x = "-Inf" in 2
-replace x = "inf" in 3
-replace x = "+Inf" in 4
-replace x = "100" in 5
+_cds_values str10 x "Inf" "-Inf" "inf" "+Inf" "100"
 assert_same_destring x, testname("infinity-looking") generate(x) force
 
 * Test 17.3: NaN-looking strings
-clear
-set obs 5
-gen str10 x = ""
-replace x = "NaN" in 1
-replace x = "nan" in 2
-replace x = "NA" in 3
-replace x = "N/A" in 4
-replace x = "100" in 5
+_cds_values str10 x "NaN" "nan" "NA" "N/A" "100"
 assert_same_destring x, testname("NaN-looking") generate(x) force
 
 * Test 17.4: Currency formats
-clear
-set obs 10
-gen str20 x = ""
-replace x = "$100" in 1
-replace x = "£200" in 2
-replace x = "€300" in 3
-replace x = "¥400" in 4
-replace x = "500 USD" in 5
-replace x = "600" in 6
-replace x = "-$100" in 7
-replace x = "$-100" in 8
-replace x = "($100)" in 9
-replace x = "100$" in 10
+_cds_values str20 x "$100" "£200" "€300" "¥400" "500 USD" "600" "-$100" "$-100" "($100)" "100$"
 assert_same_destring x, testname("currency formats") generate(x) force
 
 * Test 17.5: Accounting format (parentheses for negative)
-clear
-set obs 5
-gen str20 x = ""
-replace x = "(100)" in 1
-replace x = "(200.50)" in 2
-replace x = "300" in 3
-replace x = "(0)" in 4
-replace x = "()" in 5
+_cds_values str20 x "(100)" "(200.50)" "300" "(0)" "()"
 assert_same_destring x, testname("accounting format") generate(x) ignore("()") force
 
 * Test 17.6: Number with units
-clear
-set obs 10
-gen str20 x = ""
-replace x = "100kg" in 1
-replace x = "200lb" in 2
-replace x = "300m" in 3
-replace x = "400km" in 4
-replace x = "500ml" in 5
-replace x = "600" in 6
-replace x = "1.5kg" in 7
-replace x = "-2.5lb" in 8
-replace x = "0.001m" in 9
-replace x = "1e3km" in 10
+_cds_values str20 x "100kg" "200lb" "300m" "400km" "500ml" "600" "1.5kg" "-2.5lb" "0.001m" "1e3km"
 assert_same_destring x, testname("numbers with units") generate(x) ignore("kglbmm") force
 
 * SECTION 18: Verbose and threads options
-print_section "Verbose and Threads Options"
 
 * Test 18.1: verbose verifies correctness
 clear
 set obs 100
 gen str10 x = string(_n)
-cdestring x, generate(x_c) verbose
-destring x, generate(x_s)
-count if x_c != x_s
-if r(N) == 0 test_pass "[syntax] verbose option verifies correctness"
-else test_fail "verbose" "`=r(N)' differ"
-drop x_c x_s
+capture cdestring x, generate(x_c) verbose
+_cds_vs_destring "[syntax] verbose option verifies correctness" `=_rc' "x_c" "x"
 
 * Test 18.2: threads(1) matches destring
 clear
 set obs 1000
 gen str10 x = string(_n)
-cdestring x, generate(x_c) threads(1)
-destring x, generate(x_s)
-count if x_c != x_s
-if r(N) == 0 test_pass "threads(1) matches destring"
-else test_fail "threads(1)" "`=r(N)' differ"
-drop x_c x_s
+capture cdestring x, generate(x_c) threads(1)
+_cds_vs_destring "threads(1) matches destring" `=_rc' "x_c" "x"
 
 * Test 18.3: threads(2) matches destring
 clear
 set obs 1000
 gen str10 x = string(_n)
-cdestring x, generate(x_c) threads(2)
-destring x, generate(x_s)
-count if x_c != x_s
-if r(N) == 0 test_pass "threads(2) matches destring"
-else test_fail "threads(2)" "`=r(N)' differ"
-drop x_c x_s
+capture cdestring x, generate(x_c) threads(2)
+_cds_vs_destring "threads(2) matches destring" `=_rc' "x_c" "x"
 
 * Test 18.4: threads(4) matches destring
 clear
 set obs 5000
 gen str15 x = string(_n / 3, "%10.5f")
-cdestring x, generate(x_c) threads(4)
-destring x, generate(x_s)
-count if abs(x_c - x_s) > $DEFAULT_TOL & !missing(x_c) & !missing(x_s)
-if r(N) == 0 test_pass "threads(4) matches destring"
-else test_fail "threads(4)" "`=r(N)' differ"
-drop x_c x_s
+capture cdestring x, generate(x_c) threads(4)
+_cds_vs_destring "threads(4) matches destring" `=_rc' "x_c" "x"
 
 * Test 18.5: verbose + threads
 clear
 set obs 500
 gen str10 x = string(_n)
 capture cdestring x, generate(x_num) verbose threads(2)
-if _rc == 0 {
-    count if x_num == _n
-    if r(N) == 500 test_pass "[syntax] verbose + threads"
-    else test_fail "verbose+threads" "wrong values"
-}
-else {
-    test_fail "verbose+threads" "rc=`=_rc'"
-}
+_cds_vs_destring "[syntax] verbose + threads" `=_rc' "x_num" "x"
 
 * SECTION 19: if/in with various options
-print_section "if/in with Options"
 
 * Test 19.1: if with force (destring doesn't support if/in, just verify cdestring works)
 clear
 set obs 50
 gen str20 x = cond(mod(_n, 3) == 0, "NA", string(_n))
 gen flag = mod(_n, 2)
-cdestring x if flag == 1, generate(x_num) force
-count if !missing(x_num) & flag == 1 & mod(_n, 3) != 0
-local n_conv = r(N)
-* Should convert numeric values where flag==1 and not "NA"
-if `n_conv' > 0 test_pass "if with force"
-else test_fail "if+force" "no conversions"
+capture cdestring x if flag == 1, generate(x_num) force
+_cds_vs_destring "if with force" `=_rc' "x_num" "x", qualifier(if flag == 1) force
 
 * Test 19.2: if with ignore
 clear
 set obs 50
 gen str20 x = "$" + string(_n)
 gen flag = mod(_n, 2)
-cdestring x if flag == 1, generate(x_num) ignore("$")
-count if !missing(x_num) & flag == 1
-local n_conv = r(N)
-count if flag == 1
-if `n_conv' == r(N) test_pass "if with ignore"
-else test_fail "if+ignore" "wrong count"
+capture cdestring x if flag == 1, generate(x_num) ignore("$")
+_cds_vs_destring "if with ignore" `=_rc' "x_num" "x", qualifier(if flag == 1) ignore("$")
 
 * Test 19.3: if with percent
 clear
 set obs 50
 gen str15 x = string(_n * 2) + "%"
 gen flag = mod(_n, 2)
-cdestring x if flag == 1, generate(x_num) percent
-count if !missing(x_num) & flag == 1
-local n_conv = r(N)
-count if flag == 1
-if `n_conv' == r(N) test_pass "if with percent"
-else test_fail "if+percent" "wrong count"
+capture cdestring x if flag == 1, generate(x_num) percent
+_cds_vs_destring "if with percent" `=_rc' "x_num" "x", qualifier(if flag == 1) percent
 
 * Test 19.4: in with force
 clear
 set obs 100
 gen str20 x = cond(mod(_n, 5) == 0, "NA", string(_n))
-cdestring x in 1/50, generate(x_num) force
-count if !missing(x_num) in 1/50
-local n_conv = r(N)
-* 50 observations, 10 are "NA" -> 40 should convert
-if `n_conv' == 40 test_pass "in with force"
-else test_fail "in+force" "expected 40, got `n_conv'"
+capture cdestring x in 1/50, generate(x_num) force
+_cds_vs_destring "in with force" `=_rc' "x_num" "x", qualifier(in 1/50) force
 
 * Test 19.5: in with dpcomma
 clear
 set obs 100
 gen str20 x = subinstr(string(_n / 3, "%10.2f"), ".", ",", 1)
-cdestring x in 20/70, generate(x_num) dpcomma
-count if !missing(x_num) in 20/70
-if r(N) == 51 test_pass "in with dpcomma"
-else test_fail "in+dpcomma" "expected 51, got `=r(N)'"
+capture cdestring x in 20/70, generate(x_num) dpcomma
+_cds_vs_destring "in with dpcomma" `=_rc' "x_num" "x", qualifier(in 20/70) dpcomma
 
 * Test 19.6: Combined if and in with options
 clear
 set obs 100
 gen str20 x = "$" + string(_n)
 gen flag = mod(_n, 3) == 0
-cdestring x if flag == 1 in 1/60, generate(x_num) ignore("$")
-* Should convert multiples of 3 up to 60: 3,6,9,...,60 = 20 values
-count if !missing(x_num)
-if r(N) == 20 test_pass "if + in + ignore"
-else test_fail "if+in+ignore" "expected 20, got `=r(N)'"
+capture cdestring x if flag == 1 in 1/60, generate(x_num) ignore("$")
+* Only multiples of 3 up to 60 are converted
+_cds_vs_destring "if + in + ignore" `=_rc' "x_num" "x", qualifier(if flag == 1 in 1/60) ignore("$")
 
 * SECTION 20: String variable types
-print_section "String Variable Types"
 
 * Test 20.1: str1 variable
 clear
 set obs 10
 gen str1 x = string(mod(_n - 1, 10))
 assert_same_destring x, testname("str1 variable") generate(x)
-
-* Test 20.2: str10 variable
-clear
-set obs 100
-gen str10 x = string(_n)
-assert_same_destring x, testname("str10 variable") generate(x)
 
 * Test 20.3: str50 variable
 clear
@@ -1573,32 +1146,9 @@ assert_same_destring x, testname("str244 variable") generate(x)
 clear
 set obs 20
 gen strL x = string(_n * 100)
-capture cdestring x, generate(x_c)
-local cdestring_rc = _rc
-capture destring x, generate(x_s)
-local destring_rc = _rc
-if `cdestring_rc' == `destring_rc' {
-    if `cdestring_rc' == 0 {
-        count if x_c != x_s
-        if r(N) == 0 test_pass "strL variable"
-        else test_fail "strL" "`=r(N)' differ"
-    }
-    else {
-        test_pass "strL - both error as expected"
-    }
-}
-else {
-    test_fail "strL" "cdestring rc=`cdestring_rc' destring rc=`destring_rc'"
-}
+assert_same_destring x, testname("strL variable") generate(x)
 
 * SECTION 21: Replace option comprehensive
-print_section "Replace Option Comprehensive"
-
-* Test 21.1: Replace with force
-clear
-set obs 30
-gen str20 x = cond(mod(_n, 4) == 0, "NA", string(_n))
-assert_same_destring x, testname("replace with force") replace force
 
 * Test 21.2: Replace with ignore + force
 clear
@@ -1635,7 +1185,6 @@ assert_same_destring a b c, testname("replace multi with force") replace force
 * SECTION: Intentional Error Tests
 * These tests verify that cdestring returns the same error codes as Stata's destring
 * when given invalid inputs or error conditions.
-print_section "Intentional Error Tests"
 
 * Variable doesn't exist
 sysuse auto, clear
@@ -1643,7 +1192,8 @@ test_error_match, stata_cmd(destring nonexistent_var, generate(test)) ctools_cmd
 
 * Already numeric variable
 sysuse auto, clear
-test_error_match, stata_cmd(destring price, generate(test)) ctools_cmd(cdestring price, generate(test)) testname("numeric variable input")
+* destring accepts it: "price already numeric; no generate", r(0)
+_cds_same_run "[error] numeric variable input (rc=0)" 0 : price, generate(test)
 
 * Missing generate or replace option
 clear
@@ -1662,7 +1212,8 @@ test_error_match, stata_cmd(destring x, generate(y)) ctools_cmd(cdestring x, gen
 clear
 set obs 5
 gen str10 x = "abc"
-test_error_match, stata_cmd(destring x, generate(test)) ctools_cmd(cdestring x, generate(test)) testname("non-numeric string without force")
+* destring accepts it: "x: contains nonnumeric characters; no generate", r(0)
+_cds_same_run "[error] non-numeric string without force (rc=0)" 0 : x, generate(test)
 
 * Output staging: name/option/plugin failures must not publish destinations.
 clear
@@ -1798,6 +1349,9 @@ foreach mode in "replace" "generate(an bn cn)" {
     destring a b c, `mode' ignore("$")
     quietly ds
     local native_order `r(varlist)'
+    local a_out = cond("`mode'" == "replace", "a", "an")
+    local n_keep_src : char a[keep]
+    local n_keep_out : char `a_out'[keep]
     foreach v in a b {
         local out = cond("`mode'" == "replace", "`v'", "`v'n")
         mata: st_local("n_note", st_global("`out'[note1]")); st_local("n_rem", st_global("`out'[destring]"))
@@ -1821,86 +1375,15 @@ foreach mode in "replace" "generate(an bn cn)" {
             test_pass "DAT-08 destring characteristics `v': `mode'"
         else test_fail "DAT-08 destring characteristics `v': `mode'" `"[`c_rem'] vs [`n_rem_`v''], cmd [`c_cmd']"'
     }
-    if "`: char a[keep]'" == "one" | "`: char an[keep]'" == "one" test_pass "DAT-03 characteristic kept: `mode'"
-    else test_fail "DAT-03 characteristic kept: `mode'" "char keep lost"
+    * The source keeps its characteristic, and the output carries what
+    * destring's output carries
+    local c_keep_src : char a[keep]
+    local c_keep_out : char `a_out'[keep]
+    if "`c_keep_src'" == "`n_keep_src'" & "`c_keep_out'" == "`n_keep_out'" & "`n_keep_src'" == "one" ///
+        test_pass "DAT-03 characteristic kept: `mode'"
+    else test_fail "DAT-03 characteristic kept: `mode'" "a[keep] [`c_keep_src'] `a_out'[keep] [`c_keep_out'], destring [`n_keep_src'] [`n_keep_out']"
 }
 
-* _ct_output runs a command and returns its output (r(text), lines joined
-* by |) and return code (r(rc)). _ct_same_output runs a native and a ctools
-* command on copies of the data in memory and passes when the output, return
-* code, variable names and types, and (unless "nodata") values agree.
-capture program drop _ct_output
-program define _ct_output, rclass
-    _ct_loud _ct_output
-    tempfile f
-    tempname fh
-    capture log close _ctout
-    quietly log using `"`f'"', text replace name(_ctout)
-    capture noisily `0'
-    local rc = _rc
-    quietly log close _ctout
-    local text
-    file open `fh' using `"`f'"', read text
-    file read `fh' line
-    while !r(eof) {
-        if `"`macval(line)'"' != "" & substr(`"`macval(line)'"', 1, 5) != "r; t=" {
-            local text `"`macval(text)'`macval(line)'|"'
-        }
-        file read `fh' line
-    }
-    file close `fh'
-    return local text `"`macval(text)'"'
-    return scalar rc = `rc'
-end
-capture program drop _ct_same_output
-program define _ct_same_output
-    args name native ctools nodata
-    tempfile want
-    preserve
-    _ct_output `native'
-    local want_text `"`r(text)'"'
-    local want_rc = r(rc)
-    local want_vars
-    local want_types
-    forvalues j = 1/`c(k)' {
-        mata: st_local("v", st_varname(`j'))
-        local want_vars `want_vars' `v'
-        local want_types `want_types' `: type `v''
-    }
-    capture quietly save `"`want'"', emptyok
-    restore, preserve
-    _ct_output `ctools'
-    local got_text `"`r(text)'"'
-    local got_rc = r(rc)
-    local got_vars
-    local got_types
-    forvalues j = 1/`c(k)' {
-        mata: st_local("v", st_varname(`j'))
-        local got_vars `got_vars' `v'
-        local got_types `got_types' `: type `v''
-    }
-    local same_data = 1
-    if "`nodata'" == "" & "`got_vars'" != "" {
-        capture cf _all using `"`want'"'
-        local same_data = !_rc
-    }
-    restore
-    if "`nodata'" != "" {
-        local want_vars
-        local got_vars
-        local want_types
-        local got_types
-    }
-    if `"`macval(want_text)'"' == `"`macval(got_text)'"' & `want_rc' == `got_rc' & ///
-        "`want_vars'" == "`got_vars'" & "`want_types'" == "`got_types'" & `same_data' {
-        test_pass "`name'"
-    }
-    else {
-        noisily di as error `"`name': ctools [`macval(got_text)'] rc `got_rc' vars `got_vars' (`got_types')"'
-        noisily di as error `"`name': native [`macval(want_text)'] rc `want_rc' vars `want_vars' (`want_types') same data `same_data'"'
-        test_fail "`name'" "output, return code, variables or data differ from the native command"
-    }
-end
 * S3/S4 (DESTR-02 to DESTR-05, DESTR-07): destring's messages, return codes,
 * generate() ranges, no-varlist form and hexadecimal numbers
 clear
@@ -2059,9 +1542,38 @@ noisily _ct_same_output "DESTR-09 parallel types and counts" ///
 * No variables at all: varlist required
 clear
 noisily _ct_same_output "DESTR-03 empty dataset" "destring, replace" "cdestring, replace"
-* SUMMARY
-* End of cdestring validation
-do "tests/stata/lib/command_edge_cases.do" cdestring
+* ignore() of a literal double quote; variables named like the verbose
+* scalars do not shadow them
+foreach mode in generate replace force {
+    clear
+    set obs 3
+    gen str20 text = char(34) + "12" + char(34)
+    replace text = char(34) + "-2.5" + char(34) in 2
+    replace text = char(34) + ".a" + char(34) in 3
+    local quote = char(34)
+    if "`mode'" == "generate" {
+        cdestring text, generate(value) ignore(`"`quote'"')
+    }
+    else {
+        local force = cond("`mode'" == "force", "force", "")
+        cdestring text, replace `force' ignore(`"`quote'"')
+        rename text value
+    }
+    assert value == 12 in 1
+    assert value == -2.5 in 2
+    assert value == .a in 3
+    test_pass "AUDIT-01 literal quote ignore: `mode'"
+}
+clear
+set obs 2
+gen str20 text = "12"
+foreach suffix in n_converted n_failed time_parse time_load time_convert time_store time_total threads_max openmp_enabled {
+    gen str1 _cdestring_`suffix' = "x"
+}
+cdestring text, replace verbose
+assert text == 12
+assert scalar(_cdestring_n_converted) == 2 & scalar(_cdestring_n_failed) == 0
+test_pass "AUDIT-05 destring scalar names cannot be shadowed"
 * converted variables keep destring's display format
 capture noisily {
     clear

@@ -1,4 +1,5 @@
-/* Targeted regression tests for audit findings A01--A17. Run from the root. */
+/* Long strings, strL and other edge cases in cimport, mostly against the
+   native import commands. Run from the repository root. */
 do tests/stata/lib/validate_setup.do
 set seed 530467
 program p1_import

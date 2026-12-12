@@ -328,7 +328,7 @@ source rows share one stored value, as in Stata's own files. Read strL
 values through the SPI on the calling thread only: reading one strL variable
 from several threads corrupts Stata's heap. The internal plugin command `dta`
 (`src/formats/ctools_dta_plugin.c`) drives the tests in
-`tests/stata/shared/dta_writer.do`.
+`tests/stata/shared/io/dta_writer.do`.
 
 ### Moving Whole Observations
 

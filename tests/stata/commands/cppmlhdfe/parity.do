@@ -1,5 +1,4 @@
-* validate_cppmlhdfe.do
-* Comprehensive validation tests comparing cppmlhdfe vs ppmlhdfe
+* cppmlhdfe against ppmlhdfe
 * Tests: basic Poisson, multi-way FE, weights, cluster VCE, separation,
 * offset, exposure, factor variables, if/in, missing data,
 * collinearity, large datasets, pathological values, error handling
@@ -7,6 +6,8 @@
 * ppmlhdfe and cppmlhdfe using the assert_same_ppmlhdfe helper
 
 do tests/stata/lib/validate_setup.do
+do tests/stata/lib/logged_output.do
+set seed 50
 
 di as text ""
 di as text "===== Validation: cppmlhdfe vs ppmlhdfe ====="
@@ -24,6 +25,30 @@ if _rc != 0 {
 capture program drop load_ships_data
 program define load_ships_data
     ctools_fixture ships, clear
+end
+
+* Synthetic Poisson data: fe1, fe2, ... cycling through levels() values,
+* then vars() in order (rnormal() unless written name=expression), then
+* mu = exp(index()) and y ~ Poisson(mu)
+capture program drop ppml_synth
+program define ppml_synth
+    syntax, seed(integer) obs(integer) [levels(numlist) vars(string) index(string)]
+    if `"`vars'"' == "" local vars x
+    if `"`index'"' == "" local index 0.3 * x
+    clear
+    set obs `obs'
+    set seed `seed'
+    local k 0
+    foreach l of local levels {
+        local ++k
+        gen fe`k' = mod(_n-1, `l') + 1
+    }
+    foreach v of local vars {
+        if strpos("`v'", "=") gen `v'
+        else gen `v' = rnormal()
+    }
+    gen mu = exp(`index')
+    gen y = rpoisson(mu)
 end
 
 quietly {
@@ -58,20 +83,12 @@ assert_same_ppmlhdfe accident co_65_69 co_70_74 co_75_79, ///
 * SECTION 2: Exposure and offset
 noi di as text "--- Section 2: Exposure and Offset ---"
 
-load_ships_data
-
 assert_same_ppmlhdfe accident op_75_79 co_65_69 co_70_74 co_75_79, ///
     absorb(ship) exposure(service) vce(robust) testname("ships: exposure")
 
 * Offset with synthetic data
-clear
-set obs 1000
-set seed 50
-gen fe1 = mod(_n-1, 20) + 1
-gen x = rnormal()
-gen offset_var = rnormal() * 0.5
-gen mu = exp(0.3 * x + offset_var + 0.05 * fe1)
-gen y = rpoisson(mu)
+ppml_synth, seed(50) obs(1000) levels(20) vars(x offset_var=rnormal()*0.5) ///
+    index(0.3 * x + offset_var + 0.05 * fe1)
 
 assert_same_ppmlhdfe y x, ///
     absorb(fe1) offset(offset_var) vce(robust) testname("synth: offset")
@@ -92,14 +109,7 @@ assert_same_ppmlhdfe y x, ///
 * SECTION 3: Two-way FE
 noi di as text "--- Section 3: Two-way Fixed Effects ---"
 
-clear
-set obs 2000
-set seed 99
-gen fe1 = mod(_n-1, 20) + 1
-gen fe2 = mod(_n-1, 10) + 1
-gen x = rnormal()
-gen mu = exp(0.3 * x + 0.05 * fe1 + 0.1 * fe2)
-gen y = rpoisson(mu)
+ppml_synth, seed(99) obs(2000) levels(20 10) index(0.3 * x + 0.05 * fe1 + 0.1 * fe2)
 
 assert_same_ppmlhdfe y x, ///
     absorb(fe1 fe2) vce(robust) testname("synth: two-way FE robust")
@@ -113,15 +123,7 @@ assert_same_ppmlhdfe y x, ///
 * SECTION 4: Three-way FE
 noi di as text "--- Section 4: Three-way Fixed Effects ---"
 
-clear
-set obs 5000
-set seed 100
-gen fe1 = mod(_n-1, 20) + 1
-gen fe2 = mod(_n-1, 10) + 1
-gen fe3 = mod(_n-1, 5) + 1
-gen x = rnormal()
-gen mu = exp(0.3 * x + 0.05 * fe1 + 0.1 * fe2 + 0.15 * fe3)
-gen y = rpoisson(mu)
+ppml_synth, seed(100) obs(5000) levels(20 10 5) index(0.3 * x + 0.05 * fe1 + 0.1 * fe2 + 0.15 * fe3)
 
 assert_same_ppmlhdfe y x, ///
     absorb(fe1 fe2 fe3) vce(robust) testname("synth: three-way FE robust")
@@ -135,46 +137,25 @@ noi di as text "--- Section 5: VCE Options ---"
 load_ships_data
 
 assert_same_ppmlhdfe accident op_75_79 co_65_69 co_70_74 co_75_79, ///
-    absorb(ship) vce(robust) testname("ships: vce(robust)")
-
-assert_same_ppmlhdfe accident op_75_79 co_65_69 co_70_74 co_75_79, ///
     absorb(ship) vce(cluster ship) testname("ships: vce(cluster ship)")
 
 * Cluster variable different from FE
-clear
-set obs 2000
-set seed 101
+ppml_synth, seed(101) obs(2000) levels(20) index(0.3 * x + 0.05 * fe1)
 gen cluster_id = mod(_n-1, 50) + 1
-gen fe1 = mod(_n-1, 20) + 1
-gen x = rnormal()
-gen mu = exp(0.3 * x + 0.05 * fe1)
-gen y = rpoisson(mu)
 
 assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(cluster cluster_id) testname("synth: cluster != FE")
 
 * Many small clusters
-clear
-set obs 3000
-set seed 102
+ppml_synth, seed(102) obs(3000) levels(30)
 gen cluster_id = mod(_n-1, 300) + 1
-gen fe1 = mod(_n-1, 30) + 1
-gen x = rnormal()
-gen mu = exp(0.3 * x)
-gen y = rpoisson(mu)
 
 assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(cluster cluster_id) testname("synth: many small clusters (300)")
 
 * Few large clusters
-clear
-set obs 2000
-set seed 103
+ppml_synth, seed(103) obs(2000) levels(20)
 gen cluster_id = mod(_n-1, 5) + 1
-gen fe1 = mod(_n-1, 20) + 1
-gen x = rnormal()
-gen mu = exp(0.3 * x)
-gen y = rpoisson(mu)
 
 assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(cluster cluster_id) testname("synth: few large clusters (5)")
@@ -182,14 +163,7 @@ assert_same_ppmlhdfe y x, ///
 * SECTION 6: Frequency weights
 noi di as text "--- Section 6: Frequency Weights ---"
 
-clear
-set obs 500
-set seed 123
-gen fe1 = mod(_n-1, 20) + 1
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen mu = exp(0.3 * x1 - 0.2 * x2)
-gen y = rpoisson(mu)
+ppml_synth, seed(123) obs(500) levels(20) vars(x1 x2) index(0.3 * x1 - 0.2 * x2)
 gen fw = 1 + int(runiform()*3)
 
 assert_same_ppmlhdfe y x1 x2 [fw=fw], ///
@@ -202,50 +176,45 @@ assert_same_ppmlhdfe y x1 x2 [fw=fw], ///
     absorb(fe1) vce(cluster fe1) testname("synth: fweight cluster")
 
 * Large frequency weights
-clear
-set obs 200
-set seed 124
-gen fe1 = mod(_n-1, 10) + 1
-gen x = rnormal()
-gen mu = exp(0.3 * x)
-gen y = rpoisson(mu)
+ppml_synth, seed(124) obs(200) levels(10)
 gen fw = 10 + int(runiform()*90)
 
 assert_same_ppmlhdfe y x [fw=fw], ///
     absorb(fe1) vce(robust) testname("synth: large fweights")
 
 * SECTION 7: Analytic weights
-* NOTE: ppmlhdfe does NOT support aweights (error 101). Test that
-* cppmlhdfe at least runs without error as a smoke test.
-noi di as text "--- Section 7: Analytic Weights (smoke test) ---"
+* ppmlhdfe refuses aweights (r(101)). The pseudo-likelihood weighs each row
+* by its weight either way, and the robust and cluster covariances do not
+* depend on the weights' scale, so the reference is ppmlhdfe with the same
+* weights as pweights (glm, family(poisson) [aw=] gives the same estimates
+* and standard errors to its tolerance).
+noi di as text "--- Section 7: Analytic Weights ---"
 
-clear
-set obs 1000
-set seed 130
-gen fe1 = mod(_n-1, 20) + 1
-gen x = rnormal()
-gen mu = exp(0.3 * x)
-gen y = rpoisson(mu)
+capture program drop _ppml_aw_pw
+program define _ppml_aw_pw
+    syntax varlist, weight(varname) vce(string) name(string)
+    quietly ppmlhdfe `varlist' [pw=`weight'], absorb(fe1) vce(`vce')
+    tempname b V
+    matrix `b' = e(b)
+    matrix `V' = e(V)
+    local N = e(N)
+    capture quietly cppmlhdfe `varlist' [aw=`weight'], absorb(fe1) vce(`vce')
+    if _rc test_fail "`name'" "cppmlhdfe rc=`=_rc'"
+    else if e(N) == `N' & mreldif(`b', e(b)) < 1e-12 & mreldif(`V', e(V)) < 1e-12 ///
+        & "`e(wtype)'" == "aweight" test_pass "`name'"
+    else test_fail "`name'" "N `=e(N)'/`N' b `=mreldif(`b', e(b))' V `=mreldif(`V', e(V))' wtype `e(wtype)'"
+end
+
+ppml_synth, seed(130) obs(1000) levels(20)
 gen aw_var = 1 + runiform() * 5
 
-capture cppmlhdfe y x [aw=aw_var], absorb(fe1) vce(robust)
-if _rc == 0 test_pass "synth: aweight robust (smoke test)"
-else test_fail "synth: aweight robust" "cppmlhdfe error rc=`=_rc'"
-
-capture cppmlhdfe y x [aw=aw_var], absorb(fe1) vce(cluster fe1)
-if _rc == 0 test_pass "synth: aweight cluster (smoke test)"
-else test_fail "synth: aweight cluster" "cppmlhdfe error rc=`=_rc'"
+_ppml_aw_pw y x, weight(aw_var) vce(robust) name("synth: aweight robust (as ppmlhdfe with pweights)")
+_ppml_aw_pw y x, weight(aw_var) vce(cluster fe1) name("synth: aweight cluster (as ppmlhdfe with pweights)")
 
 * SECTION 8: Probability weights
 noi di as text "--- Section 8: Probability Weights ---"
 
-clear
-set obs 1000
-set seed 135
-gen fe1 = mod(_n-1, 20) + 1
-gen x = rnormal()
-gen mu = exp(0.3 * x)
-gen y = rpoisson(mu)
+ppml_synth, seed(135) obs(1000) levels(20)
 gen pw_var = 1 + runiform() * 5
 
 assert_same_ppmlhdfe y x [pw=pw_var], ///
@@ -257,14 +226,8 @@ assert_same_ppmlhdfe y x [pw=pw_var], ///
 * SECTION 9: Weight + VCE combinations
 noi di as text "--- Section 9: Weight + VCE Combinations ---"
 
-clear
-set obs 1000
-set seed 140
+ppml_synth, seed(140) obs(1000) levels(20)
 gen cluster_id = mod(_n-1, 50) + 1
-gen fe1 = mod(_n-1, 20) + 1
-gen x = rnormal()
-gen mu = exp(0.3 * x)
-gen y = rpoisson(mu)
 gen fw = 1 + int(runiform()*3)
 gen aw_var = 1 + runiform() * 5
 gen pw_var = 1 + runiform() * 5
@@ -272,23 +235,14 @@ gen pw_var = 1 + runiform() * 5
 assert_same_ppmlhdfe y x [fw=fw], ///
     absorb(fe1) vce(cluster cluster_id) testname("synth: fweight + cluster")
 
-* aweight + cluster: ppmlhdfe doesn't support aw, smoke test only
-capture cppmlhdfe y x [aw=aw_var], absorb(fe1) vce(cluster cluster_id)
-if _rc == 0 test_pass "synth: aweight + cluster (smoke test)"
-else test_fail "synth: aweight + cluster" "cppmlhdfe error rc=`=_rc'"
+* aweight + cluster: as ppmlhdfe with the weights as pweights (Section 7)
+_ppml_aw_pw y x, weight(aw_var) vce(cluster cluster_id) name("synth: aweight + cluster (as ppmlhdfe with pweights)")
 
 assert_same_ppmlhdfe y x [pw=pw_var], ///
     absorb(fe1) vce(cluster cluster_id) testname("synth: pweight + cluster")
 
 * Weights + two-way FE + robust
-clear
-set obs 1000
-set seed 141
-gen fe1 = mod(_n-1, 20) + 1
-gen fe2 = mod(_n-1, 10) + 1
-gen x = rnormal()
-gen mu = exp(0.3 * x)
-gen y = rpoisson(mu)
+ppml_synth, seed(141) obs(1000) levels(20 10)
 gen fw = 1 + int(runiform()*3)
 
 assert_same_ppmlhdfe y x [fw=fw], ///
@@ -305,14 +259,8 @@ assert_same_ppmlhdfe mpg i.foreign price weight, ///
     absorb(rep78) vce(robust) testname("auto: i.foreign")
 
 * Synthetic data with multi-level factor
-clear
-set obs 1000
-set seed 150
-gen fe1 = mod(_n-1, 10) + 1
-gen cat1 = mod(_n-1, 4) + 1
-gen x = rnormal()
-gen mu = exp(0.3 * x + 0.2 * (cat1==2) + 0.4 * (cat1==3) + 0.6 * (cat1==4))
-gen y = rpoisson(mu)
+ppml_synth, seed(150) obs(1000) levels(10) vars(cat1=mod(_n-1,4)+1 x) ///
+    index(0.3 * x + 0.2 * (cat1==2) + 0.4 * (cat1==3) + 0.6 * (cat1==4))
 
 assert_same_ppmlhdfe y i.cat1 x, ///
     absorb(fe1) vce(robust) testname("synth: i.cat1 (4 levels)")
@@ -327,17 +275,7 @@ assert_same_ppmlhdfe mpg i.foreign##c.weight, ///
 * SECTION 11: Multiple covariates
 noi di as text "--- Section 11: Multiple Covariates ---"
 
-clear
-set obs 2000
-set seed 160
-gen fe1 = mod(_n-1, 50) + 1
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen x3 = rnormal()
-gen x4 = rnormal()
-gen x5 = rnormal()
-gen mu = exp(0.3*x1 - 0.2*x2 + 0.1*x3)
-gen y = rpoisson(mu)
+ppml_synth, seed(160) obs(2000) levels(50) vars(x1 x2 x3 x4 x5) index(0.3*x1 - 0.2*x2 + 0.1*x3)
 
 assert_same_ppmlhdfe y x1, ///
     absorb(fe1) vce(robust) testname("synth: 1 covariate")
@@ -352,15 +290,9 @@ assert_same_ppmlhdfe y x1 x2 x3 x4 x5, ///
     absorb(fe1) vce(robust) testname("synth: 5 covariates")
 
 * Covariates with different scales
-clear
-set obs 2000
-set seed 161
-gen fe1 = mod(_n-1, 50) + 1
-gen x_small = rnormal() / 1000
-gen x_medium = rnormal() * 10
-gen x_large = rnormal() * 100000
-gen mu = exp(100 * x_small + 0.01 * x_medium + 0.000001 * x_large)
-gen y = rpoisson(mu)
+ppml_synth, seed(161) obs(2000) levels(50) ///
+    vars(x_small=rnormal()/1000 x_medium=rnormal()*10 x_large=rnormal()*100000) ///
+    index(100 * x_small + 0.01 * x_medium + 0.000001 * x_large)
 
 assert_same_ppmlhdfe y x_small x_medium x_large, ///
     absorb(fe1) vce(robust) testname("synth: different covariate scales")
@@ -368,14 +300,7 @@ assert_same_ppmlhdfe y x_small x_medium x_large, ///
 * SECTION 12: if/in conditions
 noi di as text "--- Section 12: if/in Conditions ---"
 
-clear
-set obs 2000
-set seed 170
-gen fe1 = mod(_n-1, 20) + 1
-gen group = mod(_n-1, 3)
-gen x = rnormal()
-gen mu = exp(0.3 * x + 0.05 * fe1)
-gen y = rpoisson(mu)
+ppml_synth, seed(170) obs(2000) levels(20) vars(group=mod(_n-1,3) x) index(0.3 * x + 0.05 * fe1)
 
 assert_same_ppmlhdfe y x if group != 0, ///
     absorb(fe1) vce(robust) testname("synth: if condition")
@@ -399,13 +324,7 @@ assert_same_ppmlhdfe y x in 1/1500, ///
 noi di as text "--- Section 13: Separation Detection ---"
 
 * One FE group all zeros
-clear
-set obs 1000
-set seed 42
-gen fe1 = mod(_n-1, 10) + 1
-gen x = rnormal()
-gen mu = exp(0.5 * x + 0.1 * fe1)
-gen y = rpoisson(mu)
+ppml_synth, seed(42) obs(1000) levels(10) index(0.5 * x + 0.1 * fe1)
 replace y = 0 if fe1 == 10
 
 assert_same_ppmlhdfe y x, absorb(fe1) vce(robust) tolerance(1e-12) ///
@@ -417,13 +336,7 @@ assert e(N) == 900
 assert e(sample) == (fe1 != 10)
 
 * Multiple FE groups all zeros
-clear
-set obs 1000
-set seed 43
-gen fe1 = mod(_n-1, 10) + 1
-gen x = rnormal()
-gen mu = exp(0.5 * x + 0.1 * fe1)
-gen y = rpoisson(mu)
+ppml_synth, seed(43) obs(1000) levels(10) index(0.5 * x + 0.1 * fe1)
 replace y = 0 if fe1 >= 9
 
 assert_same_ppmlhdfe y x, absorb(fe1) vce(robust) tolerance(1e-12) ///
@@ -436,53 +349,28 @@ assert e(sample) == (fe1 < 9)
 noi di as text "--- Section 14: Missing Values ---"
 
 * Missing in dependent variable
-clear
-set obs 1000
-set seed 180
-gen fe1 = mod(_n-1, 20) + 1
-gen x = rnormal()
-gen mu = exp(0.3 * x)
-gen y = rpoisson(mu)
+ppml_synth, seed(180) obs(1000) levels(20)
 replace y = . in 1/50
 
 assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(robust) testname("missing: in depvar (5%)")
 
 * Missing in independent variable
-clear
-set obs 1000
-set seed 181
-gen fe1 = mod(_n-1, 20) + 1
-gen x1 = rnormal()
-gen x2 = rnormal()
+ppml_synth, seed(181) obs(1000) levels(20) vars(x1 x2) index(0.3 * x1)
 replace x2 = . in 51/100
-gen mu = exp(0.3 * x1)
-gen y = rpoisson(mu)
 
 assert_same_ppmlhdfe y x1 x2, ///
     absorb(fe1) vce(robust) testname("missing: in indepvar (5%)")
 
 * Missing in FE variable
-clear
-set obs 1000
-set seed 182
-gen fe1 = mod(_n-1, 20) + 1
+ppml_synth, seed(182) obs(1000) levels(20)
 replace fe1 = . in 901/950
-gen x = rnormal()
-gen mu = exp(0.3 * x)
-gen y = rpoisson(mu)
 
 assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(robust) testname("missing: in FE var (5%)")
 
 * Heavy missingness (50%)
-clear
-set obs 2000
-set seed 183
-gen fe1 = mod(_n-1, 20) + 1
-gen x = rnormal()
-gen mu = exp(0.3 * x)
-gen y = rpoisson(mu)
+ppml_synth, seed(183) obs(2000) levels(20)
 replace y = . in 1/1000
 
 assert_same_ppmlhdfe y x, ///
@@ -492,71 +380,44 @@ assert_same_ppmlhdfe y x, ///
 noi di as text "--- Section 15: Collinearity ---"
 
 * Perfectly collinear regressors
-clear
-set obs 1000
-set seed 190
-gen fe1 = mod(_n-1, 20) + 1
-gen x1 = rnormal()
-gen x2 = 2 * x1
-gen x3 = rnormal()
-gen mu = exp(0.3 * x1 + 0.1 * x3)
-gen y = rpoisson(mu)
+ppml_synth, seed(190) obs(1000) levels(20) vars(x1 x2=2*x1 x3) index(0.3 * x1 + 0.1 * x3)
 
 capture ppmlhdfe y x1 x2 x3, absorb(fe1) vce(robust)
 local ppml_rc = _rc
 capture cppmlhdfe y x1 x2 x3, absorb(fe1) vce(robust)
 local cppml_rc = _rc
 
+* ppmlhdfe omits the collinear regressor and fits: both must succeed
 if `ppml_rc' == 0 & `cppml_rc' == 0 {
     assert_same_ppmlhdfe y x1 x2 x3, absorb(fe1) vce(robust) tolerance(1e-12) ///
         testname("collinearity: perfect, full results")
 }
-else if `ppml_rc' == `cppml_rc' {
-    test_pass "collinearity: both error (ppml rc=`ppml_rc', cppml rc=`cppml_rc')"
-}
 else {
-    test_fail "collinearity: perfect" "ppml rc=`ppml_rc', cppml rc=`cppml_rc'"
+    test_fail "collinearity: perfect, full results" "ppml rc=`ppml_rc', cppml rc=`cppml_rc'"
 }
 
 * Near-collinear regressors
-clear
-set obs 2000
-set seed 191
-gen fe1 = mod(_n-1, 20) + 1
-gen x1 = rnormal()
-gen x2 = x1 + rnormal() * 1e-6
-gen x3 = rnormal()
-gen mu = exp(0.3 * x1 + 0.1 * x3)
-gen y = rpoisson(mu)
+ppml_synth, seed(191) obs(2000) levels(20) vars(x1 x2=x1+rnormal()*1e-6 x3) index(0.3 * x1 + 0.1 * x3)
 
 capture ppmlhdfe y x1 x2 x3, absorb(fe1) vce(robust)
 local ppml_rc = _rc
 capture cppmlhdfe y x1 x2 x3, absorb(fe1) vce(robust)
 local cppml_rc = _rc
 
+* ppmlhdfe fits near-collinear regressors: both must succeed
 if `ppml_rc' == 0 & `cppml_rc' == 0 {
     assert_same_ppmlhdfe y x1 x2 x3, absorb(fe1) vce(robust) tolerance(1e-12) ///
         testname("collinearity: near-collinear, full results")
 }
-else if `ppml_rc' == `cppml_rc' {
-    test_pass "collinearity: near-collinear (both error)"
-}
 else {
-    test_fail "collinearity: near-collinear" "ppml rc=`ppml_rc', cppml rc=`cppml_rc'"
+    test_fail "collinearity: near-collinear, full results" "ppml rc=`ppml_rc', cppml rc=`cppml_rc'"
 }
 
 * SECTION 16: Large synthetic datasets
 noi di as text "--- Section 16: Large Datasets ---"
 
 * 10K observations
-clear
-set seed 200
-set obs 10000
-gen fe1 = mod(_n-1, 100) + 1
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen mu = exp(0.3*x1 - 0.2*x2 + 0.02*fe1)
-gen y = rpoisson(mu)
+ppml_synth, seed(200) obs(10000) levels(100) vars(x1 x2) index(0.3*x1 - 0.2*x2 + 0.02*fe1)
 
 assert_same_ppmlhdfe y x1 x2, ///
     absorb(fe1) vce(robust) testname("10K obs: single FE robust")
@@ -565,26 +426,13 @@ assert_same_ppmlhdfe y x1 x2, ///
     absorb(fe1) vce(cluster fe1) testname("10K obs: single FE cluster")
 
 * 10K with two-way FE
-clear
-set seed 201
-set obs 10000
-gen fe1 = mod(_n-1, 100) + 1
-gen fe2 = mod(_n-1, 50) + 1
-gen x = rnormal()
-gen mu = exp(0.3*x)
-gen y = rpoisson(mu)
+ppml_synth, seed(201) obs(10000) levels(100 50)
 
 assert_same_ppmlhdfe y x, ///
     absorb(fe1 fe2) vce(robust) testname("10K obs: two-way FE")
 
 * 50K observations
-clear
-set seed 202
-set obs 50000
-gen fe1 = mod(_n-1, 500) + 1
-gen x = rnormal()
-gen mu = exp(0.3*x)
-gen y = rpoisson(mu)
+ppml_synth, seed(202) obs(50000) levels(500)
 
 assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(robust) testname("50K obs: single FE")
@@ -593,40 +441,19 @@ assert_same_ppmlhdfe y x, ///
 noi di as text "--- Section 17: High-Dimensional FE ---"
 
 * 1000 FE levels
-clear
-set seed 210
-set obs 10000
-gen fe1 = mod(_n-1, 1000) + 1
-gen x = rnormal()
-gen mu = exp(0.3 * x)
-gen y = rpoisson(mu)
+ppml_synth, seed(210) obs(10000) levels(1000)
 
 assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(robust) testname("1000 FE levels (10K obs)")
 
 * 500 x 200 two-way
-clear
-set seed 211
-set obs 10000
-gen fe1 = mod(_n-1, 500) + 1
-gen fe2 = mod(_n-1, 200) + 1
-gen x = rnormal()
-gen mu = exp(0.3 * x)
-gen y = rpoisson(mu)
+ppml_synth, seed(211) obs(10000) levels(500 200)
 
 assert_same_ppmlhdfe y x, ///
     absorb(fe1 fe2) vce(robust) testname("500x200 two-way FE (10K obs)")
 
 * 100 x 50 x 20 three-way
-clear
-set seed 212
-set obs 10000
-gen fe1 = mod(_n-1, 100) + 1
-gen fe2 = mod(_n-1, 50) + 1
-gen fe3 = mod(_n-1, 20) + 1
-gen x = rnormal()
-gen mu = exp(0.3 * x)
-gen y = rpoisson(mu)
+ppml_synth, seed(212) obs(10000) levels(100 50 20)
 
 assert_same_ppmlhdfe y x, ///
     absorb(fe1 fe2 fe3) vce(robust) testname("100x50x20 three-way FE (10K obs)")
@@ -635,50 +462,26 @@ assert_same_ppmlhdfe y x, ///
 noi di as text "--- Section 18: Pathological Numeric Values ---"
 
 * Small coefficients (weak effect)
-clear
-set seed 220
-set obs 2000
-gen fe1 = mod(_n-1, 20) + 1
-gen x = rnormal() * 100
-gen mu = exp(0.001 * x)
-gen y = rpoisson(mu)
+ppml_synth, seed(220) obs(2000) levels(20) vars(x=rnormal()*100) index(0.001 * x)
 
 assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(robust) testname("small coefficients")
 
 * Large Y values (high mean)
-clear
-set seed 221
-set obs 1000
-gen fe1 = mod(_n-1, 20) + 1
-gen x = rnormal()
-gen mu = exp(3 + 0.3 * x)
-gen y = rpoisson(mu)
+ppml_synth, seed(221) obs(1000) levels(20) index(3 + 0.3 * x)
 
 assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(robust) testname("large Y values (mean ~20)")
 
 * Zero-inflated Y (many zeros)
-clear
-set seed 222
-set obs 2000
-gen fe1 = mod(_n-1, 20) + 1
-gen x = rnormal()
-gen mu = exp(-2 + 0.3 * x)
-gen y = rpoisson(mu)
+ppml_synth, seed(222) obs(2000) levels(20) index(-2 + 0.3 * x)
 
 assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(robust) testname("zero-inflated Y")
 
 * Mixed covariate scales
-clear
-set seed 223
-set obs 2000
-gen fe1 = mod(_n-1, 50) + 1
-gen x_tiny = rnormal() / 1e6
-gen x_huge = rnormal() * 1e6
-gen mu = exp(1e6 * x_tiny + 1e-6 * x_huge)
-gen y = rpoisson(mu)
+ppml_synth, seed(223) obs(2000) levels(50) vars(x_tiny=rnormal()/1e6 x_huge=rnormal()*1e6) ///
+    index(1e6 * x_tiny + 1e-6 * x_huge)
 
 assert_same_ppmlhdfe y x_tiny x_huge, ///
     absorb(fe1) vce(robust) testname("mixed scale covariates")
@@ -708,14 +511,12 @@ local ppml_rc = _rc
 capture cppmlhdfe y x, absorb(fe1) vce(robust)
 local cppml_rc = _rc
 
-if `ppml_rc' != 0 & `ppml_rc' == `cppml_rc' {
+* ppmlhdfe drops every row as separated and stops with r(2001)
+if `ppml_rc' == 2001 & `cppml_rc' == 2001 {
     test_pass "all Y=0: both error (ppml rc=`ppml_rc', cppml rc=`cppml_rc')"
 }
-else if `ppml_rc' == 0 & `cppml_rc' == 0 {
-    assert_same_ppmlhdfe y x, absorb(fe1) vce(robust) testname("all Y=0: full results")
-}
 else {
-    test_fail "all Y=0" "ppml rc=`ppml_rc', cppml rc=`cppml_rc'"
+    test_fail "all Y=0: both error (ppml rc=2001, cppml rc=2001)" "ppml rc=`ppml_rc', cppml rc=`cppml_rc'"
 }
 
 * SECTION 19: Sparse FE / Unbalanced groups
@@ -736,14 +537,7 @@ assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(robust) testname("unbalanced groups (50% in group 1)")
 
 * Sparse two-way FE
-clear
-set seed 231
-set obs 1000
-gen fe1 = runiformint(1, 200)
-gen fe2 = runiformint(1, 100)
-gen x = rnormal()
-gen mu = exp(0.3 * x)
-gen y = rpoisson(mu)
+ppml_synth, seed(231) obs(1000) vars(fe1=runiformint(1,200) fe2=runiformint(1,100) x)
 
 assert_same_ppmlhdfe y x, ///
     absorb(fe1 fe2) vce(robust) testname("sparse two-way (200x100, 1K obs)")
@@ -778,13 +572,7 @@ assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(robust) testname("mixed singletons (100 of 500)")
 
 * All singletons
-clear
-set obs 100
-set seed 241
-gen fe1 = _n
-gen x = rnormal()
-gen mu = exp(0.3 * x)
-gen y = rpoisson(mu)
+ppml_synth, seed(241) obs(100) vars(fe1=_n x)
 
 capture ppmlhdfe y x, absorb(fe1) vce(robust)
 local ppml_rc = _rc
@@ -818,13 +606,7 @@ assert_same_ppmlhdfe y x, ///
 * SECTION 21: Convergence and solver options
 noi di as text "--- Section 21: Convergence Options ---"
 
-clear
-set obs 1000
-set seed 250
-gen fe1 = mod(_n-1, 20) + 1
-gen x = rnormal()
-gen mu = exp(0.3 * x)
-gen y = rpoisson(mu)
+ppml_synth, seed(250) obs(1000) levels(20)
 
 * Tight IRLS tolerance
 ppmlhdfe y x, absorb(fe1) vce(robust) tolerance(1e-12)
@@ -837,15 +619,17 @@ local cppml_ll = e(ll)
 tempname cppml_b_tol
 matrix `cppml_b_tol' = e(b)
 
-local ppml_bk = `ppml_b_tol'[1,1]
-local cppml_bk = `cppml_b_tol'[1,1]
-assert_matrix_equal `ppml_b_tol' `cppml_b_tol' $DEFAULT_SIGFIGS "tight tolerance: full b"
-assert_scalar_equal `cppml_ll' `ppml_ll' $DEFAULT_SIGFIGS "tight tolerance: log likelihood"
+* at tolerance 1e-12 both are converged far below the 7 default digits
+assert_matrix_equal `ppml_b_tol' `cppml_b_tol' 12 "tight tolerance: full b"
+assert_scalar_equal `cppml_ll' `ppml_ll' 12 "tight tolerance: log likelihood"
 
-* This fixture cannot converge within two IRLS iterations.
+* This fixture cannot converge within two IRLS iterations: r(430), as
+* ppmlhdfe's maxiterations(2)
+capture ppmlhdfe y x, absorb(fe1) vce(robust) maxiterations(2)
+local ref_rc = _rc
 capture cppmlhdfe y x, absorb(fe1) vce(robust) irlsmaxiter(2)
-if _rc == 430 test_pass "irlsmaxiter(2): reports non-convergence"
-else test_fail "irlsmaxiter(2)" "expected non-convergence r(430), got r(`=_rc')"
+if _rc == 430 & `ref_rc' == 430 test_pass "irlsmaxiter(2): reports non-convergence"
+else test_fail "irlsmaxiter(2): reports non-convergence" "cppmlhdfe r(`=_rc'), ppmlhdfe r(`ref_rc'); expected r(430)"
 
 * Tight CG tolerance
 assert_same_ppmlhdfe y x, ///
@@ -854,29 +638,33 @@ assert_same_ppmlhdfe y x, ///
 * SECTION 22: Verbose option
 noi di as text "--- Section 22: Verbose Option ---"
 
+* verbose only reports: the estimates are ppmlhdfe's and the same as
+* without it
 load_ships_data
+quietly ppmlhdfe accident op_75_79 co_65_69, absorb(ship) vce(robust)
+tempname vb vV
+matrix `vb' = e(b)
+matrix `vV' = e(V)
+quietly cppmlhdfe accident op_75_79 co_65_69, absorb(ship) vce(robust)
+tempname qb qV
+matrix `qb' = e(b)
+matrix `qV' = e(V)
 capture cppmlhdfe accident op_75_79 co_65_69, absorb(ship) vce(robust) verbose
-if _rc == 0 test_pass "verbose option accepted"
-else test_fail "verbose option" "returned rc=`=_rc'"
+if _rc test_fail "verbose option accepted" "returned rc=`=_rc'"
+else if mreldif(e(b), `qb') == 0 & mreldif(e(V), `qV') == 0 & mreldif(e(b), `vb') < 1e-12 & ///
+    mreldif(e(V), `vV') < 1e-12 test_pass "verbose option accepted"
+else test_fail "verbose option accepted" "b `=mreldif(e(b), `qb')' V `=mreldif(e(V), `qV')' vs quiet fit; ppmlhdfe b `=mreldif(e(b), `vb')' V `=mreldif(e(V), `vV')'"
 
 * verbose reports the plugin's time by step, as creghdfe's does
 tempfile verbose_log
-tempname verbose_audit verbose_handle
-log using "`verbose_log'", name(`verbose_audit') text replace
-capture noisily cppmlhdfe accident op_75_79 co_65_69, absorb(ship) vce(robust) verbose
+capture noisily run_logged `"`verbose_log'"' : cppmlhdfe accident op_75_79 co_65_69, absorb(ship) vce(robust) verbose
 local verbose_rc = _rc
-log close `verbose_audit'
 local verbose_found = 0
-file open `verbose_handle' using "`verbose_log'", read text
-file read `verbose_handle' verbose_line
-while r(eof) == 0 {
-    foreach step in "Data load (SPI):" "Separation (ReLU):" "HDFE partial out:" "WLS solve:" ///
-        "VCE computation:" "C plugin total:" "Stata overhead total:" {
-        if strpos(`"`macval(verbose_line)'"', "`step'") local ++verbose_found
-    }
-    file read `verbose_handle' verbose_line
+foreach step in "Data load (SPI):" "Separation (ReLU):" "HDFE partial out:" "WLS solve:" ///
+    "VCE computation:" "C plugin total:" "Stata overhead total:" {
+    log_lines `"`verbose_log'"' "`step'"
+    local verbose_found = `verbose_found' + r(n)
 }
-file close `verbose_handle'
 if `verbose_rc' == 0 & `verbose_found' == 7 test_pass "verbose shows the plugin's time by step"
 else test_fail "verbose shows the plugin's time by step" "rc=`verbose_rc' lines found=`verbose_found' of 7"
 
@@ -891,9 +679,11 @@ gen fe1 = mod(_n-1, 5) + 1
 gen x = rnormal()
 gen y = rnormal()
 
+capture ppmlhdfe y x, absorb(fe1) vce(robust)
+local ref_rc = _rc
 capture cppmlhdfe y x, absorb(fe1) vce(robust)
-if _rc == 198 test_pass "error: negative Y rejected (rc=`=_rc')"
-else test_fail "error: negative Y" "should error on negative depvar"
+if _rc == 459 & `ref_rc' == 459 test_pass "error: negative Y rejected with ppmlhdfe's r(459)"
+else test_fail "error: negative Y rejected with ppmlhdfe's r(459)" "cppmlhdfe rc=`=_rc', ppmlhdfe rc=`ref_rc'"
 
 * No absorbed effects: the C engine fits the constant directly.
 clear
@@ -906,8 +696,8 @@ capture noisily {
     matrix noabs_b=e(b)
     matrix noabs_V=e(V)
     quietly cppmlhdfe y x
-    assert mreldif(e(b),noabs_b)<1e-6
-    assert mreldif(e(V),noabs_V)<1e-6
+    assert mreldif(e(b),noabs_b)<1e-12
+    assert mreldif(e(V),noabs_V)<1e-12
 }
 if _rc test_fail "no absorb(): reference parity" "r(`=_rc')"
 else test_pass "no absorb(): reference parity"
@@ -920,9 +710,11 @@ gen fe1 = mod(_n-1, 5) + 1
 gen x = rnormal()
 gen y = rpoisson(exp(0.3 * x))
 
+capture ppmlhdfe y x if y > 9999, absorb(fe1) vce(robust)
+local ref_rc = _rc
 capture cppmlhdfe y x if y > 9999, absorb(fe1) vce(robust)
-if _rc == 2000 test_pass "error: no observations (rc=`=_rc')"
-else test_fail "error: no observations" "should error when no obs match"
+if _rc == 2001 & `ref_rc' == 2001 test_pass "error: no observations, ppmlhdfe's r(2001)"
+else test_fail "error: no observations, ppmlhdfe's r(2001)" "cppmlhdfe rc=`=_rc', ppmlhdfe rc=`ref_rc'"
 
 * Negative exposure variable
 clear
@@ -962,24 +754,14 @@ assert_same_ppmlhdfe mpg weight length turn displacement, ///
 load_ships_data
 
 assert_same_ppmlhdfe accident op_75_79 co_65_69 co_70_74 co_75_79, ///
-    absorb(ship) vce(cluster ship) testname("ships: cluster ship")
-
-assert_same_ppmlhdfe accident op_75_79 co_65_69 co_70_74 co_75_79, ///
     absorb(ship) exposure(service) vce(cluster ship) testname("ships: exposure + cluster")
 
 * SECTION 25: Stress tests
 noi di as text "--- Section 25: Stress Tests ---"
 
 * Many covariates (8)
-clear
-set seed 300
-set obs 5000
-gen fe1 = mod(_n-1, 50) + 1
-forvalues i = 1/8 {
-    gen x`i' = rnormal()
-}
-gen mu = exp(0.3*x1 - 0.2*x2 + 0.1*x3 + 0.05*x4)
-gen y = rpoisson(mu)
+ppml_synth, seed(300) obs(5000) levels(50) vars(x1 x2 x3 x4 x5 x6 x7 x8) ///
+    index(0.3*x1 - 0.2*x2 + 0.1*x3 + 0.05*x4)
 
 assert_same_ppmlhdfe y x1 x2 x3 x4 x5 x6 x7 x8, ///
     absorb(fe1) vce(robust) testname("stress: 8 covariates")
@@ -1000,15 +782,7 @@ assert_same_ppmlhdfe y x, ///
     absorb(fe1) vce(cluster cluster_id) testname("stress: imbalanced clusters (90% in one)")
 
 * High-dim FE + many covariates
-clear
-set seed 302
-set obs 20000
-gen fe1 = mod(_n-1, 2000) + 1
-gen x1 = rnormal()
-gen x2 = rnormal()
-gen x3 = rnormal()
-gen mu = exp(0.3*x1 - 0.2*x2 + 0.1*x3)
-gen y = rpoisson(mu)
+ppml_synth, seed(302) obs(20000) levels(2000) vars(x1 x2 x3) index(0.3*x1 - 0.2*x2 + 0.1*x3)
 
 assert_same_ppmlhdfe y x1 x2 x3, ///
     absorb(fe1) vce(robust) testname("stress: 2000 FE levels (20K obs)")
@@ -1029,45 +803,6 @@ gen fw = 1 + int(runiform()*3)
 assert_same_ppmlhdfe y x [fw=fw], ///
     absorb(fe1 fe2) exposure(exp_var) vce(cluster cluster_id) ///
     testname("stress: fw + two-way + exposure + cluster")
-
-do tests/stata/lib/cases/cppmlhdfe_precision.do
-do tests/stata/lib/cases/cppmlhdfe_compatibility.do
-do tests/stata/lib/cases/cppmlhdfe_upstream.do
-do tests/stata/lib/cases/cppmlhdfe_advanced.do
-do tests/stata/lib/cases/cppmlhdfe_conley.do
-
-* vce(conley): the header shows the distance and lag cutoffs, at estimation
-* and on replay (checked here, where the displayed output reaches a log)
-clear
-set seed 5
-set obs 400
-gen id = ceil(_n / 4)
-gen year = mod(_n - 1, 4) + 1
-gen double lat = 30 + 5 * runiform()
-gen double lon = -90 + 5 * runiform()
-gen double x = rnormal()
-gen double y = rpoisson(exp(1 + .3 * x))
-xtset id year
-tempfile conley_log
-tempname conley_audit conley_handle
-log using "`conley_log'", name(`conley_audit') text replace
-capture noisily cppmlhdfe y x, absorb(id year) vce(conley 300, lat(lat) lon(lon) lagcutoff(1))
-local conley_rc = _rc
-if !`conley_rc' capture noisily cppmlhdfe
-local conley_rc = `conley_rc' + _rc
-log close `conley_audit'
-local conley_found = 0
-file open `conley_handle' using "`conley_log'", read text
-file read `conley_handle' conley_line
-while r(eof) == 0 {
-    foreach item in "Conley cutoff (km)" "Conley lag cutoff" {
-        if strpos(`"`macval(conley_line)'"', "`item'") local ++conley_found
-    }
-    file read `conley_handle' conley_line
-}
-file close `conley_handle'
-if `conley_rc' == 0 & `conley_found' == 4 test_pass "conley: the header shows the cutoffs"
-else test_fail "conley: the header shows the cutoffs" "rc=`conley_rc' lines found=`conley_found' of 4"
 
 * Wide offsets: rows whose fitted means fall far below ppmlhdfe's 2^-46 mean
 * floor (in units of sd(y)). ppmlhdfe's own e(ll)/e(deviance) lose most digits
@@ -1294,13 +1029,13 @@ foreach model in "y x _ppmlhdfe_d, absorb(g) d2" "y x [pw=exp(_ppmlhdfe_d)], abs
 }
 drop _ppmlhdfe_d __hdfe1__ automatic_copy
 
-* e(title) and e(marginsnotok) as ppmlhdfe posts them
+* e(title) and e(marginsnotok) as ppmlhdfe posts them; ppmlhdfe's HDFE title
+* links "PPML" to its own help, so the comparison is on the displayed text
 foreach model in "absorb(g)" "noabsorb" {
     quietly ppmlhdfe y x, `model'
-    local ref_title "`e(title)'"
+    local ref_title = ustrregexra(`"`e(title)'"', "\{help [^:}]*:([^}]*)\}", "\$1")
     local ref_marginsnotok "`e(marginsnotok)'"
     quietly cppmlhdfe y x, `model'
-    if "`model'" == "absorb(g)" local ref_title "HDFE PPML regression"
     if "`e(title)'" == "`ref_title'" & "`e(marginsnotok)'" == "`ref_marginsnotok'" ///
         test_pass "e(title) and e(marginsnotok): `model'"
     else test_fail "e(title) and e(marginsnotok): `model'" "[`e(title)'] [`e(marginsnotok)']"
@@ -1809,7 +1544,6 @@ if r(same) & r(n) == 1 test_pass "PPML-16 predict's default note"
 else test_fail "PPML-16 predict's default note" "lines differ"
 capture drop pq_d1 pq_d2 pq_m1 pq_m2
 
-* Summary
 * itolerance() is bounded as ppmlhdfe bounds it
 capture noisily {
     ctools_fixture nlswork, clear

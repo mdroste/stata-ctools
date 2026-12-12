@@ -1,138 +1,8 @@
 do "tests/stata/lib/validate_setup.do"
+do "tests/stata/lib/ccollapse_helpers.do"
 
 * every dataset below is drawn from this seed
 set seed 20261126
-
-* The collapsed dataset as describe shows it, with every characteristic
-capture program drop _cc_meta
-program define _cc_meta, rclass
-    local sig `"N=`=_N' k=`=c(k)' sort=<`: sortedby'> label=<`: data label'> dta=<`: char _dta[]'>"'
-    foreach v of varlist _all {
-        local sig `"`sig' | `v' `: type `v'' `: format `v'' <`: variable label `v''> <`: value label `v''> <`: char `v'[]'>"'
-    }
-    return local sig `"`sig'"'
-end
-
-* _cc_pair "name" tol : clist [if] [in] [weight] [, options]
-* runs collapse and ccollapse on the data in memory and compares the return
-* codes and, after success, the two datasets in full: observations, order,
-* names, storage types, formats, labels, characteristics, sort marker, values.
-* tol 0 asks for identical values; tol > 0 allows that relative difference in
-* numeric values (at least float rounding for float variables). Standard
-* deviations and standard errors of the mean are compared to 1e-13 unless
-* global CC_EXACT_SD is set: Stata/MP sums the squared deviations of a group
-* in as many pieces as it has processors, so collapse's own last bits change
-* with set processors. Extra words before the colon are options of ccollapse
-* only.
-capture program drop _cc_pair
-program define _cc_pair
-    gettoken name 0 : 0
-    gettoken tol 0 : 0
-    gettoken extra 0 : 0, parse(":")
-    if `"`extra'"' == ":" local extra
-    else gettoken colon 0 : 0, parse(":")
-    local cmd `"`0'"'
-    local why
-    preserve
-    capture collapse `cmd'
-    local rc_ref = _rc
-    if !`rc_ref' {
-        _cc_meta
-        local meta_ref `"`r(sig)'"'
-        local i 0
-        foreach v of varlist _all {
-            local ++i
-            rename `v' __r`i'
-        }
-        tempfile ref
-        quietly save `"`ref'"'
-    }
-    restore, preserve
-    if `"`extra'"' != "" & strpos(`"`cmd'"', ",") == 0 local extra `", `extra'"'
-    capture ccollapse `cmd' `extra'
-    local rc_new = _rc
-    if `rc_ref' != `rc_new' local why "return codes `rc_ref' (collapse) and `rc_new' (ccollapse)"
-    else if !`rc_ref' {
-        _cc_meta
-        if `"`r(sig)'"' != `"`meta_ref'"' {
-            local why `"description: `r(sig)' instead of `meta_ref'"'
-        }
-        else {
-            unab mine : _all
-            quietly merge 1:1 _n using `"`ref'"', nogenerate
-            local i 0
-            foreach v of local mine {
-                local ++i
-                local t `tol'
-                local label : variable label `v'
-                if "$CC_EXACT_SD" == "" & regexm(`"`label'"', "^(\(sd\)|\(semean\)|sd of|semean of)") {
-                    local t = max(`t', 1e-13)
-                }
-                if `t' > 0 & "`: type `v''" == "float" local t = max(`t', 2e-7)
-                capture confirm string variable `v'
-                if !_rc | `t' == 0 quietly count if `v' != __r`i'
-                else quietly count if `v' != __r`i' & !(reldif(`v', __r`i') <= `t')
-                if r(N) & `"`why'"' == "" local why "`r(N)' values of `v' differ"
-            }
-        }
-    }
-    restore
-    if `"`why'"' == "" test_pass `"`name'"'
-    else test_fail `"`name'"' `"`why'"'
-end
-
-* What a command prints, and its return code. Must run with output on.
-capture program drop _cc_output
-program define _cc_output, rclass
-    _ct_loud _cc_output
-    tempfile log
-    tempname handle
-    quietly log using `"`log'"', text replace name(__cc_output) nomsg
-    capture noisily `0'
-    local rc = _rc
-    quietly log close __cc_output
-    file open `handle' using `"`log'"', read text
-    file read `handle' line
-    local text
-    while r(eof) == 0 {
-        local text `"`text';`macval(line)'"'
-        file read `handle' line
-    }
-    file close `handle'
-    return local text `"`text'"'
-    return scalar rc = `rc'
-end
-
-* _cc_error "name" : arguments   both commands fail alike: return code, the
-* message, and the data left as they were
-capture program drop _cc_error
-program define _cc_error
-    _ct_loud _cc_error
-    gettoken name 0 : 0
-    gettoken colon 0 : 0, parse(":")
-    local cmd `"`0'"'
-    preserve
-    noisily _cc_output collapse `cmd'
-    local rc_ref = r(rc)
-    local text_ref `"`r(text)'"'
-    restore, preserve
-    quietly datasignature
-    local before `r(datasignature)'
-    noisily _cc_output ccollapse `cmd'
-    local rc_new = r(rc)
-    local text_new `"`r(text)'"'
-    quietly datasignature
-    local after `r(datasignature)'
-    restore
-    if `rc_ref' == 0 | `rc_ref' != `rc_new' {
-        test_fail `"`name'"' "return codes `rc_ref' (collapse) and `rc_new' (ccollapse)"
-    }
-    else if `"`text_ref'"' != `"`text_new'"' {
-        test_fail `"`name'"' `"message `text_new' instead of `text_ref'"'
-    }
-    else if "`before'" != "`after'" test_fail `"`name'"' "the data changed"
-    else test_pass `"`name'"'
-end
 
 * Mixed data: skewed integer groups, a second key with missing values, a
 * string key with empty values, numbers with ordinary and extended missing
@@ -192,10 +62,6 @@ program define _cc_data
     quietly replace g = 39 if g == 40 & _n > 1
 end
 
-
-* -----------------------------------------------------------------------
-print_section "Statistics, data sorted by the by() variables"
-* -----------------------------------------------------------------------
 * On sorted data collapse sums each group in the order of the observations,
 * as ccollapse does on any data: every statistic must be identical.
 _cc_data 3000
@@ -247,9 +113,6 @@ _cc_pair "one processor: sd [iw]" 0 : (sd) x r k f [iw=wr], by(g)
 global CC_EXACT_SD
 set processors `processors'
 
-* -----------------------------------------------------------------------
-print_section "Weights"
-* -----------------------------------------------------------------------
 * Weighted standard deviations may differ from collapse's in the last bit
 _cc_data 3000
 sort g g2 id
@@ -271,7 +134,7 @@ _cc_pair "(sd) [aw=wr]" 1e-14 : (sd) x r k f [aw=wr], by(g)
 _cc_pair "(sd) [iw=wr]" 1e-14 : (sd) x r k f [iw=wr], by(g)
 _cc_pair "(semean) [fw=wi]" 1e-14 : (semean) x r k f [fw=wi], by(g)
 _cc_pair "(semean) [aw=wr]" 1e-14 : (semean) x r k f [aw=wr], by(g)
-_cc_pair "(sebinomial) (sepoisson) [fw=wi]" 0 : (sebinomial) b (sepoisson) k r, by(g)
+_cc_pair "(sebinomial) (sepoisson) [fw=wi]" 0 : (sebinomial) b (sepoisson) k r [fw=wi], by(g)
 _cc_pair "weight expression" 0 : (mean) x (sum) r (count) n=k [aw=wr*2+1], by(g)
 _cc_pair "weight expression with missing values" 0 : (mean) x (sum) r (count) n=k [pw=wr/wi], by(g)
 _cc_pair "weight that is a source" 0 : (mean) wr (sum) x [aw=wr], by(g)
@@ -280,9 +143,6 @@ _cc_pair "weights, no by()" 0 : (mean) x r (sum) sx=x (count) n=x (p50) md=x (pe
 _cc_pair "weights, if and in" 0 : (mean) x r (sum) sx=x (count) n=x (p50) md=x [fw=wi] if f > 20 in 100/2800, by(g)
 _cc_pair "weights, two keys" 0 : (mean) x r (sum) sx=x (count) n=x (p50) md=x [pw=wr], by(g g2)
 
-* -----------------------------------------------------------------------
-print_section "Sample: if, in, cw"
-* -----------------------------------------------------------------------
 _cc_data 3000
 sort g g2 id
 _cc_pair "if" 0 : (mean) x r (sd) sx=x (count) n=x if f > 50, by(g)
@@ -294,14 +154,11 @@ _cc_pair "if on a key" 0 : (mean) x r (count) n=x if g2 >= 2, by(g g2)
 _cc_pair "if with missing values in the keys" 0 : (sum) r k (count) n=x if g2 >= ., by(g2)
 _cc_pair "cw" 0 : (mean) x r b (count) nx=x nr=r nb=b, by(g) cw
 _cc_pair "cw, if, weights" 0 : (mean) x r b (count) nx=x nr=r nb=b [aw=wr] if f > 10, by(g) cw
-_cc_pair "cw, no by()" 0 : (mean) x r b (sum) sx=x cw
+_cc_pair "cw, no by()" 0 : (mean) x r b (sum) sx=x, cw
 _cc_pair "fast" 0 : (mean) x r, by(g) fast
 _cc_pair "clabel" 0 : (mean) x (p50) md=r (sum) k, by(g) clabel
 _cc_pair "frame()" 0 : (mean) x, by(g) frame(somewhere)
 
-* -----------------------------------------------------------------------
-print_section "Strings, missing values, storage types"
-* -----------------------------------------------------------------------
 _cc_data 3000
 sort g g2 id
 _cc_pair "string first and last" 0 : (first) name s (last) lname=name (firstnm) fname=name (lastnm) lnname=name, by(g)
@@ -347,9 +204,6 @@ sort g id
 _cc_pair "set type double" 0 : (mean) k b f (sd) sk=k (p50) mf=f, by(g)
 set type float
 
-* -----------------------------------------------------------------------
-print_section "Data in any order"
-* -----------------------------------------------------------------------
 * collapse's sums depend on its own order of the observations within a
 * group when the data are not sorted. Variables whose partial sums are exact
 * (whole numbers, eighths) give identical results in any order; other sums
@@ -373,9 +227,6 @@ _cc_pair "unsorted, non-integer key" 0 : (sum) k (count) n=x (max) r, by(f)
 _cc_pair "unsorted, wide integer key" 0 : (sum) k (count) n=x (max) r, by(big)
 _cc_pair "unsorted, by the observation number" 0 : (sum) k x (first) name, by(id)
 
-* -----------------------------------------------------------------------
-print_section "Large data: every grouping method, in parallel"
-* -----------------------------------------------------------------------
 clear
 set obs 400000
 gen long id = _n
@@ -461,9 +312,6 @@ sort u
 _cc_pair "large groups: shuffled rows" 0 : `pcts', by(half)
 _cc_pair "large group: one thread" 0 threads(1) : `pcts'
 
-* -----------------------------------------------------------------------
-print_section "Time-series operators and strL variables"
-* -----------------------------------------------------------------------
 clear
 set obs 600
 gen int panel = ceil(_n / 20)
@@ -484,9 +332,6 @@ _cc_pair "strL source" 0 : (first) long1 (last) l=long1 (mean) x, by(g)
 _cc_pair "strL key" 0 : (mean) x r (count) n=x, by(key)
 _cc_pair "strL key and source" 0 : (firstnm) long1 (sum) r, by(key g2)
 
-* -----------------------------------------------------------------------
-print_section "Errors"
-* -----------------------------------------------------------------------
 _cc_data 300
 sort g id
 foreach bad in "(bogus) x" "(p0) x" "(p100) x" "(p50.5) x" "(p) x" "(MEAN) x" "(se) x" "(mean median) x" "() x" ///
@@ -506,16 +351,16 @@ noisily _cc_error "error: no data" : (mean) x
 set obs 5
 gen x = _n
 noisily _cc_error "error: no variable" : (mean) y
-capture ccollapse (mean) x, threads(-1)
-if _rc == 198 test_pass "threads(-1) is rejected"
-else test_fail "threads(-1) is rejected" "rc `=_rc'"
-capture ccollapse (mean) x, threads(300)
-if _rc == 198 test_pass "threads(300) is rejected"
-else test_fail "threads(300) is rejected" "rc `=_rc'"
+foreach t in -1 300 {
+    quietly datasignature
+    local before `r(datasignature)'
+    capture ccollapse (mean) x, threads(`t')
+    local rc = _rc
+    quietly datasignature
+    if `rc' == 198 & "`r(datasignature)'" == "`before'" test_pass "threads(`t') is rejected"
+    else test_fail "threads(`t') is rejected" "rc `rc', data changed `=("`r(datasignature)'" != "`before'")'"
+}
 
-* -----------------------------------------------------------------------
-print_section "ccollapse alone"
-* -----------------------------------------------------------------------
 * The note on aweights and counts, as collapse prints it
 _cc_data 300
 preserve
@@ -621,13 +466,17 @@ else test_fail "an error leaves the data as they were" "rc `rc'"
 restore
 * version control: under version 4 collapse's old command runs
 preserve
+capture noisily version 4: collapse x, by(g)
+local rc_ref = _rc
+tempfile v4
+if !`rc_ref' quietly save `"`v4'"'
+restore, preserve
 capture noisily version 4: ccollapse x, by(g)
 local rc_new = _rc
-restore, preserve
-capture noisily version 4: collapse x, by(g)
-if `rc_new' == _rc test_pass "version 4 goes to collapse"
-else test_fail "version 4 goes to collapse" "rc `rc_new' and `=_rc'"
+if !`rc_new' & !`rc_ref' capture cf _all using `"`v4'"', all
+if `rc_ref' == 0 & `rc_new' == 0 & _rc == 0 test_pass "version 4 goes to collapse"
+else test_fail "version 4 goes to collapse" "rc `rc_new' and `rc_ref', cf r(`=_rc')"
 restore
 
 noisily print_summary "ccollapse"
-global CTOOLS_TEST_COMPLETE "asserts"
+global CTOOLS_TEST_COMPLETE "checks"

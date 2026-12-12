@@ -1,8 +1,7 @@
 /* Compare the new sufficient statistics to Stata on the actual matching
    outputs. Matching weights are held fixed, so dynamic kernel reductions
    cannot disguise a statistics discrepancy. Existing precision policy applies. */
-capture do "tests/stata/lib/validate_setup.do"
-if _rc do "validate_setup.do"
+do "tests/stata/lib/validate_setup.do"
 
 program define statistics_equal
     args actual expected name
@@ -80,7 +79,11 @@ foreach sample in ordinary shifted tiny large constant missing restricted ties n
     }
     if "`sample'"=="fractional_codes" quietly replace treatment = .4 if treatment==1
     foreach team in 1 4 {
-        quietly cpsmatch treatment `restriction', pscore(ps) outcome(y) `options' threads(`team')
+        capture quietly cpsmatch treatment `restriction', pscore(ps) outcome(y) `options' threads(`team')
+        if _rc {
+            test_fail "`sample'-`team': cpsmatch" "r(`=_rc')"
+            continue
+        }
         check_cpsmatch_statistics "`sample'-`team'"
     }
 }
@@ -92,11 +95,13 @@ foreach kernel in epan normal biweight uniform tricube {
     quietly gen double ps=runiform()
     quietly gen byte treatment=mod(_n,2)
     quietly gen double y=rnormal()+treatment
-    quietly cpsmatch treatment, pscore(ps) outcome(y) kernel kerneltype(`kernel') threads(4)
-    check_cpsmatch_statistics "kernel-`kernel'"
+    capture quietly cpsmatch treatment, pscore(ps) outcome(y) kernel kerneltype(`kernel') threads(4)
+    if _rc test_fail "kernel-`kernel': cpsmatch" "r(`=_rc')"
+    else check_cpsmatch_statistics "kernel-`kernel'"
 }
-quietly cpsmatch treatment, pscore(ps) outcome(y) radius caliper(.1) threads(4)
-check_cpsmatch_statistics "radius"
+capture quietly cpsmatch treatment, pscore(ps) outcome(y) radius caliper(.1) threads(4)
+if _rc test_fail "radius: cpsmatch" "r(`=_rc')"
+else check_cpsmatch_statistics "radius"
 
 /* Kernel weights from the direct pass (normal kernel) are the same bits for
    any number of threads and on every run: 20,000 targets take the threaded
@@ -108,11 +113,13 @@ quietly gen double ps = runiform()
 quietly gen byte treatment = mod(_n, 2)
 quietly gen double y = rnormal() + treatment
 foreach effect in "" "ate" {
-    quietly cpsmatch treatment, pscore(ps) outcome(y) kernel kerneltype(normal) bwidth(.01) `effect' threads(1)
+    capture quietly cpsmatch treatment, pscore(ps) outcome(y) kernel kerneltype(normal) bwidth(.01) `effect' threads(1)
+    local same = _rc == 0
+    capture drop w_ref
     quietly gen double w_ref = _weight
-    local same 1
     foreach run in 1 2 {
-        quietly cpsmatch treatment, pscore(ps) outcome(y) kernel kerneltype(normal) bwidth(.01) `effect' threads(4)
+        capture quietly cpsmatch treatment, pscore(ps) outcome(y) kernel kerneltype(normal) bwidth(.01) `effect' threads(4)
+        if _rc local same 0
         quietly count if _weight != w_ref & !(missing(_weight) & missing(w_ref))
         if r(N) local same 0
     }
@@ -122,14 +129,16 @@ foreach effect in "" "ate" {
 }
 
 /* A call without outcome must refresh support counts and clear moment results. */
-quietly cpsmatch treatment, pscore(ps) common threads(4)
-assert missing(scalar(_cpsmatch_y1)) & missing(scalar(_cpsmatch_y0))
-assert scalar(_cpsmatch_n1)==0 & scalar(_cpsmatch_n0)==0
-forvalues arm=0/1 {
-    quietly count if _treated==`arm' & _support==1
-    assert scalar(_cpsmatch_n`arm'_on)==r(N)
+capture noisily {
+    quietly cpsmatch treatment, pscore(ps) common threads(4)
+    assert missing(scalar(_cpsmatch_y1)) & missing(scalar(_cpsmatch_y0))
+    assert scalar(_cpsmatch_n1)==0 & scalar(_cpsmatch_n0)==0
+    forvalues arm=0/1 {
+        quietly count if _treated==`arm' & _support==1
+        assert scalar(_cpsmatch_n`arm'_on)==r(N)
+    }
 }
-test_pass "no-outcome statistics reset"
+if _rc test_fail "no-outcome statistics reset" "r(`=_rc')"
+else test_pass "no-outcome statistics reset"
 print_summary "cpsmatch_statistics"
-di "CPSMATCH_STATISTICS_COMPLETE"
-    global CTOOLS_TEST_COMPLETE "asserts"
+    global CTOOLS_TEST_COMPLETE "checks"

@@ -1278,11 +1278,24 @@ ST_retcode cqreg_full_regression(const char *args)
             if (state->y[i] > y_max) y_max = state->y[i];
         }
         if (y_max == y_min) {
-            ctools_error("cqreg", "Dependent variable has no variation (constant)");
+            /* qreg fits the constant and then cannot estimate the density:
+             * a kernel density posts missing values, r(504); the fitted and
+             * residual densities stop with r(498) */
+            ST_retcode y_rc = 498;
+            if (state->density_method == CQREG_DENSITY_KERNEL) {
+                ctools_error("cqreg", "matrix has missing values");
+                y_rc = 504;
+            } else if (state->density_method == CQREG_DENSITY_RESIDUAL) {
+                ctools_error("cqreg", "sparsity estimate of 0 is too small; computation of "
+                             "coefficient standard errors cannot be completed");
+            } else {
+                ctools_error("cqreg", "VCE computation failed; try increasing the maximum "
+                             "number of iterations or try bsqreg");
+            }
             cqreg_state_free(state);
             ctools_filtered_data_free(&filtered);
             main_debug_close();
-            return 198;
+            return y_rc;
         }
     }
 

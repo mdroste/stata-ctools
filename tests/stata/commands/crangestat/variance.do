@@ -1,4 +1,5 @@
-/* Targeted regression tests for audit findings A01--A17. Run from the root. */
+* Variance and sd of large-offset values (1e12 + n) match those of the
+* offsets alone, in infinite and sliding windows and on 400,000 rows
 do tests/stata/lib/validate_setup.do
 set seed 530467
 program p1_variance

@@ -662,6 +662,18 @@ static void cimport_infer_column_types(CImportContext *ctx) {
     }
     char fixed_text[8] = "";
     SF_macro_use("___cimport_favorstrfixed", fixed_text, sizeof(fixed_text) - 1);
+    /* Without a header and with the data starting on line 1, native counts
+     * line 1 in its mean string width (see the strL rule below) once more
+     * under varnames(nonames), and not at all under an automatic header for
+     * a column stringcols() makes string; line_one is that line's sign. */
+    int line_one = 0;
+    if (!ctx->has_header && ctx->num_chunks && ctx->chunks[0].num_rows) {
+        char autoheader[8] = "";
+        size_t first_line, last_line;
+        SF_macro_use("___cimport_autoheader", autoheader, sizeof(autoheader) - 1);
+        cimport_row_range(&first_line, &last_line);
+        if (first_line <= 1) line_one = strcmp(autoheader, "1") != 0 ? 1 : -1;
+    }
 
     /* Merge the per-chunk statistics gathered by the parse workers. Every data
      * row contributes: numeric extrema determine integer storage, and string
@@ -701,21 +713,36 @@ static void cimport_infer_column_types(CImportContext *ctx) {
             if (max_len >= INT_MAX) { atomic_store(&ctx->error_code, 109); return; }
             int width = colinfo->inference_width > 1 ? colinfo->inference_width : 1;
             if (decoded_len > width) width = decoded_len;
-            size_t average_count = total_data_rows;
-            if (ctx->has_header && ctx->num_chunks && ctx->chunks[0].num_rows) {
-                const CImportParsedRow *header = ctx->chunks[0].rows[0];
-                if (col < header->num_fields) {
-                    CImportFieldRef field = cimport_row_field(header, col);
-                    textbytes += (uint64_t)cimport_extract_field_fast(ctx->file_data, &field, NULL, INT_MAX,
-                                                                      cimport_extract_quote(ctx));
+            if (colinfo->pre_range_width > width) width = colinfo->pre_range_width;
+            /* Native's integer mean width counts the data rows, one more row
+               of one byte, and under rowrange() with an explicit header the
+               rows between the heading and the range; not the heading. Line
+               1 without a header: see line_one. */
+            size_t average_count = total_data_rows + 1;
+            uint64_t average_bytes = textbytes + 1;
+            average_count += ctx->pre_range_rows;
+            average_bytes += colinfo->pre_range_bytes;
+            if (line_one == 1 ? force != CIMPORT_FORCE_STRING : line_one == -1 && force == CIMPORT_FORCE_STRING) {
+                const CImportParsedRow *line1 = ctx->chunks[0].rows[0];
+                uint64_t len1 = 0;
+                if (col < line1->num_fields) {
+                    CImportFieldRef field = cimport_row_field(line1, col);
+                    len1 = (uint64_t)cimport_extract_field_fast(ctx->file_data, &field, NULL, INT_MAX,
+                                                                cimport_extract_quote(ctx));
+                }
+                if (line_one == 1) {
                     average_count++;
+                    average_bytes += len1;
+                } else {
+                    average_count--;
+                    average_bytes -= len1;
                 }
             }
             colinfo->max_strlen = width;
-            /* Native includes the heading in its integer mean and uses strL when
-               the maximum width exceeds that mean by more than 74 bytes. */
-            colinfo->use_strl = width > 2045 || (strcmp(fixed_text, "1") && total_data_rows &&
-                width - (int)(textbytes / average_count) > 74);
+            /* Native uses strL when the maximum width exceeds that mean by
+               more than 74 bytes. */
+            colinfo->use_strl = width > 2045 || (strcmp(fixed_text, "1") && (total_data_rows || ctx->pre_range_rows) &&
+                width - (int)(average_bytes / average_count) > 74);
             if (colinfo->use_strl && cimport_col_selected(ctx, col)) ctx->strl_bytes += textbytes;
             continue;
         }

@@ -7,7 +7,6 @@ capture findfile import_parquet.ado
 if _rc {
     test_fail "IO-01 reference" "import parquet (StataNow 19.5) not found"
     print_summary s2_parquet
-    exit 9
 }
 
 capture program drop _pq_run
@@ -311,5 +310,4 @@ _pq_delegated "IO-03 haverdirect abbreviation" "haverd"
 _pq_delegated "IO-03 haverdirect unknown option" "haverdirect gdp@usecon, bogus"
 
 print_summary s2_parquet
-if $TESTS_FAILED > 0 exit 9
     global CTOOLS_TEST_COMPLETE "checks"

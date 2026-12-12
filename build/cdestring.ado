@@ -317,6 +317,11 @@ program define cdestring
                     local pmiss_`i' : word `j' of `cdestring_missing'
                     local pseen_`i' : word `j' of `cdestring_seen'
                     local pseen_`i' : subinstr local pseen_`i' "," " ", all
+                    * With no observations compress has nothing to demote, so
+                    * destring leaves its double (float) where it was made
+                    if _N == 0 & "`ptype_`i''" != "." {
+                        local ptype_`i' = cond("`float'" != "", "float", "double")
+                    }
                     if "`ptype_`i''" != "." {
                         * With every row selected, store overwrites the whole
                         * column. Avoid Stata's redundant missing-value pass.

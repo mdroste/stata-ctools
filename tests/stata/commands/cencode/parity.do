@@ -1,81 +1,41 @@
-* validate_cencode.do
-* Comprehensive validation tests for cencode vs native Stata encode
-* Tests all options, data types, and edge cases
-* cencode: C-accelerated string to numeric encoding
-* Syntax: cencode varname [if] [in], generate(newvar) [label(name) noextend verbose threads(#)]
-
-* Load setup (works from project root or tests dir)
+* cencode against Stata's encode: options, data types and edge cases
 do "tests/stata/lib/validate_setup.do"
+do "tests/stata/lib/logged_output.do"
+
+* _ce_vs_encode "name" source output ok ["if/in"] ["encode options"] [label]
+* Passes when ok is true and output holds the codes and value-label entries
+* encode gives source on the same rows. label names a copy of an existing
+* label definition as it was before cencode ran; encode starts from it.
+capture program drop _ce_vs_encode
+program define _ce_vs_encode
+    args name src out ok qual eopts from
+    local why ""
+    if !(`ok') local why "the check's own condition is false;"
+    tempvar ref
+    tempname reflab
+    if "`from'" != "" label copy `from' `reflab'
+    capture encode `src' `qual', generate(`ref') label(`reflab') `eopts'
+    if _rc local why "`why' encode r(`=_rc');"
+    else {
+        capture assert `out' == `ref'
+        if _rc local why "`why' codes differ from encode's;"
+        local lab : value label `out'
+        mata: st_local("same", strofreal(_asd_same_vl(st_local("lab"), st_local("reflab"))))
+        if !`same' local why "`why' value label `lab' differs from encode's;"
+    }
+    capture drop `ref'
+    capture label drop `reflab'
+    if "`why'" == "" test_pass `"`name'"'
+    else test_fail `"`name'"' "`why'"
+end
 
 quietly {
 
-noi di as text "Running validation tests for cencode..."
-
-* SECTION 1: Plugin functionality check
-print_section "Plugin Check"
-
-sysuse auto, clear
-capture noisily cencode make, generate(make_code)
-if _rc != 0 {
-    test_fail "cencode plugin load" "plugin returned error `=_rc'"
-    print_summary "cencode"
-    exit 1
-}
-test_pass "cencode plugin loads and runs"
-drop make_code
-
-* SECTION 2: Basic functionality (10 tests)
-print_section "Basic Functionality"
-
-* Test 2.1: Basic encoding creates variable
-sysuse auto, clear
-capture drop make_code
-cencode make, generate(make_code)
-capture confirm numeric variable make_code
-if _rc == 0 test_pass "basic encoding creates numeric variable"
-else test_fail "basic encoding" "variable not numeric"
-
-* Test 2.2: Values start at 1
-capture drop make_code
-cencode make, generate(make_code)
-quietly sum make_code
-if r(min) == 1 test_pass "values start at 1"
-else test_fail "values start at 1" "min=`=r(min)'"
-
-* Test 2.3: Max equals unique count
-capture drop make_code
-cencode make, generate(make_code)
-quietly tab make_code
-local n_unique = r(r)
-quietly sum make_code
-if r(max) == `n_unique' test_pass "max value equals unique count"
-else test_fail "max value" "max=`=r(max)', unique=`n_unique'"
+* SECTION 2: Basic functionality
 
 * Test 2.4: Compare with encode
+sysuse auto, clear
 assert_same_encode make, testname("vs encode: auto make")
-
-* Test 2.5: Value labels applied
-capture drop make_code
-cencode make, generate(make_code)
-local lblname : value label make_code
-if "`lblname'" != "" test_pass "value labels applied"
-else test_fail "value labels" "no label attached"
-
-* Test 2.6: Labels match original strings
-capture drop make_code
-cencode make, generate(make_code)
-local pass = 1
-forvalues i = 1/10 {
-    local orig = make[`i']
-    local code = make_code[`i']
-    local lbl : label (make_code) `code'
-    if "`orig'" != "`lbl'" {
-        local pass = 0
-    }
-}
-if `pass' test_pass "labels match original strings"
-else test_fail "labels match" "mismatch found"
-drop make_code
 
 * Test 2.7: Single observation
 clear
@@ -83,16 +43,16 @@ set obs 1
 gen str20 name = "only_one"
 capture drop name_code
 cencode name, generate(name_code)
-if name_code[1] == 1 test_pass "single observation"
-else test_fail "single observation" "value=`=name_code[1]'"
+local ok = (name_code[1] == 1)
+_ce_vs_encode "single observation" name name_code `ok'
 
 * Test 2.8: Two observations
 clear
 set obs 2
 gen str10 x = cond(_n == 1, "apple", "banana")
 cencode x, generate(x_code)
-if x_code[1] == 1 & x_code[2] == 2 test_pass "two observations alphabetical"
-else test_fail "two observations" "order wrong"
+local ok = (x_code[1] == 1 & x_code[2] == 2)
+_ce_vs_encode "two observations alphabetical" x x_code `ok'
 
 * Test 2.9: verbose option - verify correctness with verbose enabled
 sysuse auto, clear
@@ -101,8 +61,7 @@ assert_same_encode make, testname("[syntax] verbose option") cencodeopts(verbose
 * Test 2.10: threads option - verify correctness with threads(2)
 assert_same_encode make, testname("[syntax] threads(2) option") cencodeopts(threads(2))
 
-* SECTION 3: Missing values (10 tests)
-print_section "Missing Values"
+* SECTION 3: Missing values
 
 * Test 3.1: Empty strings become missing
 clear
@@ -111,8 +70,8 @@ gen str20 name = "name" + string(_n)
 replace name = "" in 1/5
 cencode name, generate(name_code)
 count if missing(name_code) & name == ""
-if r(N) == 5 test_pass "empty strings become missing"
-else test_fail "empty strings" "expected 5, got `=r(N)'"
+local ok = (r(N) == 5)
+_ce_vs_encode "empty strings become missing" name name_code `ok'
 
 * Test 3.2: Non-empty strings encoded
 clear
@@ -121,8 +80,8 @@ gen str20 name = "name" + string(_n)
 replace name = "" in 1/5
 cencode name, generate(name_code)
 count if !missing(name_code) & name != ""
-if r(N) == 15 test_pass "non-empty strings encoded"
-else test_fail "non-empty strings" "expected 15, got `=r(N)'"
+local ok = (r(N) == 15)
+_ce_vs_encode "non-empty strings encoded" name name_code `ok'
 
 * Test 3.3: All empty strings
 clear
@@ -130,8 +89,8 @@ set obs 10
 gen str10 empty = ""
 cencode empty, generate(empty_code)
 count if missing(empty_code)
-if r(N) == 10 test_pass "all empty strings -> all missing"
-else test_fail "all empty" "not all missing"
+local ok = (r(N) == 10)
+_ce_vs_encode "all empty strings -> all missing" empty empty_code `ok'
 
 * Test 3.4: First observation empty
 clear
@@ -140,8 +99,8 @@ gen str20 name = "name" + string(_n)
 replace name = "" in 1
 cencode name, generate(name_code)
 local pass = missing(name_code[1]) & !missing(name_code[2])
-if `pass' test_pass "first observation empty"
-else test_fail "first empty" "handling wrong"
+local ok = (`pass')
+_ce_vs_encode "first observation empty" name name_code `ok'
 
 * Test 3.5: Last observation empty
 clear
@@ -150,8 +109,8 @@ gen str20 name = "name" + string(_n)
 replace name = "" in 10
 cencode name, generate(name_code)
 local pass = missing(name_code[10]) & !missing(name_code[9])
-if `pass' test_pass "last observation empty"
-else test_fail "last empty" "handling wrong"
+local ok = (`pass')
+_ce_vs_encode "last observation empty" name name_code `ok'
 
 * Test 3.6: Alternating empty/non-empty
 clear
@@ -159,8 +118,8 @@ set obs 20
 gen str20 name = cond(mod(_n, 2) == 0, "even", "")
 cencode name, generate(name_code)
 count if missing(name_code)
-if r(N) == 10 test_pass "alternating empty/non-empty"
-else test_fail "alternating" "expected 10 missing"
+local ok = (r(N) == 10)
+_ce_vs_encode "alternating empty/non-empty" name name_code `ok'
 
 * Test 3.7: 90% empty strings
 clear
@@ -168,8 +127,8 @@ set obs 100
 gen str20 name = cond(_n <= 10, "name" + string(_n), "")
 cencode name, generate(name_code)
 count if missing(name_code)
-if r(N) == 90 test_pass "90% empty strings"
-else test_fail "90% empty" "expected 90 missing"
+local ok = (r(N) == 90)
+_ce_vs_encode "90% empty strings" name name_code `ok'
 
 * Test 3.8: Only one non-empty
 clear
@@ -178,8 +137,8 @@ gen str20 name = ""
 replace name = "singleton" in 50
 cencode name, generate(name_code)
 local pass = (name_code[50] == 1) & missing(name_code[1])
-if `pass' test_pass "only one non-empty"
-else test_fail "singleton" "handling wrong"
+local ok = (`pass')
+_ce_vs_encode "only one non-empty" name name_code `ok'
 
 * Test 3.9: Empty vs single space
 clear
@@ -188,8 +147,8 @@ gen str10 name = ""
 replace name = " " in 1/3
 cencode name, generate(name_code)
 count if !missing(name_code)
-if r(N) == 3 test_pass "space treated as non-empty"
-else test_fail "space vs empty" "space not distinguished"
+local ok = (r(N) == 3)
+_ce_vs_encode "space treated as non-empty" name name_code `ok'
 
 * Test 3.10: Compare missing handling with encode
 clear
@@ -197,16 +156,15 @@ set obs 50
 gen str20 name = cond(mod(_n, 3) == 0, "", "val" + string(_n))
 assert_same_encode name, testname("vs encode: missing pattern")
 
-* SECTION 4: Label options (10 tests)
-print_section "Label Options"
+* SECTION 4: Label options
 
 * Test 4.1: Custom label name
 sysuse auto, clear
 capture label drop my_labels
 cencode make, generate(make_code) label(my_labels)
 capture label list my_labels
-if _rc == 0 test_pass "custom label name"
-else test_fail "custom label" "label not created"
+local ok = (_rc == 0)
+_ce_vs_encode "custom label name" make make_code `ok'
 drop make_code
 capture label drop my_labels
 
@@ -215,8 +173,8 @@ sysuse auto, clear
 capture label drop make_encoded
 cencode make, generate(make_encoded)
 capture label list make_encoded
-if _rc == 0 test_pass "default label name matches varname"
-else test_fail "default label" "label not created"
+local ok = (_rc == 0)
+_ce_vs_encode "default label name matches varname" make make_encoded `ok'
 drop make_encoded
 capture label drop make_encoded
 
@@ -225,8 +183,8 @@ sysuse auto, clear
 capture label drop car_labels
 cencode make, generate(make_code) label(car_labels)
 local attached : value label make_code
-if "`attached'" == "car_labels" test_pass "label attached to variable"
-else test_fail "label attached" "wrong label: `attached'"
+local ok = ("`attached'" == "car_labels")
+_ce_vs_encode "label attached to variable" make make_code `ok'
 drop make_code
 capture label drop car_labels
 
@@ -239,7 +197,9 @@ label copy noextend_c noextend_s
 cencode category, generate(code_c) label(noextend_c) noextend
 encode category, generate(code_s) label(noextend_s) noextend
 count if code_c != code_s
-if r(N) == 0 & code_c[1] == 10 & code_c[2] == 30 & code_c[3] == 10 test_pass "noextend preserves existing codes"
+local n_diff = r(N)
+mata: st_local("same", strofreal(_asd_same_vl("noextend_c", "noextend_s")))
+if `n_diff' == 0 & `same' & code_c[1] == 10 & code_c[2] == 30 & code_c[3] == 10 test_pass "noextend preserves existing codes"
 else test_fail "noextend option" "codes differ from encode with an existing label"
 
 * Unknown strings must produce the same rejection as encode.
@@ -262,45 +222,19 @@ encode var_a, generate(a_s) label(shared_s)
 cencode var_b, generate(b_c) label(shared_c)
 encode var_b, generate(b_s) label(shared_s)
 count if a_c != a_s | b_c != b_s
-if r(N) == 0 test_pass "multiple vars reuse and extend the same label"
-else test_fail "multiple vars same label" "shared codes differ from encode"
-
-* Test 4.6: Label values contiguous
-sysuse auto, clear
-cencode make, generate(make_code)
-quietly tab make_code
-local n = r(r)
-quietly levelsof make_code, local(codes)
-local all_present = 1
-forvalues i = 1/`n' {
-    local found = 0
-    foreach c of local codes {
-        if `c' == `i' local found = 1
-    }
-    if `found' == 0 local all_present = 0
-}
-if `all_present' test_pass "label values contiguous 1 to N"
-else test_fail "contiguous" "gaps in values"
-drop make_code
-
-* Test 4.7: All unique strings labeled
-sysuse auto, clear
-cencode make, generate(make_code)
-quietly levelsof make_code, local(codes)
-local all_labeled = 1
-foreach c of local codes {
-    local lbl : label (make_code) `c'
-    if "`lbl'" == "" local all_labeled = 0
-}
-if `all_labeled' test_pass "all unique strings labeled"
-else test_fail "all labeled" "some unlabeled"
-drop make_code
+local n_diff = r(N)
+mata: st_local("same", strofreal(_asd_same_vl("shared_c", "shared_s")))
+if `n_diff' == 0 & `same' test_pass "multiple vars reuse and extend the same label"
+else test_fail "multiple vars same label" "`n_diff' codes differ from encode; same label `same'"
 
 * Test 4.8: Long label name (32 chars)
 clear
 set obs 5
 gen str10 x = "val" + string(_n)
-assert_same_encode x, testname("long label name (32 chars)") label(abcdefghijklmnopqrstuv12345)
+capture label drop abcdefghijklmnopqrstuvwxyz123456
+cencode x, generate(x_code) label(abcdefghijklmnopqrstuvwxyz123456)
+local ok = ("`: value label x_code'" == "abcdefghijklmnopqrstuvwxyz123456")
+_ce_vs_encode "long label name (32 chars)" x x_code `ok'
 
 * Test 4.9: Label with underscore
 clear
@@ -312,20 +246,9 @@ assert_same_encode x, testname("label name with underscore") label(my_label_name
 sysuse auto, clear
 assert_same_encode make, testname("vs encode: labels") label(test_lbl)
 
-* SECTION 5: if/in conditions (10 tests)
-print_section "if/in Conditions"
+* SECTION 5: if/in conditions
 
-* Test 5.1: if condition subset
 sysuse auto, clear
-cencode make if foreign == 1, generate(make_code)
-count if !missing(make_code) & foreign == 1
-local n_enc = r(N)
-count if missing(make_code) & foreign == 0
-local n_miss = r(N)
-count if foreign == 1
-if `n_enc' == r(N) & `n_miss' > 0 test_pass "if condition subset"
-else test_fail "if condition" "wrong encoding pattern"
-drop make_code
 
 * Test 5.2: in range
 cencode make in 1/20, generate(make_code)
@@ -333,23 +256,26 @@ count if !missing(make_code) in 1/20
 local in_range = r(N)
 count if missing(make_code) in 21/74
 local out_range = r(N)
-if `in_range' == 20 & `out_range' == 54 test_pass "in range"
-else test_fail "in range" "wrong counts"
+local ok = (`in_range' == 20 & `out_range' == 54)
+_ce_vs_encode "in range" make make_code `ok' "in 1/20"
 drop make_code
+capture label drop make_code
 
 * Test 5.3: Empty if result
 cencode make if price > 100000, generate(make_code)
 count if !missing(make_code)
-if r(N) == 0 test_pass "empty if result"
-else test_fail "empty if" "should have no matches"
+local ok = (r(N) == 0)
+_ce_vs_encode "empty if result" make make_code `ok' "if price > 100000"
 drop make_code
+capture label drop make_code
 
 * Test 5.4: if matches all
 cencode make if price > 0, generate(make_code)
 count if !missing(make_code)
-if r(N) == _N test_pass "if matches all"
-else test_fail "if all" "should match all"
+local ok = (r(N) == _N)
+_ce_vs_encode "if matches all" make make_code `ok' "if price > 0"
 drop make_code
+capture label drop make_code
 
 * Test 5.5: Compare if with encode
 assert_same_encode make, testname("vs encode: if foreign") if2("foreign == 1")
@@ -360,9 +286,10 @@ assert_same_encode make, testname("vs encode: in 1/30") in2("1/30")
 * Test 5.8: Single observation in
 cencode make in 1/1, generate(make_code)
 count if !missing(make_code)
-if r(N) == 1 test_pass "single observation in"
-else test_fail "single in" "wrong count"
+local ok = (r(N) == 1)
+_ce_vs_encode "single observation in" make make_code `ok' "in 1/1"
 drop make_code
+capture label drop make_code
 
 * Test 5.9: if on another string var
 clear
@@ -371,30 +298,19 @@ gen str10 category = "cat" + string(mod(_n, 5))
 gen str10 group = cond(_n <= 50, "A", "B")
 cencode category if group == "A", generate(cat_code)
 count if !missing(cat_code)
-if r(N) == 50 test_pass "if on string variable"
-else test_fail "string if" "wrong count"
+local ok = (r(N) == 50)
+_ce_vs_encode "if on string variable" category cat_code `ok' `"if group == "A""'
 
 * Test 5.10: in from middle
 sysuse auto, clear
 cencode make in 30/50, generate(make_code)
 count if !missing(make_code) in 30/50
-if r(N) == 21 test_pass "in from middle"
-else test_fail "middle in" "wrong count"
+local ok = (r(N) == 21)
+_ce_vs_encode "in from middle" make make_code `ok' "in 30/50"
 drop make_code
+capture label drop make_code
 
-* SECTION 6: Alphabetical ordering (10 tests)
-print_section "Alphabetical Ordering"
-
-* Test 6.1: Basic alphabetical order
-sysuse auto, clear
-cencode make, generate(make_code)
-gsort make_code
-local first_by_code = make[1]
-gsort make
-local first_alpha = make[1]
-if "`first_by_code'" == "`first_alpha'" test_pass "basic alphabetical order"
-else test_fail "alphabetical" "`first_by_code' vs `first_alpha'"
-drop make_code
+* SECTION 6: Alphabetical ordering
 
 * Test 6.2: Numbers sort before letters
 clear
@@ -407,8 +323,8 @@ replace x = "banana" in 4
 replace x = "99" in 5
 cencode x, generate(x_code)
 local lbl1 : label (x_code) 1
-if substr("`lbl1'", 1, 1) >= "0" & substr("`lbl1'", 1, 1) <= "9" test_pass "numbers sort before letters"
-else test_fail "number sort" "first label: `lbl1'"
+local ok = (substr("`lbl1'", 1, 1) >= "0" & substr("`lbl1'", 1, 1) <= "9")
+_ce_vs_encode "numbers sort before letters" x x_code `ok'
 
 * Test 6.3: Case sensitivity
 clear
@@ -420,23 +336,8 @@ replace x = "APPLE" in 3
 replace x = "banana" in 4
 cencode x, generate(x_code)
 quietly tab x_code
-if r(r) == 4 test_pass "case sensitivity preserved"
-else test_fail "case sensitivity" "not 4 unique"
-
-* Test 6.4: Consecutive codes A-Z
-clear
-set obs 26
-gen str1 letter = char(64 + _n)
-cencode letter, generate(letter_code)
-gsort letter_code
-local ordered = 1
-forvalues i = 1/25 {
-    local this = letter[`i']
-    local next = letter[`=`i'+1']
-    if "`this'" > "`next'" local ordered = 0
-}
-if `ordered' test_pass "consecutive codes in order"
-else test_fail "consecutive" "not alphabetical"
+local ok = (r(r) == 4)
+_ce_vs_encode "case sensitivity preserved" x x_code `ok'
 
 * Test 6.5: Mixed length strings
 clear
@@ -450,8 +351,8 @@ replace x = "b" in 5
 cencode x, generate(x_code)
 local lbl1 : label (x_code) 1
 local lbl5 : label (x_code) 5
-if "`lbl1'" == "a" & "`lbl5'" == "b" test_pass "mixed length strings sort"
-else test_fail "mixed length" "wrong order"
+local ok = ("`lbl1'" == "a" & "`lbl5'" == "b")
+_ce_vs_encode "mixed length strings sort" x x_code `ok'
 
 * Test 6.6: Whitespace affects sort
 clear
@@ -463,8 +364,8 @@ replace x = " ab" in 3
 replace x = "a  b" in 4
 cencode x, generate(x_code)
 quietly tab x_code
-if r(r) == 4 test_pass "whitespace distinguished"
-else test_fail "whitespace" "not 4 unique"
+local ok = (r(r) == 4)
+_ce_vs_encode "whitespace distinguished" x x_code `ok'
 
 * Test 6.7: Empty strings excluded from codes
 clear
@@ -474,8 +375,8 @@ replace x = "beta" in 2
 replace x = "alpha" in 4
 cencode x, generate(x_code)
 local lbl1 : label (x_code) 1
-if "`lbl1'" == "alpha" test_pass "empty strings not coded"
-else test_fail "empty strings" "wrong first label"
+local ok = ("`lbl1'" == "alpha")
+_ce_vs_encode "empty strings not coded" x x_code `ok'
 
 * Test 6.8: Reverse order input
 clear
@@ -488,8 +389,8 @@ replace x = "b" in 4
 replace x = "a" in 5
 cencode x, generate(x_code)
 local lbl1 : label (x_code) 1
-if "`lbl1'" == "a" test_pass "reverse order input sorted"
-else test_fail "reverse order" "wrong first: `lbl1'"
+local ok = ("`lbl1'" == "a")
+_ce_vs_encode "reverse order input sorted" x x_code `ok'
 
 * Test 6.9: Already sorted input
 clear
@@ -505,15 +406,10 @@ local pass = 1
 forvalues i = 1/5 {
     if x_code[`i'] != `i' local pass = 0
 }
-if `pass' test_pass "already sorted stays sorted"
-else test_fail "already sorted" "order changed"
+local ok = (`pass')
+_ce_vs_encode "already sorted stays sorted" x x_code `ok'
 
-* Test 6.10: Compare order with encode
-sysuse auto, clear
-assert_same_encode make, testname("vs encode: alphabetical order")
-
-* SECTION 7: Large datasets (10 tests)
-print_section "Large Datasets"
+* SECTION 7: Large datasets
 
 * Test 7.1: 100k observations
 clear
@@ -521,8 +417,8 @@ set obs 100000
 gen str20 category = "cat" + string(mod(_n, 100))
 cencode category, generate(cat_code)
 quietly tab cat_code
-if r(r) == 100 test_pass "100k observations, 100 unique"
-else test_fail "100k obs" "wrong unique count"
+local ok = (r(r) == 100)
+_ce_vs_encode "100k observations, 100 unique" category cat_code `ok'
 
 * Test 7.2: 500k observations - verify correctness
 clear
@@ -536,8 +432,8 @@ set obs 50000
 gen str20 name = "unique_" + string(mod(_n, 10000))
 cencode name, generate(name_code)
 quietly tab name_code
-if r(r) == 10000 test_pass "10k unique values"
-else test_fail "10k unique" "wrong count"
+local ok = (r(r) == 10000)
+_ce_vs_encode "10k unique values" name name_code `ok'
 
 * Test 7.4: 1M obs, 10 unique - compare on subset
 clear
@@ -582,8 +478,7 @@ set obs 1000000
 gen str20 category = "cat" + string(mod(_n, 100))
 assert_same_encode category, testname("large dataset, small sample") in2("1/100")
 
-* SECTION 8: Special characters (10 tests)
-print_section "Special Characters"
+* SECTION 8: Special characters
 
 * Test 8.1: Spaces in strings
 clear
@@ -682,12 +577,7 @@ replace x = "plain" in 4
 replace x = "another" in 5
 assert_same_encode x, testname("vs encode: special chars")
 
-* SECTION 9: Real-world datasets (10 tests)
-print_section "Real-World Datasets"
-
-* Test 9.1: auto - make
-sysuse auto, clear
-assert_same_encode make, testname("auto: make")
+* SECTION 9: Real-world datasets
 
 * Test 9.2: census - state
 sysuse census, clear
@@ -731,8 +621,7 @@ sysuse bpwide, clear
 tostring patient, generate(patient_str)
 assert_same_encode patient_str, testname("bpwide: patient")
 
-* SECTION 10: Pathological data (10 tests)
-print_section "Pathological Data"
+* SECTION 10: Pathological data
 
 * Test 10.1: All same value
 clear
@@ -740,8 +629,8 @@ set obs 1000
 gen str20 x = "identical"
 cencode x, generate(x_code)
 quietly sum x_code
-if r(min) == 1 & r(max) == 1 test_pass "all same value"
-else test_fail "all same" "not all 1"
+local ok = (r(min) == 1 & r(max) == 1)
+_ce_vs_encode "all same value" x x_code `ok'
 
 * Test 10.2: All unique values
 clear
@@ -749,8 +638,8 @@ set obs 1000
 gen str20 x = "unique_" + string(_n)
 cencode x, generate(x_code)
 quietly tab x_code
-if r(r) == 1000 test_pass "all unique values"
-else test_fail "all unique" "not 1000 unique"
+local ok = (r(r) == 1000)
+_ce_vs_encode "all unique values" x x_code `ok'
 
 * Test 10.3: Binary values 50/50
 clear
@@ -758,46 +647,32 @@ set obs 1000
 gen str10 x = cond(_n <= 500, "A", "B")
 cencode x, generate(x_code)
 quietly tab x_code
-if r(r) == 2 test_pass "binary values 50/50"
-else test_fail "binary" "not 2 unique"
+local ok = (r(r) == 2)
+_ce_vs_encode "binary values 50/50" x x_code `ok'
 
 * Test 10.4: Very long strings (244 chars)
 clear
 set obs 10
 gen str244 longstr = "a" * 240 + string(_n)
 capture cencode longstr, generate(long_code_c)
-local rc_c = _rc
-capture encode longstr, generate(long_code_s)
-local rc_s = _rc
-if `rc_c' != 0 | `rc_s' != 0 {
-    test_fail "very long strings (244 chars)" "cencode rc=`rc_c', encode rc=`rc_s'"
-}
-else {
-    assert_var_equal long_code_c long_code_s $DEFAULT_SIGFIGS "very long strings (244 chars)"
-}
+local ok = (_rc == 0)
+_ce_vs_encode "very long strings (244 chars)" longstr long_code_c `ok'
 
 * Test 10.5: strL variables
 clear
 set obs 10
 gen strL bigtext = "This is a longer piece of text number " + string(_n)
 capture cencode bigtext, generate(big_code_c)
-local rc_c = _rc
-capture encode bigtext, generate(big_code_s)
-local rc_s = _rc
-if `rc_c' != 0 | `rc_s' != 0 {
-    test_fail "strL variables" "cencode rc=`rc_c', encode rc=`rc_s'"
-}
-else {
-    assert_var_equal big_code_c big_code_s $DEFAULT_SIGFIGS "strL variables"
-}
+local ok = (_rc == 0)
+_ce_vs_encode "strL variables" bigtext big_code_c `ok'
 
 * Test 10.6: Bookend pattern (first and last same)
 clear
 set obs 100
 gen str20 x = cond(_n == 1 | _n == 100, "bookend", "middle" + string(_n))
 cencode x, generate(x_code)
-if x_code[1] == x_code[100] test_pass "bookend pattern"
-else test_fail "bookend" "first and last differ"
+local ok = (x_code[1] == x_code[100])
+_ce_vs_encode "bookend pattern" x x_code `ok'
 
 * Test 10.7: Cyclic pattern
 clear
@@ -805,8 +680,8 @@ set obs 1000
 gen str10 x = "cycle" + string(mod(_n - 1, 7))
 cencode x, generate(x_code)
 quietly tab x_code
-if r(r) == 7 test_pass "cyclic pattern"
-else test_fail "cyclic" "not 7 unique"
+local ok = (r(r) == 7)
+_ce_vs_encode "cyclic pattern" x x_code `ok'
 
 * Test 10.8: Shuffled duplicates
 clear
@@ -818,22 +693,16 @@ sort shuffle
 drop shuffle
 cencode x, generate(x_code)
 quietly tab x_code
-if r(r) == 5 test_pass "shuffled duplicates"
-else test_fail "shuffled" "not 5 unique"
+local ok = (r(r) == 5)
+_ce_vs_encode "shuffled duplicates" x x_code `ok'
 
 * Test 10.9: Strings at str2045 boundary
 clear
 set obs 3
 gen str2045 longstr = "a" * 2040 + string(_n)
 capture cencode longstr, generate(long_code)
-if _rc == 0 {
-    quietly tab long_code
-    if r(r) == 3 test_pass "str2045 boundary"
-    else test_fail "str2045" "not 3 unique"
-}
-else {
-    test_fail "str2045" "rc=`=_rc'"
-}
+local ok = (_rc == 0)
+_ce_vs_encode "str2045 boundary" longstr long_code `ok'
 
 * Test 10.10: Compare pathological with encode
 clear
@@ -841,8 +710,7 @@ set obs 50
 gen str20 x = cond(mod(_n, 10) == 0, "rare", "common")
 assert_same_encode x, testname("vs encode: pathological")
 
-* SECTION 11: Error handling (5 tests)
-print_section "Error Handling"
+* SECTION 11: Error handling
 
 * Test 11.1: Generate var exists
 sysuse auto, clear
@@ -851,66 +719,15 @@ capture cencode make, generate(make_code)
 if _rc == 110 test_pass "error: generate var exists"
 else test_fail "var exists" "expected rc=110, got `=_rc'"
 
-* Test 11.2: Source is numeric
-sysuse auto, clear
-capture cencode price, generate(price_code)
-if _rc != 0 test_pass "error: numeric source"
-else test_fail "numeric source" "should error"
-
-* Test 11.3: Source doesn't exist
-sysuse auto, clear
-capture cencode nonexistent, generate(ne_code)
-if _rc != 0 test_pass "error: nonexistent source"
-else test_fail "nonexistent" "should error"
-
 * Test 11.4: Invalid generate name
 sysuse auto, clear
+capture encode make, generate(123invalid)
+local rc_s = _rc
 capture cencode make, generate(123invalid)
-if _rc != 0 test_pass "error: invalid generate name"
-else test_fail "invalid name" "should error"
+if _rc == `rc_s' & `rc_s' == 198 test_pass "error: invalid generate name"
+else test_fail "error: invalid generate name" "encode r(`rc_s'), cencode r(`=_rc')"
 
-* Test 11.5: Empty dataset - compare with Stata's encode
-clear
-set obs 0
-gen str10 x = ""
-capture encode x, generate(x_enc)
-local stata_rc = _rc
-capture cencode x, generate(x_code)
-local cencode_rc = _rc
-if `stata_rc' == `cencode_rc' test_pass "empty dataset - matches Stata behavior"
-else test_fail "empty dataset" "cencode rc=`cencode_rc' but encode rc=`stata_rc'"
-
-* SECTION 12: Consistency/comparison (5 tests)
-print_section "Consistency/Comparison"
-
-* Test 12.1: cencode vs encode ordering
-sysuse auto, clear
-encode make, generate(make_e)
-cencode make, generate(make_c)
-local match = 1
-forvalues i = 1/10 {
-    local lbl_e : label (make_e) `=make_e[`i']'
-    local lbl_c : label (make_c) `=make_c[`i']'
-    if "`lbl_e'" != "`lbl_c'" local match = 0
-}
-if `match' test_pass "cencode vs encode ordering"
-else test_fail "ordering" "labels mismatch"
-
-* Test 12.2: Round-trip cencode then cdecode
-sysuse auto, clear
-cencode make, generate(make_code)
-capture cdecode make_code, generate(make_back)
-if _rc == 0 {
-    local match = 1
-    forvalues i = 1/10 {
-        if make[`i'] != make_back[`i'] local match = 0
-    }
-    if `match' test_pass "round-trip cencode/cdecode"
-    else test_fail "round-trip" "mismatch"
-}
-else {
-    test_fail "round-trip" "cdecode failed"
-}
+* SECTION 12: Consistency/comparison
 
 * Test 12.3: Repeated encoding same data
 clear
@@ -919,42 +736,17 @@ gen str20 x = "val" + string(mod(_n, 10))
 capture label drop x1 x2
 cencode x, generate(x1) label(x1)
 cencode x, generate(x2) label(x2)
-local match = 1
-forvalues i = 1/20 {
-    if x1[`i'] != x2[`i'] local match = 0
-}
-if `match' test_pass "repeated encoding same data"
-else test_fail "repeated" "values differ"
-
-* Test 12.4: Observation count preserved
-sysuse auto, clear
-local orig_n = _N
-cencode make, generate(make_code)
-if _N == `orig_n' test_pass "observation count preserved"
-else test_fail "obs count" "count changed"
-
-* Test 12.5: Compare full dataset
-sysuse census, clear
-assert_same_encode state, testname("full comparison: census state")
+capture assert x1 == x2
+local ok = (_rc == 0)
+mata: st_local("same", strofreal(_asd_same_vl("x1", "x2")))
+local ok = (`ok' & `same')
+_ce_vs_encode "repeated encoding same data" x x2 `ok'
 
 * SECTION 13: Extended sysuse/webuse datasets
-print_section "Extended sysuse/webuse Datasets"
-
-* Test 13.1: auto - make (string variable)
-sysuse auto, clear
-assert_same_encode make, testname("sysuse auto: make")
-
-* Test 13.2: census - state (string variable)
-sysuse census, clear
-assert_same_encode state, testname("sysuse census: state")
 
 * Test 13.3: census - state2 (string variable)
 sysuse census, clear
 assert_same_encode state2, testname("sysuse census: state2")
-
-* Test 13.4: lifeexp - country (string variable)
-ctools_fixture lifeexp, clear
-assert_same_encode country, testname("webuse lifeexp: country")
 
 * Test 13.5: nlsw88 - occupation (decode first since labeled)
 sysuse nlsw88, clear
@@ -986,22 +778,7 @@ sysuse citytemp, clear
 decode division, generate(div_str)
 assert_same_encode div_str, testname("sysuse citytemp: division")
 
-* Test 13.11: pop2000 - agegrp (decode since labeled)
-sysuse pop2000, clear
-decode agegrp, generate(age_str)
-assert_same_encode age_str, testname("sysuse pop2000: agegrp")
-
-* Test 13.12: bpwide - patient (tostring since numeric)
-sysuse bpwide, clear
-tostring patient, generate(pat_str)
-assert_same_encode pat_str, testname("sysuse bpwide: patient")
-
-* Test 13.13: educ99gdp - country
-ctools_fixture educ99gdp, clear
-assert_same_encode country, testname("webuse educ99gdp: country")
-
 * SECTION 14: Empty string edge cases
-print_section "Empty String Edge Cases"
 
 * Test 14.1: All empty strings
 clear
@@ -1009,8 +786,8 @@ set obs 50
 gen str20 allEmpty = ""
 cencode allEmpty, generate(code)
 count if missing(code)
-if r(N) == 50 test_pass "all empty: all become missing"
-else test_fail "all empty" "not all missing"
+local ok = (r(N) == 50)
+_ce_vs_encode "all empty: all become missing" allEmpty code `ok'
 
 * Test 14.2: Mixed empty/non-empty (50/50)
 clear
@@ -1021,8 +798,8 @@ count if missing(code) & mixed == ""
 local n_miss = r(N)
 count if !missing(code) & mixed != ""
 local n_enc = r(N)
-if `n_miss' == 50 & `n_enc' == 50 test_pass "mixed 50/50: correct split"
-else test_fail "mixed 50/50" "miss=`n_miss', enc=`n_enc'"
+local ok = (`n_miss' == 50 & `n_enc' == 50)
+_ce_vs_encode "mixed 50/50: correct split" mixed code `ok'
 
 * Test 14.3: First 10 empty, rest non-empty
 clear
@@ -1033,8 +810,8 @@ count if missing(code) in 1/10
 local first_miss = r(N)
 count if !missing(code) in 11/100
 local rest_enc = r(N)
-if `first_miss' == 10 & `rest_enc' == 90 test_pass "first 10 empty"
-else test_fail "first 10 empty" "wrong pattern"
+local ok = (`first_miss' == 10 & `rest_enc' == 90)
+_ce_vs_encode "first 10 empty" firstEmpty code `ok'
 
 * Test 14.4: Last 10 empty, rest non-empty
 clear
@@ -1045,8 +822,8 @@ count if missing(code) in 91/100
 local last_miss = r(N)
 count if !missing(code) in 1/90
 local first_enc = r(N)
-if `last_miss' == 10 & `first_enc' == 90 test_pass "last 10 empty"
-else test_fail "last 10 empty" "wrong pattern"
+local ok = (`last_miss' == 10 & `first_enc' == 90)
+_ce_vs_encode "last 10 empty" lastEmpty code `ok'
 
 * Test 14.5: Only first observation empty
 clear
@@ -1054,8 +831,8 @@ set obs 100
 gen str20 x = "val" + string(_n)
 replace x = "" in 1
 cencode x, generate(code)
-if missing(code[1]) & !missing(code[2]) test_pass "only first empty"
-else test_fail "only first empty" "wrong pattern"
+local ok = (missing(code[1]) & !missing(code[2]))
+_ce_vs_encode "only first empty" x code `ok'
 
 * Test 14.6: Only last observation empty
 clear
@@ -1063,8 +840,8 @@ set obs 100
 gen str20 x = "val" + string(_n)
 replace x = "" in 100
 cencode x, generate(code)
-if missing(code[100]) & !missing(code[99]) test_pass "only last empty"
-else test_fail "only last empty" "wrong pattern"
+local ok = (missing(code[100]) & !missing(code[99]))
+_ce_vs_encode "only last empty" x code `ok'
 
 * Test 14.7: Random sparse empty (10% empty)
 clear
@@ -1074,12 +851,10 @@ gen str20 x = cond(runiform() < 0.1, "", "val" + string(_n))
 cencode x, generate(code)
 count if missing(code) & x == ""
 local correct_miss = r(N)
-count if !missing(code) & x != ""
-local correct_enc = r(N)
 count if x == ""
 local total_empty = r(N)
-if `correct_miss' == `total_empty' test_pass "10% sparse empty"
-else test_fail "sparse empty" "miss pattern wrong"
+local ok = (`correct_miss' == `total_empty')
+_ce_vs_encode "10% sparse empty" x code `ok'
 
 * Test 14.8: Compare with encode - mixed empty
 clear
@@ -1088,16 +863,6 @@ gen str20 x = cond(mod(_n, 5) == 0, "", "val" + string(_n))
 assert_same_encode x, testname("vs encode: mixed empty")
 
 * SECTION 15: Single character strings
-print_section "Single Character Strings"
-
-* Test 15.1: Single character A-Z
-clear
-set obs 26
-gen str1 letter = char(64 + _n)
-cencode letter, generate(code)
-quietly tab code
-if r(r) == 26 test_pass "26 single letters A-Z"
-else test_fail "A-Z" "not 26 unique"
 
 * Test 15.2: Single character a-z
 clear
@@ -1105,8 +870,8 @@ set obs 26
 gen str1 letter = char(96 + _n)
 cencode letter, generate(code)
 quietly tab code
-if r(r) == 26 test_pass "26 single letters a-z"
-else test_fail "a-z" "not 26 unique"
+local ok = (r(r) == 26)
+_ce_vs_encode "26 single letters a-z" letter code `ok'
 
 * Test 15.3: Single digits 0-9
 clear
@@ -1114,8 +879,8 @@ set obs 10
 gen str1 digit = string(_n - 1)
 cencode digit, generate(code)
 quietly tab code
-if r(r) == 10 test_pass "10 single digits 0-9"
-else test_fail "0-9" "not 10 unique"
+local ok = (r(r) == 10)
+_ce_vs_encode "10 single digits 0-9" digit code `ok'
 
 * Test 15.4: Single special characters
 clear
@@ -1139,8 +904,8 @@ set obs 10
 gen str1 sp = " "
 cencode sp, generate(code)
 quietly sum code
-if r(min) == 1 & r(max) == 1 test_pass "single space - all same code"
-else test_fail "single space" "not all same"
+local ok = (r(min) == 1 & r(max) == 1)
+_ce_vs_encode "single space - all same code" sp code `ok'
 
 * Test 15.6: Mix of single chars with duplicates
 clear
@@ -1148,8 +913,8 @@ set obs 100
 gen str1 x = char(65 + mod(_n - 1, 5))
 cencode x, generate(code)
 quietly tab code
-if r(r) == 5 test_pass "5 repeated single chars"
-else test_fail "repeated chars" "not 5 unique"
+local ok = (r(r) == 5)
+_ce_vs_encode "5 repeated single chars" x code `ok'
 
 * Test 15.7: Compare single chars with encode
 clear
@@ -1158,7 +923,6 @@ gen str1 letter = char(64 + _n)
 assert_same_encode letter, testname("vs encode: single chars A-Z")
 
 * SECTION 16: Very long strings
-print_section "Very Long Strings"
 
 * Test 16.1: 100 character strings
 clear
@@ -1224,14 +988,7 @@ set obs 10
 gen str244 mixed = cond(mod(_n, 2) == 0, "short" + string(_n), "z" * 200 + string(_n))
 assert_same_encode mixed, testname("mixed long and short strings")
 
-* Test 16.10: Compare long strings with encode
-clear
-set obs 10
-gen str100 x = "a" * 95 + string(_n)
-assert_same_encode x, testname("vs encode: 100 char strings")
-
 * SECTION 17: Strings with special characters
-print_section "Strings with Special Characters"
 
 * Test 17.1: Strings with double quotes
 clear
@@ -1339,7 +1096,6 @@ replace x = "plain" in 5
 assert_same_encode x, testname("vs encode: special chars mix")
 
 * SECTION 18: Leading/trailing spaces
-print_section "Leading/Trailing Spaces"
 
 * Test 18.1: Leading spaces
 clear
@@ -1352,8 +1108,8 @@ replace lead = "    four" in 4
 replace lead = "five" in 5
 cencode lead, generate(code)
 quietly tab code
-if r(r) == 5 test_pass "leading spaces distinguished"
-else test_fail "leading spaces" "not 5 unique"
+local ok = (r(r) == 5)
+_ce_vs_encode "leading spaces distinguished" lead code `ok'
 
 * Test 18.2: Trailing spaces
 clear
@@ -1366,8 +1122,8 @@ replace trail = "four    " in 4
 replace trail = "five" in 5
 cencode trail, generate(code)
 quietly tab code
-if r(r) == 5 test_pass "trailing spaces distinguished"
-else test_fail "trailing spaces" "not 5 unique"
+local ok = (r(r) == 5)
+_ce_vs_encode "trailing spaces distinguished" trail code `ok'
 
 * Test 18.3: Both leading and trailing
 clear
@@ -1379,8 +1135,8 @@ replace both = "x" in 3
 replace both = "   x   " in 4
 cencode both, generate(code)
 quietly tab code
-if r(r) == 4 test_pass "leading and trailing distinguished"
-else test_fail "both spaces" "not 4 unique"
+local ok = (r(r) == 4)
+_ce_vs_encode "leading and trailing distinguished" both code `ok'
 
 * Test 18.4: Strings differing only by whitespace
 clear
@@ -1393,8 +1149,8 @@ replace ws = " abc " in 4
 replace ws = "a bc" in 5
 cencode ws, generate(code)
 quietly tab code
-if r(r) == 5 test_pass "differ only by whitespace"
-else test_fail "whitespace diff" "not 5 unique"
+local ok = (r(r) == 5)
+_ce_vs_encode "differ only by whitespace" ws code `ok'
 
 * Test 18.5: Only whitespace strings
 clear
@@ -1407,8 +1163,8 @@ replace onlyWs = char(9) in 4
 replace onlyWs = " " + char(9) + " " in 5
 cencode onlyWs, generate(code)
 quietly tab code
-if r(r) == 5 test_pass "only whitespace strings distinguished"
-else test_fail "only whitespace" "not 5 unique"
+local ok = (r(r) == 5)
+_ce_vs_encode "only whitespace strings distinguished" onlyWs code `ok'
 
 * Test 18.6: Compare whitespace with encode
 clear
@@ -1421,7 +1177,6 @@ replace x = " test " in 4
 assert_same_encode x, testname("vs encode: whitespace variations")
 
 * SECTION 19: Numeric-looking strings
-print_section "Numeric-Looking Strings"
 
 * Test 19.1: Leading zeros
 clear
@@ -1434,8 +1189,8 @@ replace zeros = "0001" in 4
 replace zeros = "00001" in 5
 cencode zeros, generate(code)
 quietly tab code
-if r(r) == 5 test_pass "leading zeros distinguished"
-else test_fail "leading zeros" "not 5 unique"
+local ok = (r(r) == 5)
+_ce_vs_encode "leading zeros distinguished" zeros code `ok'
 
 * Test 19.2: Zip codes with leading zeros
 clear
@@ -1448,8 +1203,8 @@ replace zip = "00001" in 4
 replace zip = "90210" in 5
 cencode zip, generate(code)
 quietly tab code
-if r(r) == 5 test_pass "zip codes preserved"
-else test_fail "zip codes" "not 5 unique"
+local ok = (r(r) == 5)
+_ce_vs_encode "zip codes preserved" zip code `ok'
 
 * Test 19.3: Decimal number strings
 clear
@@ -1462,8 +1217,8 @@ replace decs = "01.5" in 4
 replace decs = "1.05" in 5
 cencode decs, generate(code)
 quietly tab code
-if r(r) == 5 test_pass "decimal strings distinguished"
-else test_fail "decimal strings" "not 5 unique"
+local ok = (r(r) == 5)
+_ce_vs_encode "decimal strings distinguished" decs code `ok'
 
 * Test 19.4: Negative number strings
 clear
@@ -1476,8 +1231,8 @@ replace negs = "-1.0" in 4
 replace negs = "-1.00" in 5
 cencode negs, generate(code)
 quietly tab code
-if r(r) == 5 test_pass "negative strings distinguished"
-else test_fail "negative strings" "not 5 unique"
+local ok = (r(r) == 5)
+_ce_vs_encode "negative strings distinguished" negs code `ok'
 
 * Test 19.5: Scientific notation strings
 clear
@@ -1490,8 +1245,8 @@ replace sci = "1e+5" in 4
 replace sci = "1e-5" in 5
 cencode sci, generate(code)
 quietly tab code
-if r(r) == 5 test_pass "scientific notation distinguished"
-else test_fail "scientific notation" "not 5 unique"
+local ok = (r(r) == 5)
+_ce_vs_encode "scientific notation distinguished" sci code `ok'
 
 * Test 19.6: Phone numbers
 clear
@@ -1504,8 +1259,8 @@ replace phone = "5551234567" in 4
 replace phone = "+1-555-123-4567" in 5
 cencode phone, generate(code)
 quietly tab code
-if r(r) == 4 test_pass "phone numbers (4 unique)"
-else test_fail "phone numbers" "not 4 unique"
+local ok = (r(r) == 4)
+_ce_vs_encode "phone numbers (4 unique)" phone code `ok'
 
 * Test 19.7: Compare numeric strings with encode
 clear
@@ -1519,59 +1274,45 @@ replace x = "1.00" in 5
 assert_same_encode x, testname("vs encode: numeric strings")
 
 * SECTION 20: Unicode/international characters
-print_section "Unicode/International Characters"
 
 * Test 20.1: Basic Latin Extended
 clear
 set obs 5
 gen str50 latin = ""
-replace latin = "Cafe" in 1
-replace latin = "Jose" in 2
-replace latin = "Francois" in 3
-replace latin = "Munchen" in 4
-replace latin = "Zurich" in 5
+replace latin = "Café" in 1
+replace latin = "José" in 2
+replace latin = "François" in 3
+replace latin = "München" in 4
+replace latin = "Zürich" in 5
 capture cencode latin, generate(code)
-if _rc == 0 {
-    quietly tab code
-    if r(r) == 5 test_pass "basic Latin extended"
-    else test_fail "Latin extended" "not 5 unique"
-}
-else {
-    test_fail "Latin extended" "rc=`=_rc'"
-}
+local ok = (_rc == 0)
+_ce_vs_encode "basic Latin extended" latin code `ok'
 
 * Test 20.2: Mixed ASCII and extended
 clear
 set obs 5
 gen str50 mixed = ""
 replace mixed = "normal" in 1
-replace mixed = "Cafe" in 2
+replace mixed = "Café" in 2
 replace mixed = "test123" in 3
-replace mixed = "Jose Garcia" in 4
-replace mixed = "plain text" in 5
+replace mixed = "José García" in 4
+replace mixed = "Ångström" in 5
 capture cencode mixed, generate(code)
-if _rc == 0 {
-    quietly tab code
-    if r(r) == 5 test_pass "mixed ASCII and extended"
-    else test_fail "mixed ASCII" "not 5 unique"
-}
-else {
-    test_fail "mixed ASCII" "rc=`=_rc'"
-}
+local ok = (_rc == 0)
+_ce_vs_encode "mixed ASCII and extended" mixed code `ok'
 
 * Test 20.3: Compare international with encode
 clear
 set obs 5
 gen str50 x = ""
-replace x = "Garcia" in 1
-replace x = "Muller" in 2
+replace x = "García" in 1
+replace x = "Müller" in 2
 replace x = "Jensen" in 3
-replace x = "normal" in 4
-replace x = "plain" in 5
+replace x = "東京" in 4
+replace x = "Ωmega" in 5
 assert_same_encode x, testname("vs encode: international chars")
 
 * SECTION 21: Case sensitivity tests
-print_section "Case Sensitivity"
 
 * Test 21.1: Same word different cases
 clear
@@ -1584,8 +1325,8 @@ replace cases = "aPpLe" in 4
 replace cases = "ApPlE" in 5
 cencode cases, generate(code)
 quietly tab code
-if r(r) == 5 test_pass "case variations distinguished"
-else test_fail "case variations" "not 5 unique"
+local ok = (r(r) == 5)
+_ce_vs_encode "case variations distinguished" cases code `ok'
 
 * Test 21.2: Uppercase vs lowercase letters
 clear
@@ -1595,8 +1336,8 @@ replace letter = char(65 + _n - 1) in 1/26
 replace letter = char(97 + _n - 27) in 27/52
 cencode letter, generate(code)
 quietly tab code
-if r(r) == 52 test_pass "52 letters (A-Z, a-z)"
-else test_fail "52 letters" "not 52 unique"
+local ok = (r(r) == 52)
+_ce_vs_encode "52 letters (A-Z, a-z)" letter code `ok'
 
 * Test 21.3: Case difference with duplicates
 clear
@@ -1604,8 +1345,8 @@ set obs 100
 gen str10 x = cond(mod(_n, 4) == 0, "UPPER", cond(mod(_n, 4) == 1, "lower", cond(mod(_n, 4) == 2, "Mixed", "mIxEd")))
 cencode x, generate(code)
 quietly tab code
-if r(r) == 4 test_pass "4 case variations with duplicates"
-else test_fail "case duplicates" "not 4 unique"
+local ok = (r(r) == 4)
+_ce_vs_encode "4 case variations with duplicates" x code `ok'
 
 * Test 21.4: Case sort order - compare with Stata's encode
 clear
@@ -1615,14 +1356,8 @@ replace x = "Zebra" in 1
 replace x = "apple" in 2
 replace x = "APPLE" in 3
 replace x = "zebra" in 4
-encode x, generate(code_stata)
 cencode x, generate(code_ctools)
-gsort code_stata
-local stata_first = x[1]
-gsort code_ctools
-local ctools_first = x[1]
-if "`stata_first'" == "`ctools_first'" test_pass "case sort order matches Stata"
-else test_fail "case sort order" "cencode first=`ctools_first' but encode first=`stata_first'"
+_ce_vs_encode "case sort order matches Stata" x code_ctools 1
 
 * Test 21.5: Compare case sensitivity with encode
 clear
@@ -1635,7 +1370,6 @@ replace x = "tEsT" in 4
 assert_same_encode x, testname("vs encode: case sensitivity")
 
 * SECTION 22: Label edge cases
-print_section "Label Edge Cases"
 
 * Test 22.1: Using existing label with noextend
 clear
@@ -1643,11 +1377,13 @@ set obs 10
 gen str10 x = cond(mod(_n, 2) == 0, "even", "odd")
 capture label drop mylab
 label define mylab 1 "odd" 2 "even"
+label copy mylab mylab_before, replace
 cencode x, generate(code) label(mylab) noextend
 local lbl_1 : label mylab 1
 local lbl_2 : label mylab 2
-if "`lbl_1'" == "odd" & "`lbl_2'" == "even" test_pass "noextend uses existing label"
-else test_fail "noextend label" "expected 1=odd,2=even but got 1=`lbl_1',2=`lbl_2'"
+local ok = ("`lbl_1'" == "odd" & "`lbl_2'" == "even")
+_ce_vs_encode "noextend uses existing label" x code `ok' "" "noextend" mylab_before
+label drop mylab_before
 capture label drop mylab
 
 * Test 22.2: Extending existing labels
@@ -1656,16 +1392,11 @@ set obs 15
 gen str10 x = "cat" + string(mod(_n, 5) + 1)
 capture label drop extlab
 label define extlab 1 "cat1" 2 "cat2"
+label copy extlab extlab_before, replace
 capture cencode x, generate(code) label(extlab)
-if _rc == 0 {
-    * Verify all 5 categories are encoded
-    quietly tab code
-    if r(r) == 5 test_pass "extending existing labels"
-    else test_fail "extending labels" "expected 5 categories, got `=r(r)'"
-}
-else {
-    test_fail "extending labels" "cencode failed with rc=`=_rc'"
-}
+local ok = (_rc == 0)
+_ce_vs_encode "extending existing labels" x code `ok' "" "" extlab_before
+label drop extlab_before
 capture label drop extlab
 
 * Test 22.3: Very long label text (244 chars in value) - compare with Stata
@@ -1675,21 +1406,7 @@ gen str244 x = ""
 replace x = "a" * 240 in 1
 replace x = "b" * 240 in 2
 replace x = "c" * 240 in 3
-capture encode x, generate(code_stata)
-local stata_rc = _rc
-capture cencode x, generate(code_ctools)
-local cencode_rc = _rc
-if `stata_rc' == `cencode_rc' {
-    if `cencode_rc' == 0 {
-        assert_same_encode x, testname("very long label text and all codes match Stata")
-    }
-    else {
-        test_pass "very long label text - both error (as expected)"
-    }
-}
-else {
-    test_fail "long label text" "cencode rc=`cencode_rc' but encode rc=`stata_rc'"
-}
+assert_same_encode x, testname("very long label text and all codes match Stata")
 
 * Tests 22.4-22.7: Unique value counts
 foreach k in 100 500 1000 5000 {
@@ -1705,12 +1422,11 @@ set obs 10
 gen str10 myvar = "cat" + string(mod(_n, 3))
 capture label drop myvar
 capture cencode myvar, generate(myvar_code) label(myvar)
-if _rc == 0 test_pass "label name same as var name"
-else test_fail "label=var name" "rc=`=_rc'"
+local ok = (_rc == 0 & "`: value label myvar_code'" == "myvar")
+_ce_vs_encode "label name same as var name" myvar myvar_code `ok'
 capture label drop myvar
 
 * SECTION 23: Large dataset tests
-print_section "Large Dataset Tests"
 
 * Tests 23.1-23.5: Various N/K combinations
 clear
@@ -1743,22 +1459,8 @@ clear
 set obs 500000
 gen str10 x = "cat" + string(mod(_n, 100))
 capture cencode x, generate(code)
-if _rc == 0 test_pass "500K observations"
-else test_fail "500K obs" "rc=`=_rc'"
-
-* Test 23.8: 1M observations
-clear
-set obs 1000000
-gen str10 x = "cat" + string(mod(_n, 10))
-capture cencode x, generate(code)
-if _rc == 0 {
-    quietly tab code
-    if r(r) == 10 test_pass "1M observations"
-    else test_fail "1M obs" "wrong unique count"
-}
-else {
-    test_fail "1M obs" "rc=`=_rc'"
-}
+local ok = (_rc == 0)
+_ce_vs_encode "500K observations" x code `ok'
 
 * Test 23.9: Large with if condition
 clear
@@ -1767,8 +1469,8 @@ gen str10 x = "cat" + string(mod(_n, 50))
 gen byte flag = mod(_n, 3) == 0
 cencode x if flag == 1, generate(code)
 count if !missing(code)
-if abs(r(N) - 166667) <= 1 test_pass "large with if condition"
-else test_fail "large if" "wrong count"
+local ok = (abs(r(N) - 166667) <= 1)
+_ce_vs_encode "large with if condition, every third row" x code `ok' "if flag == 1"
 
 * Test 23.10: Large with in range
 clear
@@ -1776,20 +1478,21 @@ set obs 500000
 gen str10 x = "cat" + string(mod(_n, 50))
 cencode x in 1/100000, generate(code)
 count if !missing(code)
-if r(N) == 100000 test_pass "large with in range"
-else test_fail "large in" "wrong count"
+local ok = (r(N) == 100000)
+_ce_vs_encode "large with in range" x code `ok' "in 1/100000"
 
 * SECTION 24: Extended if/in conditions
-print_section "Extended if/in Conditions"
 
 * Test 24.1: if on numeric condition
 sysuse auto, clear
 cencode make if price > 10000, generate(code)
 count if !missing(code)
+local n_code = r(N)
 count if price > 10000
-if r(N) > 0 test_pass "if numeric condition"
-else test_fail "if numeric" "wrong count"
+local ok = (`n_code' == r(N) & r(N) > 0)
+_ce_vs_encode "if numeric condition" make code `ok' "if price > 10000"
 drop code
+capture label drop code
 
 * Test 24.2: if on string condition
 clear
@@ -1798,8 +1501,8 @@ gen str10 category = "cat" + string(mod(_n, 5))
 gen str10 group = cond(_n <= 50, "GroupA", "GroupB")
 cencode category if group == "GroupA", generate(code)
 count if !missing(code) & group == "GroupA"
-if r(N) == 50 test_pass "if string condition"
-else test_fail "if string" "wrong count"
+local ok = (r(N) == 50)
+_ce_vs_encode "if string condition" category code `ok' `"if group == "GroupA""'
 
 * Test 24.3: Complex if with AND
 sysuse auto, clear  // reload after 24.2's different data
@@ -1807,70 +1510,61 @@ cencode make if price > 5000 & foreign == 1, generate(code)
 count if !missing(code)
 local n_enc = r(N)
 count if price > 5000 & foreign == 1
-if `n_enc' == r(N) test_pass "if with AND condition"
-else test_fail "if AND" "wrong count"
+local ok = (`n_enc' == r(N))
+_ce_vs_encode "if with AND condition" make code `ok' "if price > 5000 & foreign == 1"
 drop code
+capture label drop code
 
 * Test 24.4: Complex if with OR
 cencode make if price > 10000 | mpg > 30, generate(code)
 count if !missing(code)
 local n_enc = r(N)
 count if price > 10000 | mpg > 30
-if `n_enc' == r(N) test_pass "if with OR condition"
-else test_fail "if OR" "wrong count"
+local ok = (`n_enc' == r(N))
+_ce_vs_encode "if with OR condition" make code `ok' "if price > 10000 | mpg > 30"
 drop code
+capture label drop code
 
 * Test 24.5: in first few rows
 cencode make in 1/5, generate(code)
 count if !missing(code) in 1/5
-if r(N) == 5 test_pass "in first 5 rows"
-else test_fail "in first 5" "wrong count"
+local ok = (r(N) == 5)
+_ce_vs_encode "in first 5 rows" make code `ok' "in 1/5"
 drop code
+capture label drop code
 
 * Test 24.6: in last few rows
 local last5 = _N - 4
 cencode make in `last5'/`=_N', generate(code)
 count if !missing(code)
-if r(N) == 5 test_pass "in last 5 rows"
-else test_fail "in last 5" "wrong count"
+local ok = (r(N) == 5)
+_ce_vs_encode "in last 5 rows" make code `ok' "in `last5'/`=_N'"
 drop code
+capture label drop code
 
 * Test 24.7: in middle rows
 cencode make in 30/40, generate(code)
 count if !missing(code)
-if r(N) == 11 test_pass "in middle rows 30/40"
-else test_fail "in middle" "wrong count"
+local ok = (r(N) == 11)
+_ce_vs_encode "in middle rows 30/40" make code `ok' "in 30/40"
 drop code
-
-* Test 24.8: if that selects no rows
-cencode make if price > 100000, generate(code)
-count if !missing(code)
-if r(N) == 0 test_pass "if selects no rows"
-else test_fail "if no rows" "should be 0"
-drop code
-
-* Test 24.9: if that selects all rows
-cencode make if price > 0, generate(code)
-count if !missing(code)
-if r(N) == _N test_pass "if selects all rows"
-else test_fail "if all rows" "should be all"
-drop code
+capture label drop code
 
 * Test 24.10: Compare if/in with encode
 assert_same_encode make, testname("vs encode: if price>8000") if2("price > 8000")
 assert_same_encode make, testname("vs encode: in 10/60") in2("10/60")
 
 * SECTION 25: Replace option tests
-print_section "Replace Option"
 
 * Test 25.1: Replace basic functionality
 clear
 set obs 10
 gen str20 x = "category_" + string(mod(_n - 1, 5) + 1)
+clonevar x_backup = x
 cencode x, replace
 capture confirm numeric variable x
-if _rc == 0 test_pass "replace converts to numeric"
-else test_fail "replace basic" "variable not numeric"
+local ok = (_rc == 0)
+_ce_vs_encode "replace converts to numeric" x_backup x `ok'
 
 * Test 25.2: Replace preserves values
 clear
@@ -1880,23 +1574,16 @@ clonevar x_backup = x
 cencode x, replace
 * Check that each unique string maps to same code
 quietly tab x
-if r(r) == 3 test_pass "replace preserves unique values"
-else test_fail "replace values" "expected 3 unique"
+local ok = (r(r) == 3)
+_ce_vs_encode "replace preserves unique values" x_backup x `ok'
 
 * Test 25.3: Replace comparison with encode
 clear
 set obs 50
 gen str20 x = "item_" + string(mod(_n - 1, 10) + 1)
 clonevar x_c = x
-clonevar x_s = x
 cencode x_c, replace
-encode x_s, generate(x_s_enc)
-drop x_s
-rename x_s_enc x_s
-* Compare values
-count if x_c != x_s
-if r(N) == 0 test_pass "replace matches encode"
-else test_fail "replace vs encode" "`=r(N)' values differ"
+_ce_vs_encode "replace matches encode" x x_c 1
 
 * Test 25.4: Replace with empty strings
 clear
@@ -1909,69 +1596,43 @@ local n_miss = r(N)
 count if !missing(x) & x_backup != ""
 local n_enc = r(N)
 * Empty strings should become missing (just like encode)
-if `n_miss' > 0 test_pass "replace handles empty strings"
-else test_fail "replace empty" "expected some missing"
+local ok = (`n_miss' == 6 & `n_enc' == 14)
+_ce_vs_encode "replace handles empty strings" x_backup x `ok'
 
 * Test 25.5: Replace with if condition
 clear
 set obs 100
 gen str10 x = "cat" + string(mod(_n - 1, 5) + 1)
 gen flag = mod(_n, 2)
+clonevar x_backup = x
 cencode x if flag == 1, replace
 capture confirm numeric variable x
-if _rc == 0 {
-    count if !missing(x) & flag == 1
-    local n_conv = r(N)
-    count if flag == 1
-    if `n_conv' == r(N) test_pass "replace with if condition"
-    else test_fail "replace if" "wrong count"
-}
-else {
-    test_fail "replace if" "not converted"
-}
+local ok = (_rc == 0)
+_ce_vs_encode "replace with if condition" x_backup x `ok' "if flag == 1"
 
 * Test 25.6: Replace with in range
 clear
 set obs 100
 gen str10 x = "cat" + string(mod(_n - 1, 5) + 1)
+clonevar x_backup = x
 cencode x in 1/50, replace
 capture confirm numeric variable x
-if _rc == 0 {
-    count if !missing(x) in 1/50
-    if r(N) == 50 test_pass "replace with in range"
-    else test_fail "replace in" "wrong count"
-}
-else {
-    test_fail "replace in" "not converted"
-}
+local ok = (_rc == 0)
+_ce_vs_encode "replace with in range" x_backup x `ok' "in 1/50"
 
 * Test 25.7: Replace with label option
 clear
 set obs 20
 gen str10 x = "val" + string(mod(_n - 1, 4) + 1)
 capture label drop my_custom_label
+clonevar x_backup = x
 cencode x, replace label(my_custom_label)
 local attached : value label x
-if "`attached'" == "my_custom_label" test_pass "replace with custom label"
-else test_fail "replace label" "label not my_custom_label"
+local ok = ("`attached'" == "my_custom_label")
+_ce_vs_encode "replace with custom label" x_backup x `ok'
 capture label drop my_custom_label
 
 * SECTION 26: Multiple variables (varlist) tests
-print_section "Multiple Variables (varlist)"
-
-* Test 26.1: Two variables with generate
-clear
-set obs 50
-gen str10 a = "cat" + string(mod(_n - 1, 5) + 1)
-gen str10 b = "grp" + string(mod(_n - 1, 3) + 1)
-cencode a b, generate(a_num b_num)
-capture confirm numeric variable a_num
-local rc1 = _rc
-capture confirm numeric variable b_num
-local rc2 = _rc
-if `rc1' == 0 & `rc2' == 0 test_pass "two variables with generate"
-else test_fail "two vars gen" "not created"
-drop a_num b_num
 
 * Test 26.2: Two variables comparison with encode
 clear
@@ -1986,7 +1647,8 @@ count if a_c != a_s
 local n1 = r(N)
 count if b_c != b_s
 local n2 = r(N)
-if `n1' == 0 & `n2' == 0 test_pass "two variables match encode"
+mata: st_local("same", strofreal(_asd_same_vl("a_c", "a_s") & _asd_same_vl("b_c", "b_s")))
+if `n1' == 0 & `n2' == 0 & `same' test_pass "two variables match encode"
 else test_fail "two vars encode" "a diff=`n1' b diff=`n2'"
 drop a_c b_c a_s b_s
 
@@ -2007,7 +1669,8 @@ count if y_num != y_e
 local n2 = r(N)
 count if z_num != z_e
 local n3 = r(N)
-if `n1' == 0 & `n2' == 0 & `n3' == 0 test_pass "three variables match encode"
+mata: st_local("same", strofreal(_asd_same_vl("x_num", "x_e") & _asd_same_vl("y_num", "y_e") & _asd_same_vl("z_num", "z_e")))
+if `n1' == 0 & `n2' == 0 & `n3' == 0 & `same' test_pass "three variables match encode"
 else test_fail "three vars" "x diff=`n1' y diff=`n2' z diff=`n3'"
 drop x_num y_num z_num x_e y_e z_e
 
@@ -2025,7 +1688,8 @@ count if a != a_expected
 local n1 = r(N)
 count if b != b_expected
 local n2 = r(N)
-if `n1' == 0 & `n2' == 0 test_pass "multiple variables replace"
+mata: st_local("same", strofreal(_asd_same_vl("a", "a_expected") & _asd_same_vl("b", "b_expected")))
+if `n1' == 0 & `n2' == 0 & `same' test_pass "multiple variables replace"
 else test_fail "multi replace" "a diff=`n1' b diff=`n2'"
 
 * Test 26.5: Multiple variables with if condition
@@ -2036,10 +1700,15 @@ gen str10 b = "grp" + string(mod(_n - 1, 3) + 1)
 gen flag = mod(_n, 2)
 capture label drop a_num b_num
 cencode a b if flag == 1, generate(a_num b_num)
+encode a if flag == 1, generate(a_s)
+encode b if flag == 1, generate(b_s)
+capture assert a_num == a_s & b_num == b_s
+local same = (_rc == 0)
+mata: st_local("same", strofreal(`same' & _asd_same_vl("a_num", "a_s") & _asd_same_vl("b_num", "b_s")))
 count if !missing(a_num) & flag == 1
 local n_conv = r(N)
 count if flag == 1
-if `n_conv' == r(N) test_pass "multiple vars with if"
+if `n_conv' == r(N) & `same' test_pass "multiple vars with if"
 else test_fail "multi if" "wrong count"
 drop a_num b_num
 
@@ -2048,12 +1717,15 @@ clear
 set obs 10
 gen str10 a = "cat" + string(_n)
 gen str10 b = "grp" + string(_n)
+* encode takes one variable; destring and tostring, which take a varlist and
+* generate(), refuse a count mismatch with r(198)
+capture destring a b, generate(only_one)
+local rc_s = _rc
 capture cencode a b, generate(only_one)
-if _rc != 0 test_pass "error: generate count mismatch"
-else test_fail "count mismatch" "should error"
+if _rc == `rc_s' & `rc_s' == 198 test_pass "error: generate count mismatch"
+else test_fail "error: generate count mismatch" "destring r(`rc_s'), cencode r(`=_rc')"
 
 * SECTION 27: Empty string edge cases comprehensive
-print_section "Empty String Edge Cases Comprehensive"
 
 * Test 27.1: Single empty string observation
 clear
@@ -2092,21 +1764,14 @@ replace x = "" in 20
 assert_same_encode x, testname("bookend empties match encode")
 
 * SECTION 28: Combined options tests
-print_section "Combined Options"
 
 * Test 28.1: verbose with threads
 clear
 set obs 1000
 gen str20 x = "category_" + string(mod(_n - 1, 10) + 1)
 capture cencode x, generate(x_num) verbose threads(2)
-if _rc == 0 {
-    quietly tab x_num
-    if r(r) == 10 test_pass "verbose with threads"
-    else test_fail "verbose+threads" "wrong unique count"
-}
-else {
-    test_fail "verbose+threads" "rc=`=_rc'"
-}
+local ok = (_rc == 0)
+_ce_vs_encode "verbose with threads" x x_num `ok'
 drop x_num
 
 * Test 28.2: label with noextend (existing label)
@@ -2115,16 +1780,11 @@ set obs 20
 gen str10 x = "cat" + string(mod(_n - 1, 3) + 1)
 capture label drop test_label
 label define test_label 1 "cat1" 2 "cat2" 3 "cat3"
+label copy test_label test_label_before, replace
 capture cencode x, generate(x_num) label(test_label) noextend
-if _rc == 0 {
-    local lbl_1 : label test_label 1
-    local lbl_2 : label test_label 2
-    if "`lbl_1'" == "cat1" & "`lbl_2'" == "cat2" test_pass "label with noextend"
-    else test_fail "label+noextend" "labels changed"
-}
-else {
-    test_fail "label+noextend" "rc=`=_rc'"
-}
+local ok = (_rc == 0)
+_ce_vs_encode "label with noextend" x x_num `ok' "" "noextend" test_label_before
+label drop test_label_before
 capture label drop test_label
 
 * Test 28.3: if with threads
@@ -2133,16 +1793,8 @@ set obs 1000
 gen str10 x = "cat" + string(mod(_n - 1, 5) + 1)
 gen flag = mod(_n, 2)
 capture cencode x if flag == 1, generate(x_num) threads(2)
-if _rc == 0 {
-    count if !missing(x_num) & flag == 1
-    local n_conv = r(N)
-    count if flag == 1
-    if `n_conv' == r(N) test_pass "if with threads"
-    else test_fail "if+threads" "wrong count"
-}
-else {
-    test_fail "if+threads" "rc=`=_rc'"
-}
+local ok = (_rc == 0)
+_ce_vs_encode "if with threads" x x_num `ok' "if flag == 1"
 drop x_num
 
 * Test 28.4: in with verbose
@@ -2150,52 +1802,28 @@ clear
 set obs 100
 gen str10 x = "cat" + string(mod(_n - 1, 5) + 1)
 capture cencode x in 1/50, generate(x_num) verbose
-if _rc == 0 {
-    count if !missing(x_num) in 1/50
-    if r(N) == 50 test_pass "in with verbose"
-    else test_fail "in+verbose" "wrong count"
-}
-else {
-    test_fail "in+verbose" "rc=`=_rc'"
-}
+local ok = (_rc == 0)
+_ce_vs_encode "in with verbose" x x_num `ok' "in 1/50"
 drop x_num
 
 * Test 28.5: replace with threads
 clear
 set obs 5000
 gen str10 x = "cat" + string(mod(_n - 1, 20) + 1)
+clonevar x_backup = x
 capture cencode x, replace threads(4)
-if _rc == 0 {
-    capture confirm numeric variable x
-    if _rc == 0 {
-        quietly tab x
-        if r(r) == 20 test_pass "replace with threads"
-        else test_fail "replace+threads" "wrong unique count"
-    }
-    else {
-        test_fail "replace+threads" "not numeric"
-    }
-}
-else {
-    test_fail "replace+threads" "rc=`=_rc'"
-}
+local ok = (_rc == 0)
+_ce_vs_encode "replace with threads" x_backup x `ok'
 
 * SECTION 29: strL variable type tests
-print_section "strL Variable Tests"
 
 * Test 29.1: Basic strL encoding
 clear
 set obs 10
 gen strL x = "value_" + string(_n)
 capture cencode x, generate(x_num)
-if _rc == 0 {
-    quietly tab x_num
-    if r(r) == 10 test_pass "basic strL encoding"
-    else test_fail "strL basic" "wrong unique count"
-}
-else {
-    test_fail "strL basic" "rc=`=_rc'"
-}
+local ok = (_rc == 0)
+_ce_vs_encode "basic strL encoding" x x_num `ok'
 
 * Test 29.2: strL with long content
 clear
@@ -2207,42 +1835,21 @@ replace x = "b" * 500 + "_2" in 3
 replace x = "c" * 500 + "_3" in 4
 replace x = "medium length text" in 5
 capture cencode x, generate(x_num)
-if _rc == 0 {
-    quietly tab x_num
-    if r(r) == 5 test_pass "strL with long content"
-    else test_fail "strL long" "wrong unique count"
-}
-else {
-    test_fail "strL long" "rc=`=_rc'"
-}
+local ok = (_rc == 0)
+_ce_vs_encode "strL with long content" x x_num `ok'
 
 * Test 29.3: strL comparison with encode
 clear
 set obs 20
 gen strL x = "category_" + string(mod(_n - 1, 5) + 1)
-capture label drop x_c x_s
+capture label drop x_c
 capture cencode x, generate(x_c)
-local cencode_rc = _rc
-capture encode x, generate(x_s)
-local encode_rc = _rc
-if `cencode_rc' == `encode_rc' {
-    if `cencode_rc' == 0 {
-        count if x_c != x_s
-        if r(N) == 0 test_pass "strL matches encode"
-        else test_fail "strL encode" "`=r(N)' differ"
-    }
-    else {
-        test_pass "strL - both error as expected"
-    }
-}
-else {
-    test_fail "strL encode" "cencode rc=`cencode_rc' encode rc=`encode_rc'"
-}
+local ok = (_rc == 0)
+_ce_vs_encode "strL matches encode" x x_c `ok'
 
 * SECTION: Intentional Error Tests
 * These tests verify that cencode returns the same error codes as Stata's encode
 * when given invalid inputs or error conditions.
-print_section "Intentional Error Tests"
 
 * Variable doesn't exist
 sysuse auto, clear
@@ -2260,11 +1867,11 @@ test_error_match, stata_cmd(encode make) ctools_cmd(cencode make) testname("miss
 sysuse auto, clear
 test_error_match, stata_cmd(encode price, generate(test)) ctools_cmd(cencode price, generate(test)) testname("numeric variable input")
 
-* Empty dataset
+* Empty dataset: encode accepts it, so cencode must give encode's output
 clear
 set obs 0
 gen str10 x = ""
-test_error_match, stata_cmd(encode x, generate(test)) ctools_cmd(cencode x, generate(test)) testname("empty dataset")
+assert_same_encode x, testname("empty dataset matches encode")
 
 * Compare observable metadata as well as codes and label definitions.
 quietly do tests/stata/lib/coverage_helpers.do
@@ -2352,83 +1959,6 @@ capture cencode s, gen(n2)
 if _rc == `rc_native' & `rc_native' == 134 test_pass "DATA-12 too many values"
 else test_fail "DATA-12 too many values" "encode r(`rc_native'), cencode r(`=_rc')"
 
-* SUMMARY
-* _ct_output runs a command and returns its output (r(text), lines joined
-* by |) and return code (r(rc)). _ct_same_output runs a native and a ctools
-* command on copies of the data in memory and passes when the output, return
-* code, variable names and types, and (unless "nodata") values agree.
-capture program drop _ct_output
-program define _ct_output, rclass
-    _ct_loud _ct_output
-    tempfile f
-    tempname fh
-    capture log close _ctout
-    quietly log using `"`f'"', text replace name(_ctout)
-    capture noisily `0'
-    local rc = _rc
-    quietly log close _ctout
-    local text
-    file open `fh' using `"`f'"', read text
-    file read `fh' line
-    while !r(eof) {
-        if `"`macval(line)'"' != "" & substr(`"`macval(line)'"', 1, 5) != "r; t=" {
-            local text `"`macval(text)'`macval(line)'|"'
-        }
-        file read `fh' line
-    }
-    file close `fh'
-    return local text `"`macval(text)'"'
-    return scalar rc = `rc'
-end
-capture program drop _ct_same_output
-program define _ct_same_output
-    args name native ctools nodata
-    tempfile want
-    preserve
-    _ct_output `native'
-    local want_text `"`r(text)'"'
-    local want_rc = r(rc)
-    local want_vars
-    local want_types
-    forvalues j = 1/`c(k)' {
-        mata: st_local("v", st_varname(`j'))
-        local want_vars `want_vars' `v'
-        local want_types `want_types' `: type `v''
-    }
-    capture quietly save `"`want'"', emptyok
-    restore, preserve
-    _ct_output `ctools'
-    local got_text `"`r(text)'"'
-    local got_rc = r(rc)
-    local got_vars
-    local got_types
-    forvalues j = 1/`c(k)' {
-        mata: st_local("v", st_varname(`j'))
-        local got_vars `got_vars' `v'
-        local got_types `got_types' `: type `v''
-    }
-    local same_data = 1
-    if "`nodata'" == "" & "`got_vars'" != "" {
-        capture cf _all using `"`want'"'
-        local same_data = !_rc
-    }
-    restore
-    if "`nodata'" != "" {
-        local want_vars
-        local got_vars
-        local want_types
-        local got_types
-    }
-    if `"`macval(want_text)'"' == `"`macval(got_text)'"' & `want_rc' == `got_rc' & ///
-        "`want_vars'" == "`got_vars'" & "`want_types'" == "`got_types'" & `same_data' {
-        test_pass "`name'"
-    }
-    else {
-        noisily di as error `"`name': ctools [`macval(got_text)'] rc `got_rc' vars `got_vars' (`got_types')"'
-        noisily di as error `"`name': native [`macval(want_text)'] rc `want_rc' vars `want_vars' (`want_types') same data `same_data'"'
-        test_fail "`name'" "output, return code, variables or data differ from the native command"
-    }
-end
 * ENC-01: encode leaves the caller's r() in place; cencode keeps it and adds
 * r(N_unique) and r(N_vars). A failure leaves it too.
 sysuse auto, clear
@@ -2453,8 +1983,8 @@ cencode make if price > r(mean), gen(rich) label(rich)
 count if !missing(rich)
 local n_rich = r(N)
 count if price > `mean'
-if `n_rich' == r(N) test_pass "ENC-01 if may name the caller's r()"
-else test_fail "ENC-01 if may name the caller's r()" "`n_rich' encoded"
+local ok = (`n_rich' == r(N))
+_ce_vs_encode "ENC-01 if may name the caller's r()" make rich `ok' "if price > `mean'"
 drop native_code make_code rich
 noisily _ct_same_output "ENC-01 numeric source message" "encode price, gen(bad)" "cencode price, gen(bad)"
 
@@ -2463,7 +1993,6 @@ noisily _ct_same_output "ENC-01 numeric source message" "encode price, gen(bad)"
 * existing label too long for a macro goes to the plugin in a file, strL
 * values the plugin cannot read go to encode, and the outputs are written
 * without initial values even with if or in.
-print_section "Large labels, strL hand-back, if/in"
 capture program drop _ce3_same
 program define _ce3_same
     args a b what
@@ -2546,8 +2075,8 @@ else test_fail "P3-08 missing outside in" "values outside the range"
 encode s if g == 9, gen(n8)
 cencode s if g == 9, gen(c8)
 capture assert missing(c8)
-if !_rc test_pass "P3-09 empty if: all missing"
-else test_fail "P3-09 empty if: all missing" "values written"
+local ok = (_rc == 0)
+_ce_vs_encode "P3-09 empty if: all missing" s c8 `ok' "if g == 9"
 * Several variables, encode taking the middle one: the outputs keep their order
 drop n* c*
 capture label drop _all
@@ -2564,8 +2093,30 @@ if "`before'" == "`after'" test_pass "P3-10 output order with an encode fallback
 else test_fail "P3-10 output order with an encode fallback" "`after'"
 drop o_a o_b o_c
 label drop o_a o_b o_c
-* End of cencode validation
-do "tests/stata/lib/command_edge_cases.do" cencode
+* Variables named like cencode's diagnostic scalars must not shadow them
+foreach mode in generate replace extend {
+    clear
+    set obs 2
+    gen str8 text = cond(_n == 1, "alpha", "beta")
+    gen byte _cencode_n_unique = 0
+    gen byte _cencode_n_new = 0
+    foreach suffix in protocol fallback max_len time_parse time_load time_collect time_sort time_encode time_labels time_total threads_max openmp_enabled {
+        gen str1 _cencode_`suffix' = "x"
+    }
+    if "`mode'" == "extend" {
+        label define audit_label 7 "existing", replace
+        cencode text, generate(value) label(audit_label) verbose
+    }
+    else if "`mode'" == "replace" {
+        cencode text, replace verbose
+        rename text value
+    }
+    else cencode text, generate(value) verbose
+    decode value, generate(roundtrip)
+    capture assert roundtrip == cond(_n == 1, "alpha", "beta")
+    if !_rc test_pass "AUDIT-05 encode retains labels despite scalar-name variables: `mode'"
+    else test_fail "AUDIT-05 encode retains labels despite scalar-name variables: `mode'" "decoded values differ from the source"
+}
 noi print_summary "cencode"
 }
 

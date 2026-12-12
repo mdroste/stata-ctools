@@ -1,6 +1,19 @@
 * Reference tests require SSC rangejoin 1.1.3 and rangestat.
 do "tests/stata/lib/validate_setup.do"
 which rangejoin
+* _crj_same file: the data in memory equal file: cf on every variable, and
+* the same number of variables and observations (cf alone misses a variable
+* the data in memory lack)
+capture program drop _crj_same
+program define _crj_same
+    args file
+    cf _all using `"`file'"'
+    quietly describe using `"`file'"'
+    if r(k) != c(k) | r(N) != _N {
+        di as error "`=c(k)' variables and `=_N' observations, expected `=r(k)' and `=r(N)'"
+        exit 9
+    }
+end
 quietly {
 clear
 set seed 62083
@@ -48,9 +61,12 @@ foreach groups in "" "g" "s" "g s" {
             rangejoin key `bounds' using `u', `byopt' `opts'
             save `ref', replace
             use `m', clear
-            crangejoin key `bounds' using `u', `byopt' `opts' threads(1)
-            cf _all using `ref'
-            test_pass "rangejoin `groups' `bounds' `opts'"
+            capture noisily {
+                crangejoin key `bounds' using `u', `byopt' `opts' threads(1)
+                _crj_same `ref'
+            }
+            if _rc test_fail "rangejoin `groups' `bounds' `opts'" "r(`=_rc')"
+            else test_pass "rangejoin `groups' `bounds' `opts'"
         }
     }
 }
@@ -61,33 +77,49 @@ save `m', replace
 rangejoin key 2 4 using `u', by(g s)
 save `ref', replace
 use `m', clear
-crangejoin key 2 4 using `u', by(g s) threads(4) verbose
-cf _all using `ref'
-assert "`: variable label text_U'"=="Using text label"
-assert "`: value label flag'"=="flaglabel"
-assert "`: format key'"=="%9.2f"
-test_pass "absolute bounds and variable/value labels"
+capture noisily {
+    crangejoin key 2 4 using `u', by(g s) threads(4) verbose
+    _crj_same `ref'
+}
+local rc = _rc
+preserve
+use `ref', clear
+local want "`: variable label text_U'|`: value label flag'|`: format key'"
+restore
+local got "`: variable label text_U'|`: value label flag'|`: format key'"
+if !`rc' & "`got'" == "`want'" & "`want'" == "Using text label|flaglabel|%9.2f" test_pass "absolute bounds and variable/value labels"
+else test_fail "absolute bounds and variable/value labels" "r(`rc'), [`got'] vs rangejoin's [`want']"
 * Zero matches retain every master row in order.
 use `m', clear
-crangejoin key 100 200 using `u'
-assert _N==180 & mid==_n & missing(uid)
-test_pass "unmatched rows preserved"
+rangejoin key 100 200 using `u'
+save `ref', replace
+use `m', clear
+capture noisily {
+    crangejoin key 100 200 using `u'
+    _crj_same `ref'
+    assert _N==180 & mid==_n & missing(uid)
+}
+if _rc test_fail "unmatched rows preserved" "r(`=_rc')"
+else test_pass "unmatched rows preserved"
 * Invalid calls restore the master exactly.
 use `m', clear
 gen text_U="collision"
 save `m', replace
-capture crangejoin key 0 2 using `u'
-assert _rc==110
-cf _all using `m'
-test_pass "renaming conflict rolls back"
-capture crangejoin key 5 2 using `u'
-assert _rc==2000
-cf _all using `m'
-test_pass "all reversed intervals"
-capture crangejoin absent 0 2 using `u'
-assert _rc==111
-cf _all using `m'
-test_pass "missing using key rolls back"
+* the codes are rangejoin's
+foreach spec in "renaming conflict rolls back:key 0 2" "all reversed intervals:key 5 2" ///
+    "missing using key rolls back:absent 0 2" {
+    gettoken name call : spec, parse(":")
+    gettoken colon call : call, parse(":")
+    use `m', clear
+    capture rangejoin `call' using `u'
+    local rc_ref = _rc
+    use `m', clear
+    capture crangejoin `call' using `u'
+    local rc = _rc
+    capture _crj_same `m'
+    if `rc' == `rc_ref' & `rc' & !_rc test_pass "`name'"
+    else test_fail "`name'" "crangejoin r(`rc'), rangejoin r(`rc_ref'), master changed r(`=_rc')"
+}
 * Parallel search and output, duplicate using keys retain input tie order.
 clear
 set obs 21000
@@ -99,9 +131,12 @@ clear
 set obs 21000
 gen long mid=_n
 gen double key=mod(_n,25)
-crangejoin key 0 0 using `u', threads(4) verbose
-cf _all using `ref'
-test_pass "parallel join and stable tie ordering"
+capture noisily {
+    crangejoin key 0 0 using `u', threads(4) verbose
+    _crj_same `ref'
+}
+if _rc test_fail "parallel join and stable tie ordering" "r(`=_rc')"
+else test_pass "parallel join and stable tie ordering"
 * Rollback of failed joins
 * A failed or interrupted crangejoin leaves the master as it was without a
 * snapshot of the dataset (Stata 16 or later); option snapshot preserves it
@@ -112,10 +147,7 @@ test_pass "parallel join and stable tie ordering"
 * store    inside the plugin after half the output rows were written, with
 * the memory error it simulates, r(920)
 * post     with r(1) after the plugin wrote the whole join
-print_section "Rollback of Failed Joins"
-capture confirm file "tests/stata/lib/rollback_helpers.do"
-if !_rc do "tests/stata/lib/rollback_helpers.do"
-else do "rollback_helpers.do"
+do "tests/stata/lib/rollback_helpers.do"
 
 clear
 set obs 90
@@ -163,19 +195,19 @@ _ctools_rb_case, cmd(crangejoin x -5 5 using `rb_using', by(sgrp) all prefix(u_)
 
 * Options snapshot and fast give the default's results; together they are refused
 use `rb_copy', clear
-crangejoin x -10 10 using `rb_using', by(grp)
+rangejoin x -10 10 using `rb_using', by(grp)
 save `rb_out', replace
 foreach mode in snapshot fast {
     use `rb_copy', clear
     crangejoin x -10 10 using `rb_using', by(grp) `mode'
-    capture cf _all using `rb_out', all
+    capture _crj_same `rb_out'
     if !_rc test_pass "[rollback] option `mode' gives the default results"
     else test_fail "[rollback] option `mode' gives the default results" "results differ"
 }
 use `rb_copy', clear
 capture crangejoin x -10 10 using `rb_using', by(grp) snapshot fast
 local rc = _rc
-capture cf _all using `rb_copy', all
+capture _crj_same `rb_copy'
 if `rc' == 198 & !_rc test_pass "[rollback] snapshot and fast together refused"
 else test_fail "[rollback] snapshot and fast together refused" "rc=`rc', data changed=`=_rc!=0'"
 
@@ -246,7 +278,7 @@ foreach pair in "str3 str4" "float double" "byte long" "long float" {
     restore
     crangejoin k -1 1 using `g3_u', by(g)
     sort k k_U
-    capture cf _all using `g3_ref'
+    capture _crj_same `g3_ref'
     if !_rc & "`: type g'" == "`native_type'" test_pass "DATA-13 by() type `mtype' with using `utype'"
     else test_fail "DATA-13 by() type `mtype' with using `utype'" "type `: type g' vs `native_type', cf r(`=_rc')"
 }
@@ -259,6 +291,43 @@ save `msg_using'
 _ct_says "threads() may not be negative" 198 : crangejoin mpg -1 1 using `msg_using', threads(-1)
 _ct_says "the interval must be a key variable and two bounds" 198 : crangejoin mpg -1 using `msg_using'
 _ct_says "a bound must be a numeric variable, a number, or ." 198 : crangejoin mpg nosuchbound 1 using `msg_using'
-do "tests/stata/lib/numerics_oracles.do" crangejoin
+* A using filename with a literal $ or a local macro reference is read as written.
+tempfile stem
+global CTOOLS_AUDIT_PATH expanded
+foreach kind in global local {
+    if "`kind'"=="global" {
+        mata: st_local("literal", st_local("stem") + "_" + char(36) + "CTOOLS_AUDIT_PATH.dta")
+        local expanded `"`stem'_expanded.dta"'
+    }
+    else {
+        mata: st_local("literal", st_local("stem") + "_" + char(96) + "CTOOLS_AUDIT_LOCAL_PATH" + char(39) + ".dta")
+        local expanded `"`stem'_.dta"'
+    }
+    clear
+    set obs 1
+    generate double key=1
+    generate double payload=123
+    quietly save `"`macval(literal)'"'
+    replace payload=999
+    quietly save `"`expanded'"'
+    quietly use `"`macval(literal)'"', clear
+    local literal_ok = payload[1]==123
+    foreach mode in "" "snapshot" "fast" {
+        foreach keep in "" "keepusing(payload)" {
+            clear
+            set obs 1
+            generate double key=1
+            capture noisily {
+                crangejoin key 0 0 using `"`macval(literal)'"', `mode' `keep'
+                assert payload==123 & _N==1 & `literal_ok'
+            }
+            if _rc test_fail "crangejoin literal `kind' filename `mode' `keep'" "r(`=_rc'): read the expanded name, or the fixture is wrong"
+            else test_pass "crangejoin literal `kind' filename `mode' `keep'"
+        }
+    }
+    erase `"`macval(literal)'"'
+    erase `"`expanded'"'
+}
+macro drop CTOOLS_AUDIT_PATH
 print_summary "crangejoin"
-    global CTOOLS_TEST_COMPLETE "checks"
+global CTOOLS_TEST_COMPLETE "checks"

@@ -1,14 +1,5 @@
-* validate_cqreg.do
 * Comprehensive validation tests for cqreg vs qreg
 * Tests all options: quantile, vce, denmethod, bwmethod, tolerance, maxiter
-* VERIFICATION: Uses assert_same_qreg helper which compares all e() results:
-* - e(N), e(df_r) - counts and degrees of freedom
-* - e(q) - quantile
-* - e(sum_adev), e(sum_rdev) - deviation statistics
-* - e(q_v), e(f_r) - quantile variance and pseudo F df
-* - e(convcode) - convergence code
-* - e(b) - coefficient vector
-* - e(V) - variance-covariance matrix
 
 * Load setup (works from project root or tests dir)
 do "tests/stata/lib/validate_setup.do"
@@ -16,144 +7,6 @@ do "tests/stata/lib/validate_setup.do"
 quietly {
 
 noi di as text "Running validation tests for cqreg..."
-
-* assert_same_qreg_altopt - Compare cqreg vs qreg where the LP optimum is a set
-* With sparse dummy regressors the quantile-regression LP can have a whole
-* face of optimal vertices. qreg's simplex reports whichever vertex its path
-* reaches, and that choice is not a property of the data: on these models
-* qreg's own e(b) changes with wlsiter() and with the row order while
-* e(sum_adev) stays identical. For those models only, e(b) is checked by
-* optimality instead of by value:
-* - N, df_r, convcode exact; q, sum_adev, sum_rdev, q_v, f_r and every
-* element of e(V) to minsf significant figures, exactly as assert_same_qreg;
-* - e(b) must have qreg's column names; if it also matches qreg's values to
-* minsf the test passes outright;
-* - otherwise the check-function objective is recomputed from the data and
-* each command's posted e(b) (independently of either command's own
-* e(sum_adev)); cqreg's coefficients must reach qreg's converged minimum
-* to minsf significant figures, and cqreg's posted e(sum_adev) must be the
-* objective of its posted e(b). A non-optimal or inconsistent cqreg e(b)
-* fails.
-capture program drop _qreg_altopt_objective
-program define _qreg_altopt_objective, rclass
-    args bmat depvar touse tau
-    tempvar xb loss
-    matrix score double `xb' = `bmat' if `touse'
-    quietly gen double `loss' = cond(`depvar' - `xb' >= 0, `tau', `tau' - 1) ///
-        * (`depvar' - `xb') if `touse'
-    quietly summarize `loss' if `touse', meanonly
-    return scalar objective = r(sum)
-end
-
-capture program drop assert_same_qreg_altopt
-program define assert_same_qreg_altopt
-    syntax varlist(min=2 fv) [if] [in], [Quantile(real 0.5) testname(string) minsf(real 7) vce(string)]
-
-    gettoken depvar indepvars : varlist
-    if "`testname'" == "" local testname "qreg `depvar' `indepvars', q(`quantile')"
-    local vceopt
-    if "`vce'" != "" local vceopt vce(`vce')
-
-    preserve
-
-    capture quietly qreg `depvar' `indepvars' `if' `in', quantile(`quantile') `vceopt'
-    if _rc != 0 {
-        local rc = _rc
-        restore
-        test_fail "`testname'" "qreg returned error `rc'"
-        exit
-    }
-    matrix qreg_b = e(b)
-    matrix qreg_V = e(V)
-    foreach s in N df_r convcode q sum_adev sum_rdev q_v f_r {
-        local qreg_`s' = e(`s')
-    }
-    tempvar touse
-    quietly gen byte `touse' = e(sample)
-
-    ereturn clear
-    capture quietly cqreg `depvar' `indepvars' `if' `in', quantile(`quantile') `vceopt'
-    if _rc != 0 {
-        local rc = _rc
-        restore
-        test_fail "`testname'" "cqreg returned error `rc'"
-        exit
-    }
-    matrix cqreg_b = e(b)
-    matrix cqreg_V = e(V)
-    foreach s in N df_r convcode q sum_adev sum_rdev q_v f_r {
-        local cqreg_`s' = e(`s')
-    }
-
-    local all_diffs ""
-    if `qreg_N' != `cqreg_N' local all_diffs "`all_diffs' e(N):`qreg_N'!=`cqreg_N'"
-    foreach s in df_r convcode {
-        if !missing(`qreg_`s'') & `qreg_`s'' != `cqreg_`s'' {
-            local all_diffs "`all_diffs' e(`s'):`qreg_`s''!=`cqreg_`s''"
-        }
-    }
-    foreach s in q sum_adev sum_rdev q_v f_r {
-        if !missing(`qreg_`s'') {
-            sigfigs `qreg_`s'' `cqreg_`s''
-            if r(sigfigs) < `minsf' {
-                local sf_fmt : display %4.1f r(sigfigs)
-                local all_diffs "`all_diffs' e(`s'):sigfigs=`sf_fmt'"
-            }
-        }
-    }
-
-    local qnames : colfullnames qreg_b
-    local cnames : colfullnames cqreg_b
-    if `"`qnames'"' != `"`cnames'"' {
-        local all_diffs "`all_diffs' e(b):colnames_differ"
-    }
-    else {
-        local rows = rowsof(qreg_V)
-        local min_sf_V = 15
-        forvalues i = 1/`rows' {
-            forvalues j = 1/`rows' {
-                local covscale = sqrt(qreg_V[`i',`i'])*sqrt(qreg_V[`j',`j'])
-                if `i' != `j' sigfigs_cancellation `=qreg_V[`i',`j']' `=cqreg_V[`i',`j']' `covscale'
-                else sigfigs `=qreg_V[`i',`j']' `=cqreg_V[`i',`j']'
-                if r(sigfigs) < `min_sf_V' {
-                    local min_sf_V = r(sigfigs)
-                    local min_sf_V_i = `i'
-                    local min_sf_V_j = `j'
-                }
-            }
-        }
-        if `min_sf_V' < `minsf' {
-            local sf_fmt : display %4.1f `min_sf_V'
-            local all_diffs "`all_diffs' e(V)[`min_sf_V_i',`min_sf_V_j']:sigfigs=`sf_fmt'"
-        }
-
-        matrix_min_sigfigs qreg_b cqreg_b
-        if r(min_sigfigs) < `minsf' {
-            * e(b) differs: cqreg's vertex must be an optimum of qreg's LP.
-            local b_sf : display %4.1f r(min_sigfigs)
-            _qreg_altopt_objective qreg_b `depvar' `touse' `quantile'
-            local obj_q = r(objective)
-            _qreg_altopt_objective cqreg_b `depvar' `touse' `quantile'
-            local obj_c = r(objective)
-            sigfigs `obj_q' `obj_c'
-            if r(sigfigs) < `minsf' {
-                local sf_fmt : display %4.1f r(sigfigs)
-                local all_diffs "`all_diffs' e(b):sigfigs=`b_sf'_and_objective_at_e(b):sigfigs=`sf_fmt'"
-            }
-            sigfigs `obj_c' `cqreg_sum_adev'
-            if r(sigfigs) < `minsf' {
-                local sf_fmt : display %4.1f r(sigfigs)
-                local all_diffs "`all_diffs' e(sum_adev)_vs_objective_at_e(b):sigfigs=`sf_fmt'"
-            }
-        }
-    }
-
-    restore
-
-    local all_diffs = trim("`all_diffs'")
-    if "`all_diffs'" == "" test_pass "`testname'"
-    else test_fail "`testname'" "`all_diffs'"
-end
 
 * Plugin check
 sysuse auto, clear
@@ -165,101 +18,40 @@ if _rc != 0 {
 test_pass "cqreg plugin loads and runs"
 
 * SECTION 2: Basic quantile tests (auto)
-print_section "Basic Quantile Tests (auto)"
 
 sysuse auto, clear
 assert_same_qreg price mpg weight, testname("median (q=0.5)")
-
-sysuse auto, clear
-assert_same_qreg price mpg weight, quantile(0.25) testname("q=0.25")
-
-sysuse auto, clear
-assert_same_qreg price mpg weight, quantile(0.75) testname("q=0.75")
-
-sysuse auto, clear
-assert_same_qreg price mpg weight, quantile(0.10) testname("q=0.10")
-
-sysuse auto, clear
-assert_same_qreg price mpg weight, quantile(0.90) testname("q=0.90")
+foreach q in 0.25 0.75 0.10 0.90 {
+    assert_same_qreg price mpg weight, quantile(`q') testname("q=`q'")
+}
 
 * SECTION 3: Covariate variations
-print_section "Covariate Variations"
 
-sysuse auto, clear
 assert_same_qreg price mpg, testname("single covariate")
 
-sysuse auto, clear
 assert_same_qreg price mpg weight length, testname("three covariates")
 
-sysuse auto, clear
 assert_same_qreg price mpg weight length turn displacement, testname("many covariates")
 
 * SECTION 4: VCE options - Full coverage
-print_section "VCE Options - Full Coverage"
 
 * vce(robust) - Huber sandwich estimator
-sysuse auto, clear
 assert_same_qreg price mpg weight, vce(robust) testname("vce(robust)")
 
 * vce(iid) - assumes i.i.d. errors
 * Note: Stata's qreg default VCE is equivalent to cqreg's vce(iid)
 * Compare all e() results between qreg default and cqreg vce(iid)
 sysuse auto, clear
-quietly qreg price mpg weight
-matrix qreg_b = e(b)
-matrix qreg_V = e(V)
-local qreg_N = e(N)
-local qreg_df_r = e(df_r)
-local qreg_q = e(q)
-local qreg_sum_adev = e(sum_adev)
-local qreg_sum_rdev = e(sum_rdev)
-local qreg_q_v = e(q_v)
-local qreg_f_r = e(f_r)
-local qreg_convcode = e(convcode)
-
-quietly cqreg price mpg weight, vce(iid)
-matrix cqreg_b = e(b)
-matrix cqreg_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `qreg_N' != e(N) {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(N):`qreg_N'!=`=e(N)'"
-}
-if `qreg_df_r' != e(df_r) {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(df_r):`qreg_df_r'!=`=e(df_r)'"
-}
-if `qreg_convcode' != e(convcode) {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(convcode):`qreg_convcode'!=`=e(convcode)'"
-}
-foreach scalar in q sum_adev sum_rdev q_v f_r {
-    sigfigs `qreg_`scalar'' `=e(`scalar')'
-    if r(sigfigs) < $DEFAULT_SIGFIGS {
-        local has_failure = 1
-        local sf_fmt : display %4.1f r(sigfigs)
-        local all_diffs "`all_diffs' e(`scalar'):sigfigs=`sf_fmt'"
-    }
-}
-matrix_min_sigfigs qreg_b cqreg_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs qreg_V cqreg_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' {
-    test_fail "vce(iid)" "`all_diffs'"
-}
-else {
-    test_pass "vce(iid)"
+local names N df_r convcode q sum_adev sum_rdev q_v f_r
+global ASE_DIFFS
+_ase_fit qreg "`names'" "vce(iid)" : qreg price mpg weight
+if !`failed' _ase_fit cqreg "`names'" "vce(iid)" : cqreg price mpg weight, vce(iid)
+if !`failed' {
+    _ase_scalars qreg cqreg, minsf($DEFAULT_SIGFIGS) strict exact(N df_r convcode) ///
+        sigfigs(q sum_adev sum_rdev q_v f_r)
+    _ase_matrix qreg_b cqreg_b $DEFAULT_SIGFIGS b
+    _ase_matrix qreg_V cqreg_V $DEFAULT_SIGFIGS V
+    _ase_report "vce(iid)"
 }
 
 * vce(bootstrap) - bootstrap standard errors (not supported - should fail with 198)
@@ -276,155 +68,75 @@ else {
 }
 
 * SECTION 5: Sysuse datasets - Comprehensive coverage
-print_section "Sysuse Datasets - auto"
 
 * auto dataset - multiple quantiles
 sysuse auto, clear
-assert_same_qreg price mpg weight length, testname("auto: median")
-
-sysuse auto, clear
-assert_same_qreg price mpg weight length, quantile(0.10) testname("auto: q=0.10")
-
-sysuse auto, clear
-assert_same_qreg price mpg weight length, quantile(0.25) testname("auto: q=0.25")
-
-sysuse auto, clear
-assert_same_qreg price mpg weight length, quantile(0.75) testname("auto: q=0.75")
-
-sysuse auto, clear
-assert_same_qreg price mpg weight length, quantile(0.90) testname("auto: q=0.90")
+foreach q in 0.10 0.25 0.75 0.90 {
+    assert_same_qreg price mpg weight length, quantile(`q') testname("auto: q=`q'")
+}
 
 * SECTION 6: Census dataset
-print_section "Sysuse Datasets - census"
 
 sysuse census, clear
 assert_same_qreg pop medage death, testname("census: median")
-
-sysuse census, clear
-assert_same_qreg pop medage death, quantile(0.25) testname("census: q=0.25")
-
-sysuse census, clear
-assert_same_qreg pop medage death, quantile(0.75) testname("census: q=0.75")
-
-sysuse census, clear
-assert_same_qreg pop medage death, quantile(0.10) testname("census: q=0.10")
-
-sysuse census, clear
-assert_same_qreg pop medage death, quantile(0.90) testname("census: q=0.90")
-
-sysuse census, clear
+foreach q in 0.25 0.75 0.10 0.90 {
+    assert_same_qreg pop medage death, quantile(`q') testname("census: q=`q'")
+}
 assert_same_qreg pop medage popurban marriage, testname("census: many covariates")
 
 * SECTION 7: lifeexp dataset
-print_section "Sysuse Datasets - lifeexp"
 
 sysuse lifeexp, clear
 assert_same_qreg lexp gnppc, testname("lifeexp: median")
-
-sysuse lifeexp, clear
-assert_same_qreg lexp gnppc, quantile(0.25) testname("lifeexp: q=0.25")
-
-sysuse lifeexp, clear
-assert_same_qreg lexp gnppc, quantile(0.75) testname("lifeexp: q=0.75")
-
-sysuse lifeexp, clear
+foreach q in 0.25 0.75 {
+    assert_same_qreg lexp gnppc, quantile(`q') testname("lifeexp: q=`q'")
+}
 assert_same_qreg lexp gnppc safewater popgrowth, testname("lifeexp: many covariates")
 
 * SECTION 8: nlsw88 dataset
-print_section "Sysuse Datasets - nlsw88"
 
 sysuse nlsw88, clear
 assert_same_qreg wage age tenure, testname("nlsw88: median")
-
-sysuse nlsw88, clear
-assert_same_qreg wage age tenure, quantile(0.10) testname("nlsw88: q=0.10")
-
-sysuse nlsw88, clear
-assert_same_qreg wage age tenure, quantile(0.25) testname("nlsw88: q=0.25")
-
-sysuse nlsw88, clear
-assert_same_qreg wage age tenure, quantile(0.75) testname("nlsw88: q=0.75")
-
-sysuse nlsw88, clear
-assert_same_qreg wage age tenure, quantile(0.90) testname("nlsw88: q=0.90")
-
-sysuse nlsw88, clear
+foreach q in 0.10 0.25 0.75 0.90 {
+    assert_same_qreg wage age tenure, quantile(`q') testname("nlsw88: q=`q'")
+}
 assert_same_qreg wage age tenure ttl_exp hours, testname("nlsw88: many covariates")
 
 * SECTION 9: Webuse datasets - nlswork panel data
-print_section "Webuse Datasets - nlswork"
 
 ctools_fixture nlswork, clear
 keep in 1/5000
 assert_same_qreg ln_wage age tenure, testname("nlswork: median (5K obs)")
-
-ctools_fixture nlswork, clear
-keep in 1/5000
-assert_same_qreg ln_wage age tenure, quantile(0.10) testname("nlswork: q=0.10")
-
-ctools_fixture nlswork, clear
-keep in 1/5000
-assert_same_qreg ln_wage age tenure, quantile(0.25) testname("nlswork: q=0.25")
-
-ctools_fixture nlswork, clear
-keep in 1/5000
-assert_same_qreg ln_wage age tenure, quantile(0.75) testname("nlswork: q=0.75")
-
-ctools_fixture nlswork, clear
-keep in 1/5000
-assert_same_qreg ln_wage age tenure, quantile(0.90) testname("nlswork: q=0.90")
-
-ctools_fixture nlswork, clear
-keep in 1/5000
+foreach q in 0.10 0.25 0.75 0.90 {
+    assert_same_qreg ln_wage age tenure, quantile(`q') testname("nlswork: q=`q'")
+}
 assert_same_qreg ln_wage age tenure hours wks_work, testname("nlswork: many covariates")
 
 * SECTION 10: Webuse datasets - grunfeld panel data
-print_section "Webuse Datasets - grunfeld"
 
-capture ctools_fixture grunfeld, clear
-if _rc == 0 {
-    assert_same_qreg invest mvalue kstock, testname("grunfeld: median")
-
-    ctools_fixture grunfeld, clear
-    assert_same_qreg invest mvalue kstock, quantile(0.25) testname("grunfeld: q=0.25")
-
-    ctools_fixture grunfeld, clear
-    assert_same_qreg invest mvalue kstock, quantile(0.75) testname("grunfeld: q=0.75")
+ctools_fixture grunfeld, clear
+assert_same_qreg invest mvalue kstock, testname("grunfeld: median")
+foreach q in 0.25 0.75 {
+    assert_same_qreg invest mvalue kstock, quantile(`q') testname("grunfeld: q=`q'")
 }
 
 * SECTION 11: Webuse datasets - bplong
-print_section "Webuse Datasets - bplong"
 
-capture ctools_fixture bplong, clear
-if _rc == 0 {
-    assert_same_qreg bp agegrp when sex, testname("bplong: median")
-
-    ctools_fixture bplong, clear
-    assert_same_qreg bp agegrp when sex, quantile(0.25) testname("bplong: q=0.25")
-
-    ctools_fixture bplong, clear
-    assert_same_qreg bp agegrp when sex, quantile(0.75) testname("bplong: q=0.75")
+ctools_fixture bplong, clear
+assert_same_qreg bp agegrp when sex, testname("bplong: median")
+foreach q in 0.25 0.75 {
+    assert_same_qreg bp agegrp when sex, quantile(`q') testname("bplong: q=`q'")
 }
 
 * SECTION 12: Webuse datasets - cancer survival data
-print_section "Webuse Datasets - cancer"
 
-capture ctools_fixture cancer, clear
-if _rc == 0 {
-    gen age2 = age^2
-    assert_same_qreg studytime age drug, testname("cancer: median")
-
-    ctools_fixture cancer, clear
-    gen age2 = age^2
-    assert_same_qreg studytime age drug, quantile(0.25) testname("cancer: q=0.25")
-
-    ctools_fixture cancer, clear
-    gen age2 = age^2
-    assert_same_qreg studytime age drug, quantile(0.75) testname("cancer: q=0.75")
+ctools_fixture cancer, clear
+assert_same_qreg studytime age drug, testname("cancer: median")
+foreach q in 0.25 0.75 {
+    assert_same_qreg studytime age drug, quantile(`q') testname("cancer: q=`q'")
 }
 
 * SECTION 13: Pathological - Small Datasets (near minimum observations)
-print_section "Pathological - Small Datasets"
 
 * Minimum size for 2 covariates + constant = 4 observations (bare minimum)
 * Test with just enough observations
@@ -460,20 +172,15 @@ gen y = x1 + x2 + 0.5*x3 + rnormal()
 assert_same_qreg y x1 x2 x3, testname("25 observations, 3 covariates")
 
 * Test at different quantiles with small N
-clear
-set obs 30
-gen x = runiform()
-gen y = 3*x + rnormal()
-assert_same_qreg y x, quantile(0.25) testname("30 obs, q=0.25")
-
-clear
-set obs 30
-gen x = runiform()
-gen y = 3*x + rnormal()
-assert_same_qreg y x, quantile(0.75) testname("30 obs, q=0.75")
+foreach q in 0.25 0.75 {
+    clear
+    set obs 30
+    gen x = runiform()
+    gen y = 3*x + rnormal()
+    assert_same_qreg y x, quantile(`q') testname("30 obs, q=`q'")
+}
 
 * SECTION 14: Pathological - Missing Values
-print_section "Pathological - Missing Values"
 
 * Missing values in dependent variable
 clear
@@ -524,7 +231,6 @@ replace y = . if runiform() < 0.5
 assert_same_qreg y x, testname("50% missing")
 
 * SECTION 15: Pathological - Perfect Collinearity and Near-Collinearity
-print_section "Pathological - Collinearity Tests"
 
 * Near-perfect collinearity (highly correlated regressors)
 clear
@@ -543,7 +249,7 @@ gen y = d1 + d2 + rnormal()
 * With binary d1 and a constant the median LP often has a face of optima: on
 * 97 of 400 seeds qreg and cqreg report vertices whose objectives agree to the
 * last bit and whose e(V) agree to 13 or more figures, with different b_d1.
-assert_same_qreg_altopt y d1 d2, testname("near-dummy trap")
+assert_same_qreg y d1 d2, altopt testname("near-dummy trap")
 
 * High but not perfect correlation
 clear
@@ -554,95 +260,50 @@ gen y = x1 + x2 + rnormal()
 assert_same_qreg y x1 x2, testname("high correlation (r~0.99)")
 
 * SECTION 16: Extreme Quantiles (tails)
-print_section "Extreme Quantiles"
 
-* Very low/high quantiles on auto (N=74) - qreg may fail with 498
-* Matching errors pass; successful fits must also agree numerically.
+* Very low/high quantiles on auto (N=74): qreg's fitted density fails here
+* ("VCE computation failed", r(498)); cqreg must stop with the same code
 foreach q in 0.01 0.05 0.95 0.99 {
     sysuse auto, clear
-    quietly capture qreg price mpg weight, quantile(`q')
-    local qreg_rc = _rc
-    quietly capture cqreg price mpg weight, quantile(`q')
-    local cqreg_rc = _rc
-    if `qreg_rc' == 0 & `cqreg_rc' == 0 {
-        * Both succeed - do full comparison
-        sysuse auto, clear
-        assert_same_qreg price mpg weight, quantile(`q') testname("auto: q=`q'")
-    }
-    else if `qreg_rc' == `cqreg_rc' {
-        test_pass "auto: q=`q' (both return rc=`qreg_rc')"
-    }
-    else {
-        test_fail "auto: q=`q'" "unexpected: qreg rc=`qreg_rc', cqreg rc=`cqreg_rc'"
-    }
+    test_error_match, stata_cmd(qreg price mpg weight, quantile(`q')) ///
+        ctools_cmd(cqreg price mpg weight, quantile(`q')) testname("auto: q=`q'")
 }
 
 * Extreme quantiles with larger dataset
-clear
-set obs 1000
-gen x = runiform()
-gen y = 2*x + rnormal()
-assert_same_qreg y x, quantile(0.01) testname("1K obs, q=0.01")
-
-clear
-set obs 1000
-gen x = runiform()
-gen y = 2*x + rnormal()
-assert_same_qreg y x, quantile(0.05) testname("1K obs, q=0.05")
-
-clear
-set obs 1000
-gen x = runiform()
-gen y = 2*x + rnormal()
-assert_same_qreg y x, quantile(0.95) testname("1K obs, q=0.95")
-
-clear
-set obs 1000
-gen x = runiform()
-gen y = 2*x + rnormal()
-assert_same_qreg y x, quantile(0.99) testname("1K obs, q=0.99")
+foreach q in 0.01 0.05 0.95 0.99 {
+    clear
+    set obs 1000
+    gen x = runiform()
+    gen y = 2*x + rnormal()
+    assert_same_qreg y x, quantile(`q') testname("1K obs, q=`q'")
+}
 
 * SECTION 17: Single Covariate Tests
-print_section "Single Covariate Tests"
-
-sysuse auto, clear
-assert_same_qreg price mpg, testname("auto: price ~ mpg")
 
 sysuse auto, clear
 assert_same_qreg price weight, testname("auto: price ~ weight")
 
-sysuse auto, clear
 assert_same_qreg mpg weight, testname("auto: mpg ~ weight")
 
 sysuse nlsw88, clear
 assert_same_qreg wage tenure, testname("nlsw88: wage ~ tenure")
 
-sysuse nlsw88, clear
 assert_same_qreg wage age, testname("nlsw88: wage ~ age")
 
 * Single covariate at different quantiles
 sysuse auto, clear
 assert_same_qreg price mpg, quantile(0.10) testname("single covar, q=0.10")
 
-sysuse auto, clear
 assert_same_qreg price mpg, quantile(0.90) testname("single covar, q=0.90")
 
 * SECTION 18: Many Covariates Tests
-print_section "Many Covariates Tests"
-
-* 5 covariates
-sysuse auto, clear
-assert_same_qreg price mpg weight length turn displacement, testname("5 covariates")
 
 * 6 covariates
-sysuse auto, clear
 assert_same_qreg price mpg weight length turn displacement gear_ratio, testname("6 covariates")
 
 * Many covariates at different quantiles
-sysuse auto, clear
 assert_same_qreg price mpg weight length turn displacement, quantile(0.25) testname("5 covariates, q=0.25")
 
-sysuse auto, clear
 assert_same_qreg price mpg weight length turn displacement, quantile(0.75) testname("5 covariates, q=0.75")
 
 * nlsw88 with many covariates
@@ -650,7 +311,6 @@ sysuse nlsw88, clear
 assert_same_qreg wage age tenure ttl_exp hours grade, testname("nlsw88: 5 covariates")
 
 * SECTION 19: Large Datasets (10K, 50K observations)
-print_section "Large Datasets"
 
 * 10K observations
 clear
@@ -662,14 +322,9 @@ gen x3 = runiformint(1, 100)
 gen y = 2*x1 + 3*x2 - 0.5*x3 + rnormal()
 
 assert_same_qreg y x1 x2 x3, testname("10K obs: median")
-
-assert_same_qreg y x1 x2 x3, quantile(0.25) testname("10K obs: q=0.25")
-
-assert_same_qreg y x1 x2 x3, quantile(0.75) testname("10K obs: q=0.75")
-
-assert_same_qreg y x1 x2 x3, quantile(0.10) testname("10K obs: q=0.10")
-
-assert_same_qreg y x1 x2 x3, quantile(0.90) testname("10K obs: q=0.90")
+foreach q in 0.25 0.75 0.10 0.90 {
+    assert_same_qreg y x1 x2 x3, quantile(`q') testname("10K obs: q=`q'")
+}
 
 * 50K observations
 clear
@@ -737,7 +392,6 @@ else {
 }
 
 * SECTION 20: Numeric Precision - Very Large/Small Dependent Variables
-print_section "Numeric Precision - Large/Small Values"
 
 * Very large dependent variable values
 clear
@@ -746,55 +400,33 @@ gen x = runiform()
 gen y = 1e8 * x + 1e7 + rnormal() * 1e6
 assert_same_qreg y x, testname("very large y (1e8 scale)")
 
-* Very small dependent variable values
-* Note: qreg has numerical issues with very small y values:
-*   - df_r is set to N instead of N - K - 1
-*   - VCE (density estimation) becomes numerically unstable
-* cqreg computes these correctly. We check all non-VCE e() values except df_r.
+* Very small dependent variable values. qreg's rank check is absolute, so on
+* y itself it counts too few columns and posts df_r = N - 1 or N (instead of
+* N - 2). The reference is qreg on y * 2^30, an exact rescaling: b, V and the
+* objectives scale by 2^30 (V by 2^60), df_r and N do not.
 clear
+set seed 438201
 set obs 200
 gen x = runiform()
 gen y = 1e-8 * x + rnormal() * 1e-9
-quietly qreg y x
-matrix qreg_b = e(b)
-local qreg_N = e(N)
-local qreg_q = e(q)
-local qreg_sum_adev = e(sum_adev)
-local qreg_sum_rdev = e(sum_rdev)
-local qreg_convcode = e(convcode)
-
-quietly cqreg y x
-matrix cqreg_b = e(b)
-
-local all_diffs ""
-local has_failure = 0
-if `qreg_N' != e(N) {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(N):`qreg_N'!=`=e(N)'"
-}
-if `qreg_convcode' != e(convcode) {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(convcode):`qreg_convcode'!=`=e(convcode)'"
-}
-foreach scalar in q sum_adev sum_rdev {
-    sigfigs `qreg_`scalar'' `=e(`scalar')'
-    if r(sigfigs) < $DEFAULT_SIGFIGS {
-        local has_failure = 1
-        local sf_fmt : display %4.1f r(sigfigs)
-        local all_diffs "`all_diffs' e(`scalar'):sigfigs=`sf_fmt'"
+gen double y_scaled = y * 2^30
+local names N df_r convcode q sum_adev sum_rdev q_v sparsity f_r
+global ASE_DIFFS
+_ase_fit qreg "`names'" "very small y (1e-8 scale)" : qreg y_scaled x
+if !`failed' _ase_fit cqreg "`names'" "very small y (1e-8 scale)" : cqreg y x
+if !`failed' {
+    matrix qreg_b = qreg_b / 2^30
+    matrix qreg_V = qreg_V / 2^60
+    foreach s in sum_adev sum_rdev q_v sparsity {
+        global ASE_qreg_`s' = ${ASE_qreg_`s'} / 2^30
     }
-}
-matrix_min_sigfigs qreg_b cqreg_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-if `has_failure' {
-    test_fail "very small y (1e-8 scale)" "`all_diffs'"
-}
-else {
-    test_pass "very small y (1e-8 scale) - all e() match (df_r/V skipped: known qreg bug)"
+    global ASE_qreg_f_r = ${ASE_qreg_f_r} * 2^30
+    _ase_scalars qreg cqreg, minsf($DEFAULT_SIGFIGS) strict exact(N df_r convcode) ///
+        sigfigs(q sum_adev sum_rdev q_v sparsity f_r)
+    _ase_matrix qreg_b cqreg_b $DEFAULT_SIGFIGS b
+    _ase_matrix qreg_V cqreg_V $DEFAULT_SIGFIGS V
+    if `"$ASE_DIFFS"' == "" test_pass "very small y (1e-8 scale): all e() as qreg on y*2^30, rescaled"
+    else _ase_report "very small y (1e-8 scale)"
 }
 
 * Mixed scale
@@ -827,67 +459,45 @@ assert_same_qreg y x, testname("extreme range in y")
 
 /* Density and bandwidth methods have native qreg equivalents inside vce().
    Compare the full covariance and density scalars, not just coefficients. */
+sysuse auto, clear
 foreach density in fitted residual kernel "kernel(epan2)" "kernel(biweight)" ///
     "kernel(cosine)" "kernel(gaussian)" "kernel(parzen)" "kernel(rectangle)" "kernel(triangle)" {
     foreach bandwidth in hsheather bofinger chamberlain {
-        sysuse auto, clear
         assert_same_qreg price mpg weight, denmethod(`density') bwmethod(`bandwidth') ///
             testname("density `density' bandwidth `bandwidth'")
     }
 }
 
 * SECTION 23: tolerance/maxiter Options
-print_section "tolerance/maxiter Options"
 
+* Each accepted option leaves the fit as qreg's
 sysuse auto, clear
-capture cqreg price mpg weight, tolerance(1e-10)
-if _rc == 0 test_pass "tolerance(1e-10) accepted"
-else test_fail "tolerance option" "returned error `=_rc'"
-
-sysuse auto, clear
-capture cqreg price mpg weight, tolerance(1e-4)
-if _rc == 0 test_pass "tolerance(1e-4) accepted"
-else test_fail "tolerance(1e-4)" "returned error `=_rc'"
-
-sysuse auto, clear
-capture cqreg price mpg weight, maxiter(500)
-if _rc == 0 test_pass "maxiter(500) accepted"
-else test_fail "maxiter option" "returned error `=_rc'"
-
-sysuse auto, clear
-capture cqreg price mpg weight, maxiter(1000)
-if _rc == 0 test_pass "maxiter(1000) accepted"
-else test_fail "maxiter(1000)" "returned error `=_rc'"
+assert_same_qreg price mpg weight, copts(tolerance(1e-10)) testname("tolerance(1e-10) accepted")
+assert_same_qreg price mpg weight, copts(tolerance(1e-4)) testname("tolerance(1e-4) accepted")
+assert_same_qreg price mpg weight, copts(maxiter(500)) testname("maxiter(500) accepted")
+assert_same_qreg price mpg weight, copts(maxiter(1000)) testname("maxiter(1000) accepted")
 
 * SECTION 24: verbose Option
-print_section "verbose Option"
 
 sysuse auto, clear
-capture cqreg price mpg weight, verbose
-if _rc == 0 test_pass "verbose option accepted"
-else test_fail "verbose option" "returned error `=_rc'"
+assert_same_qreg price mpg weight, copts(verbose) testname("verbose option accepted")
 
 * SECTION 25: if/in Conditions
-print_section "if/in Conditions"
 
 * if condition
 sysuse auto, clear
 assert_same_qreg price mpg weight if price > 5000, testname("if condition")
 
 * in condition (may have alternate optima with small subsets)
-sysuse auto, clear
-assert_same_qreg_altopt price mpg weight in 1/50, testname("in condition")
+assert_same_qreg price mpg weight in 1/50, altopt testname("in condition")
 
 * Combined if and in
-sysuse auto, clear
 assert_same_qreg price mpg weight if foreign == 0 in 1/60, testname("if and in combined")
 
 * if with numeric comparison
-sysuse auto, clear
 assert_same_qreg price mpg weight if mpg > 20, testname("if mpg > 20")
 
 * SECTION 26: Unsupported absorb Option
-print_section "Unsupported absorb Option"
 
 sysuse auto, clear
 capture cqreg price mpg weight, absorb(foreign)
@@ -900,7 +510,6 @@ if _rc == 198 test_pass "absorb(rep78) rejected"
 else test_fail "absorb(rep78)" "returned error `=_rc'"
 
 * SECTION 27: Synthetic Data Patterns
-print_section "Synthetic Data Patterns"
 
 * Homoskedastic errors
 clear
@@ -963,7 +572,6 @@ gen y = 2*x + rnormal()
 assert_same_qreg y x, testname("outliers in x (1%)")
 
 * SECTION 28: Multiple Quantile Sequence
-print_section "Multiple Quantile Sequence"
 
 * Run through full quantile sequence on same data
 clear
@@ -971,16 +579,12 @@ set seed 88888
 set obs 1000
 gen x = rnormal()
 gen y = 3*x + rnormal()
-tempfile qdata
-save `qdata'
 
 foreach q in 0.05 0.10 0.15 0.20 0.25 0.30 0.35 0.40 0.45 0.50 0.55 0.60 0.65 0.70 0.75 0.80 0.85 0.90 0.95 {
-    use `qdata', clear
     assert_same_qreg y x, quantile(`q') testname("quantile sequence: q=`q'")
 }
 
 * SECTION 29: Convergence Stress Tests
-print_section "Convergence Stress Tests"
 
 * Difficult convergence scenario - near-singular design
 clear
@@ -998,21 +602,23 @@ replace x = 100 in 1  // extreme leverage
 gen y = 2*x + rnormal()
 assert_same_qreg y x, testname("high leverage point")
 
-* Constant y (should fail gracefully with 198)
+* Constant y: qreg fits the constant, then cannot estimate the density:
+* r(498) for the fitted and residual densities, r(504) (missing values in
+* e(V)) for a kernel density. That holds when qreg's arithmetic is exact, as
+* with these data; with others (set seed 4 here) its weighted start leaves
+* residuals of 1e-14, and it posts a covariance of order 1e-32 with rc 0.
 clear
 set obs 50
+set seed 1
 gen x = rnormal()
 gen y = 5
-capture cqreg y x
-if _rc == 198 {
-    test_pass "constant y - fails gracefully (rc=198)"
-}
-else if _rc != 0 {
-    test_fail "constant y" "failed with unexpected rc=`=_rc' (expected 198)"
-}
-else {
-    test_fail "constant y" "should have failed but succeeded"
-}
+gen cl = ceil(_n / 5)
+test_error_match, stata_cmd(qreg y x) ctools_cmd(cqreg y x) testname("constant y")
+test_error_match, stata_cmd(qreg y x, vce(robust)) ctools_cmd(cqreg y x, vce(robust)) testname("constant y, vce(robust)")
+test_error_match, stata_cmd(qreg y x, vce(iid, residual)) ctools_cmd(cqreg y x, denmethod(residual)) testname("constant y, residual density")
+test_error_match, stata_cmd(qreg y x, vce(iid, kernel)) ctools_cmd(cqreg y x, denmethod(kernel)) testname("constant y, kernel density")
+test_error_match, stata_cmd(qreg y x, vce(excluster cl, kernel)) ctools_cmd(cqreg y x, vce(cluster cl) denmethod(kernel)) testname("constant y, cluster kernel density")
+test_error_match, stata_cmd(qreg y) ctools_cmd(cqreg y) testname("constant y, constant only")
 
 * Constant x (should succeed by dropping collinear variable, matching qreg)
 clear
@@ -1022,161 +628,89 @@ gen y = rnormal()
 assert_same_qreg y x, testname("constant x: collinear coefficient and full results")
 
 * SECTION 30: Option Combinations
-print_section "Option Combinations"
 
 * quantile + vce
 sysuse auto, clear
 assert_same_qreg price mpg weight, quantile(0.25) vce(robust) testname("quantile(0.25) + vce(robust)")
 
-* quantile + denmethod(fitted) - fitted is the qreg default, so full comparison
-sysuse auto, clear
-assert_same_qreg price mpg weight, quantile(0.75) testname("quantile(0.75) + denmethod(fitted)")
-
-* quantile + bwmethod(hsheather) - hsheather is the qreg default, so full comparison
-sysuse auto, clear
-assert_same_qreg price mpg weight, quantile(0.10) testname("quantile(0.10) + bwmethod(hsheather)")
-
 * quantile + tolerance + maxiter - compare all e() against qreg default
 sysuse auto, clear
-quietly qreg price mpg weight, quantile(0.5)
-matrix qreg_b = e(b)
-matrix qreg_V = e(V)
-local qreg_N = e(N)
-local qreg_df_r = e(df_r)
-local qreg_q = e(q)
-local qreg_sum_adev = e(sum_adev)
-local qreg_sum_rdev = e(sum_rdev)
-local qreg_convcode = e(convcode)
-
-quietly cqreg price mpg weight, quantile(0.5) tolerance(1e-8) maxiter(1000)
-matrix cqreg_b = e(b)
-matrix cqreg_V = e(V)
-
-local all_diffs ""
-local has_failure = 0
-if `qreg_N' != e(N) {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(N):`qreg_N'!=`=e(N)'"
+local names N df_r convcode q sum_adev sum_rdev
+global ASE_DIFFS
+_ase_fit qreg "`names'" "quantile + tolerance + maxiter" : qreg price mpg weight, quantile(0.5)
+if !`failed' _ase_fit cqreg "`names'" "quantile + tolerance + maxiter" : ///
+    cqreg price mpg weight, quantile(0.5) tolerance(1e-8) maxiter(1000)
+if !`failed' {
+    _ase_scalars qreg cqreg, minsf($DEFAULT_SIGFIGS) strict exact(N df_r convcode) ///
+        sigfigs(q sum_adev sum_rdev)
+    _ase_matrix qreg_b cqreg_b $DEFAULT_SIGFIGS b
+    _ase_matrix qreg_V cqreg_V $DEFAULT_SIGFIGS V
+    _ase_report "quantile + tolerance + maxiter"
 }
-if `qreg_df_r' != e(df_r) {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(df_r):`qreg_df_r'!=`=e(df_r)'"
-}
-if `qreg_convcode' != e(convcode) {
-    local has_failure = 1
-    local all_diffs "`all_diffs' e(convcode):`qreg_convcode'!=`=e(convcode)'"
-}
-foreach scalar in q sum_adev sum_rdev {
-    sigfigs `qreg_`scalar'' `=e(`scalar')'
-    if r(sigfigs) < $DEFAULT_SIGFIGS {
-        local has_failure = 1
-        local sf_fmt : display %4.1f r(sigfigs)
-        local all_diffs "`all_diffs' e(`scalar'):sigfigs=`sf_fmt'"
-    }
-}
-matrix_min_sigfigs qreg_b cqreg_b
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(b):sigfigs=`sf_fmt'"
-}
-matrix_min_sigfigs qreg_V cqreg_V
-if r(min_sigfigs) < $DEFAULT_SIGFIGS {
-    local has_failure = 1
-    local sf_fmt : display %4.1f r(min_sigfigs)
-    local all_diffs "`all_diffs' e(V):sigfigs=`sf_fmt'"
-}
-if `has_failure' {
-    test_fail "quantile + tolerance + maxiter" "`all_diffs'"
-}
-else {
-    test_pass "quantile + tolerance + maxiter"
-}
-
-* Full option combo
-* Note: verbose does not affect numerical results; vce(robust) is supported by assert_same_qreg
-sysuse auto, clear
-assert_same_qreg price mpg weight, quantile(0.5) vce(robust) testname("full option combination")
 
 * SECTION 31: Real-World Regression Scenarios
-print_section "Real-World Regression Scenarios"
 
 * Wage regression (classic labor economics)
 sysuse nlsw88, clear
 assert_same_qreg wage age ttl_exp tenure, testname("wage equation: median")
 
-sysuse nlsw88, clear
 assert_same_qreg wage age ttl_exp tenure, quantile(0.10) testname("wage equation: q=0.10 (low earners)")
 
-sysuse nlsw88, clear
 assert_same_qreg wage age ttl_exp tenure, quantile(0.90) testname("wage equation: q=0.90 (high earners)")
 
 * Car price regression (hedonic pricing)
 sysuse auto, clear
 assert_same_qreg price mpg weight length headroom, testname("hedonic price: median")
 
-sysuse auto, clear
 assert_same_qreg price mpg weight length headroom, quantile(0.25) testname("hedonic price: q=0.25 (budget)")
 
-sysuse auto, clear
 assert_same_qreg price mpg weight length headroom, quantile(0.75) testname("hedonic price: q=0.75 (premium)")
 
 * SECTION 32: Factor Variables (i.varname)
 * Tests factor variable expansion (i.varname) in cqreg vs qreg.
 * Uses assert_same_qreg for comprehensive comparison of all e() results.
-print_section "Factor Variables (i.varname)"
 
 * Factor variable with binary indicator (i.foreign)
-sysuse auto, clear
 assert_same_qreg price mpg weight i.foreign, testname("i.foreign: median")
 
 * Factor variable with multiple levels (i.rep78)
 * This median model has alternate optima: the rep78 effects and intercept
 * can shift together at the same minimum. Check coefficients by independently
 * recomputing their loss, while retaining all scalar and covariance checks.
-sysuse auto, clear
-assert_same_qreg_altopt price mpg weight i.rep78, testname("i.rep78: median")
+assert_same_qreg price mpg weight i.rep78, altopt testname("i.rep78: median")
 
 * i.rep78 at q=0.25
-sysuse auto, clear
 assert_same_qreg price mpg weight i.rep78, quantile(0.25) testname("i.rep78: q=0.25")
 
 * i.rep78 at q=0.75
-sysuse auto, clear
 assert_same_qreg price mpg weight i.rep78, quantile(0.75) testname("i.rep78: q=0.75")
 
 * Multiple factor variables. This model and nlsw88 i.occupation and
 * ib3.rep78 (q=0.5, 0.75) below have non-unique LP optima: qreg itself reports
 * different e(b) under wlsiter(1/2/3/5/20) or a row shuffle with identical
-* e(sum_adev), so e(b) is verified by optimality (see assert_same_qreg_altopt).
-sysuse auto, clear
-assert_same_qreg_altopt price mpg i.foreign i.rep78, testname("i.foreign i.rep78: median")
+* e(sum_adev), so e(b) is verified by optimality (assert_same_qreg, altopt).
+assert_same_qreg price mpg i.foreign i.rep78, altopt testname("i.foreign i.rep78: median")
 
 * Factor variable with nlsw88 dataset (i.race)
 sysuse nlsw88, clear
 assert_same_qreg wage age tenure i.race, testname("nlsw88 i.race: median")
 
 * nlsw88 i.race at q=0.10
-sysuse nlsw88, clear
 assert_same_qreg wage age tenure i.race, quantile(0.10) testname("nlsw88 i.race: q=0.10")
 
 * nlsw88 i.race at q=0.90
-sysuse nlsw88, clear
 assert_same_qreg wage age tenure i.race, quantile(0.90) testname("nlsw88 i.race: q=0.90")
 
 * Factor variable with occupation (many levels)
-sysuse nlsw88, clear
-assert_same_qreg_altopt wage age tenure i.occupation, testname("nlsw88 i.occupation: median")
+assert_same_qreg wage age tenure i.occupation, altopt testname("nlsw88 i.occupation: median")
 
 * Factor variable with industry
-sysuse nlsw88, clear
 assert_same_qreg wage age tenure i.industry, testname("nlsw88 i.industry: median")
 
 * Continuous-by-factor interaction (c.var#i.var)
 sysuse auto, clear
 assert_same_qreg price c.mpg#i.foreign weight, testname("c.mpg#i.foreign: median")
 
-sysuse auto, clear
 assert_same_qreg price c.mpg#i.foreign weight, quantile(0.25) testname("c.mpg#i.foreign: q=0.25")
 
 * Factor-by-factor interaction (i.var#i.var)
@@ -1185,45 +719,20 @@ assert_same_qreg wage i.race#i.married age, testname("i.race#i.married: median")
 
 * Base level specification (ib#.var)
 sysuse auto, clear
-assert_same_qreg_altopt price mpg ib3.rep78, testname("ib3.rep78: median")
+assert_same_qreg price mpg ib3.rep78, altopt testname("ib3.rep78: median")
 
-sysuse auto, clear
-assert_same_qreg_altopt price mpg ib3.rep78, quantile(0.75) testname("ib3.rep78: q=0.75")
+assert_same_qreg price mpg ib3.rep78, altopt quantile(0.75) testname("ib3.rep78: q=0.75")
 
 * Full factorial interaction (i.var##c.var)
-sysuse auto, clear
 assert_same_qreg price i.foreign##c.mpg weight, testname("i.foreign##c.mpg: median")
 
 * Factor variables at extreme quantiles
 * Match qreg's error code, or compare full results when both fits succeed.
+* qreg's fitted density fails at both on auto (r(498)): the same code
 sysuse auto, clear
-quietly capture qreg price mpg i.rep78, quantile(0.01)
-local qreg_rc = _rc
-quietly capture cqreg price mpg i.rep78, quantile(0.01)
-local cqreg_rc = _rc
-if `qreg_rc' == 0 & `cqreg_rc' == 0 {
-    assert_same_qreg_altopt price mpg i.rep78, quantile(0.01) testname("i.rep78: q=0.01")
-}
-else if `qreg_rc' == `cqreg_rc' {
-    test_pass "i.rep78: q=0.01 (both return rc=`qreg_rc')"
-}
-else {
-    test_fail "i.rep78: q=0.01" "unexpected: qreg=`qreg_rc', cqreg=`cqreg_rc'"
-}
-
-sysuse auto, clear
-quietly capture qreg price mpg i.rep78, quantile(0.99)
-local qreg_rc = _rc
-quietly capture cqreg price mpg i.rep78, quantile(0.99)
-local cqreg_rc = _rc
-if `qreg_rc' == 0 & `cqreg_rc' == 0 {
-    assert_same_qreg_altopt price mpg i.rep78, quantile(0.99) testname("i.rep78: q=0.99")
-}
-else if `qreg_rc' == `cqreg_rc' {
-    test_pass "i.rep78: q=0.99 (both return rc=`qreg_rc')"
-}
-else {
-    test_fail "i.rep78: q=0.99" "unexpected: qreg=`qreg_rc', cqreg=`cqreg_rc'"
+foreach q in 0.01 0.99 {
+    test_error_match, stata_cmd(qreg price mpg i.rep78, quantile(`q')) ///
+        ctools_cmd(cqreg price mpg i.rep78, quantile(`q')) testname("i.rep78: q=`q'")
 }
 
 * SECTION 33: Time Series Operators (L., D., F.)
@@ -1231,94 +740,62 @@ else {
 * NOTE: Stata's qreg does not support time-series operators (L., D., F.)
 * directly in the varlist. Users must manually generate lagged/differenced
 * variables. These tests verify cqreg matches qreg when using such variables.
-print_section "Time Series Variables (panel data)"
 
 * Create grunfeld panel dataset with lagged/differenced variables
-capture ctools_fixture grunfeld, clear
-if _rc == 0 {
-    quietly xtset company year
-    by company: gen L_mvalue = mvalue[_n-1]
-    by company: gen L2_mvalue = mvalue[_n-2]
-    by company: gen D_mvalue = mvalue - mvalue[_n-1]
-    by company: gen D_kstock = kstock - kstock[_n-1]
-    by company: gen F_mvalue = mvalue[_n+1]
-    tempfile grunfeld_ts
-    save `grunfeld_ts'
+ctools_fixture grunfeld, clear
+quietly xtset company year
+by company: gen L_mvalue = mvalue[_n-1]
+by company: gen L2_mvalue = mvalue[_n-2]
+by company: gen D_mvalue = mvalue - mvalue[_n-1]
+by company: gen D_kstock = kstock - kstock[_n-1]
+by company: gen F_mvalue = mvalue[_n+1]
 
-    * Lag variable at various quantiles
-    assert_same_qreg invest L_mvalue kstock, testname("grunfeld L.mvalue: median")
-
-    use `grunfeld_ts', clear
-    assert_same_qreg invest L_mvalue kstock, quantile(0.25) testname("grunfeld L.mvalue: q=0.25")
-
-    use `grunfeld_ts', clear
-    assert_same_qreg invest L_mvalue kstock, quantile(0.75) testname("grunfeld L.mvalue: q=0.75")
-
-    * Difference variable at various quantiles
-    use `grunfeld_ts', clear
-    assert_same_qreg invest D_mvalue kstock, testname("grunfeld D.mvalue: median")
-
-    use `grunfeld_ts', clear
-    assert_same_qreg invest D_mvalue kstock, quantile(0.25) testname("grunfeld D.mvalue: q=0.25")
-
-    use `grunfeld_ts', clear
-    assert_same_qreg invest D_mvalue kstock, quantile(0.75) testname("grunfeld D.mvalue: q=0.75")
-
-    * Multiple lags (L2.mvalue equivalent)
-    use `grunfeld_ts', clear
-    assert_same_qreg invest L2_mvalue kstock, testname("grunfeld L2.mvalue: median")
-
-    * Lag and difference combined
-    use `grunfeld_ts', clear
-    assert_same_qreg invest L_mvalue D_kstock, testname("grunfeld L.mvalue D.kstock: median")
-
-    * Forward variable (F.mvalue equivalent)
-    use `grunfeld_ts', clear
-    assert_same_qreg invest F_mvalue kstock, testname("grunfeld F.mvalue: median")
-
-    * Multiple lags in same regression
-    use `grunfeld_ts', clear
-    assert_same_qreg invest L_mvalue L2_mvalue kstock, testname("L. and L2. in same regression: median")
-
-    use `grunfeld_ts', clear
-    assert_same_qreg invest L_mvalue L2_mvalue kstock, quantile(0.25) testname("L. and L2.: q=0.25")
-
-    * Lead and lag together
-    use `grunfeld_ts', clear
-    assert_same_qreg invest L_mvalue F_mvalue kstock, testname("L. and F. together: median")
-
-    * Time series with factor variables
-    use `grunfeld_ts', clear
-    assert_same_qreg invest L_mvalue kstock i.company, testname("L.mvalue + i.company: median")
-
-    use `grunfeld_ts', clear
-    assert_same_qreg invest L_mvalue kstock i.company, quantile(0.75) testname("L.mvalue + i.company: q=0.75")
+* Lag and difference variables at various quantiles
+foreach op in L D {
+    assert_same_qreg invest `op'_mvalue kstock, testname("grunfeld `op'.mvalue: median")
+    foreach q in 0.25 0.75 {
+        assert_same_qreg invest `op'_mvalue kstock, quantile(`q') testname("grunfeld `op'.mvalue: q=`q'")
+    }
 }
+
+* Multiple lags (L2.mvalue equivalent)
+assert_same_qreg invest L2_mvalue kstock, testname("grunfeld L2.mvalue: median")
+
+* Lag and difference combined
+assert_same_qreg invest L_mvalue D_kstock, testname("grunfeld L.mvalue D.kstock: median")
+
+* Forward variable (F.mvalue equivalent)
+assert_same_qreg invest F_mvalue kstock, testname("grunfeld F.mvalue: median")
+
+* Multiple lags in same regression
+assert_same_qreg invest L_mvalue L2_mvalue kstock, testname("L. and L2. in same regression: median")
+
+assert_same_qreg invest L_mvalue L2_mvalue kstock, quantile(0.25) testname("L. and L2.: q=0.25")
+
+* Lead and lag together
+assert_same_qreg invest L_mvalue F_mvalue kstock, testname("L. and F. together: median")
+
+* Time series with factor variables
+assert_same_qreg invest L_mvalue kstock i.company, testname("L.mvalue + i.company: median")
+
+assert_same_qreg invest L_mvalue kstock i.company, quantile(0.75) testname("L.mvalue + i.company: q=0.75")
 
 * Time series with nlswork panel data
-capture ctools_fixture nlswork, clear
-if _rc == 0 {
-    keep in 1/5000
-    quietly xtset idcode year
-    by idcode: gen L_tenure = tenure[_n-1]
-    by idcode: gen D_tenure = tenure - tenure[_n-1]
-    tempfile nlswork_ts
-    save `nlswork_ts'
+ctools_fixture nlswork, clear
+keep in 1/5000
+quietly xtset idcode year
+by idcode: gen L_tenure = tenure[_n-1]
+by idcode: gen D_tenure = tenure - tenure[_n-1]
 
-    assert_same_qreg ln_wage L_tenure age, testname("nlswork L.tenure: median")
+assert_same_qreg ln_wage L_tenure age, testname("nlswork L.tenure: median")
 
-    use `nlswork_ts', clear
-    assert_same_qreg ln_wage L_tenure age, quantile(0.25) testname("nlswork L.tenure: q=0.25")
+assert_same_qreg ln_wage L_tenure age, quantile(0.25) testname("nlswork L.tenure: q=0.25")
 
-    use `nlswork_ts', clear
-    assert_same_qreg ln_wage L_tenure age, quantile(0.75) testname("nlswork L.tenure: q=0.75")
+assert_same_qreg ln_wage L_tenure age, quantile(0.75) testname("nlswork L.tenure: q=0.75")
 
-    use `nlswork_ts', clear
-    assert_same_qreg ln_wage D_tenure age, testname("nlswork D.tenure: median")
-}
+assert_same_qreg ln_wage D_tenure age, testname("nlswork D.tenure: median")
 
 * SECTION 34: Reproducibility with Seed
-print_section "Reproducibility"
 
 * Run same regression twice to check consistency
 clear
@@ -1341,26 +818,22 @@ else test_fail "reproducibility" "results differ on identical data"
 * SECTION: Intentional Error Tests
 * These tests verify that cqreg returns the same error codes as qreg
 * when given invalid inputs or error conditions.
-print_section "Intentional Error Tests"
 
 * Variable doesn't exist
 sysuse auto, clear
 test_error_match, stata_cmd(qreg price nonexistent_var) ctools_cmd(cqreg price nonexistent_var) testname("nonexistent variable")
 
-* Invalid quantile (> 1)
-sysuse auto, clear
-test_error_match, stata_cmd(qreg price mpg, quantile(1.5)) ctools_cmd(cqreg price mpg, quantile(1.5)) testname("invalid quantile > 1")
+* A quantile from 1 up to 100 is a percentage; 100 and above are invalid
+test_error_match, stata_cmd(qreg price mpg, quantile(150)) ctools_cmd(cqreg price mpg, quantile(150)) testname("invalid quantile >= 100")
+assert_same_qreg price mpg, quantile(25) testname("quantile(25) is the 25th percentile")
 
 * Invalid quantile (< 0)
-sysuse auto, clear
 test_error_match, stata_cmd(qreg price mpg, quantile(-0.5)) ctools_cmd(cqreg price mpg, quantile(-0.5)) testname("invalid quantile < 0")
 
 * No observations after if condition
-sysuse auto, clear
 test_error_match, stata_cmd(qreg price mpg if price > 100000) ctools_cmd(cqreg price mpg if price > 100000) testname("no observations after if")
 
 * String variable as dependent
-sysuse auto, clear
 test_error_match, stata_cmd(qreg make mpg) ctools_cmd(cqreg make mpg) testname("string dependent variable")
 
 * Fitted-density robust VCE with directions that carry no density: qreg's
@@ -1393,7 +866,7 @@ foreach q in .25 .75 {
 }
 * At q=.5 this sample has several optima with equal sum of deviations, so
 * e(b) is checked by optimality; e(V) and the other results by value.
-assert_same_qreg_altopt y2 i.g x, quantile(.5) vce(robust) testname("robust fitted: discrete outcome, i.g x, q=.5")
+assert_same_qreg y2 i.g x, altopt quantile(.5) vce(robust) testname("robust fitted: discrete outcome, i.g x, q=.5")
 
 * Regressors on a very small scale: the collinearity screen works on the
 * correlation matrix (as _rmcoll), the solver's ridge is relative to the
@@ -1452,14 +925,14 @@ gen r = 1 + mod(id, 3)
 gen r2 = r
 gen double x = rnormal() + cat/3
 gen double y = 1 + .5*x + .3*cat + rnormal() + mod(id,7)/3
-assert_same_qreg_altopt y x i.r i.r2, testname("non-unique optimum: x i.r i.r2 (collinear factor)")
-assert_same_qreg_altopt y x i.cat, testname("non-unique optimum: x i.cat")
+assert_same_qreg y x i.r i.r2, altopt testname("non-unique optimum: x i.r i.r2 (collinear factor)")
+assert_same_qreg y x i.cat, altopt testname("non-unique optimum: x i.cat")
 clear
 set seed 403
 set obs 100
 gen f = ceil(6*runiform())
 gen y = 1 + .5*f + rnormal()
-assert_same_qreg_altopt y i.f, testname("non-unique optimum: i.f, N=100")
+assert_same_qreg y i.f, altopt testname("non-unique optimum: i.f, N=100")
 
 * e(vcetype) is Robust and e(sparsity)/e(f_r) are missing for the robust
 * and cluster VCEs, as qreg posts them
@@ -1517,7 +990,7 @@ foreach n in 3000 1000 {
     gen ydup = cond(runiform()<.4,5,1+2*x+z+rnormal())
     * (b_x and b_z are zero at this optimum, where qreg reports roundoff of
     * order 1e-15: e(b) is checked by optimality)
-    if `n' == 3000 assert_same_qreg_altopt ydup x z, quantile(.75) testname("atom of y at the quantile, N=`n'")
+    if `n' == 3000 assert_same_qreg ydup x z, altopt quantile(.75) testname("atom of y at the quantile, N=`n'")
     quietly qreg ydup x z, quantile(.75)
     local qrank = e(rank)
     local qdf_r = e(df_r)
@@ -1647,11 +1120,11 @@ program define _cqreg_nonunique_case
     gettoken depvar : varlist
     if `expect' {
         local shown 0
-        _qreg_altopt_objective nu_bc `depvar' `touse' `quantile'
+        _ase_qreg_objective nu_bc `depvar' `touse' `quantile'
         local obj_c = r(objective)
         foreach other in nu_b1 nu_b20 {
             if mreldif(`other', nu_bc) > 1e-7 {
-                _qreg_altopt_objective `other' `depvar' `touse' `quantile'
+                _ase_qreg_objective `other' `depvar' `touse' `quantile'
                 sigfigs `obj_c' `r(objective)'
                 if r(sigfigs) >= $DEFAULT_SIGFIGS local shown 1
             }

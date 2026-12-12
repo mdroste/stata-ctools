@@ -315,7 +315,7 @@ value over 2,000,000,000 bytes (r(459)).
 
 ### Testing
 
-`tests/stata/shared/dta_writer.do` (45 checks) drives the internal plugin command
+`tests/stata/shared/io/dta_writer.do` (45 checks) drives the internal plugin command
 `dta` (`src/formats/ctools_dta_plugin.c`):
 
 - `dta selftest` writes every storage type with all 27 missing values and

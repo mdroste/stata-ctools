@@ -6,11 +6,15 @@ program p1_labels
     set obs 3
     gen str1 s = char(64+_n)
     label define existing 10 "A" 20 "B" 30 "unused"
+    label copy existing existing_s
     gen other = 30
     label values other existing
-    encode s, gen(expected) label(existing)
+    * encode extends a copy; cencode the original: both must end the same
+    encode s, gen(expected) label(existing_s)
     cencode s, gen(actual) label(existing)
     assert actual == expected
+    mata: st_local("same", strofreal(_asd_same_vl("existing", "existing_s")))
+    assert `same'
     local unused : label existing 30
     assert "`unused'" == "unused"
     cencode s, gen(again) label(existing)

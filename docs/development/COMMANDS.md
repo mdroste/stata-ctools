@@ -28,7 +28,7 @@ their ado wrappers clear retained data after errors.
 All three command tests run under pytest. Tests of `crangejoin`
 against SSC `rangejoin` require version 1.1.3 and `rangestat`. Using `crangejoin`
 itself requires neither package. Run
-`pytest -k test_newcommands_native` to test the C
+`pytest -k test_split_tokens_native` to test the C
 functions with UndefinedBehaviorSanitizer and simulate each allocation failure.
 Set `CTOOLS_SANITIZERS=address,undefined` to add AddressSanitizer; Linux CI uses
 both. `benchmarks/commands.do` measures complete
@@ -394,5 +394,5 @@ Ryzen 9 9950X under Windows 11 (November 26, 2026).
 form is loaded and sized (`store`); `tests/stata/commands/creshape/` checks with
 `_ctools_rb_case` that the data come back exactly, and compares `creshape`
 with `reshape` in both directions on labelled, random and large datasets.
-`tests/stata/shared/plugin_contracts.do` checks that `schema` and `store` are refused
+`tests/stata/shared/plugin_wire_arguments.do` checks that `schema` and `store` are refused
 without a plan and that `clear` can be repeated.

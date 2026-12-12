@@ -1,11 +1,9 @@
-* validate_cwinsor.do
-* Comprehensive validation tests for cwinsor vs winsor2 (documented replacement)
+* cwinsor against winsor2 (documented replacement)
 * Tests all options: cuts, p/q, trim, by, suffix/prefix, replace
 * VERIFICATION: All tests compare winsorized/trimmed values between
 * winsor2 and cwinsor using significant figures comparison. Direct gstats
 * checks below are supplementary checks on fixtures where the references agree.
 
-* Load setup (works from project root or tests dir)
 do "tests/stata/lib/validate_setup.do"
 
 quietly {
@@ -13,46 +11,39 @@ quietly {
 noi di as text "Running validation tests for cwinsor..."
 
 * SECTION 1: Plugin functionality check
-print_section "Plugin Check"
 
-sysuse auto, clear
-capture noisily cwinsor price, suffix(_w)
-if _rc != 0 {
-    test_fail "cwinsor plugin load" "plugin returned error `=_rc'"
-    print_summary "cwinsor"
-    exit 1
-}
-test_pass "cwinsor plugin loads and runs"
-drop price_w
+* (assert_same_winsor, below, compares with winsor2)
+
+* _cw_auto varlist, assert_same_winsor options: assert_same_winsor on a
+* fresh copy of the auto data
+capture program drop _cw_auto
+program define _cw_auto
+    syntax anything, *
+    sysuse auto, clear
+    assert_same_winsor `anything', `options'
+end
+* _cw_data, obs() gen() name() [then() opts()]: assert_same_winsor of x on
+* new data: obs observations, gen x, then one more command
+capture program drop _cw_data
+program define _cw_data
+    syntax, obs(integer) gen(string) name(string) [then(string) opts(string)]
+    clear
+    set obs `obs'
+    gen `gen'
+    `then'
+    assert_same_winsor x, testname(`"`name'"') `opts'
+end
 
 * SECTION 2: Basic functionality
-print_section "Basic Functionality"
 
-* Test 2.1: Basic winsorization creates variable
-sysuse auto, clear
-capture drop price_w
-cwinsor price, suffix(_w)
-capture confirm numeric variable price_w
-if _rc == 0 test_pass "basic winsorization creates variable"
-else test_fail "basic winsorization" "variable not created"
-
-* Test 2.2: Compare with winsor2 (default 1/99)
-sysuse auto, clear
-assert_same_winsor price, testname("vs winsor2: price default cuts")
-
-* Test 2.3: Multiple variables
-sysuse auto, clear
-assert_same_winsor price mpg weight, testname("vs winsor2: multiple variables")
-
-* Test 2.4: Variable with missing values
+_cw_auto price, testname("cwinsor plugin loads and runs") suffix(_w)
+_cw_auto price, testname("basic winsorization creates variable") suffix(_w) cuts(5 95)
+_cw_auto price, testname("vs winsor2: price default cuts")
+_cw_auto price mpg weight, testname("vs winsor2: multiple variables")
 set seed 560219
-clear
-set obs 100
-gen x = rnormal()
-replace x = . in 1/10
-assert_same_winsor x, testname("vs winsor2: variable with missings")
+_cw_data, obs(100) gen(x = rnormal()) then(replace x = . in 1/10) name(vs winsor2: variable with missings)
 
-* Test 2.5: All missing values
+* All missing values
 clear
 set obs 50
 gen x = .
@@ -60,67 +51,35 @@ capture cwinsor x, suffix(_w)
 local ctools_rc = _rc
 capture gstats winsor x, suffix(_g) cuts(1 99)
 local gstats_rc = _rc
-if `ctools_rc' == `gstats_rc' test_pass "all missing values handled (both rc=`ctools_rc')"
-else test_fail "all missing values" "rc differ: gstats=`gstats_rc' cwinsor=`ctools_rc'"
+* both succeed: the new variables exist and are all missing
+local ok = `ctools_rc' == `gstats_rc'
+if `ok' & !`ctools_rc' {
+    capture assert missing(x_w) & missing(x_g)
+    if _rc local ok 0
+}
+if `ok' test_pass "all missing values handled"
+else test_fail "all missing values handled" "gstats r(`gstats_rc'), cwinsor r(`ctools_rc'), or values not all missing"
 capture drop x_w x_g
 
 * SECTION 3: Percentile options
-print_section "Percentile Options"
 
-* Test 3.1: cuts(5 95)
-sysuse auto, clear
-assert_same_winsor price, testname("cuts(5 95)") cuts(5 95)
-
-* Test 3.2: cuts(10 90)
-sysuse auto, clear
-assert_same_winsor price, testname("cuts(10 90)") cuts(10 90)
-
-* Test 3.3: cuts(0.5 99.5)
-sysuse auto, clear
-assert_same_winsor price, testname("cuts(0.5 99.5)") cuts(0.5 99.5)
-
-* Test 3.4: p() q() syntax
+foreach cuts in "5 95" "10 90" "0.5 99.5" "2 98" "25 75" "0.1 99.9" {
+    _cw_auto price, testname("cuts(`cuts')") cuts(`cuts')
+}
+* p() q() syntax
 sysuse auto, clear
 cwinsor price, p(5) q(95) suffix(_c)
 gstats winsor price, cuts(5 95) suffix(_g)
 assert_var_equal price_c price_g $DEFAULT_SIGFIGS "p(5) q(95) syntax"
-capture drop price_c price_g
-
-* Test 3.5: Asymmetric percentiles
-sysuse auto, clear
-assert_same_winsor price, testname("cuts(2 98)") cuts(2 98)
-
-* Test 3.6: Wide percentiles cuts(25 75)
-sysuse auto, clear
-assert_same_winsor price, testname("cuts(25 75)") cuts(25 75)
-
-* Test 3.7: Narrow percentiles cuts(0.1 99.9)
-sysuse auto, clear
-assert_same_winsor price, testname("cuts(0.1 99.9)") cuts(0.1 99.9)
 
 * SECTION 4: Trim mode
-print_section "Trim Mode"
 
-* Test 4.1: Basic trim
-sysuse auto, clear
-assert_same_winsor price, testname("trim mode basic") trim
+_cw_auto price, testname("trim mode basic") trim
+_cw_auto price, testname("trim cuts(5 95)") trim cuts(5 95)
+_cw_auto price mpg, testname("trim multiple vars") trim
+_cw_data, obs(100) gen(x = rnormal()) then(replace x = . in 1/10) name(trim with missings) opts(trim)
 
-* Test 4.2: Trim with different percentiles
-sysuse auto, clear
-assert_same_winsor price, testname("trim cuts(5 95)") trim cuts(5 95)
-
-* Test 4.3: Trim with multiple variables
-sysuse auto, clear
-assert_same_winsor price mpg, testname("trim multiple vars") trim
-
-* Test 4.4: Trim with missing values
-clear
-set obs 100
-gen x = rnormal()
-replace x = . in 1/10
-assert_same_winsor x, testname("trim with missings") trim
-
-* Test 4.5: Verify trim actually replaces with missing
+* Verify trim actually replaces with missing
 sysuse auto, clear
 cwinsor price, suffix(_w) trim cuts(5 95)
 gstats winsor price, suffix(_g) trim cuts(5 95)
@@ -130,79 +89,34 @@ else test_fail "trim missing pattern" "`=r(N)' obs differ in missing status"
 drop price_w price_g
 
 * SECTION 5: By-group processing
-print_section "By-Group Processing"
 
-* Test 5.1: Single by-variable
-sysuse auto, clear
-assert_same_winsor price, testname("by(foreign)") by(foreign)
+_cw_auto price, testname("by(foreign)") by(foreign)
+_cw_auto price, testname("by(foreign rep78)") by(foreign rep78)
+_cw_auto price mpg, testname("by(foreign) multiple vars") by(foreign)
+_cw_auto price, testname("by(foreign) trim") by(foreign) trim
+_cw_auto price, testname("by(foreign) cuts(10 90)") by(foreign) cuts(10 90)
 
-* Test 5.2: Multiple by-variables
-sysuse auto, clear
-assert_same_winsor price, testname("by(foreign rep78)") by(foreign rep78)
-
-* Test 5.3: By with multiple target variables
-sysuse auto, clear
-assert_same_winsor price mpg, testname("by(foreign) multiple vars") by(foreign)
-
-* Test 5.4: By with trim
-sysuse auto, clear
-assert_same_winsor price, testname("by(foreign) trim") by(foreign) trim
-
-* Test 5.5: By with different percentiles
-sysuse auto, clear
-assert_same_winsor price, testname("by(foreign) cuts(10 90)") by(foreign) cuts(10 90)
-
-* Test 5.6: By-variable with missing values
+* By-variable with missing values
 sysuse auto, clear
 replace rep78 = . if _n <= 5
 assert_same_winsor price, testname("by(rep78) with missing by-var") by(rep78)
 
-* Test 5.7: Many groups
-clear
-set obs 10000
-gen group = mod(_n, 100)
-gen x = rnormal()
-assert_same_winsor x, testname("by() with 100 groups") by(group)
-
-* Test 5.8: Single observation per group
-clear
-set obs 50
-gen group = _n
-gen x = rnormal()
-assert_same_winsor x, testname("by() singleton groups") by(group)
+* Many groups; a single observation per group
+_cw_data, obs(10000) gen(x = rnormal()) then(gen group = mod(_n, 100)) name(by() with 100 groups) opts(by(group))
+_cw_data, obs(50) gen(x = rnormal()) then(gen group = _n) name(by() singleton groups) opts(by(group))
 
 * SECTION 6: Suffix and prefix options
-print_section "Suffix/Prefix Options"
 
 * Test 6.1: Custom suffix
-sysuse auto, clear
-cwinsor price, suffix(_winsor)
-capture confirm variable price_winsor
-if _rc == 0 test_pass "custom suffix(_winsor)"
-else test_fail "custom suffix" "variable not created"
-drop price_winsor
+_cw_auto price, testname("custom suffix(_winsor)") suffix(_winsor)
 
 * Test 6.2: Prefix option
-sysuse auto, clear
-cwinsor price, prefix(w_)
-capture confirm variable w_price
-if _rc == 0 test_pass "prefix(w_)"
-else test_fail "prefix option" "variable not created"
-drop w_price
+_cw_auto price, testname("prefix(w_)") prefix(w_)
 
 * Test 6.3: Suffix with multiple variables
-sysuse auto, clear
-cwinsor price mpg, suffix(_w)
-capture confirm variable price_w
-local rc1 = _rc
-capture confirm variable mpg_w
-local rc2 = _rc
-if `rc1' == 0 & `rc2' == 0 test_pass "suffix with multiple variables"
-else test_fail "suffix multiple vars" "not all variables created"
-drop price_w mpg_w
+_cw_auto price mpg, testname("suffix with multiple variables") suffix(_w)
 
 * SECTION 7: Replace option
-print_section "Replace Option"
 
 * Test 7.1: Basic replace (use cuts(5 95) so values actually get winsorized)
 * Compare against gstats winsor
@@ -214,68 +128,27 @@ gen price = price_orig
 cwinsor price, replace cuts(5 95)
 assert_var_equal price price_gstats $DEFAULT_SIGFIGS "replace matches gstats winsor"
 
-* Test 7.2: Replace matches suffix result
+* Test 7.2: Replace gives the values winsor2's suffix() variable holds
 sysuse auto, clear
 gen price_orig = price
-cwinsor price, suffix(_w) cuts(5 95)
+winsor2 price, suffix(_w) cuts(5 95)
 cwinsor price_orig, replace cuts(5 95)
 quietly count if price_w != price_orig
 if r(N) == 0 test_pass "replace matches suffix result"
-else test_fail "replace matches suffix" "`=r(N)' values differ"
+else test_fail "replace matches suffix result" "`=r(N)' values differ from winsor2's suffix(_w)"
 
 * SECTION 8: Edge cases
-print_section "Edge Cases"
 
-* Test 8.1: Small dataset
-clear
-set obs 5
-gen x = _n
-assert_same_winsor x, testname("small dataset (5 obs)")
-
-* Test 8.2: Large dataset
-clear
-set obs 100000
-gen x = rnormal()
-assert_same_winsor x, testname("large dataset (100k obs)")
-
-* Test 8.3: Constant values
-clear
-set obs 100
-gen x = 5
-assert_same_winsor x, testname("constant values")
-
-* Test 8.4: Extreme values
-clear
-set obs 100
-gen x = rnormal()
-replace x = 1e10 in 1
-replace x = -1e10 in 2
-assert_same_winsor x, testname("extreme values")
-
-* Test 8.5: Integer variable
-sysuse auto, clear
-assert_same_winsor rep78, testname("integer variable")
-
-* Test 8.6: Byte variable
-clear
-set obs 100
-gen byte x = mod(_n, 10)
-assert_same_winsor x, testname("byte variable")
-
-* Test 8.7: Float variable
-clear
-set obs 100
-gen float x = rnormal()
-assert_same_winsor x, testname("float variable")
-
-* Test 8.8: Double variable
-clear
-set obs 100
-gen double x = rnormal() * 1e10
-assert_same_winsor x, testname("double variable")
+_cw_data, obs(5) gen(x = _n) name(small dataset (5 obs))
+_cw_data, obs(100000) gen(x = rnormal()) name(large dataset (100k obs))
+_cw_data, obs(100) gen(x = 5) name(constant values)
+_cw_data, obs(100) gen(x = rnormal()) then(replace x = cond(_n == 1, 1e10, -1e10) in 1/2) name(extreme values)
+_cw_auto rep78, testname("integer variable")
+_cw_data, obs(100) gen(byte x = mod(_n, 10)) name(byte variable)
+_cw_data, obs(100) gen(float x = rnormal()) name(float variable)
+_cw_data, obs(100) gen(double x = rnormal() * 1e10) name(double variable)
 
 * SECTION 9: If/in conditions
-print_section "If/In Conditions"
 
 * Test 9.1: if condition
 sysuse auto, clear
@@ -299,57 +172,26 @@ assert_var_equal price_c price_g $DEFAULT_SIGFIGS "if and in combined"
 capture drop price_c price_g
 
 * SECTION 10: Error handling
-print_section "Error Handling"
 
-* Test 10.1: Invalid percentile (p > q)
-sysuse auto, clear
-capture cwinsor price, p(99) q(1) suffix(_w)
-if _rc != 0 {
-    test_pass "error: p > q"
+* Invalid percentiles, a string or nonexistent variable
+* gstats winsor's codes for the same cuts (cwinsor's p() q() are its cuts())
+foreach spec in "p > q:price, p(99) q(1):price, cuts(99 1)" ///
+    "negative percentile:price, p(-1) q(99):price, cuts(-1 99)" ///
+    "percentile > 100:price, p(1) q(101):price, cuts(1 101)" "string variable:make,:make," ///
+    "nonexistent variable:nonexistent,:nonexistent," {
+    gettoken name spec : spec, parse(":")
+    gettoken colon spec : spec, parse(":")
+    gettoken call spec : spec, parse(":")
+    gettoken colon ref : spec, parse(":")
+    sysuse auto, clear
+    capture gstats winsor `ref' suffix(_w)
+    local rc_ref = _rc
+    sysuse auto, clear
+    capture cwinsor `call' suffix(_w)
+    local rc = _rc
+    if `rc' == `rc_ref' & `rc' test_pass "error: `name'"
+    else test_fail "error: `name'" "cwinsor r(`rc'), gstats winsor r(`rc_ref')"
 }
-else {
-    test_fail "error: p > q" "should have failed"
-    capture drop price_w
-}
-
-* Test 10.2: Percentile out of range (negative)
-sysuse auto, clear
-capture cwinsor price, p(-1) q(99) suffix(_w)
-if _rc != 0 {
-    test_pass "error: negative percentile"
-}
-else {
-    test_fail "error: negative percentile" "should have failed"
-    capture drop price_w
-}
-
-* Test 10.3: Percentile out of range (> 100)
-sysuse auto, clear
-capture cwinsor price, p(1) q(101) suffix(_w)
-if _rc != 0 {
-    test_pass "error: percentile > 100"
-}
-else {
-    test_fail "error: percentile > 100" "should have failed"
-    capture drop price_w
-}
-
-* Test 10.4: String variable
-sysuse auto, clear
-capture cwinsor make, suffix(_w)
-if _rc != 0 {
-    test_pass "error: string variable"
-}
-else {
-    test_fail "error: string variable" "should have failed"
-    capture drop make_w
-}
-
-* Test 10.5: Nonexistent variable
-sysuse auto, clear
-capture cwinsor nonexistent, suffix(_w)
-if _rc != 0 test_pass "error: nonexistent variable"
-else test_fail "error: nonexistent variable" "should have failed"
 
 * Test 10.6: Both suffix and prefix name prefix+var+suffix, as in gstats
 * winsor (winsor2 has no prefix())
@@ -367,33 +209,34 @@ capture drop p_price_s g_price_s
 * winsor (WINS-06)
 sysuse auto, clear
 gen price_w = -1
+preserve
+gstats winsor price, replace suffix(_w)
+tempfile g_replace
+quietly save `g_replace'
+restore
 capture cwinsor price, replace suffix(_w)
 local rc = _rc
-capture cwinsor price, suffix(_v)
-if `rc' == 0 & _rc == 0 {
-    quietly count if price_w != price_v
-    if r(N) == 0 test_pass "replace with suffix overwrites the target"
-    else test_fail "replace with suffix overwrites the target" "`=r(N)' values differ"
-}
-else test_fail "replace with suffix overwrites the target" "rc=`rc'"
-capture drop price_w price_v
+capture cf _all using `g_replace'
+if `rc' == 0 & _rc == 0 test_pass "replace with suffix overwrites the target"
+else test_fail "replace with suffix overwrites the target" "cwinsor r(`rc'), data differ from gstats winsor r(`=_rc')"
+capture drop price_w
 
 * Test 10.8: Variable already exists
 sysuse auto, clear
 gen price_w = 0
+capture gstats winsor price, suffix(_w)
+local rc_ref = _rc
 capture cwinsor price, suffix(_w)
-if _rc != 0 test_pass "error: variable already exists"
-else test_fail "error: variable already exists" "should have failed"
+local rc = _rc
+capture assert price_w == 0
+if `rc' == `rc_ref' & `rc' & !_rc test_pass "error: variable already exists"
+else test_fail "error: variable already exists" "cwinsor r(`rc'), gstats winsor r(`rc_ref'), or price_w changed"
 drop price_w
 
 * SECTION 11: Verbose and threads options
-print_section "Options"
 
 * Test 11.1: Verbose option produces output
-sysuse auto, clear
-cwinsor price, suffix(_w) verbose
-test_pass "[syntax] verbose option"
-drop price_w
+_cw_auto price, testname("[syntax] verbose option") suffix(_w) cwinsoropts(verbose)
 
 * verbose (and benchmark) prints the summary line and then one standard
 * timing breakdown, and changes nothing else: data, r() and the scalars
@@ -407,40 +250,38 @@ foreach call in "price, suffix(_w)" "price mpg, by(foreign) suffix(_w)" ///
 noisily _ct_timing_layout "[verbose] layout: benchmark" cwinsor _cwinsor_ "c s threads" ///
     `"cwinsor price, suffix(_w)"' `"cwinsor price, suffix(_w) benchmark"'
 
-* Test 11.2: Threads option (correctness check)
-sysuse auto, clear
-cwinsor price, suffix(_c1) threads(1)
-cwinsor price, suffix(_c4) threads(4)
-quietly count if price_c1 != price_c4
-if r(N) == 0 test_pass "threads(1) vs threads(4) identical results"
-else test_fail "threads option" "`=r(N)' values differ between thread counts"
-drop price_c1 price_c4
+* Test 11.2: Threads option (correctness check), on data large enough to be
+* split among threads: three variables, 200 groups, against winsor2 (whose
+* suffix() variables are float, as cwinsor's; gstats winsor's are double)
+clear
+set seed 1102
+set obs 400000
+gen double x1 = rnormal()
+gen double x2 = exp(rnormal())
+gen float x3 = runiform()
+gen int grp = mod(_n * 7, 200)
+winsor2 x1 x2 x3, by(grp) cuts(2 98) suffix(_g)
+cwinsor x1 x2 x3, by(grp) cuts(2 98) suffix(_c1) threads(1)
+cwinsor x1 x2 x3, by(grp) cuts(2 98) suffix(_c4) threads(4)
+local ndiff 0
+local nref 0
+forvalues j = 1/3 {
+    quietly count if x`j'_c1 != x`j'_c4
+    local ndiff = `ndiff' + r(N)
+    quietly count if x`j'_c4 != x`j'_g
+    local nref = `nref' + r(N)
+}
+if `ndiff' == 0 & `nref' == 0 test_pass "threads(1) vs threads(4) identical results"
+else test_fail "threads(1) vs threads(4) identical results" "`ndiff' values differ between thread counts, `nref' from winsor2"
 
 * SECTION 12: Numerical precision
-print_section "Numerical Precision"
 
-* Test 12.1: Very small values
-clear
-set obs 100
-gen x = rnormal() * 1e-10
-assert_same_winsor x, testname("very small values (1e-10)")
-
-* Test 12.2: Very large values
-clear
-set obs 100
-gen x = rnormal() * 1e10
-assert_same_winsor x, testname("very large values (1e10)")
-
-* Test 12.3: Mixed magnitude
-clear
-set obs 100
-gen x = rnormal()
-replace x = x * 1e10 if _n <= 25
-replace x = x * 1e-10 if _n > 75
-assert_same_winsor x, testname("mixed magnitude values")
+_cw_data, obs(100) gen(x = rnormal() * 1e-10) name(very small values (1e-10))
+_cw_data, obs(100) gen(x = rnormal() * 1e10) name(very large values (1e10))
+_cw_data, obs(100) gen(x = rnormal()) then(replace x = x * cond(_n <= 25, 1e10, cond(_n > 75, 1e-10, 1))) ///
+    name(mixed magnitude values)
 
 * SECTION 13: By-group identity
-print_section "By-group Identity"
 
 * Test 13.1: String by-variable
 sysuse auto, clear
@@ -476,86 +317,6 @@ foreach scale in 1 1e-6 {
         candidate(cwinsor x, cuts(20 80) by(g) suffix(_w)) ///
         name("winsor2 grouped output format scale `scale'")
 }
-
-* Rollback of failed calls
-* A failed or interrupted cwinsor leaves the data as they were without a
-* snapshot of the dataset; option snapshot preserves it instead and option
-* fast undoes nothing (see tests/stata/lib/rollback_helpers.do). In place, the
-* plugin keeps the original values of the observations it rewrites. The
-* hook $CTOOLS_cwinsor_fault fails the call:
-* outputs  with r(1) after suffix()/prefix() variables were created
-* store    inside the plugin after half the observations were written,
-* with the memory error it simulates, r(920)
-* post     with r(1) after the targets were written, relabeled and recast
-print_section "Rollback of Failed Calls"
-capture confirm file "tests/stata/lib/rollback_helpers.do"
-if !_rc do "tests/stata/lib/rollback_helpers.do"
-else do "rollback_helpers.do"
-
-clear
-set seed 1732
-set obs 3000
-gen long id = _n
-gen int f2 = mod(_n * 7, 23) + 1
-gen double y = rnormal() * 10
-gen float x1 = rnormal()
-gen int x2 = round(rnormal() * 100)
-replace y = .a in 5
-replace x1 = . in 7
-gen byte keep = mod(_n, 9) != 0
-gen byte cat = mod(_n, 3)
-label define rb_cat 0 "zero" 1 "one" 2 "two"
-label values cat rb_cat
-label variable y "outcome"
-label data "cwinsor rollback data"
-note: dataset note
-note y: note on y
-char _dta[rb_char] dataset characteristic
-char x1[rb_char] x1 characteristic
-sort x2 id
-tempfile rb_copy rb_out
-save `rb_copy'
-
-_ctools_rb_case, cmd(cwinsor y x1, cuts(5 95)) ///
-    global(CTOOLS_cwinsor_fault) fault(post) testname("[rollback] in place after plugin")
-_ctools_rb_case, cmd(cwinsor y x1, cuts(5 95)) ///
-    global(CTOOLS_cwinsor_fault) fault(bounds) modes(default snapshot) testname("[rollback] in place between cutoff phases")
-_ctools_rb_case, cmd(cwinsor y x1, cuts(5 95) suffix(_w)) ///
-    global(CTOOLS_cwinsor_fault) fault(bounds) testname("[rollback] new outputs between cutoff phases")
-_ctools_rb_case, cmd(cwinsor y x1, cuts(5 95)) ///
-    global(CTOOLS_cwinsor_fault) fault(store) rc(920) testname("[rollback] multiple variables, deferred store fails")
-_ctools_rb_case, cmd(cwinsor y x2 if keep, cuts(10 90) by(f2)) ///
-    global(CTOOLS_cwinsor_fault) fault(post) testname("[rollback] in place by() if, sort variable")
-_ctools_rb_case, cmd(cwinsor y x1 if keep, cuts(10 90) by(f2) replace) ///
-    global(CTOOLS_cwinsor_fault) fault(store) rc(920) testname("[rollback] in place, store fails")
-_ctools_rb_case, cmd(cwinsor x2, cuts(10 90)) ///
-    global(CTOOLS_cwinsor_fault) fault(store) rc(920) testname("[rollback] one variable, store fails")
-_ctools_rb_case, cmd(cwinsor y x2, cuts(5 95) trim) ///
-    global(CTOOLS_cwinsor_fault) fault(post) testname("[rollback] in place trim after replace")
-_ctools_rb_case, cmd(cwinsor y x2, cuts(5 95) suffix(_w)) ///
-    global(CTOOLS_cwinsor_fault) fault(outputs) testname("[rollback] suffix outputs created")
-_ctools_rb_case, cmd(cwinsor y x1 x2, cuts(5 95) by(f2) trim prefix(w_)) ///
-    global(CTOOLS_cwinsor_fault) fault(post) testname("[rollback] prefix after recast")
-
-* Options snapshot and fast give the default's results; together they are refused
-foreach spec in "cuts(5 95) by(f2)" "cuts(5 95) trim" "cuts(5 95) suffix(_w)" {
-    use `rb_copy', clear
-    cwinsor y x1 x2, `spec'
-    save `rb_out', replace
-    foreach mode in snapshot fast {
-        use `rb_copy', clear
-        cwinsor y x1 x2, `spec' `mode'
-        capture cf _all using `rb_out', all
-        if !_rc test_pass "[rollback] option `mode' gives the default results (`spec')"
-        else test_fail "[rollback] option `mode' gives the default results (`spec')" "results differ"
-    }
-}
-use `rb_copy', clear
-capture cwinsor y, cuts(5 95) snapshot fast
-local rc = _rc
-capture cf _all using `rb_copy', all
-if `rc' == 198 & !_rc test_pass "[rollback] snapshot and fast together refused"
-else test_fail "[rollback] snapshot and fast together refused" "rc=`rc', data changed=`=_rc!=0'"
 
 * RELEASE-05: 2,000 variables in one call
 capture noisily {
@@ -629,8 +390,7 @@ gen int k = _n
 foreach v in x k {
     foreach mode in replace "replace trim" "suffix(_c)" {
         preserve
-        local wmode = cond("`mode'" == "suffix(_c)", "suffix(_c)", "`mode'")
-        winsor2 `v', cuts(50 50) `wmode'
+        winsor2 `v', cuts(50 50) `mode'
         tempfile g3_ref
         save `g3_ref'
         restore, preserve
@@ -681,7 +441,7 @@ _cw_abbrev "gstats winsor price mpg, gen(a1 a2) c(10 90)" "cwinsor price mpg, ge
 * p(#) is still cwinsor's lower percentile
 sysuse auto, clear
 cwinsor price, p(5) q(95) suffix(_a)
-cwinsor price, cuts(5 95) suffix(_b)
+winsor2 price, cuts(5 95) suffix(_b)
 quietly count if price_a != price_b
 if r(N) == 0 test_pass "WINS-02 p(#) is the lower percentile"
 else test_fail "WINS-02 p(#) is the lower percentile" "`r(N)' values differ"
@@ -729,7 +489,7 @@ foreach call in "prefix(w_)" "generate(w_price w_mpg)" "suffix(_w) [aw=weight]" 
     foreach t of local targets {
         local ct_formats `ct_formats' `: format `t''
     }
-    if "`ref_formats'" == "`ct_formats'" test_pass "WINS-09 format with `call': `ct_formats'"
+    if "`ref_formats'" == "`ct_formats'" test_pass "WINS-09 format with `call'"
     else test_fail "WINS-09 format with `call'" "reference `ref_formats', cwinsor `ct_formats'"
 }
 
@@ -753,7 +513,7 @@ foreach o in "oncollision(foo)" "hashmethod(foo)" {
     capture cwinsor price, gen(c1) `o'
     local rc_ct = _rc
     capture confirm variable c1
-    if `rc_gs' == `rc_ct' & _rc test_pass "WINS-10 `o' refused r(`rc_ct')"
+    if `rc_gs' == `rc_ct' & `rc_ct' & _rc test_pass "WINS-10 `o' refused"
     else test_fail "WINS-10 `o' refused" "gstats r(`rc_gs') cwinsor r(`rc_ct')"
 }
 
@@ -779,4 +539,4 @@ else test_pass "compat(winsor2) labels the later variables as winsor2 does"
 print_summary "cwinsor"
 
 * Reached only after the complete component script.
-    global CTOOLS_TEST_COMPLETE "checks"
+global CTOOLS_TEST_COMPLETE "checks"

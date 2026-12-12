@@ -5,10 +5,8 @@
 do tests/stata/lib/validate_setup.do
 set seed 20261104
 do tests/stata/lib/logged_output.do
-tempfile out1 out2
-* -------------------------------------------------------------------------
+tempfile out1
 * QREG-09: cqreg's log and nolog
-* -------------------------------------------------------------------------
 capture noisily {
     sysuse auto, clear
     run_logged `"`out1'"' : cqreg price weight
@@ -35,5 +33,4 @@ capture set iterlog on
 if `rc' test_fail "QREG-09 cqreg log and nolog" "r(`rc')"
 else test_pass "QREG-09 cqreg log and nolog"
 print_summary "logging"
-if $TESTS_FAILED > 0 exit 9
     global CTOOLS_TEST_COMPLETE "checks"

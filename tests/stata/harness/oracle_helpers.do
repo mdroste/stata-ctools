@@ -1,13 +1,28 @@
 /* Output oracles reject corruptions and require actual reference output.
-   Matching-error compatibility is covered by test_error_match controls. */
+   Matching-error compatibility is covered by test_error_match controls.
+   The oracles' own checks fail on purpose below; each outcome is recorded
+   with _oh_record and reported as a check after the counters are reset. */
 do tests/stata/lib/validate_setup.do
 do tests/stata/lib/coverage_helpers.do
+global OH_N 0
+capture program drop _oh_record
+program define _oh_record
+    args ok name
+    global OH_N = $OH_N + 1
+    global OH_OK_$OH_N = `ok'
+    global OH_NAME_$OH_N `"`name'"'
+end
 coverage_fixture 1
-mata: assert(coverage_isnumeric_equal((1e-16,1),(9e-16,1))==0)
-mata: assert(coverage_isnumeric_equal((.a,.),(.b,.))==0)
-mata: assert(coverage_isnumeric_equal((1,2),(1\2))==0)
-mata: assert(coverage_isnumeric_equal((0,1),(0,1))==1)
-mata: assert(coverage_isnumeric_equal((1e12),(1e12+1))==1)
+capture mata: assert(coverage_isnumeric_equal((1e-16,1),(9e-16,1))==0)
+_oh_record `=!_rc' "numeric equality rejects 1e-16 against 9e-16"
+capture mata: assert(coverage_isnumeric_equal((.a,.),(.b,.))==0)
+_oh_record `=!_rc' "numeric equality rejects .a against .b"
+capture mata: assert(coverage_isnumeric_equal((1,2),(1\2))==0)
+_oh_record `=!_rc' "numeric equality rejects a row against a column"
+capture mata: assert(coverage_isnumeric_equal((0,1),(0,1))==1)
+_oh_record `=!_rc' "numeric equality accepts equal values"
+capture mata: assert(coverage_isnumeric_equal((1e12),(1e12+1))==1)
+_oh_record `=!_rc' "numeric equality accepts 1e12 against 1e12+1"
 
 program coverage_bad_data
     args mutation
@@ -27,14 +42,14 @@ end
 foreach mutation in value missing dropvar dropobs name order label valuelabel note format roworder error {
     local before=$TESTS_FAILED
     coverage_data, reference(coverage_bad_data correct) candidate(coverage_bad_data `mutation') name("mutation `mutation'")
-    assert $TESTS_FAILED==`before'+1
+    _oh_record `=$TESTS_FAILED==`before'+1' "mutation `mutation' caught"
 }
 local before=$TESTS_FAILED
 coverage_data, reference(coverage_bad_data error) candidate(coverage_bad_data error) name("two failing commands")
-assert $TESTS_FAILED==`before'+1
+_oh_record `=$TESTS_FAILED==`before'+1' "two failing commands caught"
 local before=$TESTS_FAILED
 coverage_data, reference(coverage_bad_data correct) candidate(coverage_bad_data correct) name("identity")
-assert $TESTS_FAILED==`before'
+_oh_record `=$TESTS_FAILED==`before'' "identity accepted"
 
 // Empty label mappings and empty datasets must pass identity comparisons.
 foreach state in no_labels no_observations {
@@ -43,12 +58,12 @@ foreach state in no_labels no_observations {
     if "`state'"=="no_observations" keep if 0
     local before=$TESTS_FAILED
     coverage_data, reference(coverage_bad_data correct) candidate(coverage_bad_data correct) name("identity `state'")
-    assert $TESTS_FAILED==`before'
+    _oh_record `=$TESTS_FAILED==`before'' "identity `state' accepted"
     restore
 }
 local before=$TESTS_FAILED
 coverage_data, reference(coverage_export_readback, ctools(0) kind(delimited)) candidate(coverage_export_readback, ctools(0) kind(delimited)) name("native CSV identity")
-assert $TESTS_FAILED==`before'
+_oh_record `=$TESTS_FAILED==`before'' "native CSV identity accepted"
 
 program coverage_bad_estimate, eclass
     args mutation
@@ -71,16 +86,16 @@ end
 foreach mutation in coefficient covariance names sample count {
     local before=$TESTS_FAILED
     coverage_estimate, reference(regress y x z) candidate(coverage_bad_estimate `mutation') name("estimation mutation `mutation'")
-    assert $TESTS_FAILED>`before'
+    _oh_record `=$TESTS_FAILED>`before'' "estimation mutation `mutation' caught"
 }
 local before=$TESTS_FAILED
 coverage_estimate, reference(regress y x z) candidate(regress y x z) name("required absent diagnostic") required("absent_statistic")
-assert $TESTS_FAILED>`before'
+_oh_record `=$TESTS_FAILED>`before'' "required absent diagnostic caught"
 local before=$TESTS_FAILED
 coverage_display, reference(regress y x z, level(90)) candidate(regress y x z, level(90)) name("native display identity") has("90%") table
-assert $TESTS_FAILED==`before'
+_oh_record `=$TESTS_FAILED==`before'' "native display identity accepted"
 coverage_display, reference(regress y x z, level(90)) candidate(regress y x z, level(95)) name("wrong confidence level") has("90%") table
-assert $TESTS_FAILED>`before'
+_oh_record `=$TESTS_FAILED>`before'' "wrong confidence level caught"
 // The precision adapter must reproduce native results and CSV bytes exactly.
 coverage_prepare_bins_reference
 forvalues variant=1/3 {
@@ -90,12 +105,15 @@ forvalues variant=1/3 {
     local native_N=e(N)
     matrix native_coefs=e(y1_coefs)
     coverage_binscatter y x, controls(z) by(group) nquantiles(10) nodraw savedata("`exposed_csv'") replace
-    assert e(N)==`native_N'
-    matrix exposed_coefs=e(y1_coefs)
-    mata: assert(st_matrix("native_coefs")==st_matrix("exposed_coefs"))
-    mata: fh=fopen(st_local("native_csv")+".csv","r"); native_bytes=fread(fh,1000000); fclose(fh)
-    mata: fh=fopen(st_local("exposed_csv")+".csv","r"); exposed_bytes=fread(fh,1000000); fclose(fh)
-    mata: assert(native_bytes==exposed_bytes)
+    capture noisily {
+        assert e(N)==`native_N'
+        matrix exposed_coefs=e(y1_coefs)
+        mata: assert(st_matrix("native_coefs")==st_matrix("exposed_coefs"))
+        mata: fh=fopen(st_local("native_csv")+".csv","r"); native_bytes=fread(fh,1000000); fclose(fh)
+        mata: fh=fopen(st_local("exposed_csv")+".csv","r"); exposed_bytes=fread(fh,1000000); fclose(fh)
+        mata: assert(native_bytes==exposed_bytes)
+    }
+    _oh_record `=!_rc' "binscatter adapter matches native results and CSV bytes, variant `variant'"
     erase "`native_csv'.csv"
     erase "`native_csv'.do"
     erase "`exposed_csv'.csv"
@@ -112,15 +130,26 @@ coverage_fixture 1
 quietly replace g=ceil(id/3)
 local before=$TESTS_FAILED
 coverage_sampling, reference(bsample, cluster(g) idcluster(newid)) candidate(coverage_bad_idcluster none idcluster(newid)) name("idcluster identity")
-assert $TESTS_FAILED==`before'
+_oh_record `=$TESTS_FAILED==`before'' "idcluster identity accepted"
 foreach mutation in split merge {
     local before=$TESTS_FAILED
     coverage_sampling, reference(bsample, cluster(g) idcluster(newid)) candidate(coverage_bad_idcluster `mutation' idcluster(newid)) name("idcluster `mutation'")
-    assert $TESTS_FAILED==`before'+1
+    _oh_record `=$TESTS_FAILED==`before'+1' "idcluster `mutation' caught"
 }
-* All failures above were deliberate and individually asserted. Do not let
-* them escape as real failures, or teach the runner to ignore failed counters.
+* All failures above were deliberate. Do not let them escape as real failures,
+* or teach the runner to ignore failed counters: reset the counters, then
+* report each recorded outcome.
 reset_counters
-test_pass "coverage helpers reject every injected mutation"
-di "COVERAGE_HELPERS_MUTATIONS_PASS"
-    global CTOOLS_TEST_COMPLETE "asserts"
+local all_ok 1
+forvalues i=1/$OH_N {
+    if ${OH_OK_`i'} test_pass `"${OH_NAME_`i'}"'
+    else test_fail `"${OH_NAME_`i'}"' "not as expected"
+    local all_ok = `all_ok' & ${OH_OK_`i'}
+    macro drop OH_OK_`i' OH_NAME_`i'
+}
+macro drop OH_N
+capture program drop _oh_record
+if `all_ok' test_pass "coverage helpers reject every injected mutation"
+else test_fail "coverage helpers reject every injected mutation" "an outcome was not as expected"
+print_summary "oracle helpers"
+global CTOOLS_TEST_COMPLETE "checks"

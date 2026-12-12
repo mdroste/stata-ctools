@@ -1,12 +1,8 @@
-/* Regression contracts for the silently wrong (S1) functionality gaps fixed on
-   4 Nov 2026. Each
-   check compares with the command ctools replaces where it can. No fixtures:
-   auto.dta and generated data only. */
+* cbinscatter savedata() and replace, compared with binscatter where it can.
+* No fixtures: auto.dta and generated data only.
 do tests/stata/lib/validate_setup.do
 set seed 20261104
-* -------------------------------------------------------------------------
 * BIN-05: savedata() does not overwrite a file without replace
-* -------------------------------------------------------------------------
 capture noisily {
     sysuse auto, clear
     * a name without an extension, to which save adds .dta
@@ -36,5 +32,4 @@ capture noisily {
 if _rc test_fail "BIN-05 cbinscatter savedata() honors replace" "r(`=_rc')"
 else test_pass "BIN-05 cbinscatter savedata() honors replace"
 print_summary "savedata"
-if $TESTS_FAILED > 0 exit 9
     global CTOOLS_TEST_COMPLETE "checks"

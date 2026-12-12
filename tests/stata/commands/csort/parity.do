@@ -1,42 +1,33 @@
-* validate_csort.do
-* Comprehensive validation tests for csort vs native Stata sort
-* Tests all sort algorithms and data type scenarios
-* Algorithms tested:
-* - lsd (default): LSD radix sort
-* - msd: MSD radix sort
-* - timsort: Timsort
-* - sample: Sample sort
-* - counting: Counting sort
-* - merge: Parallel merge sort
-* - ips4o: In-place parallel super scalar samplesort
-
-* Load setup (works from project root or tests dir)
+* csort against Stata's sort, stable, for every algorithm: lsd (the default),
+* msd, timsort, sample, counting, merge and ips4o
 do "tests/stata/lib/validate_setup.do"
+
+* _csort_fixture sysuse|ctools_fixture dataset label keys ...: load the
+* dataset (a failed load fails "required fixture: <dataset>") and compare
+* sorts by each list of keys, named "<label>: <keys>"
+capture program drop _csort_fixture
+program define _csort_fixture
+    gettoken load 0 : 0
+    gettoken data 0 : 0
+    gettoken label 0 : 0
+    capture `load' `data', clear
+    if _rc {
+        test_fail "required fixture: `data'" "dataset could not be loaded"
+        exit
+    }
+    foreach keys of local 0 {
+        assert_same_sort `keys', testname("`label': `keys'")
+    }
+end
 
 quietly {
 
-noi di as text "Running validation tests for csort..."
-
-* Plugin functionality check
-sysuse auto, clear
-capture csort price
-if _rc != 0 {
-    test_fail "csort plugin load" "plugin returned error `=_rc'"
-    print_summary "csort"
-    exit 1
-}
-test_pass "csort plugin loads and runs"
-
-* Default algorithm (LSD) - comprehensive tests
+* Default algorithm - comprehensive tests
 
 * Single numeric variable
 sysuse auto, clear
 assert_same_sort price, testname("numeric: price")
-
-sysuse auto, clear
 assert_same_sort mpg, testname("numeric: mpg")
-
-sysuse auto, clear
 assert_same_sort weight, testname("numeric: weight")
 
 * Single string variable
@@ -54,15 +45,10 @@ assert_same_sort rep78, testname("with missings: rep78")
 * Multiple sort keys
 sysuse auto, clear
 assert_same_sort foreign price, testname("two keys: foreign price")
-
-sysuse auto, clear
 assert_same_sort foreign rep78 price, testname("three keys: foreign rep78 price")
-
-sysuse auto, clear
 assert_same_sort make price, testname("mixed keys: make price")
 
 * SECTION 3: MSD Radix Sort algorithm
-print_section "MSD Radix Sort Algorithm"
 
 sysuse auto, clear
 assert_same_sort price, testname("numeric: price") algorithm(msd)
@@ -80,7 +66,6 @@ sysuse auto, clear
 assert_same_sort rep78, testname("with missings") algorithm(msd)
 
 * SECTION 4: Timsort algorithm
-print_section "Timsort Algorithm"
 
 sysuse auto, clear
 assert_same_sort price, testname("numeric: price") algorithm(timsort)
@@ -94,20 +79,7 @@ assert_same_sort make, testname("string: make") algorithm(timsort)
 sysuse auto, clear
 assert_same_sort rep78, testname("with missings") algorithm(timsort)
 
-* Already sorted (timsort excels here)
-clear
-set obs 5000
-gen x = _n
-assert_same_sort x, testname("already sorted") algorithm(timsort)
-
-* Reverse sorted
-clear
-set obs 5000
-gen x = 5000 - _n
-assert_same_sort x, testname("reverse sorted") algorithm(timsort)
-
 * SECTION 5: Sample Sort algorithm
-print_section "Sample Sort Algorithm"
 
 sysuse auto, clear
 assert_same_sort price, testname("numeric: price") algorithm(sample)
@@ -125,7 +97,6 @@ sysuse auto, clear
 assert_same_sort rep78, testname("with missings") algorithm(sample)
 
 * SECTION 6: Counting Sort algorithm
-print_section "Counting Sort Algorithm"
 
 sysuse auto, clear
 assert_same_sort foreign, testname("binary (0/1)") algorithm(counting)
@@ -143,7 +114,6 @@ sysuse auto, clear
 assert_same_sort foreign rep78, testname("multi-int") algorithm(counting)
 
 * SECTION 7: Parallel Merge Sort algorithm
-print_section "Parallel Merge Sort Algorithm"
 
 sysuse auto, clear
 assert_same_sort price, testname("numeric: price") algorithm(merge)
@@ -161,7 +131,6 @@ sysuse auto, clear
 assert_same_sort rep78, testname("with missings") algorithm(merge)
 
 * SECTION 8: IPS4o algorithm
-print_section "IPS4o Algorithm"
 
 sysuse auto, clear
 assert_same_sort price, testname("numeric: price") algorithm(ips4o)
@@ -178,310 +147,62 @@ assert_same_sort foreign make, testname("mixed: foreign make") algorithm(ips4o)
 sysuse auto, clear
 assert_same_sort rep78, testname("with missings") algorithm(ips4o)
 
-* Already sorted
-clear
-set obs 5000
-gen x = _n
-assert_same_sort x, testname("already sorted") algorithm(ips4o)
-
-* Reverse sorted
-clear
-set obs 5000
-gen x = 5000 - _n
-assert_same_sort x, testname("reverse sorted") algorithm(ips4o)
-
 * SECTION 9: Sysuse Built-in Datasets
-print_section "Sysuse Built-in Datasets"
 
-* auto dataset - various keys
-sysuse auto, clear
-assert_same_sort make, testname("auto: make")
-
+* auto dataset
 sysuse auto, clear
 assert_same_sort price mpg, testname("auto: price mpg")
 
-sysuse auto, clear
-assert_same_sort foreign rep78 price, testname("auto: foreign rep78 price")
-
-* auto2 dataset
-capture sysuse auto2, clear
-if _rc == 0 {
-    assert_same_sort make, testname("auto2: make")
-
-    sysuse auto2, clear
-    assert_same_sort price, testname("auto2: price")
-}
-else {
-    test_fail "required fixture: auto2" "dataset could not be loaded"
-}
-
-* bplong dataset (blood pressure long format)
-capture sysuse bplong, clear
-if _rc == 0 {
-    assert_same_sort patient, testname("bplong: patient")
-
-    sysuse bplong, clear
-    assert_same_sort when, testname("bplong: when")
-
-    sysuse bplong, clear
-    assert_same_sort patient when, testname("bplong: patient when")
-
-    sysuse bplong, clear
-    assert_same_sort bp, testname("bplong: bp")
-}
-else {
-    test_fail "required fixture: bplong" "dataset could not be loaded"
-}
-
-* bpwide dataset (blood pressure wide format)
-capture sysuse bpwide, clear
-if _rc == 0 {
-    assert_same_sort patient, testname("bpwide: patient")
-
-    sysuse bpwide, clear
-    assert_same_sort bp_before, testname("bpwide: bp_before")
-}
-else {
-    test_fail "required fixture: bpwide" "dataset could not be loaded"
-}
-
-* cancer dataset (survival data)
-capture sysuse cancer, clear
-if _rc == 0 {
-    assert_same_sort studytime, testname("cancer: studytime")
-
-    sysuse cancer, clear
-    assert_same_sort age, testname("cancer: age")
-
-    sysuse cancer, clear
-    assert_same_sort drug studytime, testname("cancer: drug studytime")
-}
-else {
-    test_fail "required fixture: cancer" "dataset could not be loaded"
-}
+_csort_fixture sysuse auto2 auto2 make price
+_csort_fixture sysuse bplong bplong patient when "patient when" bp
+_csort_fixture sysuse bpwide bpwide patient bp_before
+_csort_fixture sysuse cancer cancer studytime age "drug studytime"
 
 * census dataset
 sysuse census, clear
 assert_same_sort state, testname("census: state")
-
-sysuse census, clear
 assert_same_sort region, testname("census: region")
-
-sysuse census, clear
 assert_same_sort pop, testname("census: pop")
-
-sysuse census, clear
 assert_same_sort region state, testname("census: region state")
-
-sysuse census, clear
 assert_same_sort region pop, testname("census: region pop")
-
-sysuse census, clear
 assert_same_sort medage, testname("census: medage")
 
-* citytemp dataset
-capture sysuse citytemp, clear
-if _rc == 0 {
-    assert_same_sort division, testname("citytemp: division")
-
-    sysuse citytemp, clear
-    assert_same_sort region, testname("citytemp: region")
-
-    sysuse citytemp, clear
-    assert_same_sort tempjan, testname("citytemp: tempjan")
-
-    sysuse citytemp, clear
-    assert_same_sort tempjuly, testname("citytemp: tempjuly")
-}
-else {
-    test_fail "required fixture: citytemp" "dataset could not be loaded"
-}
-
-* gnp96 dataset
-capture sysuse gnp96, clear
-if _rc == 0 {
-    assert_same_sort date, testname("gnp96: date")
-
-    sysuse gnp96, clear
-    assert_same_sort gnp96, testname("gnp96: gnp96")
-}
-else {
-    test_fail "required fixture: gnp96" "dataset could not be loaded"
-}
-
-* lifeexp dataset
-capture sysuse lifeexp, clear
-if _rc == 0 {
-    assert_same_sort country, testname("lifeexp: country")
-
-    sysuse lifeexp, clear
-    assert_same_sort region, testname("lifeexp: region")
-
-    sysuse lifeexp, clear
-    assert_same_sort lexp, testname("lifeexp: lexp")
-
-    sysuse lifeexp, clear
-    assert_same_sort region lexp, testname("lifeexp: region lexp")
-}
-else {
-    test_fail "required fixture: lifeexp" "dataset could not be loaded"
-}
-
-* nlsw88 dataset
-capture sysuse nlsw88, clear
-if _rc == 0 {
-    assert_same_sort idcode, testname("nlsw88: idcode")
-
-    sysuse nlsw88, clear
-    assert_same_sort age, testname("nlsw88: age")
-
-    sysuse nlsw88, clear
-    assert_same_sort wage, testname("nlsw88: wage")
-
-    sysuse nlsw88, clear
-    assert_same_sort industry, testname("nlsw88: industry")
-
-    sysuse nlsw88, clear
-    assert_same_sort occupation, testname("nlsw88: occupation")
-
-    sysuse nlsw88, clear
-    assert_same_sort industry occupation, testname("nlsw88: industry occupation")
-}
-else {
-    test_fail "required fixture: nlsw88" "dataset could not be loaded"
-}
-
-* pop2000 dataset
-capture sysuse pop2000, clear
-if _rc == 0 {
-    assert_same_sort agegrp, testname("pop2000: agegrp")
-
-    sysuse pop2000, clear
-    assert_same_sort total, testname("pop2000: total")
-}
-else {
-    test_fail "required fixture: pop2000" "dataset could not be loaded"
-}
-
-* sp500 dataset
-capture sysuse sp500, clear
-if _rc == 0 {
-    assert_same_sort date, testname("sp500: date")
-
-    sysuse sp500, clear
-    assert_same_sort close, testname("sp500: close")
-
-    sysuse sp500, clear
-    assert_same_sort volume, testname("sp500: volume")
-}
-else {
-    test_fail "required fixture: sp500" "dataset could not be loaded"
-}
-
-* uslifeexp dataset
-capture sysuse uslifeexp, clear
-if _rc == 0 {
-    assert_same_sort year, testname("uslifeexp: year")
-
-    sysuse uslifeexp, clear
-    assert_same_sort le, testname("uslifeexp: le")
-}
-else {
-    test_fail "required fixture: uslifeexp" "dataset could not be loaded"
-}
-
-* voter dataset
-capture sysuse voter, clear
-if _rc == 0 {
-    assert_same_sort candidat, testname("voter: candidat")
-
-    sysuse voter, clear
-    assert_same_sort inc, testname("voter: inc")
-
-    sysuse voter, clear
-    assert_same_sort pop, testname("voter: pop")
-}
-else {
-    test_fail "required fixture: voter" "dataset could not be loaded"
-}
+_csort_fixture sysuse citytemp citytemp division region tempjan tempjuly
+_csort_fixture sysuse gnp96 gnp96 date gnp96
+_csort_fixture sysuse lifeexp lifeexp country region lexp "region lexp"
+_csort_fixture sysuse nlsw88 nlsw88 idcode age wage industry occupation "industry occupation"
+_csort_fixture sysuse pop2000 pop2000 agegrp total
+_csort_fixture sysuse sp500 sp500 date close volume
+_csort_fixture sysuse uslifeexp uslifeexp year le
+_csort_fixture sysuse voter voter candidat inc pop
 
 * SECTION 10: Webuse Datasets
-print_section "Webuse Datasets"
 
 * lifeexp dataset (webuse version)
 ctools_fixture lifeexp, clear
 assert_same_sort country, testname("webuse lifeexp: country")
-
-ctools_fixture lifeexp, clear
 assert_same_sort lexp, testname("webuse lifeexp: life expectancy")
 
 * nlswork dataset (panel data)
 ctools_fixture nlswork, clear
 assert_same_sort idcode, testname("nlswork: idcode")
-
-ctools_fixture nlswork, clear
 assert_same_sort year, testname("nlswork: year")
-
-ctools_fixture nlswork, clear
 assert_same_sort idcode year, testname("nlswork: idcode year")
-
-ctools_fixture nlswork, clear
 assert_same_sort ln_wage, testname("nlswork: ln_wage")
-
-ctools_fixture nlswork, clear
 assert_same_sort age, testname("nlswork: age")
-
-ctools_fixture nlswork, clear
 assert_same_sort union, testname("nlswork: union")
 
-* grunfeld dataset (panel data)
-capture ctools_fixture grunfeld, clear
-if _rc == 0 {
-    assert_same_sort company, testname("grunfeld: company")
-
-    ctools_fixture grunfeld, clear
-    assert_same_sort year, testname("grunfeld: year")
-
-    ctools_fixture grunfeld, clear
-    assert_same_sort company year, testname("grunfeld: company year")
-
-    ctools_fixture grunfeld, clear
-    assert_same_sort invest, testname("grunfeld: invest")
-}
-else {
-    test_fail "required fixture: grunfeld" "dataset could not be loaded"
-}
+_csort_fixture ctools_fixture grunfeld grunfeld company year "company year" invest
 
 * educ99gdp dataset
 ctools_fixture educ99gdp, clear
 assert_same_sort country, testname("educ99gdp: country")
-
-ctools_fixture educ99gdp, clear
 assert_same_sort public, testname("educ99gdp: public spending")
 
-* bplong webuse
-capture ctools_fixture bplong, clear
-if _rc == 0 {
-    assert_same_sort patient when, testname("webuse bplong: patient when")
-}
-else {
-    test_fail "required fixture: bplong" "dataset could not be loaded"
-}
-
-* cancer webuse
-capture ctools_fixture cancer, clear
-if _rc == 0 {
-    assert_same_sort studytime, testname("webuse cancer: studytime")
-
-    ctools_fixture cancer, clear
-    assert_same_sort age drug, testname("webuse cancer: age drug")
-}
-else {
-    test_fail "required fixture: cancer" "dataset could not be loaded"
-}
+_csort_fixture ctools_fixture bplong "webuse bplong" "patient when"
+_csort_fixture ctools_fixture cancer "webuse cancer" studytime "age drug"
 
 * SECTION 11: Empty/Minimal Dataset Edge Cases
-print_section "Pathological - Empty/Minimal Datasets"
 
 * Empty dataset (0 observations) - compare behavior with Stata's sort
 clear
@@ -534,7 +255,7 @@ assert_same_sort s, testname("two obs strings")
 clear
 set obs 1
 gen x = 1
-assert_same_sort x, testname("1x1 dataset")
+assert_same_sort x, testname("1x1 dataset") nowitness
 
 * Single observation with many variables
 clear
@@ -551,7 +272,6 @@ gen x = _n
 assert_same_sort x, testname("1000 obs, 1 var")
 
 * SECTION 12: Missing Value Patterns
-print_section "Pathological - Missing Value Patterns"
 
 * All missing numeric
 clear
@@ -646,7 +366,6 @@ forvalues i = 2(2)50 {
 assert_same_sort x y, testname("checkerboard missing")
 
 * SECTION 13: String Edge Cases
-print_section "Pathological - String Edge Cases"
 
 * All empty strings
 clear
@@ -744,7 +463,6 @@ gen str10 s = "cat" + string(mod(_n, 5) + 1)
 assert_same_sort s, testname("repeated strings (5 unique)")
 
 * SECTION 14: Numeric Edge Cases
-print_section "Pathological - Numeric Edge Cases"
 
 * All zeros
 clear
@@ -861,7 +579,6 @@ gen double d = runiform() * 1e10 - 5e9
 assert_same_sort b i l f d, testname("all numeric types (5 keys)")
 
 * SECTION 15: Data Patterns
-print_section "Pathological - Data Patterns"
 
 * Already sorted (ascending)
 clear
@@ -955,7 +672,6 @@ gen x = ceil(_n / 100)
 assert_same_sort x, testname("block pattern (100-run blocks)")
 
 * SECTION 16: Dimension Stress Tests
-print_section "Pathological - Dimension Stress Tests"
 
 * Very wide (many sort keys)
 clear
@@ -996,7 +712,6 @@ gen y = runiformint(1, 1000)
 assert_same_sort y x, testname("deep: 50K rows two keys")
 
 * SECTION 17: Large Dataset Tests
-print_section "Large Dataset Tests"
 
 * 10K observations - random floats
 clear
@@ -1051,11 +766,6 @@ gen value = runiform()
 assert_same_sort group subgroup, testname("100K group + subgroup")
 
 * SECTION 18: Multi-Key Sort Edge Cases
-print_section "Multi-Key Sort Edge Cases"
-
-* Three numeric keys
-sysuse auto, clear
-assert_same_sort foreign rep78 price, testname("three numeric keys")
 
 * Four keys mixed
 sysuse auto, clear
@@ -1118,7 +828,6 @@ gen e = _n
 assert_same_sort a b c d e, testname("5 keys with varying cardinality")
 
 * SECTION 19: Algorithm Comparison on Pathological Cases
-print_section "Algorithm Comparison - Pathological Cases"
 
 * Already sorted - all algorithms
 foreach alg in lsd msd timsort sample merge ips4o {
@@ -1153,7 +862,6 @@ foreach alg in lsd msd timsort merge {
 }
 
 * SECTION 20: Streaming mode (stream option)
-print_section "Streaming Mode"
 
 * Exercise the actual streaming option and compare the untouched output.
 sysuse auto, clear
@@ -1187,71 +895,91 @@ gen int zipcode = 10000 + mod(_n, 90000)
 assert_same_sort pop, testname("stream(2): numeric key + multiple string witnesses") stream(2)
 
 * SECTION 21: verbose option
-print_section "Option Tests"
 
 * Compare verbose output with an independent reference.
 sysuse auto, clear
 assert_same_sort price, testname("[syntax] verbose option") verbose
 
 * SECTION 21: Stability and Consistency
-print_section "Stability and Consistency"
 
-* csort same data twice - should be identical
+* csort the same unsorted data twice: both runs go through the plugin
+* (nosortedby, from the saved input, so the second cannot take the early
+* exit) and give sort's stable order, ties in their original order
 clear
 set obs 1000
 set seed 12345
-gen x = runiform()
-csort x
-tempfile sorted1
-save `sorted1', replace
-csort x
-tempfile sorted2
-save `sorted2', replace
-use `sorted1', clear
-capture cf _all using `sorted2'
-if _rc == 0 test_pass "double csort identical"
-else test_fail "double csort" "results differ"
+gen x = round(runiform(), .01)
+gen long id = _n
+tempfile unsorted1 sorted1 reference1
+save `unsorted1'
+sort x, stable
+save `reference1'
+use `unsorted1', clear
+csort x, nosortedby
+save `sorted1'
+use `unsorted1', clear
+csort x, nosortedby
+capture cf _all using `sorted1'
+local rc = _rc
+if !`rc' {
+    capture cf _all using `reference1'
+    local rc = _rc
+}
+if `rc' == 0 test_pass "double csort identical"
+else test_fail "double csort identical" "the runs differ from each other or from sort, stable"
 
-* csort then sort should match
+* csort's own order (nosortedby) is sort's
 clear
 set obs 1000
 set seed 54321
 gen x = runiform()
 gen orig_order = _n
-csort x
-tempfile csorted
-save `csorted', replace
-use `csorted', clear
+csort x, nosortedby
 gen csort_order = _n
 sort orig_order
-sort x
+sort x, stable
 gen sort_order = _n
 count if csort_order != sort_order
 if r(N) == 0 test_pass "csort matches sort order"
-else test_fail "order match" "`=r(N)' positions differ"
+else test_fail "csort matches sort order" "`=r(N)' positions differ"
 
-* Multiple csorts should be consistent
+* Multiple csorts should be consistent: the same draws sort the same way,
+* and that way is sort's stable order (x has ties, y breaks most of them)
 clear
 set obs 1000
 set seed 99999
 gen x = runiformint(1, 100)
 gen y = runiform()
-csort x y
-tempfile first
-save `first', replace
+gen long id = _n
+tempfile first reference2
+sort x y, stable
+save `reference2'
+clear
+set obs 1000
+set seed 99999
+gen x = runiformint(1, 100)
+gen y = runiform()
+gen long id = _n
+csort x y, nosortedby
+save `first'
 
 clear
 set obs 1000
 set seed 99999
 gen x = runiformint(1, 100)
 gen y = runiform()
-csort x y
+gen long id = _n
+csort x y, nosortedby
 capture cf _all using `first'
-if _rc == 0 test_pass "csort reproducible with same seed"
-else test_fail "csort reproducible" "results differ"
+local rc = _rc
+if !`rc' {
+    capture cf _all using `reference2'
+    local rc = _rc
+}
+if `rc' == 0 test_pass "csort reproducible with same seed"
+else test_fail "csort reproducible with same seed" "the runs differ from each other or from sort, stable"
 
 * SECTION 22: Real-World Synthetic Datasets
-print_section "Synthetic Real-World Datasets"
 
 * Panel data structure
 clear
@@ -1304,7 +1032,6 @@ assert_same_sort date, testname("time series: date")
 * 1. Whether rows with identical sort keys maintain their relative order
 * 2. Whether non-key variables are correctly preserved during sort
 * Unstable sorts will show "(stability differs)" instead of "(exact)".
-print_section "Sort Stability Tests (with witness variables)"
 
 * All same key value - stability should matter here
 foreach alg in lsd msd timsort sample merge ips4o {
@@ -1375,7 +1102,6 @@ foreach alg in lsd msd timsort sample merge ips4o {
 * SECTION 24: Intentional Error Tests
 * These tests verify that csort returns the same error codes as Stata's sort
 * when given invalid inputs or error conditions.
-print_section "Intentional Error Tests"
 
 * Variable doesn't exist
 sysuse auto, clear
@@ -1393,17 +1119,26 @@ test_error_match, stata_cmd(sort 123abc) ctools_cmd(csort 123abc) testname("inva
 clear
 set obs 100
 gen x = 1
+gen long id = _n
 capture sort x
 local stata_rc = _rc
+sort id
 capture csort x
 local csort_rc = _rc
+* the plugin's own order keeps every tied row where it was
+sort id
+capture csort x, nosortedby
+if _rc local csort_rc = _rc
+else {
+    capture assert id == _n
+    if _rc local csort_rc = 9
+}
 if `stata_rc' == `csort_rc' test_pass "[error] constant variable (rc=`stata_rc')"
 else test_fail "[error] constant variable" "stata rc=`stata_rc', csort rc=`csort_rc'"
 
 * SECTION 25: Extended missing order from the plugin itself
 * nosortedby skips the ado's final sort, so the plugin must already produce
 * . < .a < ... < .z with ties in their original order, in every engine.
-print_section "Extended Missing Order (plugin)"
 
 clear
 input double x
@@ -1443,7 +1178,6 @@ foreach alg in auto lsd msd timsort sample counting merge ips4o {
 * Values cover the empty string, every length up to the width, bytes above
 * 127, spaces and duplicates. 450,000 rows exceed the parallel thresholds;
 * there, the empty value of few is a run of more than 200,000 tied rows.
-print_section "String Keys as Words (plugin)"
 
 * Strings of length 0 to width: space, a, b, ~ and bytes 128 and 255
 capture program drop _csort_word_strings
@@ -1661,7 +1395,6 @@ if c(stata_version) >= 18 {
 }
 clear
 
-* End of csort validation
 * csort keeps no copy of the data. In every mode the sort itself must carry
 * each column, the sort marker and the hidden e(sample) to the new order.
 capture program drop _csort_modes_case

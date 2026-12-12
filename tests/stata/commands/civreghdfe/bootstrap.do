@@ -63,8 +63,22 @@ program define _civbs_check
     local dv = mreldif(e(V), `V')
     local dm = mreldif(e(b_bs), `M')
     if `dv' < `tol' & `dm' < `tol' & e(N_reps) == `n' & e(N_misreps) == 0 ///
-        test_pass "draws(stata) reproduces the bootstrap on the expanded data: `name' (V `dv', mean `dm')"
-    else test_fail "expanded-data oracle: `name'" "V `dv' mean `dm' reps `=e(N_reps)'/`n' misreps `=e(N_misreps)'"
+        test_pass "draws(stata) reproduces the bootstrap on the expanded data: `name'"
+    else test_fail "draws(stata) reproduces the bootstrap on the expanded data: `name'" ///
+        "V `dv' mean `dm' (tolerance `tol') reps `=e(N_reps)'/`n' misreps `=e(N_misreps)'"
+end
+
+* One oracle case: civreghdfe ct() on fresh data, then _civbs_oracle,
+* oracle() on its estimation sample, checked at tol()
+capture program drop _civbs_case
+program define _civbs_case
+    syntax, ct(string asis) oracle(string asis) name(string) tol(string)
+    _civbs_data
+    civreghdfe `ct'
+    estimates store ct
+    keep if e(sample)
+    _civbs_oracle, `oracle'
+    _civbs_check "`name'" `tol'
 end
 
 quietly {
@@ -77,54 +91,33 @@ local s2 "ln_wage (tenure = union hours wks_ue) ttl_exp"
 capture which ivreghdfe
 if _rc test_skip "civreghdfe bootstrap oracles" "ivreghdfe is not installed"
 else {
-    print_section "Against the bootstrap on the expanded data"
 
-    _civbs_data
-    civreghdfe `s1', absorb(idcode year) vce(bootstrap, reps(20) seed(1) draws(stata) nodots)
-    estimates store ct
-    keep if e(sample)
-    _civbs_oracle, reps(20) seed(1) spec(`s1') opts(absorb(idcode year))
-    _civbs_check "2SLS, observations" 1e-9
+    _civbs_case, ct(`s1', absorb(idcode year) vce(bootstrap, reps(20) seed(1) draws(stata) nodots)) ///
+        oracle(reps(20) seed(1) spec(`s1') opts(absorb(idcode year))) name(2SLS, observations) tol(1e-9)
 
-    _civbs_data
-    civreghdfe `s1', absorb(idcode year) liml vce(bootstrap, reps(20) seed(2) draws(stata) cluster(idcode) nodots)
-    estimates store ct
-    keep if e(sample)
-    _civbs_oracle, reps(20) seed(2) spec(`s1') cluster(idcode) opts(absorb(idcode year) liml)
     * (LIML's eigenvalue to about 1e-9 on data held differently)
-    _civbs_check "LIML, clusters" 1e-7
+    _civbs_case, ct(`s1', absorb(idcode year) liml vce(bootstrap, reps(20) seed(2) draws(stata) cluster(idcode) nodots)) ///
+        oracle(reps(20) seed(2) spec(`s1') cluster(idcode) opts(absorb(idcode year) liml)) name(LIML, clusters) tol(1e-7)
 
     * the moment covariance on the drawn copies, each its own cluster
-    _civbs_data
-    civreghdfe `s2', absorb(idcode) gmm2s vce(bootstrap, reps(20) seed(3) draws(stata) cluster(idcode) nodots)
-    estimates store ct
-    keep if e(sample)
-    _civbs_oracle, reps(20) seed(3) spec(`s2') cluster(idcode) idcl opts(absorb(idcode) gmm2s cluster(nid))
-    _civbs_check "GMM2S, clusters (idcluster)" 1e-9
+    _civbs_case, ct(`s2', absorb(idcode) gmm2s vce(bootstrap, reps(20) seed(3) draws(stata) cluster(idcode) nodots)) ///
+        oracle(reps(20) seed(3) spec(`s2') cluster(idcode) idcl opts(absorb(idcode) gmm2s cluster(nid))) ///
+        name(GMM2S, clusters (idcluster)) tol(1e-9)
 
     * center: each drawn copy of a cluster is centered
-    _civbs_data
-    civreghdfe `s2', absorb(idcode) gmm2s center vce(bootstrap, reps(20) seed(3) draws(stata) cluster(idcode) nodots)
-    estimates store ct
-    keep if e(sample)
-    _civbs_oracle, reps(20) seed(3) spec(`s2') cluster(idcode) idcl opts(absorb(idcode) gmm2s cluster(nid) center)
-    _civbs_check "GMM2S, center, clusters (idcluster)" 1e-9
+    _civbs_case, ct(`s2', absorb(idcode) gmm2s center vce(bootstrap, reps(20) seed(3) draws(stata) cluster(idcode) nodots)) ///
+        oracle(reps(20) seed(3) spec(`s2') cluster(idcode) idcl opts(absorb(idcode) gmm2s cluster(nid) center)) ///
+        name(GMM2S, center, clusters (idcluster)) tol(1e-9)
 
-    _civbs_data
-    civreghdfe `s2', absorb(idcode) gmm2s center vce(bootstrap, reps(20) seed(5) draws(stata) nodots)
-    estimates store ct
-    keep if e(sample)
-    _civbs_oracle, reps(20) seed(5) spec(`s2') opts(absorb(idcode) gmm2s robust center)
-    _civbs_check "GMM2S, center, observations" 1e-9
+    _civbs_case, ct(`s2', absorb(idcode) gmm2s center vce(bootstrap, reps(20) seed(5) draws(stata) nodots)) ///
+        oracle(reps(20) seed(5) spec(`s2') opts(absorb(idcode) gmm2s robust center)) ///
+        name(GMM2S, center, observations) tol(1e-9)
 
     * aweights, one absorbed effect (the weights the projection and the
     * effects' counts use must agree), robust moment covariance
-    _civbs_data
-    civreghdfe `s2' [aw=w], absorb(idcode) gmm2s vce(bootstrap, reps(20) seed(4) draws(stata) nodots)
-    estimates store ct
-    keep if e(sample)
-    _civbs_oracle, reps(20) seed(4) spec(`s2' [aw=w]) opts(absorb(idcode) gmm2s robust)
-    _civbs_check "GMM2S, aweights, observations" 1e-9
+    _civbs_case, ct(`s2' [aw=w], absorb(idcode) gmm2s vce(bootstrap, reps(20) seed(4) draws(stata) nodots)) ///
+        oracle(reps(20) seed(4) spec(`s2' [aw=w]) opts(absorb(idcode) gmm2s robust)) ///
+        name(GMM2S, aweights, observations) tol(1e-9)
 
     _civbs_data
     gen byte st = mod(idcode, 2)
@@ -136,27 +129,18 @@ else {
         strata(st) opts(partial(age) absorb(idcode) fuller(1))
     _civbs_check "Fuller, partial(), strata and clusters" 1e-9
 
-    _civbs_data
-    civreghdfe ln_wage (ttl_exp = age hours) tenure [pw=w], absorb(idcode) cue ///
-        vce(bootstrap, reps(10) seed(6) draws(stata) nodots)
-    estimates store ct
-    keep if e(sample)
-    _civbs_oracle, reps(10) seed(6) spec(ln_wage (ttl_exp = age hours) tenure [pw=w]) opts(absorb(idcode) cue robust)
     * (two optimizers)
-    _civbs_check "CUE, pweights" 1e-5
+    _civbs_case, ct(ln_wage (ttl_exp = age hours) tenure [pw=w], absorb(idcode) cue ///
+        vce(bootstrap, reps(10) seed(6) draws(stata) nodots)) ///
+        oracle(reps(10) seed(6) spec(ln_wage (ttl_exp = age hours) tenure [pw=w]) opts(absorb(idcode) cue robust)) ///
+        name(CUE, pweights) tol(1e-5)
 
     * A weakly identified CUE model: some replicates start where the
     * objective is not convex (two of these ten ended at worse optima before
     * the absolute-eigenvalue Newton step)
-    _civbs_data
-    civreghdfe `s2', absorb(idcode) cue vce(bootstrap, reps(10) seed(6) draws(stata) nodots)
-    estimates store ct
-    keep if e(sample)
-    _civbs_oracle, reps(10) seed(6) spec(`s2') opts(absorb(idcode) cue robust)
-    _civbs_check "CUE, weakly identified" 1e-5
+    _civbs_case, ct(`s2', absorb(idcode) cue vce(bootstrap, reps(10) seed(6) draws(stata) nodots)) ///
+        oracle(reps(10) seed(6) spec(`s2') opts(absorb(idcode) cue robust)) name(CUE, weakly identified) tol(1e-5)
 }
-
-print_section "Results and reproducibility"
 
 * fweights with clusters: the clusters drawn are those of the expanded data
 _civbs_data
@@ -219,8 +203,6 @@ civreghdfe `s1', absorb(idcode) vce(bootstrap, reps(20) seed(13) nodots)
 local d = max(reldif(`a1', _se[tenure]), reldif(`a2', _se[ttl_exp]))
 if `d' < 1e-12 & "`cl'" == "ttl2" test_pass "the collinearity rerun bootstraps the final model"
 else test_fail "rerun" "reldif `d' collin `cl'"
-
-print_section "Errors"
 
 _civbs_data
 tsset idcode year

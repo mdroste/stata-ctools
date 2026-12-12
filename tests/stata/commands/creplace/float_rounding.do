@@ -1,7 +1,6 @@
 do "tests/stata/lib/validate_setup.do"
+do "tests/stata/lib/logged_output.do"
 do "tests/stata/lib/creplace_compare.do"
-local candidate : environment CTOOLS_CREPLACE_ADO
-if `"`candidate'"' != "" adopath ++ `"`candidate'"'
 quietly ctools, threads(4)
 set seed 782901
 foreach n in 499999 500001 1000001 {
@@ -11,11 +10,7 @@ foreach n in 499999 500001 1000001 {
         quietly gen `source_type' y = (runiform() - .5) * 1000
         quietly gen float x = y
         quietly gen byte flag = mod(_n, 3)
-        local row 0
-        foreach missing in . .a .b .c .d .e .f .g .h .i .j .k .l .m .n .o .p .q .r .s .t .u .v .w .x .y .z {
-            local ++row
-            quietly replace y = `missing' in `row'
-        }
+        _cr_missing_rows y
         foreach expr in "y" "x * 1.1 + .25" "x + y / 1.5" "y * 2 + 1" "y / 3" "sqrt(abs(y))" "abs(y)" "floor(y)" "ceil(y)" "int(y)" "sign(y)" "missing(y)" "min(y,100)" "max(y,-100)" "cond(flag,y,-y)" "inrange(y,-10,10)" "y < ." {
             quietly replace x = y
             _cr_compare "x = `expr'"
@@ -45,17 +40,23 @@ foreach expr in "y" "y * 1.1 + .1" "x + y / 1.5" "abs(y)" "sqrt(abs(y))" "floor(
         * Compare in memory: cf reports a mismatch for some noncanonical float
         * encodings even when comparing native output with its own saved file.
         quietly replace x = 0
-        _cr_output replace x = `expr' `option'
+        _ct_output replace x = `expr' `option'
         local native_output `"`r(text)'"'
-        assert r(rc) == 0
+        local native_rc = r(rc)
         quietly replace expected = x
         quietly replace x = 0
-        _cr_output creplace x = `expr' `option'
-        assert r(rc) == 0
-        assert `"`native_output'"' == `"`r(text)'"'
-        assert x == expected
-        assert "`: type x'" == "float"
-        test_pass "float extremes: `expr' `option'"
+        _ct_output creplace x = `expr' `option'
+        local candidate_rc = r(rc)
+        local candidate_output `"`r(text)'"'
+        capture noisily {
+            assert `native_rc' == 0
+            assert `candidate_rc' == 0
+            assert `"`native_output'"' == `"`candidate_output'"'
+            assert x == expected
+            assert "`: type x'" == "float"
+        }
+        if _rc test_fail "float extremes: `expr' `option'" "r(`=_rc')"
+        else test_pass "float extremes: `expr' `option'"
     }
 }
 clear
@@ -64,14 +65,17 @@ quietly gen float x = 0
 tempfile unchanged
 quietly save "`unchanged'"
 creplace x = 1e-40
-assert x == 0
-assert c(changed) == 0
-test_pass "float underflow no-op retains changed flag"
+capture noisily {
+    assert x == 0
+    assert c(changed) == 0
+}
+if _rc test_fail "float underflow no-op retains changed flag" "r(`=_rc')"
+else test_pass "float underflow no-op retains changed flag"
 creplace x = .1
 quietly save "`unchanged'", replace
 creplace x = .1
-assert c(changed) == 0
-test_pass "float rounding no-op retains changed flag"
-global CTOOLS_TEST_COMPLETE "asserts"
-di "CREPLACE_FLOAT_OK passed=$TESTS_PASSED"
-exit
+capture assert c(changed) == 0
+if _rc test_fail "float rounding no-op retains changed flag" "r(`=_rc')"
+else test_pass "float rounding no-op retains changed flag"
+print_summary "creplace float rounding"
+global CTOOLS_TEST_COMPLETE "checks"

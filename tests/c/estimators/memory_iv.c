@@ -266,7 +266,7 @@ int main(int argc, char **argv)
         assert(sample_size == expected_n);
     }
     else
-        assert(rc == 920 || rc == 430);
+        assert(rc == 920);
     /* A failed command must not contaminate the next command in the same host. */
     fail_at = 0;
     save_at = 0;

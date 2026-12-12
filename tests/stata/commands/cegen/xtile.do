@@ -5,47 +5,14 @@
 * and pctile() with altdef or weights() against _pctile within each group.
 * Ties at the cut points, missing values, groups of 0 to 2 observations,
 * string and numeric keys with missing values, byte/int/float sources.
-capture do "tests/stata/lib/validate_setup.do"
-if _rc do "validate_setup.do"
+do "tests/stata/lib/validate_setup.do"
+do "tests/stata/lib/cegen_helpers.do"
 capture findfile _gxtile.ado
 if _rc {
     di as error "cegen_xtile: egenmore's _gxtile.ado is not installed:"
     di as error "    ssc install egenmore"
     exit 601
 }
-
-* _cegen_tcmp [by varlist] : <egen arguments, NEW for the new variable>
-* the return code, and on success the values, storage type, display format
-* and variable label
-capture program drop _cegen_tcmp
-program define _cegen_tcmp
-    gettoken head 0 : 0, parse(":")
-    if `"`head'"' == ":" local head ""
-    else gettoken colon 0 : 0, parse(":")
-    if "`head'" != "" local head "`head':"
-    local a : subinstr local 0 "NEW" "e_out", all
-    local b : subinstr local 0 "NEW" "c_out", all
-    capture drop e_out
-    capture drop c_out
-    capture `head' egen `a'
-    local rc_e = _rc
-    capture `head' cegen `b'
-    local rc_c = _rc
-    local why ""
-    if `rc_e' != `rc_c' local why "rc egen=`rc_e' cegen=`rc_c'"
-    else if `rc_e' == 0 {
-        if "`: type e_out'" != "`: type c_out'" local why "`why' type `: type e_out'/`: type c_out'"
-        if "`: format e_out'" != "`: format c_out'" local why "`why' format"
-        if `"`: variable label e_out'"' != `"`: variable label c_out'"' local why "`why' label"
-        quietly count if e_out != c_out
-        if r(N) local why "`why' `r(N)' values"
-    }
-    local shown : subinstr local 0 `"""' "'", all
-    if `"`why'"' == "" test_pass "cegen_xtile `head'`shown'"
-    else test_fail "cegen_xtile `head'`shown'" "`why'"
-    capture drop e_out
-    capture drop c_out
-end
 
 * _cegen_tloop newvar src by "weight" "options": Stata's xtile within each
 * group of by, the categories in double newvar; .z in the groups where
@@ -98,58 +65,66 @@ quietly {
     * group 7's weights are zero or missing
     replace w0 = cond(mod(id, 2), 0, .) if g == 7
 
-    * ------------------------------------------------------------ egenmore
+    * egenmore
     foreach o in "" "nq(2)" "nq(3)" "nq(4)" "nq(10)" "nq(150)" "p(50)" "p(10 50 90)" ///
         "p(33.3 66.6)" "p(25 25 50)" "p(10(10)90)" "p(1 99)" "p(12.5(25)87.5)" ///
         "altdef" "nq(4) altdef" "p(33.3 66.6) altdef" "nq(5) w(wi)" "p(20 50) w(wt)" ///
         "nq(4) w(wf)" "nq(3) w(w0)" "p(10 90) w(w0)" {
         local c = cond(`"`o'"' != "", ",", "")
-        _cegen_tcmp : NEW = xtile(y)`c' `o'
-        _cegen_tcmp : NEW = xtile(y) if h == 1`c' `o'
-        _cegen_tcmp : NEW = xtile(y) in 100/3000`c' `o'
-        _cegen_tcmp : NEW = xtile(y), by(g) `o'
-        _cegen_tcmp : NEW = xtile(y) if h != 2, by(s) `o'
-        _cegen_tcmp : NEW = xtile(y), by(gm h) `o'
-        _cegen_tcmp by g : NEW = xtile(y)`c' `o'
-        _cegen_tcmp by s h : NEW = xtile(y) if id > 300`c' `o'
-        _cegen_tcmp : NEW = xtile(yf), by(g) `o'
-        _cegen_tcmp : NEW = xtile(yb), by(s) `o'
-        _cegen_tcmp : NEW = xtile(yi)`c' `o'
+        _cegen_cmp xtile : NEW = xtile(y)`c' `o'
+        _cegen_cmp xtile : NEW = xtile(y) if h == 1`c' `o'
+        _cegen_cmp xtile : NEW = xtile(y) in 100/3000`c' `o'
+        _cegen_cmp xtile : NEW = xtile(y), by(g) `o'
+        _cegen_cmp xtile : NEW = xtile(y) if h != 2, by(s) `o'
+        _cegen_cmp xtile : NEW = xtile(y), by(gm h) `o'
+        * the by prefix needs data sorted by the groups
+        sort g id
+        _cegen_cmp xtile by g : NEW = xtile(y)`c' `o'
+        sort s h id
+        _cegen_cmp xtile by s h : NEW = xtile(y) if id > 300`c' `o'
+        sort id
+        _cegen_cmp xtile : NEW = xtile(yf), by(g) `o'
+        _cegen_cmp xtile : NEW = xtile(yb), by(s) `o'
+        _cegen_cmp xtile : NEW = xtile(yi)`c' `o'
     }
     * storage types: replace widens byte and int
     foreach t in byte int long float double {
-        _cegen_tcmp : `t' NEW = xtile(y), nq(4) by(g)
-        _cegen_tcmp : `t' NEW = xtile(id), nq(150)
-        _cegen_tcmp : `t' NEW = xtile(id), nq(1601) by(h)
+        _cegen_cmp xtile : `t' NEW = xtile(y), nq(4) by(g)
+        _cegen_cmp xtile : `t' NEW = xtile(id), nq(150)
+        _cegen_cmp xtile : `t' NEW = xtile(id), nq(1601) by(h)
     }
     * data sorted by the groups take runs without a permutation
     sort g y
     foreach o in "nq(4)" "p(10 50 90) w(wi)" "nq(3) altdef" {
-        _cegen_tcmp : NEW = xtile(y), by(g) `o'
-        _cegen_tcmp by g : NEW = xtile(yf), `o'
+        _cegen_cmp xtile : NEW = xtile(y), by(g) `o'
+        _cegen_cmp xtile by g : NEW = xtile(yf), `o'
     }
     sort id
     * empty and one-observation samples
-    _cegen_tcmp : NEW = xtile(y) if y > 1e9
-    _cegen_tcmp : NEW = xtile(y) if y > 1e9, by(g)
-    _cegen_tcmp : NEW = xtile(y) in 5, nq(10)
-    _cegen_tcmp : NEW = xtile(y) in 5/6, nq(10) w(wi)
+    _cegen_cmp xtile : NEW = xtile(y) if y > 1e9
+    _cegen_cmp xtile : NEW = xtile(y) if y > 1e9, by(g)
+    _cegen_cmp xtile : NEW = xtile(y) in 5, nq(10)
+    _cegen_cmp xtile : NEW = xtile(y) in 5/6, nq(10) w(wi)
     * errors, and the option forms egenmore takes
     foreach o in "nq(1)" "nq(0)" "nq(-3)" "nq(2.5)" "nq(abc)" "p(75 25)" "p(0 50)" ///
         "p(50 100)" "p(abc)" "nq(3) p(50)" "w(wi) altdef" "w(s)" "nq(1e1)" "p() nq()" ///
         "nq( 3 )" "w(wi/2)" "w(wi*(id > 1500))" "percentiles(30 60) weights(wi)" ///
         "nquantiles(6) altdef" "n(3)" "pc(50)" {
-        _cegen_tcmp : NEW = xtile(y), `o'
+        * egenmore refuses all but the option forms it takes
+        local f fails
+        if inlist(`"`o'"', "nq(1e1)", "p() nq()", "nq( 3 )", "w(wi/2)", "w(wi*(id > 1500))") | ///
+            inlist(`"`o'"', "percentiles(30 60) weights(wi)", "nquantiles(6) altdef", "n(3)") local f
+        _cegen_cmp xtile `f' : NEW = xtile(y), `o'
     }
-    _cegen_tcmp : NEW = xtile(s)
-    _cegen_tcmp : str5 NEW = xtile(y)
+    _cegen_cmp xtile fails : NEW = xtile(s)
+    _cegen_cmp xtile fails : str5 NEW = xtile(y)
     gen double wn = wi
     replace wn = -1 in 2000
-    _cegen_tcmp : NEW = xtile(y), w(wn)
-    _cegen_tcmp : NEW = xtile(y), w(wn) by(g)
+    _cegen_cmp xtile fails : NEW = xtile(y), w(wn)
+    _cegen_cmp xtile fails : NEW = xtile(y), w(wn) by(g)
     * a negative weight where the value is missing is not used
     replace wn = cond(y >= ., -1, wi)
-    _cegen_tcmp : NEW = xtile(y), w(wn) by(g)
+    _cegen_cmp xtile : NEW = xtile(y), w(wn) by(g)
     drop wn
 
     * percentiles() as _pctile reads it: every digit of a number (numlist
@@ -161,9 +136,9 @@ quietly {
     foreach o in "p(`t1' `t2')" "p(`t1' `t2') altdef" "p(`s1', 50 `s3')" "p(10(3.3)90)" ///
         "p(1(0.7)30) altdef" "p(5 10 (3.3) 40, 60)" "p(0.1[0.1]0.9)" "p(50(0.05)55)" ///
         "p(12.34567890123456 50)" "p(2.5/7.5 33.3)" {
-        _cegen_tcmp : NEW = xtile(y), `o'
-        _cegen_tcmp : NEW = xtile(y), by(g) `o'
-        _cegen_tcmp : NEW = xtile(yf), by(s) `o'
+        _cegen_cmp xtile : NEW = xtile(y), `o'
+        _cegen_cmp xtile : NEW = xtile(y), by(g) `o'
+        _cegen_cmp xtile : NEW = xtile(yf), by(s) `o'
     }
     preserve
     * x = 1..32 with x[11] just above 11: the cut point 100/3 (altdef) is
@@ -172,25 +147,28 @@ quietly {
     set obs 32
     gen double x = _n
     replace x = 11 + 1e-13 in 11
-    _cegen_tcmp : NEW = xtile(x), p(`t1') altdef
+    _cegen_cmp xtile : NEW = xtile(x), p(`t1') altdef
     * terciles in groups of 30: n*p/100 is 10 to within 1e-15
     clear
     set obs 300
     gen int gg = ceil(_n / 30)
     gen double x = rnormal()
-    _cegen_tcmp : NEW = xtile(x), p(`t1' `t2') by(gg)
-    _cegen_tcmp : NEW = xtile(x) in 1/30, p(`t1' `t2')
+    _cegen_cmp xtile : NEW = xtile(x), p(`t1' `t2') by(gg)
+    _cegen_cmp xtile : NEW = xtile(x) in 1/30, p(`t1' `t2')
     restore
 
     * many more cut points than values: the cut points kept as runs
-    _cegen_tcmp : NEW = xtile(y) if id <= 150, nq(400) by(h)
-    _cegen_tcmp : NEW = xtile(yi) in 1/100, nq(1601)
-    _cegen_tcmp : NEW = xtile(y) if id <= 300, nq(1000) by(s)
+    _cegen_cmp xtile : NEW = xtile(y) if id <= 150, nq(400) by(h)
+    _cegen_cmp xtile : NEW = xtile(yi) in 1/100, nq(1601)
+    _cegen_cmp xtile : NEW = xtile(y) if id <= 300, nq(1000) by(s)
     * the limit of nquantiles(): 2^24, egenmore's error code above it
     foreach q in 16777217 3000000000 1e20 {
+        capture drop xc
         capture cegen xc = xtile(y), nq(`q')
-        if _rc == 198 test_pass "cegen_xtile nq(`q') refused"
-        else test_fail "cegen_xtile nq(`q') refused" "rc `=_rc'"
+        local rc_c = _rc
+        capture confirm variable xc
+        if `rc_c' == 198 & _rc == 111 test_pass "cegen_xtile nq(`q') refused"
+        else test_fail "cegen_xtile nq(`q') refused" "rc `rc_c', variable left `=!_rc'"
         capture drop xc
     }
     capture drop xc
@@ -222,10 +200,10 @@ quietly {
     replace w = 0 if mod(_n, 20) == 0
     gen byte gg = mod(_n, 7)
     foreach o in "nq(10)" "p(1 33.3 50 99)" "nq(7) altdef" "nq(10) w(w)" "p(10 50 90) w(w)" {
-        _cegen_tcmp : NEW = xtile(x), `o'
-        _cegen_tcmp : NEW = xtile(xf), `o'
+        _cegen_cmp xtile : NEW = xtile(x), `o'
+        _cegen_cmp xtile : NEW = xtile(xf), `o'
     }
-    _cegen_tcmp : NEW = xtile(x), nq(4) w(w) by(gg)
+    _cegen_cmp xtile : NEW = xtile(x), nq(4) w(w) by(gg)
     foreach a in "w(w)" "altdef" {
         local wt = cond("`a'" == "w(w)", "[aw=w]", "")
         local alt = cond("`a'" == "altdef", "altdef", "")
@@ -262,7 +240,7 @@ quietly {
         drop t1 t4
     }
 
-    * ----------------------------------------------- Stata's xtile command
+    * Stata's xtile command
     * xtile drops observations with zero or missing weights from the
     * sample; egenmore keeps them, so they are compared where w0 > 0
     foreach spec in "y|nq(2)|" "y|nq(5)|" "y|nq(7) altdef|" "yf|nq(4)|" "yb|nq(3)|" ///
@@ -335,9 +313,12 @@ quietly {
     else test_fail "cegen_xtile cutpoints, many" "`r(N)' values, type `: type xc'"
     drop xr xc
     foreach o in "nq(3)" "p(50)" "w(wi)" "altdef" {
+        capture drop xc
         capture cegen xc = xtile(y), cutpoints(cp) `o'
-        if _rc == 198 test_pass "cegen_xtile cutpoints with `o' refused"
-        else test_fail "cegen_xtile cutpoints with `o' refused" "rc `=_rc'"
+        local rc_c = _rc
+        capture confirm variable xc
+        if `rc_c' == 198 & _rc == 111 test_pass "cegen_xtile cutpoints with `o' refused"
+        else test_fail "cegen_xtile cutpoints with `o' refused" "rc `rc_c', variable left `=!_rc'"
         capture drop xc
     }
     * a sample without a nonmissing value: xtile's "no observations"
@@ -350,9 +331,12 @@ quietly {
     else test_fail "cegen_xtile cutpoints, no observations" "rc cegen `rc_c' xtile `=_rc'"
     capture drop xc
     capture drop xr
+    capture drop xc
     capture cegen xc = xtile(y) if y > 1e9, cutpoints(cp) by(g)
-    if _rc == 2000 test_pass "cegen_xtile cutpoints, no observations, by(g)"
-    else test_fail "cegen_xtile cutpoints, no observations, by(g)" "rc `=_rc'"
+    local rc_c = _rc
+    capture confirm variable xc
+    if `rc_c' == 2000 & _rc == 111 test_pass "cegen_xtile cutpoints, no observations, by(g)"
+    else test_fail "cegen_xtile cutpoints, no observations, by(g)" "rc `rc_c', variable left `=!_rc'"
     capture drop xc
     replace cp = .
     capture cegen xc = xtile(y), cutpoints(cp)
@@ -361,12 +345,15 @@ quietly {
     if `rc_c' == _rc & `rc_c' == 2000 test_pass "cegen_xtile cutpoints all missing"
     else test_fail "cegen_xtile cutpoints all missing" "rc cegen `rc_c' xtile `=_rc'"
     capture drop xc xr
+    capture drop xc
     capture cegen xc = xtile(y), cutpoints(s)
-    if _rc == 109 test_pass "cegen_xtile string cutpoints refused"
-    else test_fail "cegen_xtile string cutpoints refused" "rc `=_rc'"
+    local rc_c = _rc
+    capture confirm variable xc
+    if `rc_c' == 109 & _rc == 111 test_pass "cegen_xtile string cutpoints refused"
+    else test_fail "cegen_xtile string cutpoints refused" "rc `rc_c', variable left `=!_rc'"
     capture drop xc
 
-    * ------------------------------- pctile() with altdef or weights()
+    * pctile() with altdef or weights()
     foreach a in "altdef" "w(wi)" "w(wt)" "w(w0)" {
         local wt = cond(substr("`a'", 1, 2) == "w(", "[aw=" + substr("`a'", 3, length("`a'") - 3) + "]", "")
         local alt = cond("`a'" == "altdef", "altdef", "")
@@ -392,12 +379,15 @@ quietly {
         }
     }
     capture drop pc pr
+    capture drop pc
     capture cegen pc = pctile(y), w(wi) altdef
-    if _rc == 111 test_pass "cegen_xtile pctile weights with altdef refused"
-    else test_fail "cegen_xtile pctile weights with altdef refused" "rc `=_rc'"
+    local rc_c = _rc
+    capture confirm variable pc
+    if `rc_c' == 111 & _rc == 111 test_pass "cegen_xtile pctile weights with altdef refused"
+    else test_fail "cegen_xtile pctile weights with altdef refused" "rc `rc_c', variable left `=!_rc'"
     capture drop pc
     * without the options, pctile() is egen's
-    _cegen_tcmp : double NEW = pctile(y), p(33.3) by(g)
+    _cegen_cmp xtile : double NEW = pctile(y), p(33.3) by(g)
 }
 print_summary "cegen_xtile"
     global CTOOLS_TEST_COMPLETE "checks"

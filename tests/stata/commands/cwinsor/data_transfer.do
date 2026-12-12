@@ -1,6 +1,5 @@
 * Combined target/by loading: index spaces, selection and exact grouping.
-capture do "tests/stata/lib/validate_setup.do"
-if _rc do "validate_setup.do"
+do "tests/stata/lib/validate_setup.do"
 quietly {
     foreach n in 1 2 3 1000 20000 {
         clear
@@ -18,34 +17,30 @@ quietly {
         gen double shuffle=runiform()
         sort shuffle
         drop shuffle
-        foreach keys in none g s gs {
-            local byopt
-            if "`keys'" == "g" local byopt by(g)
-            if "`keys'" == "s" local byopt by(s)
-            if "`keys'" == "gs" local byopt by(g s)
+        local sample
+        if `n' > 3 local sample if mod(id,5)<2 in 2/`n'
+        foreach byopt in "" "by(g)" "by(s)" "by(g s)" {
             foreach threads in 1 8 {
-                foreach mode in winsor trim {
-                    local trimopt
-                    if "`mode'" == "trim" local trimopt trim
-                    foreach count in 1 3 {
-                        local vars x
-                        if `count' == 3 local vars x y z
-                        local sample
-                        if `n' > 3 local sample if mod(id,5)<2 in 2/`n'
+                foreach trimopt in "" trim {
+                    foreach vars in "x" "x y z" {
                         cwinsor `vars' `sample', `byopt' `trimopt' cuts(5 95) suffix(_got) threads(`threads')
                         * Ungrouped trimming follows winsor2, which rounds the
-                        * bounds through macros (see validate_cwinsor.do), so
+                        * bounds through macros (see cwinsor/parity.do), so
                         * gstats can keep an observed extreme that both trim.
-                        if "`mode'" == "trim" & "`keys'" == "none" {
+                        if "`trimopt'" == "trim" & "`byopt'" == "" {
                             winsor2 `vars' `sample', trim cuts(5 95) suffix(_ref)
                         }
                         else gstats winsor `vars' `sample', `byopt' `trimopt' cuts(5 95) suffix(_ref)
-                        foreach v of local vars {
-                            assert missing(`v'_got) == missing(`v'_ref)
-                            assert `v'_got == `v'_ref | abs(`v'_got-`v'_ref)/max(abs(`v'_got),abs(`v'_ref)) < $DEFAULT_TOL if !missing(`v'_got)
+                        capture {
+                            foreach v of local vars {
+                                assert missing(`v'_got) == missing(`v'_ref)
+                                assert `v'_got == `v'_ref | abs(`v'_got-`v'_ref)/max(abs(`v'_got),abs(`v'_ref)) < $DEFAULT_TOL if !missing(`v'_got)
+                            }
                         }
+                        local rc = _rc
                         drop *_got *_ref
-                        test_pass "winsor combined transport matches gstats"
+                        if `rc' test_fail "winsor combined transport matches gstats" "`vars' `sample' `byopt' `trimopt' threads(`threads') differ"
+                        else test_pass "winsor combined transport matches gstats"
                     }
                 }
             }
@@ -53,7 +48,4 @@ quietly {
     }
 }
 print_summary "winsor_transport"
-if $TESTS_FAILED exit 9
-di "WINSOR_TRANSPORT_COMPLETE"
-
-    global CTOOLS_TEST_COMPLETE "checks"
+global CTOOLS_TEST_COMPLETE "checks"

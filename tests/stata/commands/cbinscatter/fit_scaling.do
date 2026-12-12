@@ -32,11 +32,20 @@ foreach degree in 1 2 3 {
     local line=cond(`degree'==1,"lfit",cond(`degree'==2,"qfit","cubic"))
     foreach opts in "" "by(group)" "rd(100000009.5)" "by(group) rd(100000009.5)" "method(binsreg) controls(control)" "method(binsreg) absorb(group)" {
         di "FIT_CASE degree=`degree' options=`opts'"
-        quietly cbinscatter y xx, linetype(`line') `opts' name(fit_scale, replace)
-        _cbs_curve_check `"`e(graphcmd)'"' xx y 1
+        local label = cond(`"`opts'"' == "", "default", `"`opts'"')
+        capture noisily {
+            quietly cbinscatter y xx, linetype(`line') `opts' name(fit_scale, replace)
+            _cbs_curve_check `"`e(graphcmd)'"' xx y 1
+        }
+        if _rc test_fail "cbinscatter `line' fit at x+1e8 evaluates to the curve (`label')" "r(`=_rc')"
+        else test_pass "cbinscatter `line' fit at x+1e8 evaluates to the curve (`label')"
     }
-    quietly cbinscatter y y2 xx, linetype(`line') by(group) name(fit_scale, replace)
-    _cbs_curve_check `"`e(graphcmd)'"' xx y 2
+    capture noisily {
+        quietly cbinscatter y y2 xx, linetype(`line') by(group) name(fit_scale, replace)
+        _cbs_curve_check `"`e(graphcmd)'"' xx y 2
+    }
+    if _rc test_fail "cbinscatter `line' fits of two y by(group) at x+1e8 evaluate to the curves" "r(`=_rc')"
+    else test_pass "cbinscatter `line' fits of two y by(group) at x+1e8 evaluate to the curves"
     drop y y2
 }
 * The saved .do must use the same stable evaluation, including multiple y's.
@@ -44,18 +53,24 @@ gen double y=1+2*x+3*x*x-.4*x*x*x
 gen double y2=2*y
 tempfile anchor
 mata: st_local("path", pathrmsuffix(st_local("anchor")) + "_fit")
-quietly cbinscatter y y2 xx, linetype(cubic) method(classic) by(group) savedata(`"`path'"') nograph
-file open input using `"`path'.do"', read text
-file read input line
-local script
-while r(eof)==0 {
-    local script `"`script' `line'"'
+capture noisily {
+    quietly cbinscatter y y2 xx, linetype(cubic) method(classic) by(group) savedata(`"`path'"') nograph
+    file open input using `"`path'.do"', read text
     file read input line
+    local script
+    while r(eof)==0 {
+        local script `"`script' `line'"'
+        file read input line
+    }
+    file close input
+    _cbs_curve_check `"`script'"' xx y 2
+    foreach extension in do csv dta {
+        erase `"`path'.`extension'"'
+    }
 }
-file close input
-_cbs_curve_check `"`script'"' xx y 2
-foreach extension in do csv dta {
-    erase `"`path'.`extension'"'
-}
-graph drop fit_scale
-global CTOOLS_TEST_COMPLETE "asserts"
+if _rc test_fail "cbinscatter savedata() .do evaluates the cubic fits of two y stably" "r(`=_rc')"
+else test_pass "cbinscatter savedata() .do evaluates the cubic fits of two y stably"
+capture file close input
+capture graph drop fit_scale
+print_summary "cbinscatter_fit_scaling"
+global CTOOLS_TEST_COMPLETE "checks"

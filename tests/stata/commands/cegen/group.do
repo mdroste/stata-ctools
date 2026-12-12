@@ -1,5 +1,6 @@
 * Repeated mixed keys across worker boundaries, including keys that first
 * occur late in the sample and missing groups interleaved in key order.
+do "tests/stata/lib/validate_setup.do"
 clear
 set obs 360000
 gen long row = _n
@@ -12,17 +13,22 @@ replace x = .z if mod(row,13)==0
 sort row
 
 foreach opt in "" "missing" {
+    local o = cond("`opt'" == "", "", " `opt'")
     quietly egen long ref = group(s x) if mod(row,5) in 31/350000, label `opt'
     quietly decode ref, gen(reftext)
     foreach th in 1 4 {
-        quietly cegen long got = group(s x) if mod(row,5) in 31/350000, label `opt' threads(`th')
-        assert "`: sortedby'" == "row"
-        assert row == _n
-        assert got == ref
-        quietly decode got, gen(text)
-        assert text == reftext
-        drop got text
-        label drop got
+        capture noisily {
+            quietly cegen long got = group(s x) if mod(row,5) in 31/350000, label `opt' threads(`th')
+            assert "`: sortedby'" == "row"
+            assert row == _n
+            assert got == ref
+            quietly decode got, gen(text)
+            assert text == reftext
+        }
+        if _rc test_fail "group(s x) if, label`o' threads(`th'): order, values and texts match egen" "r(`=_rc')"
+        else test_pass "group(s x) if, label`o' threads(`th'): order, values and texts match egen"
+        capture drop got text
+        capture label drop got
     }
     drop ref reftext
     label drop ref
@@ -35,16 +41,27 @@ replace period = .z if period > 58
 replace period = .a if period == 9
 replace cell = "" if mod(row,7)==0
 foreach opt in "" "missing" {
+    local o = cond("`opt'" == "", "", "`opt' ")
     quietly egen long ref = group(cell period) if mod(period,3)!=1, `opt'
-    quietly cegen long got = group(cell period) if mod(period,3)!=1, `opt' threads(4)
-    assert got == ref
-    drop got ref
+    capture noisily {
+        quietly cegen long got = group(cell period) if mod(period,3)!=1, `opt' threads(4)
+        assert got == ref
+    }
+    if _rc test_fail "group(cell period) if, `o'threads(4) matches egen" "r(`=_rc')"
+    else test_pass "group(cell period) if, `o'threads(4) matches egen"
+    capture drop got
+    drop ref
 }
 
 * A long repeated prefix followed by unique strings exhausts the hash budget.
 gen str12 wide = cond(row<250000, s, string(_N-row,"%09.0f"))
 quietly egen long ref = group(wide x), missing
-quietly cegen long got = group(wide x), missing threads(4)
-assert got == ref
-assert row == _n
-global CTOOLS_TEST_COMPLETE "asserts"
+capture noisily {
+    quietly cegen long got = group(wide x), missing threads(4)
+    assert got == ref
+    assert row == _n
+}
+if _rc test_fail "group(wide x), missing threads(4) past the hash budget matches egen" "r(`=_rc')"
+else test_pass "group(wide x), missing threads(4) past the hash budget matches egen"
+print_summary "cegen group"
+global CTOOLS_TEST_COMPLETE "checks"

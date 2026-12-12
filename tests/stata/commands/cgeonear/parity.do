@@ -2,135 +2,11 @@
 do "tests/stata/lib/validate_setup.do"
 do "tests/stata/lib/esample_helpers.do"
 do "tests/stata/lib/cgeonear_helpers.do"
+do "tests/stata/lib/logged_output.do"
 which geonear
 which cgeonear
 tempfile bg cell glob_b glob_n dup panel sbase snbor ref tmp
 quietly {
-
-* ---------------------------------------------------------------------------
-* Helpers
-* ---------------------------------------------------------------------------
-* Wide form against geonear. Rows of one baseid may come in any order from
-* geonear; cgeonear keeps their order. Distances are compared exactly, or to
-* tol (relative) when given (ellipsoid: geonear measures some pairs from the
-* neighbor to the base).
-capture program drop _cgn_wide
-program define _cgn_wide
-    syntax, master(string) using(string) vars(string) n(string) name(string) ///
-        [opts(string) tol(real 0)]
-    tempfile ref out
-    gettoken baseid : vars
-    use `"`master'"', clear
-    gen long __obs = _n
-    quietly geonear `vars' using `"`using'"', n(`n') `opts'
-    mata: st_local("sig_ref", _cgn_sig(0))
-    sort `baseid' __obs
-    save `ref'
-    use `"`master'"', clear
-    gen long __obs = _n
-    capture cgeonear `vars' using `"`using'"', n(`n') `opts'
-    if _rc {
-        test_fail "`name'" "cgeonear r(`=_rc')"
-        exit
-    }
-    mata: st_local("sig", _cgn_sig(0))
-    * ordered by baseid, observations of one baseid in their original order
-    local sorted : sortedby
-    tempvar pos
-    gen long `pos' = _n
-    sort `baseid' __obs
-    capture assert `pos' == _n
-    * marked as sorted by baseid when cgeonear reordered the data
-    local order_ok = !_rc & inlist("`: word 1 of `sorted''", "", "`baseid'")
-    if `"`sig'"' != `"`sig_ref'"' {
-        test_fail "`name'" "metadata differ: `sig' vs `sig_ref'"
-        exit
-    }
-    if !`order_ok' {
-        test_fail "`name'" "not ordered by `baseid' with ties in their order (sortedby `sorted')"
-        exit
-    }
-    drop `pos'
-    if `tol' == 0 {
-        capture cf _all using `ref', all
-        if _rc test_fail "`name'" "results differ from geonear"
-        else test_pass "`name'"
-        exit
-    }
-    * identifiers exactly, distances to tol
-    local dvars
-    foreach stub in km_to_* mi_to_* {
-        capture unab more : `stub'
-        if !_rc local dvars `dvars' `more'
-    }
-    local ok 1
-    foreach v of local dvars {
-        rename `v' __c_`v'
-    }
-    merge 1:1 `baseid' __obs using `ref', nogenerate
-    foreach v of local dvars {
-        capture assert reldif(__c_`v', `v') <= `tol' | (missing(__c_`v') & missing(`v'))
-        if _rc local ok 0
-        drop `v' __c_`v'
-    }
-    * every other variable exactly (cf ignores the distances left in ref)
-    capture cf _all using `ref'
-    if _rc local ok 0
-    if `ok' test_pass "`name'"
-    else test_fail "`name'" "results differ from geonear beyond `tol'"
-end
-
-* Long form against geonear: same observations in the same order, the same
-* metadata and sort marker
-capture program drop _cgn_long
-program define _cgn_long
-    syntax, master(string) using(string) vars(string) n(string) name(string) [opts(string)]
-    tempfile ref
-    use `"`master'"', clear
-    quietly geonear `vars' using `"`using'"', n(`n') long `opts'
-    mata: st_local("sig_ref", _cgn_sig(1))
-    local N_ref = _N
-    save `ref'
-    use `"`master'"', clear
-    capture cgeonear `vars' using `"`using'"', n(`n') long `opts'
-    if _rc {
-        test_fail "`name'" "cgeonear r(`=_rc')"
-        exit
-    }
-    mata: st_local("sig", _cgn_sig(1))
-    if `"`sig'"' != `"`sig_ref'"' {
-        test_fail "`name'" "metadata differ: `sig' vs `sig_ref'"
-        exit
-    }
-    if _N != `N_ref' {
-        test_fail "`name'" "`=_N' observations, geonear `N_ref'"
-        exit
-    }
-    capture cf _all using `ref', all
-    if _rc test_fail "`name'" "results differ from geonear"
-    else test_pass "`name'"
-end
-
-* The same error code as geonear, and the data left as they were
-capture program drop _cgn_error
-program define _cgn_error
-    syntax, master(string) cmd(string asis) name(string)
-    use `"`master'"', clear
-    capture geonear `cmd'
-    local rc_ref = _rc
-    use `"`master'"', clear
-    tempfile before
-    save `before'
-    capture cgeonear `cmd'
-    local rc = _rc
-    if `rc' != `rc_ref' test_fail "`name'" "r(`rc'), geonear r(`rc_ref')"
-    else if `rc' == 0 test_fail "`name'" "no error"
-    else {
-        capture cf _all using `before', all
-        if _rc test_fail "`name'" "data changed after the error"
-        else test_pass "`name'"
-    }
-end
 
 * ---------------------------------------------------------------------------
 * Data: geonear's help example (block groups, cell towers) with co-located
@@ -358,11 +234,11 @@ _cgn_error, master(`bg') cmd(bgid bglat bglon using `tmp', n(ctid ctlat ctlon)) 
 * ---------------------------------------------------------------------------
 * Messages
 * ---------------------------------------------------------------------------
+* the message and code are geonear's
 use `bg', clear
 replace bglat = 95 in 5
-capture noisily cgeonear bgid bglat bglon using `cell', n(ctid ctlat ctlon)
-if _rc == 198 test_pass "message: latitude range"
-else test_fail "message: latitude range" "r(`=_rc')"
+noisily _ct_same_output "message: latitude range" `"geonear bgid bglat bglon using `cell', n(ctid ctlat ctlon)"' ///
+    `"cgeonear bgid bglat bglon using `cell', n(ctid ctlat ctlon)"' nodata
 
 * ---------------------------------------------------------------------------
 * Where cgeonear differs (documented)
@@ -467,12 +343,28 @@ global CTOOLS_cgn_using
 * Break and failures leave the data as they were; the plugin keeps nothing
 * ---------------------------------------------------------------------------
 use `bg', clear
+capture geonear bgid bglat bglon using `cell', n(ctid ctlat ctlon) near(3) genstub(1x)
+local rc_ref = _rc
+quietly datasignature
+local sig `r(datasignature)'
 capture cgeonear bgid bglat bglon using `cell', n(ctid ctlat ctlon) near(3) genstub(1x)
-if _rc test_pass "invalid genstub() refused"
-else test_fail "invalid genstub() refused" "no error"
+local rc = _rc
+quietly datasignature
+if `rc' == `rc_ref' & `rc' & "`r(datasignature)'" == "`sig'" test_pass "invalid genstub() refused"
+else test_fail "invalid genstub() refused" "r(`rc'), geonear r(`rc_ref'), or the data changed"
+* the next call gives geonear's result
+preserve
+geonear bgid bglat bglon using `cell', n(ctid ctlat ctlon)
+save `before', replace
+restore
 capture cgeonear bgid bglat bglon using `cell', n(ctid ctlat ctlon)
-if !_rc & c(k) == 5 test_pass "a call after a failure"
-else test_fail "a call after a failure" "r(`=_rc') k=`c(k)'"
+local rc = _rc
+local k = c(k)
+capture cf _all using `before', all
+local same = !_rc
+quietly describe using `before'
+if !`rc' & `same' & `k' == r(k) test_pass "a call after a failure"
+else test_fail "a call after a failure" "r(`rc'), same as geonear `same', k=`k' vs `=r(k)'"
 }
 print_summary "cgeonear"
-    global CTOOLS_TEST_COMPLETE "checks"
+global CTOOLS_TEST_COMPLETE "checks"

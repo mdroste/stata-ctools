@@ -1,4 +1,5 @@
-/* Targeted regression tests for audit findings A01--A17. Run from the root. */
+* cbinscatter by(): groups binned on the pooled quantiles, numeric and string
+* group values, and a qfit group of two observations.
 do tests/stata/lib/validate_setup.do
 set seed 530467
 program p1_bins

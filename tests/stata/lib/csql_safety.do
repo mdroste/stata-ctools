@@ -1,5 +1,5 @@
 * csql input safety: what a failed or unusual query must leave intact.
-* Run by tests/stata/csql.do.
+* Run by commands/csql/parity.do.
 capture noisily {
     clear
     set obs 1

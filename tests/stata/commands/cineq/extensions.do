@@ -3,6 +3,7 @@
 * against their definitions computed here with Stata commands.
 do "tests/stata/lib/validate_setup.do"
 which sumdist
+which lorenz
 
 capture program drop _cx_near
 program define _cx_near
@@ -43,6 +44,65 @@ program define _cx_sgini, rclass
     quietly summarize `d', meanonly
     return scalar sgini = r(sum) / `m'
     restore
+end
+
+* _cx_curve k ref: serset k of the graph in memory (one curve: y, then the
+* population share, a float) has 101 points at shares 0, .01, ..., 1 whose y values
+* equal the 1 x 101 matrix ref (cineq writes them with %12.0g and the graph
+* keeps them as floats, so to 2e-7 relative, a few float steps). r(bad) is
+* the number of points that differ, r(N) the points.
+capture program drop _cx_curve
+program define _cx_curve, rclass
+    args k ref
+    preserve
+    capture {
+        serset set `k'
+        serset use, clear
+    }
+    if _rc {
+        return scalar N = 0
+        return scalar bad = .
+        restore
+        exit
+    }
+    unab vars : _all
+    local y : word 1 of `vars'
+    local p : word 2 of `vars'
+    tempvar want
+    quietly generate double `want' = .
+    if _N == colsof(`ref') {
+        forvalues i = 1/`=_N' {
+            quietly replace `want' = `ref'[1, `i'] in `i'
+        }
+    }
+    quietly count if !(reldif(`y', `want') <= 2e-7 & `p' == float((_n - 1)/100))
+    return scalar bad = r(N)
+    return scalar N = _N
+    restore
+end
+
+* _cx_reference type x [if]: matrix _cxR, the 101 points of the curve from
+* the references: lorenz 1.0.3 (Lorenz and generalized Lorenz ordinates) or
+* the minimum, _pctile's percentiles and the maximum (Pen's parade)
+capture program drop _cx_reference
+program define _cx_reference
+    syntax anything(name=args) [if]
+    gettoken type x : args
+    if "`type'" == "lorenz" | "`type'" == "glorenz" {
+        local gen = cond("`type'" == "glorenz", "generalized", "")
+        quietly lorenz estimate `x' `if', nquantiles(100) `gen'
+        matrix _cxR = e(b)
+    }
+    else {
+        quietly summarize `x' `if'
+        matrix _cxR = J(1, 101, .)
+        matrix _cxR[1, 1] = r(min)
+        matrix _cxR[1, 101] = r(max)
+        quietly _pctile `x' `if', nquantiles(100)
+        forvalues k = 1/99 {
+            matrix _cxR[1, `k' + 1] = r(r`k')
+        }
+    }
 end
 
 * ---------------------------------------------------------------------------
@@ -88,8 +148,14 @@ forvalues k = 0/3 {
 cineq x [aw=w], stats(gini sgini2 sgini3) reps(40) seed(9) noprint
 matrix SE = r(se)
 _cx_near "bootstrap S-Gini(2) is the Gini" `=SE[1, 2]' `=SE[1, 1]' 1e-10
-if SE[1, 3] > 0 & SE[1, 3] < . test_pass "bootstrap S-Gini(3)"
-else test_fail "bootstrap S-Gini(3)" "se `=SE[1, 3]'"
+* S-Gini(3)'s bootstrap standard error against Stata's bootstrap of the
+* definition above: two estimates from 1,000 replicates each, so they agree
+* to sampling noise (about 3% apart on average; 15% allowed)
+quietly cineq x [aw=w], stats(sgini3) reps(1000) seed(9) noprint
+local se = r(se_sgini3)
+quietly bootstrap r(sgini), reps(1000) seed(19): _cx_sgini x w 3
+local ref = _se[_bs_1]
+_cx_near "bootstrap S-Gini(3)" `se' `ref' 0.15
 _cx_rc "S-Gini parameter must be positive" 198 cineq x, stats(sgini0)
 _cx_rc "sgini() parameter must be positive" 125 cineq x, sgini(-1)
 
@@ -167,8 +233,13 @@ cineq wage, sumdist(4) reps(30) seed(3) noprint
 matrix SE = r(se)
 local sl `r(statlist)'
 local c : list posof "cush2" in sl
-if SE[1, `c'] > 0 & SE[1, `c'] < . test_pass "bootstrap cush2"
-else test_fail "bootstrap cush2" "se `=SE[1, `c']'"
+* against Stata's bootstrap of sumdist, 1,000 replicates each (sampling
+* noise, 15% allowed as above)
+quietly cineq wage, sumdist(4) reps(1000) seed(3) noprint
+local se = r(se_cush2)
+quietly bootstrap r(cush2), reps(1000) seed(13): sumdist wage, ngps(4)
+local ref = _se[_bs_1]
+_cx_near "bootstrap cush2" `se' `ref' 0.15
 _cx_rc "sumdist() range" 198 cineq wage, sumdist(1)
 _cx_rc "q(n/n) is not a cut point" 198 cineq wage, stats(q(5/5))
 
@@ -280,17 +351,51 @@ _cx_rc "income among its sources" 198 cineq y, sources(y a)
 * graph()
 * ---------------------------------------------------------------------------
 sysuse nlsw88, clear
+* each curve drawn is the reference's: the graph's sersets hold its points
 foreach t in lorenz glorenz pen {
+    graph drop _all
+    serset clear
     capture noisily cineq wage, graph(`t', name(cx_`t', replace) nodraw) stats(gini) noprint
-    if _rc == 0 test_pass "graph(`t')"
-    else test_fail "graph(`t')" "rc `=_rc'"
+    local rc = _rc
+    _cx_reference `t' wage
+    _cx_curve 0 _cxR
+    if `rc' == 0 & r(N) == 101 & r(bad) == 0 test_pass "graph(`t')"
+    else test_fail "graph(`t')" "rc `rc', `=r(N)' points, `=r(bad)' differ from the reference"
 }
+* by(race): one curve per race, in order (then the diagonal)
+graph drop _all
+serset clear
 capture noisily cineq wage, by(race) graph(lorenz, nodraw) stats(gini) noprint
-if _rc == 0 test_pass "graph() with by()"
-else test_fail "graph() with by()" "rc `=_rc'"
+local rc = _rc
+local bad 0
+local k 0
+quietly levelsof race, local(levels)
+foreach g of local levels {
+    _cx_reference lorenz wage if race == `g'
+    _cx_curve `k' _cxR
+    if r(N) != 101 | r(bad) != 0 local bad = `bad' + 1
+    local ++k
+}
+if `rc' == 0 & `bad' == 0 test_pass "graph() with by()"
+else test_fail "graph() with by()" "rc `rc', `bad' of `k' curves differ from lorenz"
+* bygroup(union): one curve per union subgroup, in order
+graph drop _all
+serset clear
 capture noisily cineq wage, bygroup(union) graph(pen, nodraw) stats(gini) noprint
-if _rc == 0 test_pass "graph() with bygroup()"
-else test_fail "graph() with bygroup()" "rc `=_rc'"
+local rc = _rc
+local bad 0
+local k 0
+quietly levelsof union, local(levels)
+foreach g of local levels {
+    _cx_reference pen wage if union == `g'
+    _cx_curve `k' _cxR
+    if r(N) != 101 | r(bad) != 0 local bad = `bad' + 1
+    local ++k
+}
+if `rc' == 0 & `bad' == 0 test_pass "graph() with bygroup()"
+else test_fail "graph() with bygroup()" "rc `rc', `bad' of `k' curves differ from the percentiles"
+graph drop _all
+serset clear
 _cx_rc "graph() type" 198 cineq wage, graph(pie)
 _cx_rc "graph() of more than 20 groups" 198 cineq wage, by(industry occupation) graph(lorenz, nodraw)
 * the graph changes nothing in memory
@@ -303,10 +408,34 @@ else test_fail "graph() leaves the data alone" "signature changed"
 
 * results datasets carry the new columns
 sysuse nlsw88, clear
+* the values are sumdist's and the S-Gini definition's, group by group
+local bad 0
+forvalues g = 1/3 {
+    quietly sumdist wage if race == `g', ngps(3)
+    foreach s in sh1 cush2 gl3 q1 qrel2 {
+        local ref_`s'_`g' = r(`s')
+    }
+    preserve
+    quietly keep if race == `g'
+    quietly generate double __one = 1
+    _cx_sgini wage __one 3
+    local ref_sgini3_`g' = r(sgini)
+    restore
+}
+quietly levelsof race, local(levels)
 cineq wage, by(race) stats(gini sgini3) sumdist(3) clear
 capture confirm variable sgini3 sh1 cush2 gl3 q1 qrel2
-if _rc == 0 & _N == 3 test_pass "results dataset with S-Gini and quantile groups"
-else test_fail "results dataset with S-Gini and quantile groups" "rc `=_rc' N `=_N'"
+local rc = _rc
+local worst 0
+if !`rc' & _N == 3 {
+    forvalues g = 1/3 {
+        foreach s in sgini3 sh1 cush2 gl3 q1 qrel2 {
+            local worst = max(`worst', reldif(`s'[`g'], `ref_`s'_`g''))
+        }
+    }
+}
+if `rc' == 0 & _N == 3 & `worst' <= 1e-11 test_pass "results dataset with S-Gini and quantile groups"
+else test_fail "results dataset with S-Gini and quantile groups" "rc `rc' N `=_N' worst reldif `worst'"
 
 print_summary "cineq_extensions"
-    global CTOOLS_TEST_COMPLETE "checks"
+global CTOOLS_TEST_COMPLETE "checks"

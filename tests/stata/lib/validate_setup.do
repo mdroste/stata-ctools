@@ -19,20 +19,20 @@ clear all
 set more off
 set trace off
 
-* Add build directory with ctools to adopath (use ++ for highest priority)
-* Works from both project root and tests directory
+* Tests run from the repository root. build/ goes first on the adopath;
 * src/ado holds the shared helpers that the package's ado files carry as
-* subprograms; tests that call a helper directly find it there, ahead of
+* subprograms, so tests that call a helper directly find it there, ahead of
 * any older ctools in PLUS.
 capture adopath ++ "src/ado"
-capture adopath ++ "../src/ado"
 capture adopath ++ "build"
-capture adopath ++ "../build"
 local candidate : environment CTOOLS_TEST_PLUGIN_DIR
 if `"`candidate'"' != "" adopath ++ `"`candidate'"'
 
 * Offline, checksum-pinned examples prepared by scripts/fetch_test_data.py.
 * The helper deliberately never falls back to a network request.
+* Records check names when the runner asks for a fingerprint.
+quietly do "tests/stata/lib/fingerprint.do"
+
 capture program drop ctools_fixture
 program define ctools_fixture
     syntax name(name=dataset) [, CLEAR]
@@ -71,7 +71,7 @@ program define test_pass
     args testname
     global TESTS_PASSED = $TESTS_PASSED + 1
     global TESTS_TOTAL = $TESTS_TOTAL + 1
-    * Silent - no output
+    _ct_check_record P `"`macval(testname)'"'
 end
 
 /*******************************************************************************
@@ -82,12 +82,14 @@ program define test_fail
     args testname reason
     global TESTS_FAILED = $TESTS_FAILED + 1
     global TESTS_TOTAL = $TESTS_TOTAL + 1
+    _ct_check_record F `"`macval(testname)'"'
 
     * Store failure details (silently)
     global FAILURE_COUNT = $FAILURE_COUNT + 1
     local idx = $FAILURE_COUNT
     if `idx' <= 100 {
-        global FAILURE_`idx' = "`testname': `reason'"
+        * compound quotes: names and reasons may contain double quotes
+        global FAILURE_`idx' `"`macval(testname)': `macval(reason)'"'
     }
     * No immediate output - failures shown in summary
 end
@@ -96,7 +98,8 @@ capture program drop test_skip
 program define test_skip
     args testname reason
     global TESTS_SKIPPED = $TESTS_SKIPPED + 1
-    di as text "SKIP: `testname': `reason'"
+    _ct_check_record S `"`macval(testname)'"'
+    di as text `"SKIP: `macval(testname)': `macval(reason)'"'
 end
 
 /*******************************************************************************
@@ -127,7 +130,7 @@ program define print_failures
 
     local max_to_show = min($FAILURE_COUNT, 100)
     forvalues i = 1/`max_to_show' {
-        di as error "  ${FAILURE_`i'}"
+        di as error `"  ${FAILURE_`i'}"'
     }
 
     if $FAILURE_COUNT > 100 {
@@ -138,17 +141,8 @@ program define print_failures
 end
 
 /*******************************************************************************
- * print_section - No-op for backwards compatibility (silent)
- ******************************************************************************/
-capture program drop print_section
-program define print_section
-    args title
-    * Silent - no output
-end
-
-/*******************************************************************************
- * print_summary - No-op for backwards compatibility (silent)
- * The runner prints the aggregate summary
+ * print_summary - Print the case's counts and failures; exit 9 on any failed
+ * or skipped check
  ******************************************************************************/
 capture program drop print_summary
 program define print_summary
@@ -305,35 +299,17 @@ program define assert_matrix_equal
 
     if "`min_sigfigs'" == "" local min_sigfigs = $DEFAULT_SIGFIGS
 
-    local min_sf = 15
-    local min_i = 1
-    local min_j = 1
-    local rows = rowsof(`mat1')
-    local cols = colsof(`mat1')
-    if `rows' != rowsof(`mat2') | `cols' != colsof(`mat2') {
+    if rowsof(`mat1') != rowsof(`mat2') | colsof(`mat1') != colsof(`mat2') {
         test_fail "`testname'" "matrix dimensions differ"
         exit
     }
-    forvalues i = 1/`rows' {
-        forvalues j = 1/`cols' {
-            local v1 = `mat1'[`i', `j']
-            local v2 = `mat2'[`i', `j']
-            sigfigs `v1' `v2'
-            local sf = r(sigfigs)
-            if `sf' < `min_sf' {
-                local min_sf = `sf'
-                local min_i = `i'
-                local min_j = `j'
-            }
-        }
-    }
-
-    if `min_sf' >= `min_sigfigs' {
+    matrix_min_sigfigs `mat1' `mat2'
+    if r(min_sigfigs) >= `min_sigfigs' {
         test_pass "`testname'"
     }
     else {
-        local sf_fmt : display %5.1f `min_sf'
-        test_fail "`testname'" "element [`min_i',`min_j'] sigfigs=`sf_fmt', need `min_sigfigs'"
+        local sf_fmt : display %5.1f r(min_sigfigs)
+        test_fail "`testname'" "element [`=r(min_i)',`=r(min_j)'] sigfigs=`sf_fmt', need `min_sigfigs'"
     }
 end
 
@@ -480,8 +456,5 @@ program define reset_counters
     }
 end
 
-* Load benchmark helper programs (works from project root or tests dir)
-capture quietly do "tests/stata/lib/comparisons.do"
-if _rc != 0 {
-    quietly do "stata/lib/comparisons.do"
-}
+* The assert_same_* comparison helpers
+quietly do "tests/stata/lib/comparisons.do"

@@ -16,8 +16,6 @@ program define _cs_data
     gen w = 0.5 + mod(idcode, 7) / 5
 end
 
-print_section "Effects against the oracles"
-
 capture which ivreghdfe
 local have_iv = !_rc
 capture which reghdfe
@@ -55,8 +53,6 @@ if `have_iv' {
     else test_fail "LIML aweights" "`r(N)' rows differ"
 }
 else test_skip "ivreghdfe oracle" "ivreghdfe is not installed"
-
-print_section "Names, results and errors"
 
 * e(b) and e(V) are those of the fit without savefe; one named effect
 _cs_data

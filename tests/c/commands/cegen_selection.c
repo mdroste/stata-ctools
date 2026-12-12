@@ -69,6 +69,7 @@ static void cut_allocation_failures(void)
         {
             assert(rc == STATA_OK && report.ncuts == 1001);
             last_allocation = atomic_load(&allocations);
+            assert(last_allocation > 0); /* else the sweep below is empty */
             /* Distinct integers: last cut at each value has this category. */
             for (size_t i = 0; i < 17; i++)
                 assert(output[i] == (double)(((17 - i) * 1000 - 1) / 17));
@@ -184,6 +185,9 @@ int main(void)
         }
         free(input); free(sorted); free(work); free(ranks);
     }
+    /* The large inputs allocate scratch space; without failures to inject the
+     * allocation sweep tested nothing. */
+    assert(failures > 0);
     printf("PASS shared selection: %zu sorted-reference checks, %zu allocation failures\n",
            checks, failures);
     weighted_sort_stability();

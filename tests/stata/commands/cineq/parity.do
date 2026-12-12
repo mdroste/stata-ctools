@@ -1,6 +1,7 @@
 * Reference tests require SSC ineqdeco and ineqdec0 2.2.0, pshare 1.2.8 and
 * lorenz 1.0.3 (with moremata).
 do "tests/stata/lib/validate_setup.do"
+do "tests/stata/lib/logged_output.do"
 which ineqdeco
 which ineqdec0
 which pshare
@@ -207,13 +208,19 @@ foreach wt in "" "[pw=w]" {
     _ci_near "pshare share90_99 `wt'" r(share90_99) _ciP[1,4]
     _ci_near "pshare top1 `wt'" r(top1) _ciP[1,5]
     _ci_near "pshare top10 `wt'" r(top10) (_ciP[1,4]+_ciP[1,5])
-    _ci_near "palma `wt'" r(palma) (r(top10)/r(bottom40))
+    local palma = r(palma)
+    quietly pshare estimate x `wt', percentiles(40 90) proportion
+    matrix _ciP = e(b)
+    _ci_near "palma `wt'" `palma' (_ciP[1,3]/_ciP[1,1])
+    quietly cineq x `wt', stats(bottom10)
     quietly lorenz estimate x `wt', nquantiles(10)
     matrix _ciL = e(b)
+    quietly lorenz estimate x `wt', nquantiles(10) generalized
+    matrix _ciG = e(b)
     quietly cineq x `wt', stats(mean) lorenz(10) glorenz(10)
     forvalues k = 1/9 {
         _ci_near "lorenz L(`k'0) `wt'" r(lorenz`k'0) _ciL[1,`k'+1]
-        _ci_near "glorenz GL(`k'0) `wt'" r(glorenz`k'0) (r(lorenz`k'0)*r(mean)) 1e-13
+        _ci_near "glorenz GL(`k'0) `wt'" r(glorenz`k'0) _ciG[1,`k'+1]
     }
     * shares(4): the quarters' shares, from pshare's quartile shares
     quietly pshare estimate x `wt', nquantiles(4) proportion
@@ -316,6 +323,10 @@ scalar _cia = r(se_gini)
 set seed 1
 quietly cineq x, stats(gini) reps(30)
 _ci_near "set seed governs the bootstrap" r(se_gini) scalar(_cia) 0
+set seed 2
+quietly cineq x, stats(gini) reps(30)
+if r(se_gini) != scalar(_cia) & !missing(r(se_gini)) test_pass "another set seed gives other replicates"
+else test_fail "another set seed gives other replicates" "seed 2 gave the seed-1 standard error `=r(se_gini)'"
 quietly cineq x [fw=fw], stats(gini ge2) reps(2000) seed(3)
 matrix _ciA = r(se)
 preserve
@@ -337,6 +348,7 @@ _ci_near "normal lower bound in r(lb)" _ciA[1,1] (r(gini)-`z'*r(se_gini)) 1e-12
 * The dataset of results
 * ---------------------------------------------------------------------------
 sysuse nlsw88, clear
+local occfmt : format occupation
 quietly cineq wage [aw=hours], by(occupation married) stats(gini top10 p90p10)
 matrix _ciA = r(stats)
 matrix _ciG = r(groups)
@@ -353,6 +365,12 @@ if c(stata_version) >= 16 {
         }
         if "`: value label occupation'" != "occlbl" local ok 0
         if "`: variable label gini'" != "Gini" local ok 0
+        * the documented formats: %9.4f for indices, shares and ratios, the
+        * by() variables' own
+        foreach v in gini top10 p90p10 {
+            if "`: format `v''" != "%9.4f" local ok 0
+        }
+        if "`: format occupation'" != "`occfmt'" local ok 0
     }
     frame drop _cires
     if `ok' test_pass "frame() holds r(stats), labels and formats"
@@ -369,14 +387,30 @@ else test_fail "clear holds r(stats) and the by() metadata" "differs"
 tempfile kept
 quietly save `kept'
 use `res', clear
+local k = c(k)
 capture cf _all using `kept'
-if !_rc test_pass "saving() = clear"
-else test_fail "saving() = clear" "files differ"
+local rc = _rc
+quietly describe using `kept'
+if !`rc' & `k' == r(k) test_pass "saving() = clear"
+else test_fail "saving() = clear" "files differ (cf r(`rc'), `k' vs `=r(k)' variables)"
+* the bootstrap columns hold r(se), r(lb) and r(ub) of the same run (the
+* bootstrap itself is checked against its definition above)
 sysuse nlsw88, clear
+quietly cineq wage, by(race) stats(gini) reps(20) seed(1)
+matrix _ciS = r(se)
+matrix _ciL = r(lb)
+matrix _ciU = r(ub)
 quietly cineq wage, by(race) stats(gini) reps(20) seed(1) clear
 capture confirm variable gini_se gini_lb gini_ub
-if !_rc & _N == 3 test_pass "clear with the bootstrap"
-else test_fail "clear with the bootstrap" "variables missing"
+local rc = _rc
+local ok = !`rc' & _N == 3 & rowsof(_ciS) == 3
+if `ok' {
+    forvalues g = 1/3 {
+        if gini_se[`g'] != _ciS[`g',1] | gini_lb[`g'] != _ciL[`g',1] | gini_ub[`g'] != _ciU[`g',1] local ok 0
+    }
+}
+if `ok' test_pass "clear with the bootstrap"
+else test_fail "clear with the bootstrap" "rc `rc', N `=_N': columns missing or not r(se), r(lb), r(ub)"
 
 * ---------------------------------------------------------------------------
 * Edge cases and errors
@@ -433,8 +467,18 @@ gen gini = 1
 capture cineq wage, by(gini) stats(gini) clear
 if _rc == 110 & _N == 2246 test_pass "error result named as a by() variable, data unchanged"
 else test_fail "error result named as a by() variable, data unchanged" "rc `=_rc'"
-quietly cineq wage, stats(gini) reps(10) verbose
-test_pass "verbose"
+quietly cineq wage, stats(gini) reps(10) seed(5)
+matrix _ciS = r(se)
+local gini = r(gini)
+tempfile verbose_log
+capture noisily run_logged "`verbose_log'" : cineq wage, stats(gini) reps(10) seed(5) verbose
+local rc = _rc
+* (closing the log clears r(): the results come from the same call again)
+quietly cineq wage, stats(gini) reps(10) seed(5) verbose
+local same = mreldif(_ciS, r(se)) == 0 & r(gini) == `gini'
+log_lines "`verbose_log'" "cineq timing breakdown:"
+if `rc' == 0 & `same' & r(n) == 1 test_pass "verbose"
+else test_fail "verbose" "rc `rc', same results `same', timing header lines `=r(n)'"
 
 * Result names: Stata holds 32 characters. A subgroup value that would make
 * <stat>_<value> longer numbers the subgroups instead; a statistic whose own
@@ -506,4 +550,4 @@ else test_fail "by() values in r(byvalues), names in r(statlist)" "statlist=`r(s
 restore
 
 print_summary "cineq"
-    global CTOOLS_TEST_COMPLETE "checks"
+global CTOOLS_TEST_COMPLETE "checks"

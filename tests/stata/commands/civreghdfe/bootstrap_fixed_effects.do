@@ -1,6 +1,6 @@
 * civreghdfe, fevce(bootstrap):
 * the bootstrap standard errors of the saved effects and of their sum,
-* against the effects civreghdfe saves on each replicate's expanded data.
+* against the effects ivreghdfe saves on each replicate's expanded data.
 
 do "tests/stata/lib/validate_setup.do"
 do "tests/stata/lib/bootstrap_reference.do"
@@ -18,8 +18,6 @@ noi di as text "Running civreghdfe fevce(bootstrap) checks..."
 
 local s1 "ln_wage (tenure = union hours) ttl_exp"
 
-print_section "Against the expanded data"
-
 foreach ab in "idcode" "idcode year" {
     _civfe_data
     local nab : word count `ab'
@@ -36,7 +34,7 @@ foreach ab in "idcode" "idcode year" {
         drop if __mm`r' == 0
         expand __mm`r'
         drop __hdfe*
-        civreghdfe `s1', absorb(`ab', savefe)
+        ivreghdfe `s1', absorb(`ab', savefe)
         gen double __d = __hdfe1__
         if `nab' == 2 replace __d = __d + __hdfe2__
         collapse (first) r1_`r' = __hdfe1__ rd_`r' = __d, by(__oid)
@@ -55,8 +53,6 @@ foreach ab in "idcode" "idcode year" {
         test_pass "absorb(`ab'): the effects' and d's SEs and replicate counts equal the expanded data's"
     else test_fail "absorb(`ab') FE SEs" "`bad' rows differ, `r(N)' counts differ; e(fe_se) `fese'; split `split'"
 }
-
-print_section "Shared replicates, names and errors"
 
 * vce(bootstrap) with fevce(bootstrap): one set of replicates for both
 _civfe_data

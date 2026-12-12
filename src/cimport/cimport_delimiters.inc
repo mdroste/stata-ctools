@@ -192,6 +192,11 @@ static void cimport_select_rows(CImportContext *ctx) {
   /* Native counts variables over the first row (header or header candidate,
      unless varnames(nonames)), the selected rows and the seed row only. */
   int auto_header = strcmp(auto_text, "1") == 0, widest = 0;
+  ctx->pre_range_rows = 0;
+  for (int f = 0; f < ctx->num_columns; f++) {
+    ctx->columns[f].pre_range_bytes = 0;
+    ctx->columns[f].pre_range_width = 0;
+  }
   for (int c = 0; c < ctx->num_chunks; c++) {
     CImportParsedChunk *chunk = &ctx->chunks[c];
     size_t header = c == 0 && ctx->has_header ? 1 : 0, write = header;
@@ -211,6 +216,23 @@ static void cimport_select_rows(CImportContext *ctx) {
       if (r < header)
         continue;
       data_rows++;
+      /* Every row between an explicit header and rowrange() counts in
+         native's string width and its mean (cimport_infer_column_types). */
+      if (!selected && total == 0 && ctx->has_header && !auto_header) {
+        CImportFieldRef skipped = {chunk->rows[r]->offset, 0};
+        ctx->pre_range_rows++;
+        for (int f = 0; f < chunk->rows[r]->num_fields; f++) {
+          skipped.length = chunk->rows[r]->lengths[f];
+          if (f < ctx->num_columns) {
+            int width = cimport_extract_field_fast(ctx->file_data, &skipped, NULL, INT_MAX,
+                                                   cimport_extract_quote(ctx));
+            ctx->columns[f].pre_range_bytes += (uint64_t)width;
+            if (width > ctx->columns[f].pre_range_width)
+              ctx->columns[f].pre_range_width = width;
+          }
+          skipped.offset += CIMPORT_FIELD_LENGTH(skipped) + 1;
+        }
+      }
       if (!selected && !seed)
         continue;
       CImportParsedRow *row = chunk->rows[r];

@@ -16,14 +16,20 @@ static ST_int obs(void) { return 12; }
 static ST_boolean selected(int i) { return 1; }
 static int save_at, save_calls, save_rc;
 static ST_retcode save(char *k, double v) {
-    return ++save_calls == save_at ? save_rc : 0;
+    if (++save_calls == save_at)
+        return save_rc;
+    output_record(k, 0, 0, v);
+    return 0;
 }
 /* The default path's windows are the row itself; the general path's
  * (excludeby() and weights) are not checked here */
 static int general_mode;
 static ST_retcode store(ST_int v, ST_int i, double x) {
     assert(general_mode || x == (i - 1) % 10);
-    return __atomic_add_fetch(&store_calls, 1, __ATOMIC_RELAXED) == store_at ? 459 : 0;
+    if (__atomic_add_fetch(&store_calls, 1, __ATOMIC_RELAXED) == store_at)
+        return 459;
+    output_record("", v, i, x);
+    return 0;
 }
 /* Weighted mean, min and median over whole by-groups (64 rows: prefix sums,
  * sparse tables and pairs), leaving out rows of the same class */
@@ -100,6 +106,7 @@ int main(int argc, char **argv) {
         general_mode = 0;
     }
     int first_rc = rc, first_calls = calls;
+    unsigned long long first_digest = output_digest;
     assert(alive == 0);
     fail_at = 0;
     store_at = 0;
@@ -128,7 +135,7 @@ int main(int argc, char **argv) {
     }
     rc = first_rc;
     calls = first_calls;
-    printf("rc=%d calls=%d alive=%d\n", rc, calls, alive);
+    printf("rc=%d calls=%d alive=%d digest=%016llx\n", rc, calls, alive, first_digest);
     leftovers();
     assert(alive == 0);
     return 0;

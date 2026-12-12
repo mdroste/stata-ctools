@@ -23,13 +23,41 @@ program define _pq_rc
     else test_fail "`name'" "rc `=_rc', expected `want'"
 end
 
+* _pq_stat <name> <column> <condition>: the parquet_metadata() listing in
+* memory has exactly one row for column c == "<column>", and the condition
+* holds there
+capture program drop _pq_stat
+program define _pq_stat
+    gettoken name 0 : 0
+    gettoken column 0 : 0
+    quietly count if c == "`column'"
+    if r(N) != 1 {
+        test_fail "`name'" "`r(N)' rows for column `column'"
+        exit
+    }
+    capture assert `macval(0)' if c == "`column'"
+    if _rc == 0 test_pass "`name'"
+    else test_fail "`name'" "condition false"
+end
+
+* The independent reader: StataNow's import parquet (Stata 19 and later).
+* Without it the files are read back with cimport, and the case records a
+* skip, so it cannot pass on ctools reading its own files.
+global PQ_READER "import parquet using"
+capture which import_parquet
+if _rc | c(stata_version) < 19 {
+    global PQ_READER "cimport parquet using"
+    test_skip "independent Parquet reader" "import parquet needs Stata 19; files are read back with cimport"
+}
+
 * _pq_same <name> <file> [<stata reader>]: the Parquet file read back equals
 * the data in memory, value by value (extended missing values read as .),
-* with the same variable names in the same order
+* with the same variable names in the same order; the reader is
+* $PQ_READER unless given
 capture program drop _pq_same
 program define _pq_same
     args name file reader
-    if "`reader'" == "" local reader "cimport parquet using"
+    if "`reader'" == "" local reader "$PQ_READER"
     preserve
     foreach v of varlist * {
         capture confirm numeric variable `v'
@@ -84,20 +112,17 @@ quietly save `"`orig'"'
 cexport parquet using `"`dir'/types.parquet"', replace
 _pq_check "r(N)" r(N) == 3000
 _pq_check "r(k)" r(k) == 12
-_pq_same "cimport round trip" `"`dir'/types.parquet"'
-quietly cimport parquet using `"`dir'/types.parquet"', clear
+_pq_same "cimport round trip" `"`dir'/types.parquet"' "cimport parquet using"
+quietly $PQ_READER `"`dir'/types.parquet"', clear
 _pq_check "day stays %td" "`: format day'" == "%td"
 _pq_check "ms stays %tc" "`: format ms'" == "%tc"
 _pq_check "long text is strL" "`: type note'" == "strL"
 _pq_check "unicode text" word[5] == "caf" + uchar(233) + " " + uchar(8364)
 _pq_check "extended missing read as ." missing(dmiss[1]) & missing(dmiss[2]) & missing(b[3])
 
-* StataNow's own reader (Apache Arrow), where it exists
+* StataNow's own reader (Apache Arrow)
 use `"`orig'"', clear
-capture which import_parquet
-if _rc == 0 & c(stata_version) >= 19 {
-    _pq_same "import parquet round trip" `"`dir'/types.parquet"' "import parquet using"
-}
+_pq_same "import parquet round trip" `"`dir'/types.parquet"'
 
 * Fractional %td values are written as the day they display; %tc values
 * as whole milliseconds
@@ -108,7 +133,7 @@ format day %td
 gen double ms = 1e12 + (_n - 1) * 0.25
 format ms %tc
 cexport parquet using `"`dir'/frac.parquet"', replace
-quietly cimport parquet using `"`dir'/frac.parquet"', clear
+quietly $PQ_READER `"`dir'/frac.parquet"', clear
 _pq_check "fractional days" day == 21915
 _pq_check "fractional ms" ms[1] == 1e12 & ms[3] == 1e12 + 1
 
@@ -155,11 +180,8 @@ gen double x = cond(mod(_n, 1000) < 300, ., _n / 3)
 gen byte flag = mod(_n, 3)
 cexport parquet using `"`dir'/big.parquet"', replace rowgroupsize(150000)
 _pq_check "big r(N)" r(N) == 400000
-_pq_same "big round trip" `"`dir'/big.parquet"'
-capture which import_parquet
-if _rc == 0 & c(stata_version) >= 19 {
-    _pq_same "big import parquet" `"`dir'/big.parquet"' "import parquet using"
-}
+_pq_same "big round trip" `"`dir'/big.parquet"' "cimport parquet using"
+_pq_same "big import parquet" `"`dir'/big.parquet"'
 
 * No observations
 clear
@@ -170,6 +192,13 @@ cexport parquet using `"`dir'/empty.parquet"', replace
 _pq_check "empty r(N)" r(N) == 0
 capture confirm file `"`dir'/empty.parquet"'
 _pq_check "empty file written" _rc == 0
+* import parquet (StataNow 19.5) fails with r(3900) on every Parquet file
+* without rows, DuckDB's own included, and cimport parquet does as it does;
+* DuckDB (through csql, below) reads the empty file back.
+capture import parquet using `"`dir'/empty.parquet"', clear
+local nrc = _rc
+capture cimport parquet using `"`dir'/empty.parquet"', clear
+_pq_check "empty file: cimport parquet returns import parquet's code" _rc == `nrc'
 
 * ---------------------------------------------------------------------------
 * File names and errors
@@ -200,7 +229,8 @@ _pq_rc "no variables" 102 cexport parquet using `"`dir'/x.parquet"', replace
 local __lib : environment CSQL_DUCKDB
 if `"`__lib'"' != "" global CSQL_DUCKDB `"`__lib'"'
 capture quietly csql, version
-if _rc == 0 {
+if _rc test_skip "Parquet metadata read by csql" "csql's DuckDB library was not found (CSQL_DUCKDB)"
+else {
     sysuse auto, clear
     label data "Parquet metadata"
     format price %9.0fc
@@ -224,13 +254,15 @@ if _rc == 0 {
     sysuse auto, clear
     cexport parquet using `"`dir'/auto4.parquet"', replace
     csql, query(`"SELECT path_in_schema AS c, stats_min_value AS lo, stats_max_value AS hi, stats_null_count AS nn FROM parquet_metadata('`dir'/auto4.parquet')"') clear
-    _pq_check "statistics min" lo == "3291" if c == "price"
-    _pq_check "statistics max" hi == "15906" if c == "price"
-    _pq_check "statistics nulls" nn == 5 if c == "rep78"
-    _pq_check "statistics text" lo == "AMC Concord" & hi == "Volvo 260" if c == "make"
+    _pq_stat "statistics min" price lo == "3291"
+    _pq_stat "statistics max" price hi == "15906"
+    _pq_stat "statistics nulls" rep78 nn == 5
+    _pq_stat "statistics text" make lo == "AMC Concord" & hi == "Volvo 260"
+    * the file without rows, read by DuckDB
+    csql, query(`"SELECT * FROM '`dir'/empty.parquet'"') clear
+    _pq_check "empty file reads back with no rows" _N == 0 & c(k) == 2
     quietly csql, close
 }
-else di as text "(metadata checks need csql's DuckDB library; skipped)"
 
 print_summary "cexport_parquet"
 global CTOOLS_TEST_COMPLETE "checks"

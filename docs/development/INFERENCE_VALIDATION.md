@@ -26,4 +26,4 @@ produce an indefinite covariance; no eigenvalue correction is applied.
 See [the test instructions](../../tests/README.md) and
 [OLS tests](../../tests/stata/commands/creghdfe/conley.do),
 [IV tests](../../tests/stata/commands/civreghdfe/conley.do), and
-[PPML cases](../../tests/stata/lib/cases/cppmlhdfe_conley.do) for current checks.
+[PPML cases](../../tests/stata/commands/cppmlhdfe/conley.do) for current checks.

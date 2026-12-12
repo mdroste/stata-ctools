@@ -3,10 +3,8 @@
    command ctools replaces. */
 do tests/stata/lib/validate_setup.do
 set seed 20261105
-* -------------------------------------------------------------------------
 * QREG-03, QREG-04, QREG-06: by:, statsby, stepwise, nestreg, mi estimate
 * and quantile() as a percentage, as with qreg
-* -------------------------------------------------------------------------
 capture noisily {
     sysuse auto, clear
     tempfile ref
@@ -41,5 +39,4 @@ capture noisily {
 if _rc test_fail "QREG-03/04/06 cqreg by:, stepwise, nestreg, mi, percent quantile" "r(`=_rc')"
 else test_pass "QREG-03/04/06 cqreg by:, stepwise, nestreg, mi, percent quantile"
 print_summary "prefixes"
-if $TESTS_FAILED > 0 exit 9
     global CTOOLS_TEST_COMPLETE "checks"

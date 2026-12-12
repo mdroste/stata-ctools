@@ -23,11 +23,17 @@ ASAN = {
     "test_parquet_write_native",
     "test_cineq_kernels_native",
     "test_csql_paths_native",
-    "test_newcommands_native",
     "test_cjoinby_paths_native",
     "test_cfuzzyjoin_kernels_native",
     "test_cgeonear_paths_native",
-    "test_failure_cleanup_and_sort_teams_native",
+    # the programs whose failed allocations and thread creation must clean up
+    "test_sort_fault_cleanup_and_teams_native",
+    "test_vce_alloc_faults_native",
+    "test_arena_reset_native",
+    "test_thread_pool_create_failure_native",
+    "test_cbinscatter_rank_solve_native",
+    "test_cmerge_key_type_guard_native",
+    "test_atomic_output_native",
     "test_counting_sort_native",
     "test_csort_ordered_native",
     "test_csort_stream_recovery_native",
@@ -35,12 +41,17 @@ ASAN = {
     "test_msd_sort_native",
     "test_sort_keys_native",
     "test_split_tokens_native",
-    "test_transport_native",
-    "test_transport_scheduling",
+    "test_transport_values_native",
+    "test_transport_scheduling_native",
     "test_contracts_native",
     "test_thread_policy_native",
 }
-EXTRA_SANITIZERS = {"test_memory_safety_native": "address,undefined,float-cast-overflow"}
+# The memory programs (memory_build() in tests/harness/native.py) add float-cast-overflow.
+EXTRA_SANITIZERS = dict.fromkeys(
+    ["test_memory_regress_native", "test_memory_ppml_native", "test_memory_sampling_native",
+     "test_memory_rangestat_native", "test_memory_remap_native", "test_memory_timsort_native",
+     "test_memory_threads_native", "test_memory_styles_native"],
+    "address,undefined,float-cast-overflow")
 
 
 def pytest_addoption(parser):

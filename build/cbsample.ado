@@ -51,10 +51,13 @@ program define cbsample
 
     local n_exp `"`n'"'
 
-    * Validate weight variable exists if specified (matches bsample behavior;
-    * with idcluster() bsample reports the idcluster() error first)
+    * A string weight() fails as in bsample: "type mismatch", r(109), when
+    * the draw is stored, so after the size and sample checks (with
+    * idcluster() bsample reports the idcluster() error first)
+    local __wgtstr 0
     if "`__wgtvar'" != "" & `"`idcluster'"' == "" {
-        confirm numeric variable `__wgtvar'
+        capture confirm numeric variable `__wgtvar'
+        local __wgtstr = _rc != 0
     }
 
     * A stratified draw with no eligible strata has zero weight. An empty
@@ -112,6 +115,13 @@ program define cbsample
     else _cbsample_size n : `"`n_exp'"' `touse' "`strata'" `nsampvar' "`cluster'"
     if `nobs_sample' == 0 {
         if "`strata'" == "" {
+            * Without clusters bsample evaluates the size on the empty range
+            * 1/0: an invalid expression reports its own error (r(111) for
+            * an unknown name), a valid one r(198)
+            if `"`n_exp'"' != "" & "`cluster'" == "" {
+                tempvar __nchk
+                quietly generate double `__nchk' = `n_exp' in 1/0
+            }
             di as error "cbsample: no observations in sampling sample"
             exit 198
         }
@@ -127,6 +137,11 @@ program define cbsample
         }
         scalar _cbsample_threads = 1
         exit
+    }
+
+    if `__wgtstr' {
+        di as error "type mismatch"
+        exit 109
     }
 
     * Load plugin

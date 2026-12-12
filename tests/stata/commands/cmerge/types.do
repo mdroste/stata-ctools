@@ -1,4 +1,6 @@
-/* Regression contracts for the 21 SEP24_ASTRA_AUDIT findings. */
+* Shared variables are promoted as merge promotes them (the result is merge's,
+* types included), and a string key against a numeric one fails with r(106)
+* leaving the master as it was
 do tests/stata/lib/validate_setup.do
 capture noisily {
     tempfile using_data
@@ -14,7 +16,8 @@ capture noisily {
         gen byte id = 1
         gen byte value = .
         gen str1 text = ""
-        cmerge 1:1 id using `using_data', `option'
+        merge_vs_cmerge 1:1 id using `using_data', `option'
+        assert `cm_rc' == 0
         assert id == 1000 + _n - 1 if _n > 1
         assert value == 1000.125 if _merge == 2
         assert text == "abcdefghijklmnopqrst" if _merge == 2
@@ -29,8 +32,8 @@ capture noisily {
     quietly datasignature
     local before "`r(datasignature)'"
     foreach option in "" "force" {
-        capture cmerge 1:1 id using `using_data', `option'
-        assert _rc == 106
+        merge_vs_cmerge 1:1 id using `using_data', `option'
+        assert `cm_rc' == 106
         quietly datasignature
         assert "`before'" == "`r(datasignature)'"
     }
@@ -38,5 +41,4 @@ capture noisily {
 if _rc test_fail "A01/A08 merge promotion and type safety" "r(`=_rc')"
 else test_pass "A01/A08 merge promotion and type safety"
 print_summary "types"
-if $TESTS_FAILED > 0 exit 9
     global CTOOLS_TEST_COMPLETE "checks"

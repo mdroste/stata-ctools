@@ -1,5 +1,9 @@
-/* Regression contracts for SEP22_ASTRA_AUDIT.md. No network data required. */
+* Separation: the sample and row alignment after it, guards and recovery,
+* slope-only absorbed terms and fweight singletons on the refit, as ppmlhdfe.
 do tests/stata/lib/validate_setup.do
+* ppmlhdfe and cppmlhdfe both converge to 1e-8 in the deviance; their
+* estimates agree far closer than that on these fits
+global PPML_SEP_TOL 1e-9
 capture noisily {
     foreach zero in 1 10 20 {
         clear
@@ -13,9 +17,19 @@ capture noisily {
         gen double w = 1+runiform()
         gen double y = rpoisson(exp(.3*x+off))
         replace y = 0 if g == `zero'
+        * ppmlhdfe refuses aweights (r(101)); with the same weights as
+        * pweights it gives the aweighted fit (parity.do, Section 7)
+        ppmlhdfe y x if _n <= 401 [pw=w], absorb(g) vce(cluster cl) offset(off)
+        local rN = e(N)
+        local rnc = e(N_clust)
+        matrix RB = e(b)
+        matrix RV = e(V)
+        tempvar rs
+        gen byte `rs' = e(sample)
         cppmlhdfe y x if _n <= 401 [aw=w], absorb(g) vce(cluster cl) offset(off)
-        assert e(N) == 380
-        assert e(sample) == (_n <= 400 & g != `zero')
+        assert e(N) == `rN' & e(N_clust) == `rnc'
+        assert e(sample) == `rs'
+        assert mreldif(RB, e(b)) < $PPML_SEP_TOL & mreldif(RV, e(V)) < $PPML_SEP_TOL
         matrix B = e(b)
         matrix V = e(V)
         local nc = e(N_clust)
@@ -37,16 +51,28 @@ capture noisily {
     gen double x = rnormal()
     gen y = (_n < 110)
     gen byte one = 1
+    * One retained cluster: ppmlhdfe posts a zero covariance (rc 0, every SE
+    * 0, as the one cluster's scores sum to zero); cppmlhdfe deliberately
+    * refuses the fit instead (r(459)), as creghdfe does with r(498).
+    quietly ppmlhdfe y x, absorb(g) vce(cluster one)
+    assert e(N_clust) == 1 & _se[x] == 0
     capture cppmlhdfe y x, absorb(g) vce(cluster one)
     assert _rc == 459
     * A deliberately large guard threshold must fail, not count retained rows
     * as repeatedly dropped. A subsequent ordinary fit must remain usable.
     capture cppmlhdfe y x, absorb(g) septolerance(10)
     assert _rc == 0
+    ppmlhdfe y x, absorb(g)
+    local rN = e(N)
+    local rsing = e(num_singletons)
+    local rsep = e(num_separated)
+    matrix RB = e(b)
+    tempvar rs
+    gen byte `rs' = e(sample)
     cppmlhdfe y x, absorb(g)
-    assert e(num_singletons) == 80
-    assert e(num_separated) == 0
-    assert e(sample) == (g <= 6)
+    assert e(N) == `rN' & e(num_singletons) == `rsing' & e(num_separated) == `rsep'
+    assert e(sample) == `rs'
+    assert mreldif(RB, e(b)) < $PPML_SEP_TOL
 }
 if _rc test_fail "S05/S06 PPML guards and recovery" "r(`=_rc')"
 else test_pass "S05/S06 PPML guards and recovery"
@@ -63,10 +89,11 @@ capture noisily {
     replace y = 0 if id == 5
     quietly ppmlhdfe y x, absorb(year id#c.t)
     local rN = e(N)
-    local rb = _b[x]
+    matrix RB = e(b)
+    matrix RV = e(V)
     quietly cppmlhdfe y x, absorb(year id#c.t)
     assert e(N) == `rN'
-    assert reldif(_b[x], `rb') < 1e-7
+    assert mreldif(RB, e(b)) < $PPML_SEP_TOL & mreldif(RV, e(V)) < $PPML_SEP_TOL
 }
 if _rc test_fail "slope-only absorbed terms are screened for separation, as ppmlhdfe" "r(`=_rc')"
 else test_pass "slope-only absorbed terms are screened for separation, as ppmlhdfe"
@@ -99,16 +126,15 @@ capture noisily {
     replace w = 3 in 272
     quietly ppmlhdfe y x d [fw=w], absorb(i t)
     local rN = e(N)
-    local rse = _se[x]
+    local rsing = e(num_singletons)
+    matrix RB = e(b)
+    matrix RV = e(V)
     quietly cppmlhdfe y x d [fw=w], absorb(i t)
-    assert e(N) == `rN' & e(num_singletons) == 0
-    assert reldif(_se[x], `rse') < 1e-7
+    assert e(N) == `rN' & e(num_singletons) == `rsing'
+    assert mreldif(RB, e(b)) < $PPML_SEP_TOL & mreldif(RV, e(V)) < $PPML_SEP_TOL
 }
 if _rc test_fail "fweight singletons on the separation refit, as ppmlhdfe" "r(`=_rc')"
 else test_pass "fweight singletons on the separation refit, as ppmlhdfe"
 
 print_summary "separation"
-if $TESTS_FAILED > 0 exit 9
-
-* Reached only after the complete component script.
     global CTOOLS_TEST_COMPLETE "checks"

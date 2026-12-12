@@ -1,7 +1,7 @@
 do "tests/stata/lib/validate_setup.do"
-set seed 58291
-
+do "tests/stata/lib/logged_output.do"
 do "tests/stata/lib/creplace_compare.do"
+set seed 58291
 
 foreach n in 0 1 31 100000 500000 1000000 {
     clear
@@ -83,8 +83,8 @@ quietly gen double x = 0
 foreach expr in "y + z" "y - z" "y * z" "y / z" "y / 0" "-y" "y * 0" "(y + z) - y" "y / 3" "y + z - y" "y * z / 3" "0 == 2 < 3" "y == z < 0" "y > z != 1" "y >= z <= 0" "16 / 4 / 2" "--y" {
     _cr_compare "x = `expr'"
 }
-foreach missing in . .a .b .c .d .e .f .g .h .i .j .k .l .m .n .o .p .q .r .s .t .u .v .w .x .y .z {
-    _cr_compare "x = `missing'"
+foreach code in "" `c(alpha)' {
+    _cr_compare "x = .`code'"
     _cr_compare "x = x + 0"
 }
 
@@ -119,9 +119,12 @@ _cr_compare "x = .z if source >= 10"
 quietly summarize source
 local mean = r(mean)
 creplace x = r(mean)
-assert x == `mean'
-assert r(mean) == `mean'
-test_pass "r() expression and preservation"
+capture noisily {
+    assert x == `mean'
+    assert r(mean) == `mean'
+}
+if _rc test_fail "r() expression and preservation" "r(`=_rc')"
+else test_pass "r() expression and preservation"
 
 * Dataset and estimation metadata are not collateral writes.
 quietly replace x = source * 2 + mod(time, 7)
@@ -131,39 +134,40 @@ quietly regress x source if time > 100
 local estimation_n = e(N)
 quietly gen byte sample = e(sample)
 creplace x = x + 2 if time > 200
-assert e(N) == `estimation_n'
-assert e(sample) == sample
-assert "`: variable label x'" == "Keep this label"
-assert "`: char x[custom]'" == "keep this characteristic"
-test_pass "estimation sample, labels and characteristics retained"
+capture noisily {
+    assert e(N) == `estimation_n'
+    assert e(sample) == sample
+    assert "`: variable label x'" == "Keep this label"
+    assert "`: char x[custom]'" == "keep this characteristic"
+}
+if _rc test_fail "estimation sample, labels and characteristics retained" "r(`=_rc')"
+else test_pass "estimation sample, labels and characteristics retained"
 drop sample
 tempfile unchanged
 quietly save "`unchanged'"
 creplace x = x
-assert c(changed) == 0
+capture assert c(changed) == 0
+local rc = _rc
 creplace x = 1 if 0
-assert c(changed) == 0
-test_pass "no-op does not mark data changed"
+capture assert c(changed) == 0
+if `rc' | _rc test_fail "no-op does not mark data changed" "data marked changed"
+else test_pass "no-op does not mark data changed"
 
 * Prove that the plugin recognizes and executes the acceleration path.
-local __cr_vars "time x source"
-local __cr_target "2"
-local __cr_type "double"
-local __cr_expr "source * 2 + 1"
-local __cr_if "source < ."
-local __cr_done 0
 _ctools_load
 program _cr_plugin, plugin using("`__ctools_plugin'")
-plugin call _cr_plugin time x source, "creplace"
-assert `__cr_done' == 1
-assert x == source * 2 + 1
-test_pass "streaming path executed"
-local __cr_expr "x[_n-1]"
-local __cr_done 0
-plugin call _cr_plugin time x source, "creplace"
-assert `__cr_done' == 0
-assert x == source * 2 + 1
-test_pass "unsupported grammar rejected before writes"
+capture noisily {
+    _cr_direct _cr_plugin time x source, target(2) expr(source * 2 + 1) where(source < .)
+    assert x == source * 2 + 1
+}
+if _rc test_fail "streaming path executed" "r(`=_rc')"
+else test_pass "streaming path executed"
+capture noisily {
+    _cr_direct _cr_plugin time x source, target(2) expr(x[_n-1]) where(source < .) done(0)
+    assert x == source * 2 + 1
+}
+if _rc test_fail "unsupported grammar rejected before writes" "r(`=_rc')"
+else test_pass "unsupported grammar rejected before writes"
 
 * Exhaustive operator-pair precedence. Direct calls deliberately exercise C
 * on a small fixture instead of taking the public small-dataset fallback.
@@ -175,19 +179,15 @@ quietly replace y = .a in 1
 quietly replace z = .z in 2
 quietly gen double x = 0
 quietly gen double reference = 0
-local __cr_vars "x y z"
-local __cr_target "1"
-local __cr_type "double"
-local __cr_if ""
 foreach op1 in + - * / == != ~= > < >= <= & | {
     foreach op2 in + - * / == != ~= > < >= <= & | {
-        local __cr_expr "y `op1' z `op2' 3"
-        quietly replace reference = `__cr_expr'
-        local __cr_done 0
-        plugin call _cr_plugin x y z, "creplace"
-        assert `__cr_done' == 1
-        assert x == reference
-        test_pass "operator pair `op1' `op2'"
+        quietly replace reference = y `op1' z `op2' 3
+        capture noisily {
+            _cr_direct _cr_plugin x y z, target(1) expr(y `op1' z `op2' 3)
+            assert x == reference
+        }
+        if _rc test_fail "operator pair `op1' `op2'" "r(`=_rc')"
+        else test_pass "operator pair `op1' `op2'"
     }
 }
 
@@ -208,28 +208,29 @@ if c(stata_version) >= 18 {
         }
         quietly frlink 1:1 id, frame(_cr_alias_source)
         fralias add ax af ai astr, from(_cr_alias_source)
-        foreach call in "ax=20" "af=20" "ai=20" "ax=ax+1 if id>1" "af=20 in 1/l, nopromote" {
-            capture replace `call'
+        capture noisily {
+            foreach call in "ax=20" "af=20" "ai=20" "ax=ax+1 if id>1" "af=20 in 1/l, nopromote" {
+                capture replace `call'
+                local native_rc = _rc
+                capture creplace `call'
+                assert _rc == `native_rc' & `native_rc' == 109
+            }
+            capture replace astr = "after"
             local native_rc = _rc
-            capture creplace `call'
+            capture creplace astr = "after"
             assert _rc == `native_rc' & `native_rc' == 109
+            assert ax==10 & af==10 & ai==10 & astr=="before"
+            frame _cr_alias_source: assert ax==10 & af==10 & ai==10 & astr=="before"
+            generate double writable = 0
+            creplace writable = ax + af
+            assert writable == 20
         }
-        capture replace astr = "after"
-        local native_rc = _rc
-        capture creplace astr = "after"
-        assert _rc == `native_rc' & `native_rc' == 109
-        assert ax==10 & af==10 & ai==10 & astr=="before"
-        frame _cr_alias_source: assert ax==10 & af==10 & ai==10 & astr=="before"
-        generate double writable = 0
-        creplace writable = ax + af
-        assert writable == 20
-        test_pass "frame alias targets refused; alias inputs supported at N=`n'"
+        if _rc test_fail "frame alias targets refused; alias inputs supported at N=`n'" "r(`=_rc')"
+        else test_pass "frame alias targets refused; alias inputs supported at N=`n'"
     }
     clear
     frame drop _cr_alias_source
 }
 
-global CTOOLS_TEST_COMPLETE "asserts"
-di "CREPLACE_PARITY_OK passed=$TESTS_PASSED"
-di "CREPLACE_PARITY_OK"
-exit
+print_summary "creplace parity"
+global CTOOLS_TEST_COMPLETE "checks"

@@ -1,25 +1,28 @@
 """High-dimensional fixed effects: sample, projections, bootstrap engines (C, no Stata)."""
 
-import os
 import platform
-import re
-import subprocess
 import tempfile
 from pathlib import Path
 
-from tests import ROOT
-from tests.harness.native import compile_native, harness, run_test, unit
+import pytest
+
+from tests.harness.native import (allocation_build, allocation_run, harness, memory_build, memory_run,
+                                  program_text, run_program, run_test)
+
+PARALLEL = pytest.mark.parametrize("parallel", [False, True], ids=["serial", "openmp"])
+# The OpenMP builds of the bootstrap engines, where OpenMP is available
+ENGINE = pytest.mark.parametrize("parallel", [False, pytest.param(True, marks=pytest.mark.skipif(
+    platform.system() == "Windows", reason="no OpenMP build on Windows"))], ids=["serial", "openmp"])
 
 
 def test_count_hdfe_native():
     """Distinct counting and standalone fixed-effect projection."""
-    source = (ROOT / "tests/c/hdfe/count_hdfe.c").read_text()
-    source = source.replace('#include "../support/alloc.h"', f'#include "{ROOT.as_posix()}/tests/c/support/alloc.h"')
     with tempfile.TemporaryDirectory(prefix="ctools-count-hdfe-") as tmp:
-        run_test(Path(tmp), "count_hdfe", source)
+        run_test(Path(tmp), "count_hdfe", harness("count_hdfe"))
 
 
-def test_creghdfe_columns_native():
+@PARALLEL
+def test_creghdfe_columns_native(parallel):
     """creghdfe's column preparation, bit for bit against the passes it replaces.
 
     Checks creghdfe's column preparation (means, total sums of squares, standard deviations,
@@ -29,17 +32,11 @@ def test_creghdfe_columns_native():
     matrices on either side of the size from which the stores bypass the cache, at both
     alignments.
     """
-    source = (ROOT / 'tests/c/hdfe/creghdfe_columns.c').read_text(encoding='utf-8')
-    source = source.replace(
-        '#include "../support/newcommands_mock.h"',
-        '#include "' + (ROOT / 'tests/c/support/newcommands_mock.h').as_posix() + '"',
-    )
-    with tempfile.TemporaryDirectory(prefix='ctools-creghdfe-columns-') as tmp:
-        for parallel in (False, True):
-            run_test(Path(tmp), 'creghdfe_columns_' + str(parallel), source, openmp=parallel)
+    run_program('ctools-creghdfe-columns-', 'creghdfe_columns', parallel)
 
 
-def test_hdfe_cancel_native():
+@PARALLEL
+def test_hdfe_cancel_native(parallel):
     """Cancellation tests, including OpenMP host-finished-first and nested teams.
 
     Runs deterministic host-poll cancellation tests with and without OpenMP. It checks weighted
@@ -47,13 +44,11 @@ def test_hdfe_cancel_native():
     bootstrap abort/cleanup, and successful reuse after cancellation. Only the calling thread
     may invoke the simulated host callback.
     """
-    source = (ROOT / 'tests/c/hdfe/hdfe_cancel.c').read_text()
-    with tempfile.TemporaryDirectory(prefix='ctools-hdfe-cancel-') as tmp:
-        for parallel in (False, True):
-            run_test(Path(tmp), 'hdfe_cancel_' + str(parallel), source, openmp=parallel)
+    run_program('ctools-hdfe-cancel-', 'hdfe_cancel', parallel)
 
 
-def test_hdfe_coef_native():
+@PARALLEL
+def test_hdfe_coef_native(parallel):
     """Coefficient-space fixed-effect projection against an independent reference.
 
     Holds every method of the coefficient-space projection (dense, conjugate gradients,
@@ -64,17 +59,11 @@ def test_hdfe_coef_native():
     allocation failure, and, with OpenMP, that 300,000-row designs give the same bits on one
     thread and on four.
     """
-    source = (ROOT / 'tests/c/hdfe/hdfe_coef.c').read_text(encoding='utf-8')
-    source = source.replace(
-        '#include "../support/newcommands_mock.h"',
-        '#include "' + (ROOT / 'tests/c/support/newcommands_mock.h').as_posix() + '"',
-    )
-    with tempfile.TemporaryDirectory(prefix='ctools-hdfe-coef-') as tmp:
-        for parallel in (False, True):
-            run_test(Path(tmp), 'hdfe_coef_' + str(parallel), source, openmp=parallel)
+    run_program('ctools-hdfe-coef-', 'hdfe_coef', parallel)
 
 
-def test_hdfe_grouped_native():
+@PARALLEL
+def test_hdfe_grouped_native(parallel):
     """One-pass projections on rows grouped by a fixed effect, bit for bit against the general
     passes.
 
@@ -89,26 +78,22 @@ def test_hdfe_grouped_native():
       separate passes: levels without rows, a level of 30,000 rows, one to three
       kept effects, and every arrangement of the row plan.
     """
-    source = (ROOT / 'tests/c/hdfe/hdfe_grouped.c').read_text(encoding='utf-8')
-    with tempfile.TemporaryDirectory(prefix='ctools-hdfe-grouped-') as tmp:
-        for parallel in (False, True):
-            run_test(Path(tmp), 'hdfe_grouped_' + str(parallel), source, openmp=parallel)
+    run_program('ctools-hdfe-grouped-', 'hdfe_grouped', parallel)
 
 
-def test_hdfe_missing_native():
+@PARALLEL
+def test_hdfe_missing_native(parallel):
     """Parallel missing screening and stable in-place compaction contracts.
 
     Also checks columns whose load recorded their missing values (stata_variable.missing_state):
     the result must not change, and a column recorded as free of missing values must need no
     allocation.
     """
-    source = (ROOT / "tests/c/hdfe/hdfe_missing.c").read_text(encoding="utf-8")
-    with tempfile.TemporaryDirectory(prefix="ctools-hdfe-missing-") as tmp:
-        for parallel in (False, True):
-            run_test(Path(tmp), "hdfe_missing_" + str(parallel), source, openmp=parallel)
+    run_program("ctools-hdfe-missing-", "hdfe_missing", parallel)
 
 
-def test_hdfe_numerics_native():
+@PARALLEL
+def test_hdfe_numerics_native(parallel):
     """Weak FE connections must not be certified as converged by a zero CG step.
 
     Checks weak-connection breakdown, healthy small CG steps, fully absorbed columns, and
@@ -119,28 +104,22 @@ def test_hdfe_numerics_native():
     benchmarks/creghdfe_numerics.do; select each build with CTOOLS_TEST_PLUGIN_DIR in a fresh
     Stata process.
     """
-    source = (ROOT / 'tests/c/hdfe/hdfe_numerics.c').read_text(encoding='utf-8')
-    with tempfile.TemporaryDirectory(prefix='ctools-hdfe-numerics-') as tmp:
-        for parallel in (False, True):
-            run_test(Path(tmp), 'hdfe_numerics_' + str(parallel), source, openmp=parallel)
+    run_program('ctools-hdfe-numerics-', 'hdfe_numerics', parallel)
 
 
-def test_hdfe_paths_native():
+@PARALLEL
+def test_hdfe_paths_native(parallel):
     """Analytic HDFE slope projections and detailed metadata contracts.
 
     Checks analytically constructed weighted/unweighted slope residuals, orthogonality,
     idempotence, complete native metadata, nesting, disconnected groups, singleton removal,
     extreme scaling, and pool/thread counts.
     """
-    source=(ROOT/'tests/c/hdfe/hdfe_paths.c').read_text(encoding='utf-8')
-    source=source.replace('#include "../support/newcommands_mock.h"',
-        '#include "'+(ROOT/'tests/c/support/newcommands_mock.h').as_posix()+'"')
-    with tempfile.TemporaryDirectory(prefix='ctools-hdfe-paths-') as tmp:
-        for parallel in (False,True):
-            run_test(Path(tmp),'hdfe_paths_'+str(parallel),source,openmp=parallel)
+    run_program('ctools-hdfe-paths-', 'hdfe_paths', parallel)
 
 
-def test_hdfe_rounding_native():
+@PARALLEL
+def test_hdfe_rounding_native(parallel):
     """Row-space conjugate gradient at the rounding of a column far from zero.
 
     Checks the row-space conjugate gradient at the rounding of its input: columns with a level
@@ -150,13 +129,11 @@ def test_hdfe_rounding_native():
     iteration where the rounding is not reached, the same bits on one and four threads, and
     r(430) when one iteration is not enough.
     """
-    source = (ROOT / 'tests/c/hdfe/hdfe_rounding.c').read_text(encoding='utf-8')
-    with tempfile.TemporaryDirectory(prefix='ctools-hdfe-rounding-') as tmp:
-        for parallel in (False, True):
-            run_test(Path(tmp), 'hdfe_rounding_' + str(parallel), source, openmp=parallel)
+    run_program('ctools-hdfe-rounding-', 'hdfe_rounding', parallel)
 
 
-def test_hdfe_sample_parallel_native():
+@PARALLEL
+def test_hdfe_sample_parallel_native(parallel):
     """Parallel FE remap, factor renumbering, components and nesting contracts.
 
     Runs the HDFE sample construction in parallel row blocks and serially, on dense, negative,
@@ -168,10 +145,7 @@ def test_hdfe_sample_parallel_native():
     match a rank-based union-find on disconnected designs, and the nesting check must agree. It
     also checks that every path runs serially inside a parallel region.
     """
-    source = (ROOT / "tests/c/hdfe/hdfe_sample_parallel.c").read_text(encoding="utf-8")
-    with tempfile.TemporaryDirectory(prefix="ctools-hdfe-sample-") as tmp:
-        for parallel in (False, True):
-            run_test(Path(tmp), "hdfe_sample_parallel_" + str(parallel), source, openmp=parallel)
+    run_program("ctools-hdfe-sample-", "hdfe_sample_parallel", parallel)
 
 
 # The second set of thresholds takes the paths the first (the file's own)
@@ -192,7 +166,10 @@ OTHER = (
 )
 
 
-def test_hdfe_sample_ordered_native():
+@pytest.mark.parametrize("variant, parallel, thresholds", [("False", False, ""), ("True", True, ""),
+                                                          ("other", True, OTHER)],
+                         ids=["serial", "openmp", "other"])
+def test_hdfe_sample_ordered_native(variant, parallel, thresholds):
     """HDFE sample construction that shares its steps' work, against a reference.
 
     Runs the sample construction whose steps share their work (hdfe_load_factors_ordered,
@@ -202,133 +179,52 @@ def test_hdfe_sample_ordered_native():
     first appearance among them, and the rows and weights per level summed in row order. It also
     checks the load's first rows and single-row levels. Small thresholds let a few hundred rows
     reach the row blocks, the singleton step's counting pass and its fallback to counting every
-    level, the in-place shift of levels over dropped rows, and both parallel counts; a second
-    build uses other thresholds. It also drops arbitrary rows through keep flags
+    level, the in-place shift of levels over dropped rows, and both parallel counts; the
+    "other" build uses other thresholds. It also drops arbitrary rows through keep flags
     (hdfe_singletons_from_keep, listed and not), compares the factors with hdfe_build_factors on
     the same flags, and checks that ppml_fe_sample_is_whole returns true exactly when PPML
     sample selection removes no row.
     """
-    source = (ROOT / "tests/c/hdfe/hdfe_sample_ordered.c").read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory(prefix="ctools-hdfe-ordered-") as tmp:
-        for parallel in (False, True):
-            run_test(Path(tmp), "hdfe_sample_ordered_" + str(parallel), source, openmp=parallel)
-        run_test(Path(tmp), "hdfe_sample_ordered_other", OTHER + source, openmp=True)
+        run_test(Path(tmp), "hdfe_sample_ordered_" + variant, thresholds + harness("hdfe_sample_ordered"),
+                 openmp=parallel)
 
 
-def test_bootstrap_engine_native():
+@ENGINE
+def test_bootstrap_engine_native(parallel):
     """Bootstrap draws (bsample fixtures from Stata), scheduling and summaries."""
     with tempfile.TemporaryDirectory(prefix="ctools-boot-") as tmp:
-        run_test(Path(tmp), "boot_engine", harness("boot_engine"), ["hdfe/hdfe_boot.c"])
-        # The scheduler's parallel path, where OpenMP is available
-        if platform.system() != "Windows":
-            run_test(
-                Path(tmp), "boot_engine_omp", harness("boot_engine"), ["hdfe/hdfe_boot.c"],
-                openmp=True,
-            )
+        run_test(Path(tmp), "boot_engine" + ("_omp" if parallel else ""), harness("boot_engine"),
+                 ["hdfe/hdfe_boot.c"], openmp=parallel)
 
 
-def test_wild_engine_native():
+@ENGINE
+def test_wild_engine_native(parallel):
     """Wild-bootstrap statistics against a direct computation, enumeration, inversion."""
     with tempfile.TemporaryDirectory(prefix="ctools-wild-") as tmp:
-        run_test(Path(tmp), "wild_engine", harness("wild_engine"), ["hdfe/hdfe_wild.c"])
-        # The replicate loops' parallel paths, where OpenMP is available
-        if platform.system() != "Windows":
-            run_test(
-                Path(tmp), "wild_engine_omp", harness("wild_engine"), ["hdfe/hdfe_wild.c"],
-                openmp=True,
-            )
+        run_test(Path(tmp), "wild_engine" + ("_omp" if parallel else ""), harness("wild_engine"),
+                 ["hdfe/hdfe_wild.c"], openmp=parallel)
 
 
-def test_hdfe_failures_native():
-    FIXTURES = ROOT / "tests/c/support"
-    apple = platform.system() == "Darwin"
-    env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0", UBSAN_OPTIONS="halt_on_error=1")
+def test_bins_hdfe_failures_native():
+    """Batch HDFE (memory_bins_hdfe.c): dummy-OLS parity, weighted orthogonality, column order,
+    iteration limits, and every allocation failure."""
     with tempfile.TemporaryDirectory(prefix="ctools-hdfe-failures-") as tmp:
-
-        def build(name):
-            binary = Path(tmp) / name
-            flags = (
-                ["-DSYSTEM=APPLEMAC", "-Wl,-dead_strip"]
-                if apple
-                else [
-                    "-DSYSTEM=OPUNIX",
-                    "-ffunction-sections",
-                    "-fdata-sections",
-                    "-Wl,--gc-sections",
-                ]
-            )
-            compile_native(
-                [
-                    os.environ.get("CC", "/usr/bin/clang" if apple else "cc"),
-                    "-std=gnu11",
-                    "-O1",
-                    "-g",
-                    "-fno-fast-math",
-                    "-ffp-contract=off",
-                    "-fsanitize=" + os.environ.get("CTOOLS_SANITIZERS", "address,undefined"),
-                    "-I",
-                    str(ROOT / "src"),
-                    "-I",
-                    str(FIXTURES),
-                    *flags,
-                    str(unit(Path(tmp), "memory_" + name)),
-                    "-lm",
-                    "-pthread",
-                    "-o",
-                    str(binary),
-                ],
-                check=True,
-                capture_output=True,
-                text=True,
-                cwd=ROOT,
-            )
-            return binary
-
-        def run(binary, *args):
-            result = subprocess.run(
-                [str(binary), *map(str, args)],
-                stdout=subprocess.PIPE,
-                text=True,
-                env=env,
-                timeout=30,
-            )
-            if result.returncode:
-                print(result.stdout, flush=True)
-                result.check_returncode()
-            return int(re.search("allocations=(\\d+)", result.stdout)[1])
-
-        iv = build("iv")
+        bins = allocation_build(tmp, "bins_hdfe")
         cases = 0
-        for variant in [(0, 0, 0), (1, 0, 1), (0, 1, 1), (1, 1, 1)]:
-            count = run(iv, 0, *variant)
-            for failure in range(1, count + 1):
-                run(iv, failure, *variant)
-                cases += 1
-            print(
-                f"PASS IV {variant}: {count} allocation failures, estimates and recovery",
-                flush=True,
-            )
-        for save in (1, 2):
-            run(iv, 0, 0, 0, 0, save)
-            cases += 1
-        for missing in (
-            "__civreghdfe_has_cluster2",
-            "__civreghdfe_tolerance",
-            "__civreghdfe_center",
-        ):
-            run(iv, 0, 0, 0, 0, 0, missing)
-            cases += 1
-        print("PASS IV: failed scalar saves and unset configuration scalars are errors", flush=True)
-        bins = build("bins_hdfe")
         for weighted in (0, 1):
             for first in (0, 1, 2):
-                run(bins, 0, weighted, first)
-            count = run(bins, 0, weighted)
+                allocation_run(bins, 0, weighted, first)
+            count = allocation_run(bins, 0, weighted)
+            # about half the 47 and 51 allocations counted on Windows (MinGW)
+            assert count >= 23, f"batch HDFE weighted={weighted}: {count} allocations, expected at least 23"
             for failure in range(1, count + 1):
-                run(bins, failure, weighted)
+                # the run reached the allocation that failed
+                assert allocation_run(bins, failure, weighted) >= failure, (weighted, failure)
                 cases += 1
             for maxiter in (0, 1):
-                run(bins, 0, weighted, 0, maxiter)
+                allocation_run(bins, 0, weighted, 0, maxiter)
+        assert cases >= 46, f"{cases} fault injections"
         print(
             f"PASS batch HDFE: dummy-OLS parity, weighted orthogonality, column order, iteration limits; {cases} fault injections",
             flush=True,
@@ -343,10 +239,12 @@ def test_hdfe_state_buffers_native():
     slot, with eager and lazy solver vectors, under the column cap, and after every
     allocation failure.
     """
-    source = (ROOT / "tests/c/hdfe/state_buffers.c").read_text(encoding="utf-8")
-    source = source.replace(
-        '#include "../support/alloc.h"',
-        '#include "' + (ROOT / "tests/c/support/alloc.h").as_posix() + '"',
-    )
     with tempfile.TemporaryDirectory(prefix="ctools-hdfe-state-buffers-") as tmp:
-        run_test(Path(tmp), "state_buffers", source)
+        # The program's text, not an #include: the compile stays the one it was.
+        run_test(Path(tmp), "state_buffers", program_text("state_buffers"))
+
+
+def test_memory_remap_native():
+    with tempfile.TemporaryDirectory(prefix="ctools-memory-safety-") as tmp:
+        memory_run(memory_build(tmp, "remap"))
+        print("remap: passed", flush=True)

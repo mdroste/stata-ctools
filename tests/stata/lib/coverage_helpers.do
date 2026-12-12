@@ -713,7 +713,7 @@ program define coverage_display
     log close `candidate_handle'
     mata: ref_display=coverage_read_bytes(st_local("reference_log")+".log")
     mata: got_display=coverage_read_bytes(st_local("candidate_log")+".log")
-    mata: st_local("logs_present",strofreal(length(ref_display)==1 & length(got_display)==1))
+    mata: st_local("logs_present",strofreal(strlen(ref_display)>0 & strlen(got_display)>0))
     if !`logs_present' {
         capture erase "`reference_log'.log"
         capture erase "`candidate_log'.log"

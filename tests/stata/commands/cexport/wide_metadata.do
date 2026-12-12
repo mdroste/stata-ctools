@@ -1,4 +1,4 @@
-/* Regression contracts for the 21 SEP24_ASTRA_AUDIT findings. */
+/* cexport of wide data, long names and metadata. */
 do tests/stata/lib/validate_setup.do
 capture erase "temp/space threads(2) name.csv"
 capture erase "temp/space threads(2) name.xlsx"
@@ -25,5 +25,4 @@ capture noisily {
 if _rc test_fail "A13 complete wide export metadata" "r(`=_rc')"
 else test_pass "A13 complete wide export metadata"
 print_summary "wide_metadata"
-if $TESTS_FAILED > 0 exit 9
     global CTOOLS_TEST_COMPLETE "checks"

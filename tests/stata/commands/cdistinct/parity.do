@@ -165,91 +165,101 @@ gen byte g = mod(_n,3)
 local stopped 0
 local hidden 0
 local shown 0
-foreach keys in "x" "s" "x s" {
-    foreach missing in "" "missing" {
-        foreach joint in "" "joint" {
-            foreach selection in "" "if g==1" "in 17/901" "if 0" {
-                foreach filter in "" "minimum(0)" "minimum(8)" "maximum(7)" "minimum(14) maximum(0)" {
-                    * Freeze the row restriction before the reference sorts each
-                    * variable. distinct re-evaluates in after those sorts.
-                    tempvar selected
-                    mark `selected' `selection'
-                    capture distinct `keys' if `selected', `missing' `joint' `filter'
-                    local rc = _rc
-                    local n = r(N)
-                    local d = r(ndistinct)
-                    drop `selected'
-                    capture cdistinct `keys' `selection', `missing' `joint' `filter' threads(1)
-                    assert _rc == `rc'
-                    if !`rc' {
-                        assert r(N)==`n' & r(ndistinct)==`d'
-                        if "`selection'" != "if 0" & `d' == 0 local ++hidden
-                        if `d' > 0 local ++shown
+capture {
+    foreach keys in "x" "s" "x s" {
+        foreach missing in "" "missing" {
+            foreach joint in "" "joint" {
+                foreach selection in "" "if g==1" "in 17/901" "if 0" {
+                    foreach filter in "" "minimum(0)" "minimum(8)" "maximum(7)" "minimum(14) maximum(0)" {
+                        * Freeze the row restriction before the reference sorts each
+                        * variable. distinct re-evaluates in after those sorts.
+                        tempvar selected
+                        mark `selected' `selection'
+                        capture distinct `keys' if `selected', `missing' `joint' `filter'
+                        local rc = _rc
+                        local n = r(N)
+                        local d = r(ndistinct)
+                        drop `selected'
+                        capture cdistinct `keys' `selection', `missing' `joint' `filter' threads(1)
+                        assert _rc == `rc'
+                        if !`rc' {
+                            assert r(N)==`n' & r(ndistinct)==`d'
+                            if "`selection'" != "if 0" & `d' == 0 local ++hidden
+                            if `d' > 0 local ++shown
+                        }
+                        else {
+                            assert `rc' == 2000 & "`joint'" != "" & "`selection'" == "if 0"
+                            local ++stopped
+                        }
+                        assert order==_n
                     }
-                    else {
-                        assert `rc' == 2000 & "`joint'" != "" & "`selection'" == "if 0"
-                        local ++stopped
-                    }
-                    assert order==_n
                 }
             }
         }
     }
+    * The loop must have met each outcome: counts returned, zeros returned because
+    * minimum() or maximum() hid every row, and joint stopped by no observations.
+    assert `shown' > 0 & `hidden' > 0 & `stopped' == 30
 }
-* The loop must have met each outcome: counts returned, zeros returned because
-* minimum() or maximum() hid every row, and joint stopped by no observations.
-assert `shown' > 0 & `hidden' > 0 & `stopped' == 30
-test_pass "distinct oracle: numeric, string, joint, missing, if and in"
+if _rc test_fail "distinct oracle: numeric, string, joint, missing, if and in" "r(`=_rc')"
+else test_pass "distinct oracle: numeric, string, joint, missing, if and in"
 
-cdistinct x s, missing joint threads(4)
-local n=r(N)
-local d=r(ndistinct)
-cdistinct x s, missing joint threads(1)
-assert r(N)==`n' & r(ndistinct)==`d' & `d' > 0
-* Results are those of the last variable while any row is shown, and zero
-* once minimum() and maximum() leave no row to show.
-cdistinct x s, minimum(8)
-assert r(N)==4783 & r(ndistinct)==7
-cdistinct s x, minimum(8)
-assert r(ndistinct)==13
-cdistinct x s, minimum(14)
-assert r(N)==0 & r(ndistinct)==0
-cdistinct x s, joint maximum(7)
-assert r(N)==0 & r(ndistinct)==0
-test_pass "minimum and maximum hide rows; results are zero only when no row is shown; thread parity"
+capture {
+    cdistinct x s, missing joint threads(4)
+    local n=r(N)
+    local d=r(ndistinct)
+    cdistinct x s, missing joint threads(1)
+    assert r(N)==`n' & r(ndistinct)==`d' & `d' > 0
+    * Results are those of the last variable while any row is shown, and zero
+    * once minimum() and maximum() leave no row to show.
+    cdistinct x s, minimum(8)
+    assert r(N)==4783 & r(ndistinct)==7
+    cdistinct s x, minimum(8)
+    assert r(ndistinct)==13
+    cdistinct x s, minimum(14)
+    assert r(N)==0 & r(ndistinct)==0
+    cdistinct x s, joint maximum(7)
+    assert r(N)==0 & r(ndistinct)==0
+}
+if _rc test_fail "minimum and maximum hide rows; results are zero only when no row is shown; thread parity" "r(`=_rc')"
+else test_pass "minimum and maximum hide rows; results are zero only when no row is shown; thread parity"
 
-sort g order
-noisily _cd_same "by prefix" "by g: distinct x s, sort(distinct descending)" ///
-    "by g: cdistinct x s, sort(distinct descending)"
-noisily _cd_same "by prefix, joint" "by g: distinct x s, joint missing" "by g: cdistinct x s, joint missing"
-noisily _cd_same "by prefix, joint, a group without observations" ///
-    "by g: distinct x s if g != 1, joint" "by g: cdistinct x s if g != 1, joint"
-sort order
-cdistinct
-assert r(N)==_N
-capture cdistinct x, threads(-1)
-assert _rc==198
-capture cdistinct x, threads(257)
-assert _rc==198
-clear
-set obs 0
-gen x=.
-* With no observations in memory distinct stops with r(111), naming a temporary
-* variable that by: never created. cdistinct does what both do after if 0.
-capture distinct x
-assert _rc==111
-noisily _cd_output cdistinct x
-assert r(rc)==0 & r(N)==0 & r(ndistinct)==0
-assert `"`r(text)'"' == "note: no distinct values satisfy specification;"
-noisily _cd_output cdistinct x, minimum(0)
-assert r(rc)==0 & r(N)==0 & r(ndistinct)==0
-_cd_rows `"`r(text)'"'
-assert "`r(names)'" == "x"
-noisily _cd_same "empty data, joint" "distinct x, joint" "cdistinct x, joint"
-capture cdistinct x, joint
-assert _rc==2000
-test_pass "by prefix, default varlist, validation and empty data"
+capture {
+    sort g order
+    noisily _cd_same "by prefix" "by g: distinct x s, sort(distinct descending)" ///
+        "by g: cdistinct x s, sort(distinct descending)"
+    noisily _cd_same "by prefix, joint" "by g: distinct x s, joint missing" "by g: cdistinct x s, joint missing"
+    noisily _cd_same "by prefix, joint, a group without observations" ///
+        "by g: distinct x s if g != 1, joint" "by g: cdistinct x s if g != 1, joint"
+    sort order
+    cdistinct
+    assert r(N)==_N
+    capture cdistinct x, threads(-1)
+    assert _rc==198
+    capture cdistinct x, threads(257)
+    assert _rc==198
+    clear
+    set obs 0
+    gen x=.
+    * With no observations in memory distinct stops with r(111), naming a temporary
+    * variable that by: never created. cdistinct does what both do after if 0.
+    capture distinct x
+    assert _rc==111
+    noisily _cd_output cdistinct x
+    assert r(rc)==0 & r(N)==0 & r(ndistinct)==0
+    assert `"`r(text)'"' == "note: no distinct values satisfy specification;"
+    noisily _cd_output cdistinct x, minimum(0)
+    assert r(rc)==0 & r(N)==0 & r(ndistinct)==0
+    _cd_rows `"`r(text)'"'
+    assert "`r(names)'" == "x"
+    noisily _cd_same "empty data, joint" "distinct x, joint" "cdistinct x, joint"
+    capture cdistinct x, joint
+    assert _rc==2000
+}
+if _rc test_fail "by prefix, default varlist, validation and empty data" "r(`=_rc')"
+else test_pass "by prefix, default varlist, validation and empty data"
 
+local failed_before = $TESTS_FAILED
 * Compare everything printed with distinct: the table, the note and the
 * messages. Every variable has its own number of distinct values and of
 * nonmissing values, so that no sort() below meets a tie.
@@ -268,120 +278,134 @@ foreach options in "" "abbrev(5)" "abbrev(32)" "abbrev(3)" "abbrev(10)" "abbrev(
     "missing width(12) abbrev(8) minimum(3) maximum(6)" {
     noisily _cd_same "table: `options'" "distinct `all', `options'" "cdistinct `all', `options'"
 }
-test_pass "table layout, abbrev(), width(), minimum(), maximum() and the note match distinct"
+if $TESTS_FAILED == `failed_before' test_pass "table layout, abbrev(), width(), minimum(), maximum() and the note match distinct"
+else test_fail "table layout, abbrev(), width(), minimum(), maximum() and the note match distinct" "`=$TESTS_FAILED-`failed_before'' comparisons above differ"
 
-foreach options in "sort(alpha)" "sort(alpha descending)" "sort(a de)" "sort(distinct)" ///
-    "sort(distinct descending)" "sort(di desc)" "sort(total)" "sort(t des)" "sort(descending total)" ///
-    "sort" "sort sort(descending)" "sort sort(distinct)" "sort(DIST DESC)" "sort(distinct) minimum(4)" ///
-    "sort(total descending) maximum(5) abbrev(6)" "sort2(alpha)" {
-    noisily _cd_same "sorted table: `options'" "distinct `all', `options'" "cdistinct `all', `options'"
+capture {
+    foreach options in "sort(alpha)" "sort(alpha descending)" "sort(a de)" "sort(distinct)" ///
+        "sort(distinct descending)" "sort(di desc)" "sort(total)" "sort(t des)" "sort(descending total)" ///
+        "sort" "sort sort(descending)" "sort sort(distinct)" "sort(DIST DESC)" "sort(distinct) minimum(4)" ///
+        "sort(total descending) maximum(5) abbrev(6)" "sort2(alpha)" {
+        noisily _cd_same "sorted table: `options'" "distinct `all', `options'" "cdistinct `all', `options'"
+    }
+    foreach options in "sort(d)" "sort(x)" "sort(alpha total)" "sort(descending)" "sort(alphas)" ///
+        "sort sort(total)" "sort(distinct alpha descending)" "sort(de d)" {
+        noisily _cd_same "sort() refused: `options'" "distinct `all', `options'" "cdistinct `all', `options'"
+        capture cdistinct `all', `options'
+        assert _rc == 198
+    }
 }
-foreach options in "sort(d)" "sort(x)" "sort(alpha total)" "sort(descending)" "sort(alphas)" ///
-    "sort sort(total)" "sort(distinct alpha descending)" "sort(de d)" {
-    noisily _cd_same "sort() refused: `options'" "distinct `all', `options'" "cdistinct `all', `options'"
-    capture cdistinct `all', `options'
-    assert _rc == 198
-}
-test_pass "sort() orders rows, and its errors, as distinct does"
+if _rc test_fail "sort() orders rows, and its errors, as distinct does" "r(`=_rc')"
+else test_pass "sort() orders rows, and its errors, as distinct does"
 
-foreach options in "joint" "joint missing" "joint minimum(100)" "joint maximum(3)" "joint sort(x)" ///
-    "joint sort(descending)" "joint abbrev(5) width(20)" "joint minimum(60) maximum(1)" {
-    noisily _cd_same "joint table: `options'" "distinct `all', `options'" "cdistinct `all', `options'"
+capture {
+    foreach options in "joint" "joint missing" "joint minimum(100)" "joint maximum(3)" "joint sort(x)" ///
+        "joint sort(descending)" "joint abbrev(5) width(20)" "joint minimum(60) maximum(1)" {
+        noisily _cd_same "joint table: `options'" "distinct `all', `options'" "cdistinct `all', `options'"
+    }
+    noisily _cd_same "no observations" "distinct `all' if 0" "cdistinct `all' if 0"
+    noisily _cd_same "no observations, minimum(0)" "distinct `all' if 0, minimum(0) sort(alpha)" ///
+        "cdistinct `all' if 0, minimum(0) sort(alpha)"
+    noisily _cd_same "no observations, joint" "distinct `all' if 0, joint" "cdistinct `all' if 0, joint"
+    capture cdistinct `all' if 0, joint
+    assert _rc == 2000
+    noisily _cd_same "if" "distinct `all' if short == 1" "cdistinct `all' if short == 1"
+    noisily _cd_same "one variable" "distinct Zeta" "cdistinct Zeta"
+    noisily _cd_same "repeated variable" "distinct Zeta short Zeta" "cdistinct Zeta short Zeta"
+    foreach options in "abbrev(x)" "minimum(1.5)" "width(a)" "nosuchoption" {
+        noisily _cd_same "syntax error: `options'" "distinct `all', `options'" "cdistinct `all', `options'"
+    }
 }
-noisily _cd_same "no observations" "distinct `all' if 0" "cdistinct `all' if 0"
-noisily _cd_same "no observations, minimum(0)" "distinct `all' if 0, minimum(0) sort(alpha)" ///
-    "cdistinct `all' if 0, minimum(0) sort(alpha)"
-noisily _cd_same "no observations, joint" "distinct `all' if 0, joint" "cdistinct `all' if 0, joint"
-capture cdistinct `all' if 0, joint
-assert _rc == 2000
-noisily _cd_same "if" "distinct `all' if short == 1" "cdistinct `all' if short == 1"
-noisily _cd_same "one variable" "distinct Zeta" "cdistinct Zeta"
-noisily _cd_same "repeated variable" "distinct Zeta short Zeta" "cdistinct Zeta short Zeta"
-foreach options in "abbrev(x)" "minimum(1.5)" "width(a)" "nosuchoption" {
-    noisily _cd_same "syntax error: `options'" "distinct `all', `options'" "cdistinct `all', `options'"
-}
-test_pass "joint table, no observations and syntax errors match distinct"
+if _rc test_fail "joint table, no observations and syntax errors match distinct" "r(`=_rc')"
+else test_pass "joint table, no observations and syntax errors match distinct"
 
 * verbose prints distinct's output, then one timing breakdown laid out as in
 * the other ctools commands, whose plugin rows add up the calls (one per
 * variable, or one for joint). r(), s() and the scalars in memory are as
 * without verbose.
-noisily _cd_output distinct `all', sort(distinct)
-local want `"`r(text)'"'
-noisily _cd_output cdistinct `all', sort(distinct) verbose threads(2)
-assert `"`r(text)'"' == `"`want'"' & r(timing) == 1 & r(early) == 0
-local block `"`r(block)'"'
-foreach row in ";-------------------------------------------------------;cdistinct timing breakdown:;" ///
-    ";  C plugin internals:;    Argument parsing: " ";    Data load: " ";    Count values: " ///
-    ";    Memory cleanup: " ";    C plugin total: " ";  Stata overhead:;    Pre-plugin setup: " ///
-    ";    Plugin call overhead: " ";    Display output: " ";    Stata overhead total: " ///
-    ";    Wall clock total: " ";  Plugin calls:             6;" ";  Thread diagnostics:;" {
-    assert strpos(`"`block'"', "`row'")
+capture {
+    noisily _cd_output distinct `all', sort(distinct)
+    local want `"`r(text)'"'
+    noisily _cd_output cdistinct `all', sort(distinct) verbose threads(2)
+    assert `"`r(text)'"' == `"`want'"' & r(timing) == 1 & r(early) == 0
+    local block `"`r(block)'"'
+    foreach row in ";-------------------------------------------------------;cdistinct timing breakdown:;" ///
+        ";  C plugin internals:;    Argument parsing: " ";    Data load: " ";    Count values: " ///
+        ";    Memory cleanup: " ";    C plugin total: " ";  Stata overhead:;    Pre-plugin setup: " ///
+        ";    Plugin call overhead: " ";    Display output: " ";    Stata overhead total: " ///
+        ";    Wall clock total: " ";  Plugin calls:             6;" ";  Thread diagnostics:;" {
+        assert strpos(`"`block'"', "`row'")
+    }
+    noisily _cd_output distinct `all', joint
+    local want `"`r(text)'"'
+    noisily _cd_output cdistinct `all', joint verbose
+    assert `"`r(text)'"' == `"`want'"' & r(timing) == 1 & r(early) == 0
+    assert strpos(`"`r(block)'"', ";  Plugin calls:             1;")
+    noisily _cd_output distinct `all', minimum(999)
+    local want `"`r(text)'"'
+    noisily _cd_output cdistinct `all', minimum(999) verbose
+    assert `"`r(text)'"' == `"`want'"' & r(timing) == 1
+    quietly cdistinct `all', sort(alpha)
+    local want_s `"`s(result)'"'
+    local want_r `"`r(N)' `r(ndistinct)'"'
+    local scalars : all scalars
+    quietly cdistinct `all', sort(alpha) verbose
+    assert `"`s(result)'"' == `"`want_s'"' & `"`r(N)' `r(ndistinct)'"' == `"`want_r'"'
+    assert `"`: all scalars'"' == `"`scalars'"'
+    * distinct leaves its table behind as Mata globals; cdistinct creates none.
+    capture mata: mata drop mout
+    capture mata: mata drop ndistinct
+    capture mata: mata drop ntotal
+    mata: st_local("before", strofreal(rows(direxternal("*"))))
+    cdistinct `all', sort(total descending)
+    cdistinct `all', joint
+    mata: st_local("after", strofreal(rows(direxternal("*"))))
+    assert `before' == `after'
 }
-noisily _cd_output distinct `all', joint
-local want `"`r(text)'"'
-noisily _cd_output cdistinct `all', joint verbose
-assert `"`r(text)'"' == `"`want'"' & r(timing) == 1 & r(early) == 0
-assert strpos(`"`r(block)'"', ";  Plugin calls:             1;")
-noisily _cd_output distinct `all', minimum(999)
-local want `"`r(text)'"'
-noisily _cd_output cdistinct `all', minimum(999) verbose
-assert `"`r(text)'"' == `"`want'"' & r(timing) == 1
-quietly cdistinct `all', sort(alpha)
-local want_s `"`s(result)'"'
-local want_r `"`r(N)' `r(ndistinct)'"'
-local scalars : all scalars
-quietly cdistinct `all', sort(alpha) verbose
-assert `"`s(result)'"' == `"`want_s'"' & `"`r(N)' `r(ndistinct)'"' == `"`want_r'"'
-assert `"`: all scalars'"' == `"`scalars'"'
-* distinct leaves its table behind as Mata globals; cdistinct creates none.
-capture mata: mata drop mout
-capture mata: mata drop ndistinct
-capture mata: mata drop ntotal
-mata: st_local("before", strofreal(rows(direxternal("*"))))
-cdistinct `all', sort(total descending)
-cdistinct `all', joint
-mata: st_local("after", strofreal(rows(direxternal("*"))))
-assert `before' == `after'
-test_pass "verbose timing placement; no Mata globals are created"
+if _rc test_fail "verbose timing placement; no Mata globals are created" "r(`=_rc')"
+else test_pass "verbose timing placement; no Mata globals are created"
 
 * Rows that tie on the sort key. distinct orders them at random (Mata's
 * order() breaks ties with the sort generator), so only the rows as a set can
 * be compared with it; cdistinct keeps them in the order of varlist.
-clear
-set obs 24
-gen byte a = mod(_n,2)
-gen byte b = mod(_n,3)
-gen byte c = mod(_n,2) + 5
-gen byte d = mod(_n,3) + 5
-gen byte e = mod(_n,4)
-foreach options in "sort(distinct)" "sort(distinct descending)" "sort(total)" "sort(total descending)" {
-    noisily _cd_output distinct a b c d e, `options'
-    local want `"`r(text)'"'
-    local want_n = r(N)
-    local want_d = r(ndistinct)
-    noisily _cd_output cdistinct a b c d e, `options'
-    local got `"`r(text)'"'
-    assert r(N) == `want_n' & r(ndistinct) == `want_d'
-    mata: st_local("same", strofreal(sort(tokens(st_local("want"), ";")', 1) == sort(tokens(st_local("got"), ";")', 1)))
-    assert `same'
-    _cd_rows `"`got'"'
-    if "`options'" == "sort(distinct)" assert "`r(names)'" == "a c b d e"
-    else if "`options'" == "sort(distinct descending)" assert "`r(names)'" == "e b d a c"
-    else assert "`r(names)'" == "a b c d e"
-    * distinct keeps the keys in order too, whatever it does within a tie
-    _cd_rows `"`want'"'
-    if "`options'" == "sort(distinct)" assert inlist(word("`r(names)'", 1), "a", "c") & word("`r(names)'", 5) == "e"
-    if "`options'" == "sort(distinct descending)" assert word("`r(names)'", 1) == "e"
+capture {
+    clear
+    set obs 24
+    gen byte a = mod(_n,2)
+    gen byte b = mod(_n,3)
+    gen byte c = mod(_n,2) + 5
+    gen byte d = mod(_n,3) + 5
+    gen byte e = mod(_n,4)
+    foreach options in "sort(distinct)" "sort(distinct descending)" "sort(total)" "sort(total descending)" {
+        noisily _cd_output distinct a b c d e, `options'
+        local want `"`r(text)'"'
+        local want_n = r(N)
+        local want_d = r(ndistinct)
+        noisily _cd_output cdistinct a b c d e, `options'
+        local got `"`r(text)'"'
+        assert r(N) == `want_n' & r(ndistinct) == `want_d'
+        mata: st_local("same", strofreal(sort(tokens(st_local("want"), ";")', 1) == sort(tokens(st_local("got"), ";")', 1)))
+        assert `same'
+        _cd_rows `"`got'"'
+        if "`options'" == "sort(distinct)" assert "`r(names)'" == "a c b d e"
+        else if "`options'" == "sort(distinct descending)" assert "`r(names)'" == "e b d a c"
+        else assert "`r(names)'" == "a b c d e"
+        * distinct keeps the keys in order too, whatever it does within a tie
+        _cd_rows `"`want'"'
+        if "`options'" == "sort(distinct)" assert inlist(word("`r(names)'", 1), "a", "c") & word("`r(names)'", 5) == "e"
+        if "`options'" == "sort(distinct descending)" assert word("`r(names)'", 1) == "e"
+    }
+    noisily _cd_output cdistinct b a b e a, sort(alpha)
+    _cd_rows `"`r(text)'"'
+    assert "`r(names)'" == "a a b b e"
+    noisily _cd_output cdistinct b a b e a, sort(alpha descending)
+    _cd_rows `"`r(text)'"'
+    assert "`r(names)'" == "e b b a a"
 }
-noisily _cd_output cdistinct b a b e a, sort(alpha)
-_cd_rows `"`r(text)'"'
-assert "`r(names)'" == "a a b b e"
-noisily _cd_output cdistinct b a b e a, sort(alpha descending)
-_cd_rows `"`r(text)'"'
-assert "`r(names)'" == "e b b a a"
-test_pass "tied sort keys keep the order of varlist"
+if _rc test_fail "tied sort keys keep the order of varlist" "r(`=_rc')"
+else test_pass "tied sort keys keep the order of varlist"
 
+local failed_before = $TESTS_FAILED
 * Names beyond ASCII, and strL values the plugin cannot read directly.
 clear
 set obs 40
@@ -395,45 +419,51 @@ gen strL binary = "a" + char(0) + string(mod(_n,3)) if mod(_n,7)
 foreach options in "" "abbrev(8)" "sort(alpha)" "missing sort(distinct)" "joint" "joint missing" {
     noisily _cd_same "unicode names and strL: `options'" "distinct, `options'" "cdistinct, `options'"
 }
-test_pass "unicode variable names and strL values"
+if $TESTS_FAILED == `failed_before' test_pass "unicode variable names and strL values"
+else test_fail "unicode variable names and strL values" "`=$TESTS_FAILED-`failed_before'' comparisons above differ"
 
+local failed_before = $TESTS_FAILED
 * Above ten million observations the count columns widen with _N.
 clear
 set obs 10000001
 gen byte x = mod(_n,3)
 noisily _cd_same "more than ten million observations" "distinct x" "cdistinct x"
 noisily _cd_same "more than ten million observations, width()" "distinct x, width(11) joint" "cdistinct x, width(11) joint"
-test_pass "column width above ten million observations"
+if $TESTS_FAILED == `failed_before' test_pass "column width above ten million observations"
+else test_fail "column width above ten million observations" "`=$TESTS_FAILED-`failed_before'' comparisons above differ"
 
 * Exercise hash growth, the sorting fallback, and the ordered-input path.
-clear
-set obs 10000
-gen long order = _n
-gen double x = mod(_n*7919,10000)
-gen str24 s = "key"+string(x,"%012.0f")
-foreach keys in "x" "s" "x s" {
-    foreach cardinality in 10000 3000 100 {
-        replace x = mod(order*7919,`cardinality')
-        replace s = "key"+string(x,"%012.0f")
-        foreach threads in 1 4 {
-            cdistinct `keys', joint threads(`threads')
-            assert r(N)==10000 & r(ndistinct)==`cardinality'
-            assert order==_n
+capture {
+    clear
+    set obs 10000
+    gen long order = _n
+    gen double x = mod(_n*7919,10000)
+    gen str24 s = "key"+string(x,"%012.0f")
+    foreach keys in "x" "s" "x s" {
+        foreach cardinality in 10000 3000 100 {
+            replace x = mod(order*7919,`cardinality')
+            replace s = "key"+string(x,"%012.0f")
+            foreach threads in 1 4 {
+                cdistinct `keys', joint threads(`threads')
+                assert r(N)==10000 & r(ndistinct)==`cardinality'
+                assert order==_n
+            }
         }
     }
+    replace x = cond(_n<5000,0,.a)
+    replace s = cond(_n<5000,"", "a")
+    cdistinct x s, joint missing
+    assert r(N)==10000 & r(ndistinct)==2
+    capture cdistinct x s, joint
+    assert _rc==2000
+    cdistinct x s
+    assert r(N)==5001 & r(ndistinct)==1
 }
-replace x = cond(_n<5000,0,.a)
-replace s = cond(_n<5000,"", "a")
-cdistinct x s, joint missing
-assert r(N)==10000 & r(ndistinct)==2
-capture cdistinct x s, joint
-assert _rc==2000
-cdistinct x s
-assert r(N)==5001 & r(ndistinct)==1
-test_pass "hash growth, high-cardinality fallback, and sorted missing keys"
+if _rc test_fail "hash growth, high-cardinality fallback, and sorted missing keys" "r(`=_rc')"
+else test_pass "hash growth, high-cardinality fallback, and sorted missing keys"
 }
 do "tests/stata/lib/message_helpers.do"
 sysuse auto, clear
 _ct_says "threads() must be between 0 and 256" 198 : cdistinct price, threads(999)
 noisily print_summary "cdistinct"
-global CTOOLS_TEST_COMPLETE "asserts"
+global CTOOLS_TEST_COMPLETE "checks"

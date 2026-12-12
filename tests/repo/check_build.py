@@ -147,14 +147,6 @@ def dependencies_main(argv=None):
     print(f"Dependency contract checked: {args.path}")
 
 
-def build_must_reject(call):
-    try:
-        call()
-    except ValueError:
-        return
-    raise AssertionError("incompatible dependency metadata was accepted")
-
-
 def build_compiler_probes():
     make = shutil.which("make")
     with tempfile.TemporaryDirectory(prefix="ctools-compiler-probes-") as tmp:
@@ -193,6 +185,8 @@ def build_compiler_probes():
 
 
 def build_dependency_metadata():
+    import pytest
+
     mac = {
         "lipo": "arm64\n",
         "otool-l": "cmd LC_BUILD_VERSION\n minos 11.0\n",
@@ -205,12 +199,12 @@ def build_dependency_metadata():
     deps.dependencies_output = mac_output
     deps.dependencies_check_macos(Path("plugin"), "arm64")
     mac["otool-l"] = "cmd LC_BUILD_VERSION\n minos 26.0\n"
-    build_must_reject(
-        lambda: deps.dependencies_check_macos(Path("runtime.a"), "arm64", archive=True)
-    )
+    with pytest.raises(ValueError):
+        deps.dependencies_check_macos(Path("runtime.a"), "arm64", archive=True)
     mac["otool-l"] = "cmd LC_BUILD_VERSION\n minos 11.0\n"
     mac["otool-L"] += " /opt/homebrew/lib/libomp.dylib (compatibility version 5.0.0)\n"
-    build_must_reject(lambda: deps.dependencies_check_macos(Path("plugin"), "arm64"))
+    with pytest.raises(ValueError):
+        deps.dependencies_check_macos(Path("plugin"), "arm64")
     linux = {
         "-d": "Shared library: [libc.so.6]\nShared library: [libm.so.6]\nShared library: [libpthread.so.0]",
         "--version-info": "Name: GLIBC_2.2.5\nName: GLIBC_2.17",
@@ -240,11 +234,13 @@ def build_dependency_metadata():
     ):
         linux.update(accepted)
         linux[key] = accepted[key] + "\n" + value if key == "--version-info" else value
-        build_must_reject(lambda: deps.dependencies_check_linux(Path("plugin")))
+        with pytest.raises(ValueError):
+            deps.dependencies_check_linux(Path("plugin"))
     linux.update(accepted)
     for dll in ("libwinpthread-1.dll", "libgomp-1.dll", "libomp.dll"):
         deps.dependencies_output = lambda *args: "DLL Name: KERNEL32.dll\nDLL Name: " + dll
-        build_must_reject(lambda: deps.dependencies_check_windows(Path("plugin")))
+        with pytest.raises(ValueError):
+            deps.dependencies_check_windows(Path("plugin"))
     print("PASS dependency rejection fixtures")
 
 
@@ -293,7 +289,9 @@ esac
                 capture_output=True,
                 text=True,
             )
-            assert result.returncode != 0, (target, result.stdout, result.stderr)
+            # make's own failure status after the failed compile, not a crash of the recipe
+            assert result.returncode == 2, (target, result.returncode, result.stdout, result.stderr)
+            assert "Traceback" not in result.stderr, (target, result.stderr)
             # Ignore compiler feature probes performed while reading Makefile.
             lines = log.read_text().splitlines()
             assert lines.count("compile") == 1, (target, lines)
@@ -406,15 +404,11 @@ def build_incremental_builds():
     )
 
 
-def archive_reject(call):
-    try:
-        call()
-    except ValueError:
-        return
-    raise AssertionError("invalid release archive was accepted")
-
-
 def archive_main(argv=None):
+    import pytest
+
+    from tests.repo.checks import github_condition
+
     workflow = (ROOT / ".github/workflows/build.yml").read_text()
     package_block = workflow.split("\n  package:\n")[1]
     package_condition = re.search(r"    if: >-\n(.*?)\n    runs-on:", package_block, re.S).group(1)
@@ -422,42 +416,19 @@ def archive_main(argv=None):
     for event in ("push", "release", "workflow_dispatch", "pull_request"):
         for signing, mac_signing in product(("success", "failure", "skipped", "cancelled"), repeat=2):
             for failed_build in (None, *build_jobs):
-                expression = package_condition.replace("always()", "True").replace(
-                    "!cancelled()", "True"
-                )
-                for job in build_jobs:
-                    expression = expression.replace(
-                        f"needs.{job}.result", repr("failure" if job == failed_build else "success")
-                    )
-                expression = expression.replace("needs.sign-windows.result", repr(signing))
-                expression = expression.replace("needs.sign-macos.result", repr(mac_signing))
-                expression = expression.replace("github.event_name", repr(event))
-                expression = " ".join(expression.replace("&&", "and").replace("||", "or").split())
+                values = {f"needs.{job}.result": "failure" if job == failed_build else "success"
+                          for job in build_jobs}
+                values.update({"needs.sign-windows.result": signing, "needs.sign-macos.result": mac_signing,
+                               "github.event_name": event})
                 allowed = failed_build is None and (
                     signing == "success" or (event == "pull_request" and signing == "skipped")
                 ) and (
                     mac_signing == "success" or (event == "pull_request" and mac_signing == "skipped")
                 )
-                assert eval(expression, {"__builtins__": {}}, {}) == allowed
+                assert github_condition(package_condition, values) == allowed
+    # release_workflow_contract evaluates the release job's condition.
     block = workflow.split("\n  release:\n")[-1]
-    condition = re.search(r"    if: >-\n(.*?)\n    needs:", block, re.S).group(1)
-    for event, ref, publish in (
-        ("push", "refs/heads/main", False),
-        ("push", "refs/heads/dev", False),
-        ("pull_request", "refs/heads/main", False),
-        ("workflow_dispatch", "refs/heads/main", False),
-        ("release", "refs/tags/v1.0.0", True),
-    ):
-        for status in ("success", "failure", "skipped", "cancelled"):
-            expression = condition.replace("always()", "True").replace("!cancelled()", "True")
-            for key, value in {
-                "needs.package.result": status,
-                "github.event_name": event,
-                "github.ref": ref,
-            }.items():
-                expression = expression.replace(key, repr(value))
-            expression = " ".join(expression.replace("&&", "and").replace("||", "or").split())
-            assert eval(expression, {"__builtins__": {}}, {}) == (publish and status == "success")
+    assert re.search(r"    if: >-\n(.*?)\n    needs:", block, re.S)
     assert "needs: [package]" in block
     assert "tag_name:" not in block
     assert "Publish main build release" not in block
@@ -495,17 +466,22 @@ def archive_main(argv=None):
         }
 
         single = stage(ROOT / "build", root / "single", ["linux"], "test", binaries)
-        archive_reject(lambda: archive_package(single, root / "bad"))
+        with pytest.raises(ValueError):
+            archive_package(single, root / "bad")
         wrong_release = root / "release.json"
         wrong_release.write_text(json.dumps({"version": "999.0.0"}))
-        archive_reject(lambda: archive_package(package, root / "bad", wrong_release))
+        with pytest.raises(ValueError):
+            archive_package(package, root / "bad", wrong_release)
         wrong_release.write_text(json.dumps({"version": "../escape"}))
-        archive_reject(lambda: archive_package(package, root / "bad", wrong_release))
+        with pytest.raises(ValueError):
+            archive_package(package, root / "bad", wrong_release)
         original_archive = archive.read_bytes()
         (package / "ctools_windows.plugin").write_bytes(b"corrupt")
-        archive_reject(lambda: archive_package(package, root / "dist"))
+        with pytest.raises(ValueError):
+            archive_package(package, root / "dist")
         assert archive.read_bytes() == original_archive
         (package / "ctools_linux.plugin").unlink()
-        archive_reject(lambda: archive_package(package, root / "bad"))
+        with pytest.raises(ValueError):
+            archive_package(package, root / "bad")
         assert not (root / "bad").exists()
     print("PASS flat all-platform ZIP, extracted integrity, version, scope, and corruption checks")

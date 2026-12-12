@@ -1,4 +1,4 @@
-/* Targeted regression tests for audit findings A01--A17. Run from the root. */
+* civreghdfe's e(sample), residuals() and residuals2, and predict after it.
 do tests/stata/lib/validate_setup.do
 set seed 530467
 program p1_iv

@@ -3,73 +3,7 @@ do tests/stata/lib/validate_setup.do
 * conventions (ols_spatial_HAC's and acreg's), and the identities with
 * vce(robust) and vce(cluster). Checked against ols_spatial_HAC 3 and acreg
 * (December 2020) themselves when this was written (within 2e-13 and 1e-12).
-capture mata mata drop _cz_ref()
-mata:
-real matrix _cz_ref(real colvector e, real matrix X, real colvector lat,
-    real colvector lon, real colvector t, real colvector p, real scalar cut,
-    real scalar bart, real scalar lag, real scalar acreg, real scalar ld,
-    real scalar hac)
-{
-    real scalar N, K, i, j, w, d, gap, ls, ola, olo
-    real matrix M, D, V
-    real rowvector g
-    real colvector olat, olon, first
-    N = rows(X)
-    K = cols(X)
-    // acreg: every unit at its first observation in (panel, time) order
-    olat = lat
-    olon = lon
-    if (acreg) {
-        for (i = 1; i <= N; i++) {
-            first = selectindex(p :== p[i])
-            first = first[order(t[first], 1)]
-            olat[i] = lat[first[1]]
-            olon[i] = lon[first[1]]
-        }
-    }
-    M = J(K, K, 0)
-    for (i = 1; i <= N; i++) {
-        g = J(1, K, 0)
-        ola = olat[i]
-        olo = olon[i]
-        ls = cos(ola * pi() / 180) * 111
-        for (j = 1; j <= N; j++) {
-            w = 0
-            gap = abs(t[i] - t[j])
-            if (!acreg) {
-                if (t[i] == t[j]) {
-                    d = sqrt((111 * (lat[i] - lat[j]))^2 + (cos(lat[i] * pi() / 180) * 111 * (lon[i] - lon[j]))^2)
-                    if (d <= cut) w = bart ? 1 - d / cut : 1
-                }
-                else if (p[i] == p[j] & gap <= lag) w = 1 - gap / (lag + 1)
-            }
-            else if (p[i] == p[j]) {
-                if (lag > 0) {
-                    if (gap <= lag) w = hac ? 1 - gap / (lag + 1) : 1
-                }
-                else w = (t[i] == t[j])
-            }
-            else if (gap <= ld) {
-                d = sqrt((111 * (ola - lat[j]))^2 + (ls * (olo - lon[j]))^2)
-                if (d <= cut) {
-                    w = hac ? 1 - gap / (ld + 1) : 1
-                    if (bart) w = w * (1 - abs(d / cut))
-                }
-            }
-            if (w != 0) g = g + w * e[j] * X[j, .]
-        }
-        M = M + (X[i, .]' * e[i]) * g
-    }
-    D = invsym(cross(X, X))
-    V = D * M * D
-    if (acreg) {
-        V = V'
-        _makesymmetric(V)
-    }
-    else V = (V + V') / 2
-    return(V)
-}
-end
+do tests/stata/lib/hdfe_references.do
 
 clear
 set seed 20261127
@@ -120,11 +54,11 @@ foreach c of local cases {
     quietly regress dm_y dm_x1 dm_x2, noconstant
     tempvar res
     quietly predict double `res', residuals
-    mata: st_matrix("`R'", _cz_ref(st_data(., "`res'"), st_data(., "dm_x1 dm_x2"), ///
+    mata: st_matrix("`R'", _conley_ref(st_data(., "`res'"), st_data(., "dm_x1 dm_x2"), ///
         st_data(., "lat"), st_data(., "lon"), st_data(., "period"), st_data(., "unit"), ///
         `1', `3', `2', `4', `5', `6'))
     local rd = mreldif(`V', `R')
-    if `rd' < 1e-9 test_pass "vce(conley `opts') vs pairwise reference (reldif `: di %8.1e `rd'')"
+    if `rd' < 1e-9 test_pass "vce(conley `opts') vs pairwise reference"
     else test_fail "vce(conley `opts') vs pairwise reference" "reldif `rd'"
 }
 
@@ -146,12 +80,12 @@ foreach a in 0 1 {
     preserve
     quietly keep if period == 2003
     generate long _rowid = _n
-    mata: st_matrix("`R'", _cz_ref(st_data(., "`res'"), st_data(., "x1 x2 `one'"), ///
+    mata: st_matrix("`R'", _conley_ref(st_data(., "`res'"), st_data(., "x1 x2 `one'"), ///
         st_data(., "lat"), st_data(., "lon"), J(st_nobs(), 1, 1), st_data(., "_rowid"), ///
         500, 0, 0, `a', 0, 0))
     restore
     local rd = mreldif(`V', `R')
-    if `rd' < 1e-9 test_pass "cross-section vce(conley 500, `opts') vs reference (reldif `: di %8.1e `rd'')"
+    if `rd' < 1e-9 test_pass "cross-section vce(conley 500, `opts') vs reference"
     else test_fail "cross-section vce(conley 500, `opts')" "reldif `rd'"
 }
 
@@ -178,7 +112,7 @@ foreach wt in "" "[aw=w]" "[pw=w]" "[fw=fw]" {
     tempname Va
     matrix `Va' = e(V) * `adj'
     local rd = mreldif(`Va', `Vr')
-    if `rd' < 1e-12 test_pass "tiny cutoff `wt' = vce(robust), fw: vce(cluster row), / factor (reldif `: di %8.1e `rd'')"
+    if `rd' < 1e-12 test_pass "tiny cutoff `wt' = vce(robust), fw: vce(cluster row), / factor"
     else test_fail "tiny cutoff `wt' = vce(robust) / factor" "reldif `rd'"
 }
 * clusters across units and periods, so that no absorbed effect is nested
@@ -194,7 +128,7 @@ quietly creghdfe y x1 x2, absorb(unit period) vce(conley 100, lat(clat) lon(clon
 tempname Va
 matrix `Va' = e(V) * `adj'
 local rd = mreldif(`Va', `Vc')
-if `rd' < 1e-12 test_pass "clusters at points = vce(cluster) / factor (reldif `: di %8.1e `rd'')"
+if `rd' < 1e-12 test_pass "clusters at points = vce(cluster) / factor"
 else test_fail "clusters at points = vce(cluster) / factor" "reldif `rd'"
 
 * results and the estimation sample
@@ -264,11 +198,11 @@ foreach c in "600 0 0 1 0" "600 1 0 1 1" "400 1 1 1 1" {
     quietly regress dm_y dm_x1 dm_x2, noconstant
     tempvar res
     quietly predict double `res', residuals
-    mata: st_matrix("`R'", _cz_ref(st_data(., "`res'"), st_data(., "dm_x1 dm_x2"), ///
+    mata: st_matrix("`R'", _conley_ref(st_data(., "`res'"), st_data(., "dm_x1 dm_x2"), ///
         st_data(., "lat"), st_data(., "lon"), st_data(., "tf"), st_data(., "unit"), ///
         `1', `3', `2', 1, `4', `5'))
     local rd = mreldif(`V', `R')
-    if `rd' < 1e-9 test_pass "time 0.1 steps, vce(conley `1', `opts') vs pairwise reference (reldif `: di %8.1e `rd'')"
+    if `rd' < 1e-9 test_pass "time 0.1 steps, vce(conley `1', `opts') vs pairwise reference"
     else test_fail "time 0.1 steps, vce(conley `1', `opts') vs pairwise reference" "reldif `rd'"
 }
 
@@ -303,7 +237,7 @@ generate double _u = runiform()
 sort _u
 quietly creghdfe y x1 x2, absorb(unit period) vce(conley 400, lat(lat) lon(lon) time(period) panel(unit) lag(2) acreg hac)
 local rd = mreldif(e(V), `Vs')
-if `rd' < 1e-12 & e(conley_pairs) == `ps' test_pass "unsorted rows: same V (reldif `: di %8.1e `rd'') and pairs"
+if `rd' < 1e-12 & e(conley_pairs) == `ps' test_pass "unsorted rows: same V and pairs"
 else test_fail "unsorted rows: same V" "reldif `rd' pairs `=e(conley_pairs)' vs `ps'"
 restore
 

@@ -1,12 +1,6 @@
-/* Regression contracts for the silently wrong (S1) functionality gaps fixed on
-   4 Nov 2026. Each
-   check compares with the command ctools replaces where it can. No fixtures:
-   auto.dta and generated data only. */
+* ignore() suboptions (illegal, asbytes, aschars) parsed as destring parses them
 do tests/stata/lib/validate_setup.do
 set seed 20261104
-* -------------------------------------------------------------------------
-* DESTR-01: ignore("chars", illegal|asbytes|aschars) as destring parses it
-* -------------------------------------------------------------------------
 capture noisily {
     clear
     set obs 6
@@ -23,7 +17,9 @@ capture noisily {
         capture drop n_ref n_ct
         quietly destring s, generate(n_ref) `opt' force
         quietly cdestring s, generate(n_ct) `opt' force
-        assert n_ref == n_ct | (missing(n_ref) & missing(n_ct))
+        * exact, extended missing codes included, and the same storage type
+        assert n_ref == n_ct
+        assert "`: type n_ref'" == "`: type n_ct'"
         local c_ref : char n_ref[destring]
         local c_ct : char n_ct[destring]
         assert `"`c_ref'"' == `"`c_ct'"'
@@ -43,5 +39,4 @@ capture noisily {
 if _rc test_fail "DESTR-01 cdestring ignore() suboptions match destring" "r(`=_rc')"
 else test_pass "DESTR-01 cdestring ignore() suboptions match destring"
 print_summary "ignore_suboptions"
-if $TESTS_FAILED > 0 exit 9
     global CTOOLS_TEST_COMPLETE "checks"

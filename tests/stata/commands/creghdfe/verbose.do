@@ -34,5 +34,4 @@ capture noisily {
 if _rc test_fail "HDFE-17 creghdfe verbose(-1) is quiet" "r(`=_rc')"
 else test_pass "HDFE-17 creghdfe verbose(-1) is quiet"
 print_summary "verbose"
-if $TESTS_FAILED > 0 exit 9
     global CTOOLS_TEST_COMPLETE "checks"

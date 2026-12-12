@@ -21,14 +21,20 @@ foreach opts in "" "bindquotes(strict)" "bindquotes(nobind)" "stripquotes(no)" "
     }
     save "`reference'", replace
     foreach threads in 1 4 {
-        cimport delimited using "`csv'", clear varnames(1) `opts' threads(`threads')
-        cf _all using "`reference'", all
-        local actual
-        foreach v of local names {
-            local t : type `v'
-            local actual `actual' `t'
+        capture noisily {
+            cimport delimited using "`csv'", clear varnames(1) `opts' threads(`threads')
+            cf _all using "`reference'", all
+            local actual
+            foreach v of local names {
+                local t : type `v'
+                local actual `actual' `t'
+            }
+            assert "`actual'" == "`types'"
         }
-        assert "`actual'" == "`types'"
+        local shown = cond("`opts'" == "", "default options", "`opts'")
+        local name "cimport quoted numbers, `shown', threads(`threads') match import delimited"
+        if _rc test_fail "`name'" "r(`=_rc')"
+        else test_pass "`name'"
     }
 }
 clear
@@ -39,6 +45,11 @@ replace a = subinstr(a,"_",".",.)
 export delimited using "`csv'", replace quote
 import delimited using "`csv'", clear varnames(1) parselocale(de_DE)
 save "`reference'", replace
-cimport delimited using "`csv'", clear varnames(1) parselocale(de_DE) threads(4)
-cf _all using "`reference'", all
-global CTOOLS_TEST_COMPLETE "asserts"
+capture noisily {
+    cimport delimited using "`csv'", clear varnames(1) parselocale(de_DE) threads(4)
+    cf _all using "`reference'", all
+}
+if _rc test_fail "cimport parselocale(de_DE) quoted numbers match import delimited" "r(`=_rc')"
+else test_pass "cimport parselocale(de_DE) quoted numbers match import delimited"
+print_summary "cimport quoted numbers"
+global CTOOLS_TEST_COMPLETE "checks"

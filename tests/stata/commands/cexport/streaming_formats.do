@@ -1,30 +1,23 @@
 /* Exact native output for direct numeric formatting and bounded strL batches. */
 do tests/stata/lib/validate_setup.do
-
-mata:
-void io_assert_files(string scalar a, string scalar b)
-{
-    real scalar f, i
-    string scalar x, y
-    f=fopen(a,"r"); x=fread(f,100000000); fclose(f)
-    f=fopen(b,"r"); y=fread(f,100000000); fclose(f)
-    if (x != y) {
-        for (i=1; i<=min((strlen(x),strlen(y))); i++)
-            if (substr(x,i,1)!=substr(y,i,1)) break
-        printf("Native at byte %g: %s\nCandidate: %s\n", i, substr(x,max((1,i-30)),80), substr(y,max((1,i-30)),80))
-    }
-    assert(x==y)
-}
-end
+do "tests/stata/lib/byte_files.do"
 
 capture program drop io_same_export
+* io_same_export [varlist] [if] [in], name() [opts() copts()]: cexport
+* delimited (with copts()) writes the bytes export delimited writes. The check
+* is named "name (if in opts copts)".
 program define io_same_export
-    syntax [varlist] [if] [in], [OPTS(string) COpts(string)]
+    syntax [varlist] [if] [in], NAME(string) [OPTS(string) COpts(string)]
     tempfile reference candidate
     local eol = cond(c(os) == "Windows", "crlf", "")
     export delimited `varlist' `if' `in' using "`reference'", replace `opts'
-    cexport delimited `varlist' `if' `in' using "`candidate'", replace `eol' `opts' `copts'
-    mata: io_assert_files(st_local("reference"), st_local("candidate"))
+    capture noisily {
+        cexport delimited `varlist' `if' `in' using "`candidate'", replace `eol' `opts' `copts'
+        mata: assert(cio_same_file(st_local("reference"), st_local("candidate")))
+    }
+    local what = subinstr(strtrim(`"`if' `in' `opts' `copts'"'), char(34), "'", .)
+    if _rc test_fail `"`name' (`what')"' "r(`=_rc')"
+    else test_pass `"`name' (`what')"'
 end
 
 clear
@@ -42,28 +35,28 @@ gen float single = value
 foreach f in %12.3f %12.2f %12.0f %09.2f %-12.3f %-08.2f %12.3fc %12.3g %12.3e {
     di "Checking datafmt `f'"
     format value single `f'
-    io_same_export, opts(datafmt) copts(threads(4))
-    io_same_export in 1/1000, opts(datafmt) copts(mmap)
-    io_same_export if mod(_n, 3) == 0 in 10/19000, opts(datafmt quote) copts(threads(1))
+    io_same_export, name("datafmt `f'") opts(datafmt) copts(threads(4))
+    io_same_export in 1/1000, name("datafmt `f'") opts(datafmt) copts(mmap)
+    io_same_export if mod(_n, 3) == 0 in 10/19000, name("datafmt `f'") opts(datafmt quote) copts(threads(1))
 }
 * A single overflow/tiny value requires the original Stata formatting path.
 foreach v in 1e30 -1e30 1e-30 -1e-30 {
     replace value = `v' in 1
     format value %12.3f
-    io_same_export, opts(datafmt) copts(threads(4))
+    io_same_export, name("datafmt %12.3f with `v' in row 1") opts(datafmt) copts(threads(4))
 }
 * Fractional precision and integer magnitudes vary independently; keep the
 * values inside each format's supported range so fallback cannot hide errors.
 forvalues decimals = 0/16 {
     replace value = (runiform() - .5) * 100
     format value %32.`decimals'f
-    io_same_export value, opts(datafmt) copts(threads(4))
+    io_same_export value, name("datafmt %32.`decimals'f") opts(datafmt) copts(threads(4))
 }
 forvalues exponent = -5/15 {
     replace value = (1 + runiform()) * 10^`exponent'
     replace value = -value if mod(_n, 2)
     format value %32.2f
-    io_same_export value, opts(datafmt) copts(threads(4))
+    io_same_export value, name("datafmt %32.2f at magnitude 10^`exponent'") opts(datafmt) copts(threads(4))
 }
 
 clear
@@ -81,13 +74,14 @@ gen str32 fixed = substr(text, 1, 30)
 gen double amount = _n / 8
 format amount %12.3f
 foreach threads in 1 4 {
-    io_same_export, copts(threads(`threads'))
-    io_same_export, opts(quote datafmt) copts(threads(`threads'))
-    io_same_export if mod(id, 3) == 0 in 2/70000, opts(delimiter(";") novarnames) copts(threads(`threads'))
+    io_same_export, name("strL batches") copts(threads(`threads'))
+    io_same_export, name("strL batches") opts(quote datafmt) copts(threads(`threads'))
+    io_same_export if mod(id, 3) == 0 in 2/70000, name("strL batches") opts(delimiter(";") novarnames) copts(threads(`threads'))
 }
-io_same_export in 65530/65540, copts(mmap)
-io_same_export in 1/50, copts(noparallel)
+io_same_export in 65530/65540, name("strL batches") copts(mmap)
+io_same_export in 1/50, name("strL batches") copts(noparallel)
 * A row may exceed the batch text budget. It must still be written once.
 mata: st_sstore(1,"text",invtokens(J(1,2200000,"abc,"),""))
-io_same_export in 1/2, copts(threads(4))
-global CTOOLS_TEST_COMPLETE "asserts"
+io_same_export in 1/2, name("a row longer than the batch text budget") copts(threads(4))
+print_summary "cexport streaming formats"
+global CTOOLS_TEST_COMPLETE "checks"

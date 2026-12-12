@@ -963,9 +963,10 @@ program define _cppmlhdfe_impl, eclass
         capture assert !`touse', fast
         local __empty = (_rc == 0)
     }
+    * As ppmlhdfe: "insufficient observations", r(2001)
     if `__empty' {
-        di as error "cppmlhdfe: no observations"
-        exit 2000
+        di as error "cppmlhdfe: insufficient observations"
+        exit 2001
     }
 
     * Identity and capabilities were checked before sample preparation.

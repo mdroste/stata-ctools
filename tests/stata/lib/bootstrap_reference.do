@@ -16,6 +16,35 @@
 * decides which row of a repeated draw carries its count. Every observation
 * is in the sample; strata and cluster variables may not be missing.
 
+* bsref_boottest, coef(name) [value(#) opts(string)]: boottest's p-value
+* for H0: coef = value after the current estimates, in r(p) and its
+* replications in r(reps); both missing when boottest fails.
+capture program drop bsref_boottest
+program define bsref_boottest, rclass
+    syntax, coef(string) [value(real 0) opts(string)]
+    capture noisily boottest (`coef' = `value'), nograph noci `opts'
+    if _rc {
+        return scalar p = .
+        return scalar reps = .
+        exit
+    }
+    return scalar p = r(p)
+    return scalar reps = r(reps)
+end
+
+* bsref_ppml_panel: 80 units of 6 periods, 20 clusters, a Poisson outcome
+capture program drop bsref_ppml_panel
+program define bsref_ppml_panel
+    clear
+    set seed 78
+    set obs 480
+    gen id = ceil(_n / 6)
+    gen t = mod(_n - 1, 6) + 1
+    gen cl = ceil(id / 4)
+    gen x1 = rnormal()
+    gen double y = rpoisson(exp(0.3 * x1 + mod(id, 7) / 5 + t / 10))
+end
+
 capture program drop bsref_draws
 program define bsref_draws
     version 14.1

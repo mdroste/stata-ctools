@@ -1,20 +1,56 @@
 do tests/stata/lib/validate_setup.do
 do tests/stata/lib/coverage_helpers.do
 
+* audit_check, command() reject(0|1) [rc(#)]: runs a comparison helper on a
+* right (reject(0)) or wrong (reject(1)) result. A right result must give rc 0
+* and no recorded failure. A wrong one must be reported the way the helper
+* reports it: a recorded failure with rc 0, or, with rc(#), that return code.
+* A helper that stops with any other code (a crash) is not a rejection.
+* Each verdict becomes "comparator negative control #" at the end, after the
+* counters the injected failures raised are reset.
 program audit_check
-    syntax, COMMAND(string asis) REJECT(integer)
+    syntax, COMMAND(string asis) REJECT(integer) [RC(integer 0)]
     capture quietly `command'
-    local rc = _rc
-    local rejected = (`rc' != 0 | $TESTS_FAILED != 0)
-    if `rejected' != `reject' {
-        noisily di as error "Incorrect comparator verdict: `command' (rc=`rc', failures=$TESTS_FAILED)"
-        exit 9
-    }
+    local got = _rc
+    local failed = $TESTS_FAILED
+    if `reject' local ok = `got' == `rc' & (`failed' > 0 | `rc' != 0)
+    else local ok = `got' == 0 & `failed' == 0
     * Only these deliberately injected failures are consumed.
     reset_counters
     global AUDIT_GUARDS = $AUDIT_GUARDS + 1
+    if !`ok' {
+        global AUDIT_BAD $AUDIT_BAD $AUDIT_GUARDS
+        noisily di as error `"Incorrect comparator verdict $AUDIT_GUARDS: `command' (rc=`got', expected `rc'; failures=`failed')"'
+    }
 end
 global AUDIT_GUARDS = 0
+global AUDIT_BAD
+
+* audit_check itself: a helper that crashes (r(459), nothing recorded), or
+* that records a failure and then stops with a code it is not meant to raise,
+* is not a rejection. Each such verdict must be flagged, and is then turned
+* into a correct one (an unflagged one stays flagged as wrong).
+capture program drop audit_crash
+program audit_crash
+    exit 459
+end
+capture program drop audit_fail_crash
+program audit_fail_crash
+    test_fail "injected failure" "negative control"
+    exit 198
+end
+foreach cmd in audit_crash audit_fail_crash {
+    audit_check, command(`cmd') reject(1)
+    local idx $AUDIT_GUARDS
+    local bad $AUDIT_BAD
+    local flagged : list idx in bad
+    local bad : list bad - idx
+    if !`flagged' local bad `bad' `idx'
+    global AUDIT_BAD `bad'
+}
+* and the expected code, when given, is accepted
+audit_check, command(audit_crash) reject(1) rc(459)
+program drop audit_crash audit_fail_crash
 
 * Byte comparisons must read through EOF, not accept an equal 10 MB prefix.
 tempfile prefix_a prefix_b
@@ -27,10 +63,14 @@ for (i=1;i<=10;i++) {
     fwrite(fb,chunk)
 }
 fwrite(fa,"a"); fwrite(fb,"b"); fclose(fa); fclose(fb)
-assert(strlen(coverage_read_bytes(st_local("prefix_a")))==10*1048576+1)
+st_local("prefix_ok", strofreal(strlen(coverage_read_bytes(st_local("prefix_a")))==10*1048576+1))
 end
+* the fixture: 10 MB and one byte read back whole
+global AUDIT_GUARDS = $AUDIT_GUARDS + 1
+if !`prefix_ok' global AUDIT_BAD $AUDIT_BAD $AUDIT_GUARDS
 audit_check, command(mata: assert(coverage_read_bytes("`prefix_a'")==coverage_read_bytes("`prefix_a'"))) reject(0)
-audit_check, command(mata: assert(coverage_read_bytes("`prefix_a'")==coverage_read_bytes("`prefix_b'"))) reject(1)
+* (a false Mata assert() stops with r(3498))
+audit_check, command(mata: assert(coverage_read_bytes("`prefix_a'")==coverage_read_bytes("`prefix_b'"))) reject(1) rc(3498)
 
 audit_check, command(test_error_match, stata_cmd(error 198) ctools_cmd(error 198) testname("matching errors")) reject(0)
 audit_check, command(test_error_match, stata_cmd(error 198) ctools_cmd(error 199) testname("different errors")) reject(1)
@@ -207,33 +247,41 @@ program audit_loud_nested
     noisily _ct_loud audit_loud_nested
 end
 capture quietly _ct_loud negative_control
-assert _rc == 198
+local rc1 = _rc
 capture quietly audit_loud_nested
-assert _rc == 198
+local rc2 = _rc
 quietly {
     capture audit_loud_nested
-    assert _rc == 198
+    local rc3 = _rc
     capture noisily audit_loud_nested
-    assert _rc == 0
+    local rc4 = _rc
 }
 capture noisily _ct_loud negative_control
-assert _rc == 0
+local rc5 = _rc
 program drop audit_loud_nested
 global AUDIT_GUARDS = $AUDIT_GUARDS + 1
+if !(`rc1'==198 & `rc2'==198 & `rc3'==198 & `rc4'==0 & `rc5'==0) {
+    global AUDIT_BAD $AUDIT_BAD $AUDIT_GUARDS
+    di as error "Incorrect _ct_loud verdicts: `rc1' `rc2' `rc3' `rc4' `rc5' (198 198 198 0 0)"
+}
 
 * Summary/runner state must never describe skipped work as all tests passed.
 test_skip "injected skip" "negative control"
 capture print_summary "injected skip"
 local rc = _rc
-assert `rc' != 0
 reset_counters
-assert $TESTS_SKIPPED == 0
+global AUDIT_GUARDS = $AUDIT_GUARDS + 1
+if !(`rc' == 9 & $TESTS_SKIPPED == 0) {
+    global AUDIT_BAD $AUDIT_BAD $AUDIT_GUARDS
+    di as error "print_summary with a skip: rc=`rc' (9)"
+}
 
-local guards = $AUDIT_GUARDS + 1
-forvalues i = 1/`guards' {
-    test_pass "comparator negative control `i'"
+local bad $AUDIT_BAD
+forvalues i = 1/$AUDIT_GUARDS {
+    if `: list i in bad' test_fail "comparator negative control `i'" "wrong verdict (see the log)"
+    else test_pass "comparator negative control `i'"
 }
 program drop audit_check
-macro drop AUDIT_GUARDS AUDIT_MUTATION
+macro drop AUDIT_GUARDS AUDIT_MUTATION AUDIT_BAD
 print_summary "comparison_guards"
 global CTOOLS_TEST_COMPLETE "checks"

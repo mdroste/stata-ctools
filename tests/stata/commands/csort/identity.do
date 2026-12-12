@@ -1,8 +1,7 @@
 /* Already ordered input without a Stata sort marker must retain every payload
    and skip stores. A final-row inversion must still match native stable sort.
    str2045 payloads force the column fallback; other cases use row staging. */
-capture do "tests/stata/lib/validate_setup.do"
-if _rc != 0 do "validate_setup.do"
+do "tests/stata/lib/validate_setup.do"
 
 capture program drop _csort_identity_case
 program define _csort_identity_case
@@ -233,10 +232,11 @@ program define _csort_marker_arm
     local rng0 "`c(sortrngstate)'"
     capture scalar drop _csort_held
     if "`arm'" == "sort" sort `keys', stable
+    else if "`arm'" == "plugin" csort `keys', nosortedby
     else csort `keys'
     * (sort, stable on unordered data with ties draws from the sort RNG;
     * csort, by either route, sorts only ordered data and draws nothing)
-    if "`arm'" == "csort" assert "`c(sortrngstate)'" == "`rng0'"
+    if "`arm'" != "sort" assert "`c(sortrngstate)'" == "`rng0'"
     local held 0
     capture local held = scalar(_csort_held)
     local marker : sortedby
@@ -256,8 +256,14 @@ program define _csort_marker_case
     _csort_marker_arm, n(`n') keys(`keys') arm(sort) saving(`ref') `esample' `xtset'
     local marker0 "`marker'"
     local panel0 "`panel'"
+    * the plugin's own order (nosortedby: no final sort repairs it) is sort's,
+    * and it leaves no marker
+    tempfile own
+    _csort_marker_arm, n(`n') keys(`keys') arm(plugin) saving(`own') `esample' `xtset'
+    assert "`marker'" == ""
+    use `ref', clear
+    cf _all using `own'
     _csort_marker_arm, n(`n') keys(`keys') arm(csort) saving(`got') `esample' `xtset'
-    * the rule chose (or skipped) the route as expected
     assert `held' == `expect'
     assert "`marker'" == "`marker0'" & "`marker'" == "`keys'"
     assert "`panel'" == "`panel0'"

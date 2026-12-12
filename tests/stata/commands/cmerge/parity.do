@@ -1,16 +1,10 @@
-* validate_cmerge.do
-* Comprehensive validation tests for cmerge vs native Stata merge
-* Tests all merge types and options
-* Merge types: 1:1, m:1, 1:m, m:m
-* Options: keep(), generate(), nogenerate, keepusing(), sorted, force,
-* noreport, nolabel, nonotes, update, replace, assert()
-
-* Load setup (works from project root or tests dir)
+* cmerge against Stata's merge: merge types 1:1, m:1, 1:m, m:m and options
+* keep(), generate(), nogenerate, keepusing(), sorted, force, noreport,
+* nolabel, nonotes, update, replace, assert()
 do "tests/stata/lib/validate_setup.do"
+do "tests/stata/lib/rollback_helpers.do"
 
 quietly {
-
-noi di as text "Running validation tests for cmerge..."
 
 * Basic 1:1 merge tests
 
@@ -30,61 +24,7 @@ save `using_1'
 use `master_1', clear
 assert_same_merge 1:1 id using `using_1', testname("1:1 numeric key")
 
-* String key
-sysuse auto, clear
-keep make price mpg
-tempfile master_2
-save `master_2'
-
-sysuse auto, clear
-keep make weight length
-tempfile using_2
-save `using_2'
-
-use `master_2', clear
-assert_same_merge 1:1 make using `using_2', testname("1:1 string key")
-
-* SECTION 2: m:1 merge tests
-print_section "m:1 Merge Tests"
-
-* Auto foreign lookup
-sysuse auto, clear
-keep make price mpg foreign
-tempfile master_3
-save `master_3'
-
-clear
-input byte foreign str20 country
-0 "Domestic"
-1 "Foreign"
-end
-tempfile using_3
-save `using_3'
-
-use `master_3', clear
-assert_same_merge m:1 foreign using `using_3', testname("m:1 foreign lookup")
-
-* Census region lookup
-sysuse census, clear
-keep state region pop
-tempfile master_4
-save `master_4'
-
-clear
-input byte region str20 region_name
-1 "NE"
-2 "N Cntrl"
-3 "South"
-4 "West"
-end
-tempfile using_4
-save `using_4'
-
-use `master_4', clear
-assert_same_merge m:1 region using `using_4', testname("m:1 census region")
-
 * SECTION 3: 1:m merge tests
-print_section "1:m Merge Tests"
 
 clear
 input byte region str20 division_name
@@ -116,7 +56,6 @@ assert_same_merge 1:m region using `using_5', testname("1:m region to states")
 * it exactly. assert_same_mm_unsorted covers unsorted files: cmerge must pair
 * their rows in file order, i.e. match native merge of the stably sorted
 * files.
-print_section "m:m Merge Tests"
 
 capture program drop assert_same_mm_unsorted
 program define assert_same_mm_unsorted
@@ -191,7 +130,6 @@ sort group, stable
 assert_same_merge m:m group using `using_mm', testname("m:m basic")
 
 * SECTION 5: keep() option tests
-print_section "keep() Option Tests"
 
 sysuse auto, clear
 keep if _n <= 50
@@ -224,7 +162,6 @@ use `master_6', clear
 assert_same_merge 1:1 id using `using_6', keep(using match) testname("keep(using match)")
 
 * SECTION 6: generate/nogenerate options
-print_section "generate/nogenerate Options"
 
 sysuse auto, clear
 gen id = _n
@@ -245,7 +182,6 @@ use `master', clear
 assert_same_merge 1:1 id using `using_1', generate(merge_result) testname("generate(merge_result)")
 
 * SECTION 7: keepusing() option
-print_section "keepusing() Option"
 
 sysuse auto, clear
 gen id = _n
@@ -266,7 +202,6 @@ use `master', clear
 assert_same_merge 1:1 id using `using_1', keepusing(weight length) testname("keepusing two vars")
 
 * SECTION 8: Multiple key variables
-print_section "Multiple Key Variables"
 
 * Two keys
 ctools_fixture nlswork, clear
@@ -321,7 +256,6 @@ use `master', clear
 assert_same_merge 1:1 state region using `using_1', testname("mixed keys: string+numeric")
 
 * SECTION 9: Edge cases
-print_section "Edge Cases"
 
 * No matches
 clear
@@ -434,7 +368,6 @@ use `master', clear
 assert_same_merge 1:1 id using `using_1', testname("float keys")
 
 * SECTION 10: Large dataset tests
-print_section "Large Dataset Tests"
 
 * 50K 1:1 merge
 clear
@@ -497,7 +430,6 @@ use `master', clear
 assert_same_merge 1:1 id using `using_1', testname("partial overlap (50%)")
 
 * SECTION 11: String key tests
-print_section "String Key Tests"
 
 * Long string keys
 clear
@@ -532,7 +464,6 @@ use `master', clear
 assert_same_merge 1:1 state using `using_1', testname("state name 1:1")
 
 * SECTION 12: Panel data tests
-print_section "Panel Data (nlswork)"
 
 ctools_fixture nlswork, clear
 keep in 1/5000
@@ -567,7 +498,6 @@ use `master', clear
 assert_same_merge m:1 idcode using `using_1', testname("panel m:1 individual")
 
 * SECTION 13: assert() option tests
-print_section "assert() Option Tests"
 
 sysuse auto, clear
 gen id = _n
@@ -598,11 +528,10 @@ use `master_partial', clear
 capture cmerge 1:1 id using `using_1', assert(match) noreport
 local cmerge_rc = _rc
 
-if `stata_rc' != 0 & `cmerge_rc' != 0 test_pass "assert(match) fails correctly"
-else test_fail "assert(match) should fail" "stata_rc=`stata_rc' cmerge_rc=`cmerge_rc'"
+if `stata_rc' == 9 & `cmerge_rc' == `stata_rc' test_pass "assert(match) fails correctly"
+else test_fail "assert(match) fails correctly" "merge r(`stata_rc'), cmerge r(`cmerge_rc')"
 
 * SECTION 14: update/replace options
-print_section "update/replace Options"
 
 * Test update option
 clear
@@ -633,7 +562,6 @@ use `master', clear
 assert_same_merge 1:1 id using `using_1', update replace nogenerate testname("update replace option")
 
 * SECTION 15: sorted option
-print_section "sorted Option"
 
 sysuse auto, clear
 gen id = _n
@@ -665,6 +593,9 @@ program define _cmerge_sorted_rc
         if "``side'kind'" == "dups" quietly replace id = 5 in 6
         gen double v`side' = _n / 7
         if "``side'order'" == "sorted" sort id
+        else if "``side'order'" == "unmarked" {
+            * in key order, but without the sort marker
+        }
         else {
             gen long back = -_n
             sort back
@@ -693,10 +624,17 @@ foreach t in 1:1 m:1 1:m {
         testname("sorted `t': using not sorted and not unique")
     _cmerge_sorted_rc `t', mkind(unique) morder(unsorted) ukind(unique) uorder(sorted) ///
         testname("sorted `t': master not sorted")
+    _cmerge_sorted_rc `t', mkind(unique) morder(unmarked) ukind(unique) uorder(unmarked) ///
+        testname("sorted `t': in key order without the sort marker")
+    _cmerge_sorted_rc `t', mkind(unique) morder(unmarked) ukind(unique) uorder(sorted) ///
+        testname("sorted `t': master in key order without the sort marker")
+    _cmerge_sorted_rc `t', mkind(unique) morder(sorted) ukind(unique) uorder(unmarked) ///
+        testname("sorted `t': using in key order without the sort marker")
+    _cmerge_sorted_rc `t', mkind(dups) morder(sorted) ukind(unique) uorder(unmarked) ///
+        testname("sorted `t': duplicate master keys, using without the sort marker")
 }
 
 * SECTION 16: force option
-print_section "force Option"
 
 clear
 input int id float value
@@ -718,7 +656,6 @@ use `master', clear
 assert_same_merge 1:1 id using `using_1', force nogenerate testname("force option")
 
 * SECTION 17: nolabel and nonotes options
-print_section "nolabel/nonotes Options"
 
 sysuse auto, clear
 gen id = _n
@@ -726,10 +663,16 @@ keep id make price foreign
 tempfile master
 save `master'
 
+* The using data carry a value label the master does not define and notes,
+* so ignoring nolabel or nonotes changes the result
 sysuse auto, clear
 gen id = _n
 keep id weight foreign
+gen byte heavy = weight > 3000
+label define heavy_lab 0 "light" 1 "heavy"
+label values heavy heavy_lab
 note weight: "This is a test note"
+note: using dataset note
 tempfile using_1
 save `using_1'
 
@@ -740,7 +683,6 @@ use `master', clear
 assert_same_merge 1:1 id using `using_1', nonotes testname("nonotes option")
 
 * SECTION 18: 1:1 _n merge tests (merge by observation number)
-print_section "1:1 _n Merge Tests"
 
 * Basic 1:1 _n merge - same number of observations
 sysuse auto, clear
@@ -758,6 +700,7 @@ assert_same_merge 1:1 _n using `using_1', nogenerate testname("1:1 _n basic (sam
 
 * 1:1 _n merge - master has more observations
 clear
+set seed 18101
 set obs 100
 gen id = _n
 gen value1 = runiform()
@@ -775,6 +718,7 @@ assert_same_merge 1:1 _n using `using_1', testname("1:1 _n master has more obs")
 
 * 1:1 _n merge - using has more observations
 clear
+set seed 18102
 set obs 50
 gen id = _n
 gen value1 = runiform()
@@ -806,6 +750,7 @@ assert_same_merge 1:1 _n using `using_1', keepusing(weight) nogenerate testname(
 
 * 1:1 _n merge with keep() option
 clear
+set seed 18103
 set obs 100
 gen id = _n
 gen value1 = runiform()
@@ -856,7 +801,6 @@ use `master', clear
 assert_same_merge 1:1 _n using `using_1', nogenerate testname("1:1 _n large dataset (50K obs)")
 
 * SECTION 19: Comprehensive sysuse/webuse Dataset Tests
-print_section "Comprehensive Built-in Dataset Tests"
 
 * Auto dataset - merge by foreign (m:1 lookup)
 sysuse auto, clear
@@ -938,39 +882,6 @@ save `industry_lookup'
 use `nlsw88_master', clear
 assert_same_merge m:1 industry using `industry_lookup', testname("nlsw88: m:1 by industry")
 
-* nlswork panel data - 1:1 by idcode year
-ctools_fixture nlswork, clear
-keep in 1/3000
-keep idcode year ln_wage hours
-tempfile nlswork1
-save `nlswork1'
-
-ctools_fixture nlswork, clear
-keep in 1/3000
-keep idcode year age tenure wks_work
-tempfile nlswork2
-save `nlswork2'
-
-use `nlswork1', clear
-assert_same_merge 1:1 idcode year using `nlswork2', testname("nlswork: 1:1 panel by idcode year")
-
-* nlswork - m:1 individual time-invariant characteristics
-ctools_fixture nlswork, clear
-keep in 1/2500
-keep idcode year ln_wage
-tempfile nlswork_panel
-save `nlswork_panel'
-
-ctools_fixture nlswork, clear
-keep in 1/2500
-bysort idcode (year): keep if _n == 1
-keep idcode race grade
-tempfile nlswork_indiv
-save `nlswork_indiv'
-
-use `nlswork_panel', clear
-assert_same_merge m:1 idcode using `nlswork_indiv', testname("nlswork: m:1 individual characteristics")
-
 * Grunfeld panel data
 ctools_fixture grunfeld, clear
 keep company year invest
@@ -1000,7 +911,6 @@ use `lifeexp1', clear
 assert_same_merge 1:1 region country using `lifeexp2', testname("lifeexp: 1:1 by region country")
 
 * SECTION 20: Pathological String Key Edge Cases
-print_section "Pathological String Key Edge Cases"
 
 * String keys with embedded commas
 clear
@@ -1171,7 +1081,6 @@ use `str_unicode_master', clear
 assert_same_merge m:1 name using `str_unicode_using', testname("string key: Latin extended chars")
 
 * SECTION 21: Numeric Key Edge Cases
-print_section "Numeric Key Edge Cases"
 
 * Missing values in numeric keys (using m:1 since missing values are duplicates)
 clear
@@ -1299,7 +1208,6 @@ use `zero_key_master', clear
 assert_same_merge m:m id using `zero_key_using', testname("numeric key: many zeros (m:m)")
 
 * SECTION 22: Multiple Key Variables
-print_section "Multiple Key Variables"
 
 * Four key variables
 clear
@@ -1325,14 +1233,15 @@ save `four_key_using'
 use `four_key_master', clear
 assert_same_merge 1:1 id1 id2 id3 id4 using `four_key_using', testname("four numeric keys")
 
-* Five key variables (string + numeric mix)
+* Five key variables (string + numeric mix); rows _n and _n+84 share all
+* five keys, so the m:m merge pairs real groups
 clear
 set obs 200
 gen str10 cat = "cat" + string(mod(_n, 4) + 1)
 gen int year = 2020 + mod(_n, 3)
 gen int month = mod(_n, 12) + 1
 gen int day = mod(_n, 28) + 1
-gen id = ceil(_n / 10)
+gen id = ceil(_n / 100)
 gen value1 = runiform()
 tempfile five_key_master
 save `five_key_master'
@@ -1343,7 +1252,7 @@ gen str10 cat = "cat" + string(mod(_n, 4) + 1)
 gen int year = 2020 + mod(_n, 3)
 gen int month = mod(_n, 12) + 1
 gen int day = mod(_n, 28) + 1
-gen id = ceil(_n / 10)
+gen id = ceil(_n / 100)
 gen value2 = runiform() * 100
 tempfile five_key_using
 save `five_key_using'
@@ -1374,7 +1283,6 @@ use `same_key_master', clear
 assert_same_merge m:m key1 key2 key3 using `same_key_using', testname("all same keys (degenerate m:m)")
 
 * SECTION 23: Match Pattern Edge Cases
-print_section "Match Pattern Edge Cases"
 
 * No matches (completely disjoint)
 clear
@@ -1468,7 +1376,6 @@ use `sparse_master', clear
 assert_same_merge 1:1 id using `sparse_using', testname("sparse matches (~10% overlap)")
 
 * SECTION 24: Missing Value Handling
-print_section "Missing Value Handling"
 
 * Missing in non-key variables
 clear
@@ -1543,7 +1450,6 @@ use `all_miss_key_master', clear
 assert_same_merge 1:1 id1 id2 using `all_miss_key_using', testname("all missing in second key column")
 
 * SECTION 25: Option Combinations
-print_section "Option Combinations"
 
 * keep(master match) combination
 clear
@@ -1615,7 +1521,6 @@ use `keepusing_master', clear
 assert_same_merge 1:1 id using `keepusing_using', keep(match) keepusing(var_a var_b) nogenerate testname("combined: keep + keepusing + nogen")
 
 * SECTION 26: Large Dataset Tests
-print_section "Large Dataset Tests"
 
 * 10K 1:1 full match
 clear
@@ -1726,7 +1631,6 @@ sort group, stable
 assert_same_merge m:m group using `large_mm_using', testname("large m:m with expansion")
 
 * SECTION 27: Unbalanced Merges
-print_section "Unbalanced Merges"
 
 * Large master, small using
 clear
@@ -1791,7 +1695,6 @@ sort group, stable
 assert_same_merge m:m group using `unbal_10x_using', testname("unbalanced m:m: 10K master, 1K using")
 
 * SECTION 28: Variable Conflicts
-print_section "Variable Conflicts"
 
 * Shared non-key names retain the master values unless update/replace is used.
 clear
@@ -1811,23 +1714,7 @@ tempfile conflict_using
 save `conflict_using'
 
 use `conflict_master', clear
-capture merge 1:1 id using `conflict_using', nogenerate
-local stata_conflict_rc = _rc
-
-use `conflict_master', clear
-capture cmerge 1:1 id using `conflict_using', nogenerate noreport
-local cmerge_conflict_rc = _rc
-
-if `stata_conflict_rc' != 0 & `stata_conflict_rc' == `cmerge_conflict_rc' {
-    test_pass "variable conflict detected (same var names)"
-}
-else if `stata_conflict_rc' == 0 & `cmerge_conflict_rc' == 0 {
-    use `conflict_master', clear
-    assert_same_merge 1:1 id using `conflict_using', nogenerate testname("shared variable: master values retained")
-}
-else {
-    test_fail "variable conflict" "rc differ: stata=`stata_conflict_rc' cmerge=`cmerge_conflict_rc'"
-}
+assert_same_merge 1:1 id using `conflict_using', nogenerate testname("shared variable: master values retained")
 
 * Type mismatch (numeric vs string) with force
 clear
@@ -1852,11 +1739,16 @@ use `type_mismatch_master', clear
 capture cmerge 1:1 id using `type_mismatch_using', force nogenerate noreport
 local cmerge_force_rc = _rc
 
-if `stata_force_rc' == `cmerge_force_rc' test_pass "type mismatch with force option"
-else test_fail "type mismatch force" "rc differ: stata=`stata_force_rc' cmerge=`cmerge_force_rc'"
+if `stata_force_rc' == 0 {
+    * merge succeeds: the data must be merge's
+    use `type_mismatch_master', clear
+    assert_same_merge 1:1 id using `type_mismatch_using', force nogenerate ///
+        testname("type mismatch with force option")
+}
+else if `stata_force_rc' == `cmerge_force_rc' test_pass "type mismatch with force option"
+else test_fail "type mismatch with force option" "merge r(`stata_force_rc'), cmerge r(`cmerge_force_rc')"
 
 * SECTION 29: Update and Replace Options
-print_section "Update and Replace Options"
 
 * update option - fill missing from using
 clear
@@ -1913,7 +1805,6 @@ use `update_multi_master', clear
 assert_same_merge 1:1 id using `update_multi_using', update nogenerate testname("update multi vars")
 
 * SECTION 30: Assert Option Tests
-print_section "Assert Option Tests"
 
 * assert(match) - should pass when all match
 clear
@@ -1964,8 +1855,8 @@ use `assert_fail_master', clear
 capture cmerge 1:1 id using `assert_fail_using', assert(match) noreport
 local cmerge_assert_rc = _rc
 
-if `stata_assert_rc' != 0 & `cmerge_assert_rc' != 0 test_pass "assert(match) - fails correctly when master-only exists"
-else test_fail "assert fail" "should have failed"
+if `stata_assert_rc' == 9 & `cmerge_assert_rc' == `stata_assert_rc' test_pass "assert(match) - fails correctly when master-only exists"
+else test_fail "assert(match) - fails correctly when master-only exists" "merge r(`stata_assert_rc'), cmerge r(`cmerge_assert_rc')"
 
 * assert(using) - should fail when master-only exists
 use `assert_fail_master', clear
@@ -1976,20 +1867,16 @@ use `assert_fail_master', clear
 capture cmerge 1:1 id using `assert_fail_using', assert(using) noreport
 local cmerge_assert2_rc = _rc
 
-if `stata_assert2_rc' != 0 & `cmerge_assert2_rc' != 0 {
+if `stata_assert2_rc' == 9 & `cmerge_assert2_rc' == `stata_assert2_rc' {
     test_pass "assert(using) - fails correctly when master-only exists"
 }
-else if `stata_assert2_rc' == `cmerge_assert2_rc' {
-    test_pass "assert(using) - behavior matches Stata"
-}
 else {
-    test_fail "assert(using) fail" "rc differ"
+    test_fail "assert(using) - fails correctly when master-only exists" "merge r(`stata_assert2_rc'), cmerge r(`cmerge_assert2_rc')"
 }
 
 * SECTION: Intentional Error Tests
 * These tests verify that cmerge returns the same error codes as Stata's merge
 * when given invalid inputs or error conditions.
-print_section "Intentional Error Tests"
 
 * Using file doesn't exist
 sysuse auto, clear
@@ -2026,19 +1913,11 @@ save `using_file'
 clear
 set obs 0
 gen id = .
-capture merge 1:1 id using `using_file'
-local stata_rc = _rc
-clear
-set obs 0
-gen id = .
-capture cmerge 1:1 id using `using_file', noreport
-local cmerge_rc = _rc
-if `stata_rc' == `cmerge_rc' test_pass "[error] empty master dataset (rc=`stata_rc')"
-else test_fail "[error] empty master dataset" "stata rc=`stata_rc', cmerge rc=`cmerge_rc'"
+* merge accepts an empty master and returns the using rows
+assert_same_merge 1:1 id using `using_file', testname("empty master dataset: merge's using-only rows")
 
 * SECTION 31: Extended missing keys out of order
 * Both sides list . .a .b out of Stata's order, so the sort must order them.
-print_section "Extended Missing Keys (unsorted)"
 
 clear
 input double id str1 m
@@ -2093,98 +1972,20 @@ assert_same_merge m:1 id using `ext_using', testname("numeric key: extended miss
 * afterwards with a copy saved before:
 * values (datasignature and cf), variable order, storage types, formats,
 * variable and value labels, value-label definitions, notes and other
-* characteristics, the sort marker and c(changed). Characteristics are compared
-* by name: Stata's own restore does not keep their internal order either.
-print_section "Rollback of Failed Merges"
-
-capture program drop _cmerge_state
-program define _cmerge_state, rclass
-    quietly datasignature
-    local s `"N=`=_N' k=`=c(k)' sig=`r(datasignature)' sortedby=`: sortedby' changed=`c(changed)'"'
-    local s `"`macval(s)' label=`: data label'"'
-    local chars : char _dta[]
-    local chars : list sort chars
-    foreach c of local chars {
-        local value : char _dta[`c']
-        local s `"`macval(s)' | _dta[`c']=`macval(value)'"'
-    }
-    if c(k) > 0 {
-        foreach v of varlist _all {
-            local s `"`macval(s)' || `v' `: type `v'' `: format `v'' [`: value label `v''] [`: variable label `v'']"'
-            local chars : char `v'[]
-            local chars : list sort chars
-            foreach c of local chars {
-                local value : char `v'[`c']
-                local s `"`macval(s)' | `v'[`c']=`macval(value)'"'
-            }
-        }
-    }
-    quietly label dir
-    local names `r(names)'
-    local s `"`macval(s)' || labels: `names'"'
-    if "`names'" != "" {
-        tempfile defs
-        tempname fh
-        quietly label save `names' using `"`defs'"', replace
-        file open `fh' using `"`defs'"', read text
-        file read `fh' line
-        while r(eof) == 0 {
-            local s `"`macval(s)' | `macval(line)'"'
-            file read `fh' line
-        }
-        file close `fh'
-    }
-    return local state `"`macval(s)'"'
-end
+* characteristics, the sort marker and c(changed) (_ctools_rb_state).
+* Characteristics are compared by name: Stata's own restore does not keep
+* their internal order either.
 
 * Run a cmerge command (whose options end the command) that must fail with
-* return code rc (by default the code of the injected fault), in the default,
-* snapshot and fast modes. Default and snapshot must leave the data saved in
-* copy, with no record or snapshot frame left behind; fast only reports.
+* return code rc (by default the code of the injected fault) in the default,
+* snapshot and fast modes (_ctools_rb_case). Join errors come before any
+* change, so fast mode only has to report the failure.
 capture program drop _cmerge_rollback_case
 program define _cmerge_rollback_case
     syntax , cmd(string asis) testname(string) [fault(string) rc(integer -1)]
     if `rc' == -1 local rc = cond("`fault'" == "store", 920, 1)
-    tempfile copy
-    quietly save `copy'
-    _cmerge_state
-    local before `"`r(state)'"'
-    quietly frames dir
-    local frames `"`r(frames)'"'
-    foreach mode in default snapshot fast {
-        quietly use `copy', clear
-        local option = cond("`mode'" == "default", "", "`mode'")
-        global CTOOLS_cmerge_fault `fault'
-        capture `cmd' `option'
-        local got = _rc
-        global CTOOLS_cmerge_fault
-        local name "`testname' [`mode']"
-        if `got' != `rc' {
-            test_fail "`name'" "expected r(`rc'), got r(`got')"
-            continue
-        }
-        if "`mode'" == "fast" {
-            test_pass "`name'"
-            continue
-        }
-        _cmerge_state
-        local after `"`r(state)'"'
-        mata: st_local("same", strofreal(st_local("before") == st_local("after")))
-        capture cf _all using `copy', all
-        local cf_rc = _rc
-        quietly frames dir
-        if !`same' | `cf_rc' {
-            test_fail "`name'" "master changed (state same=`same', cf r(`cf_rc'))"
-        }
-        else if "$CTOOLS_cmu_active$CTOOLS_cmerge_plugin$CTOOLS_cmerge_snapframe" != "" | ///
-            `"`r(frames)'"' != `"`frames'"' {
-            test_fail "`name'" "rollback record or snapshot frame left behind"
-        }
-        else {
-            test_pass "`name'"
-        }
-    }
-    quietly use `copy', clear
+    _ctools_rb_case, cmd(`cmd') global(CTOOLS_cmerge_fault) fault(`fault') ///
+        rc(`rc') testname(`"`testname'"') fastany
 end
 
 * Master: an unsorted key with duplicates (grp), a unique key (id), shared
@@ -2388,20 +2189,25 @@ assert_same_merge m:1 grp using `rb_using', update testname("merge after rollbac
 quietly frames dir
 local frames `"`r(frames)'"'
 foreach source in rb_master rb_strl {
+    * merge's result; the master's tied keys sorted stably, the order cmerge keeps
+    use ``source'', clear
+    sort grp, stable
+    quietly merge m:1 grp using `rb_using', keep(match) update
+    tempfile merged_ref
+    quietly save `merged_ref'
     foreach mode in "" snapshot fast {
         use ``source'', clear
         quietly cmerge m:1 grp using `rb_using', keep(match) update noreport `mode'
-        quietly datasignature
-        local sig `r(datasignature)'
-        if "`mode'" == "" local default_sig `sig'
+        capture cf _all using `merged_ref', all
+        local same = !_rc
         quietly frames dir
         if "$CTOOLS_cmu_active$CTOOLS_cmerge_plugin$CTOOLS_cmerge_snapframe" == "" & ///
-            `"`r(frames)'"' == `"`frames'"' & "`sig'" == "`default_sig'" {
+            `"`r(frames)'"' == `"`frames'"' & `same' {
             test_pass "successful merge releases its record (`source' `mode')"
         }
         else {
             test_fail "successful merge releases its record (`source' `mode')" ///
-                "globals or frames left behind, or result differs from the default"
+                "globals or frames left behind, or result differs from merge's (same `same')"
         }
     }
 }
@@ -2414,24 +2220,27 @@ else test_fail "snapshot and fast together are rejected" "r(`=_rc')"
 
 * A failed assert() leaves the merged result in memory, as merge does
 use `rb_master', clear
+sort grp, stable
 capture merge m:1 grp using `rb_using', assert(match)
 local stata_rc = _rc
 local stata_N = _N
-quietly datasignature
-local stata_sig `r(datasignature)'
+tempfile assert_ref
+quietly save `assert_ref'
 use `rb_master', clear
 capture cmerge m:1 grp using `rb_using', assert(match) noreport
 local cmerge_rc = _rc
 local cmerge_N = _N
 capture confirm variable _merge
 local has_merge = !_rc
+capture cf _all using `assert_ref', all
+local has_merge = `has_merge' & !_rc
 if `stata_rc' == 9 & `cmerge_rc' == 9 & `cmerge_N' == `stata_N' & `has_merge' & ///
     "$CTOOLS_cmu_active" == "" {
     test_pass "assert() failure keeps the merged result"
 }
 else {
     test_fail "assert() failure keeps the merged result" ///
-        "rc `stata_rc'/`cmerge_rc', N `stata_N'/`cmerge_N', _merge `has_merge'"
+        "rc `stata_rc'/`cmerge_rc', N `stata_N'/`cmerge_N', _merge and data as merge's `has_merge'"
 }
 
 * Failed assertions commit updated values, so their sort marker must be valid.
@@ -2519,8 +2328,10 @@ foreach spec in "1:1 id using $CTOOLS_esample_using" ///
             if strpos(`"`spec'"', ",") local cspec `"`spec' `mode'"'
             else local cspec `"`spec', `mode'"'
         }
+        local shown : subinstr local cspec "$CTOOLS_esample_using" "<using>", all
+        local shown : subinstr local shown "$CTOOLS_esample_mgrp" "<lookup>", all
         _ctools_esample_case, setup(_cmerge_esample_setup) native(merge `spec') ///
-            ctools(cmerge `cspec') testname(`"e(sample) after cmerge `cspec'"') ///
+            ctools(cmerge `cspec') testname(`"e(sample) after cmerge `shown'"') ///
             sortby(id grp)
     }
 }
@@ -2557,8 +2368,8 @@ program define _g3_merge_order
     capture quietly cmerge `0'
     local rc_ctools = _rc
     if `rc_native' | `rc_ctools' {
-        if `rc_native' == `rc_ctools' test_pass "`testname' (both r(`rc_native'))"
-        else test_fail "`testname'" "merge r(`rc_native'), cmerge r(`rc_ctools')"
+        * every merge here is valid: an error on either side is a failure
+        test_fail "`testname'" "merge r(`rc_native'), cmerge r(`rc_ctools')"
     }
     else {
         capture cf _all using `expected'
@@ -2953,7 +2764,6 @@ foreach match in 1:1 m:1 1:m m:m {
     }
 }
 
-* End of cmerge validation
 noi print_summary "cmerge"
 }
 

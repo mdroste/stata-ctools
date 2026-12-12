@@ -1,62 +1,9 @@
 * cgeonear's distance form (four coordinates) against SSC geodist 1.1.0.
 do "tests/stata/lib/validate_setup.do"
+do "tests/stata/lib/cgeonear_helpers.do"
 which geodist
 which cgeonear
 quietly {
-
-* Variables: geodist and cgeonear into g and c. Distances agree to the last
-* digit except where Stata's atan2 and the runtime's differ in the last bit
-* (a few distances in 10,000, by at most a few units in the last place).
-capture program drop _cgd_vars
-program define _cgd_vars
-    syntax anything, name(string) [opts(string) copts(string) ifin(string asis)]
-    capture drop __g
-    capture drop __c
-    capture geodist `anything' `ifin', gen(__g) `opts'
-    local rc_ref = _rc
-    capture cgeonear `anything' `ifin', gen(__c) `opts' `copts'
-    local rc = _rc
-    if `rc' != `rc_ref' {
-        test_fail "`name'" "r(`rc'), geodist r(`rc_ref')"
-        exit
-    }
-    if `rc' {
-        test_pass "`name'"
-        exit
-    }
-    quietly count if __g != __c
-    local ndiff = r(N)
-    capture assert reldif(__g, __c) < 1e-14 | __g == __c
-    local close = !_rc
-    quietly count if __g == .a
-    local na_ref = r(N)
-    quietly count if __c == .a
-    if !`close' | r(N) != `na_ref' | `ndiff' > ceil(_N / 1000) {
-        test_fail "`name'" "`ndiff' distances differ (.a: `r(N)' vs `na_ref')"
-    }
-    else test_pass "`name'"
-end
-
-* The same return code as geodist and, when there is none, the same r()
-capture program drop _cgd_scalar
-program define _cgd_scalar
-    syntax anything, name(string) [opts(string)]
-    tempname d_ref
-    capture geodist `anything', `opts'
-    local rc_ref = _rc
-    scalar `d_ref' = r(distance)
-    local i_ref "`r(iterations)'"
-    local r_ref : r(scalars)
-    capture cgeonear `anything', `opts'
-    local rc = _rc
-    local same = (r(distance) == scalar(`d_ref')) | (missing(r(distance)) & ///
-        missing(scalar(`d_ref')) & string(r(distance)) == string(scalar(`d_ref')))
-    if `rc' != `rc_ref' test_fail "`name'" "r(`rc'), geodist r(`rc_ref')"
-    else if !`rc' & (!`same' | "`r(iterations)'" != "`i_ref'" | "`: r(scalars)'" != "`r_ref'") {
-        test_fail "`name'" "r(distance) `=r(distance)' vs `=scalar(`d_ref')', r(iterations) `r(iterations)' vs `i_ref'"
-    }
-    else test_pass "`name'"
-end
 
 clear
 set seed 4321
@@ -104,35 +51,39 @@ _cgd_vars lat1 lon1 lat2 lon2, opts(sphere) copts(threads(3) verbose) name("thre
 * variables before it are nonmissing
 preserve
 replace lat2 = 95 in 1
-_cgd_vars lat1 lon1 lat2 lon2, name("out of range where lat1 is missing: no error")
+_cgd_vars lat1 lon1 lat2 lon2, name("out of range where lat1 is missing: no error") runs
 replace lat2 = 95 in 30000
-_cgd_vars lat1 lon1 lat2 lon2, name("lat2 out of range: error")
+_cgd_vars lat1 lon1 lat2 lon2, name("lat2 out of range: error") stops
 restore
 preserve
 replace lat1 = 100 in 11
-_cgd_vars lat1 lon1 lat2 lon2, name("lat1 out of range where lon2 is missing: error")
+_cgd_vars lat1 lon1 lat2 lon2, name("lat1 out of range where lon2 is missing: error") stops
 restore
 preserve
 replace lon1 = 200 in 5
-_cgd_vars lat1 lon1 lat2 lon2, name("lon1 out of range where lat1 is missing: no error")
+_cgd_vars lat1 lon1 lat2 lon2, name("lon1 out of range where lat1 is missing: no error") runs
 replace lon2 = -181 in 22
 replace lat1 = -91 in 23
-_cgd_vars lat1 lon1 lat2 lon2, name("first failing coordinate reported")
+_cgd_vars lat1 lon1 lat2 lon2, name("first failing coordinate reported") stops
 restore
 gen str3 s = "1"
 scalar __str = "a"
 foreach call in "lat1 lon1 lat2 s" "lat1 lon1 lat2 __str" "lat1 lon1 lat2 abc" "lat1 lon1 lat2 200" ///
     "lat1 lon1 95 lon2" "lat1 lon1 lat2" "lat1 lon1 lat2 lon2 lon1" "s lon1 lat2 lon2" {
-    _cgd_vars `call', name("error: `call'")
+    _cgd_vars `call', name("error: `call'") stops
 }
-_cgd_vars lat1 lon1 lat2 lon2, opts(sphere ellipsoid(1,2)) name("error: sphere and ellipsoid")
-_cgd_vars lat1 lon1 lat2 lon2, opts(ellipsoid(a,b)) name("error: ellipsoid() not numbers")
+_cgd_vars lat1 lon1 lat2 lon2, opts(sphere ellipsoid(1,2)) name("error: sphere and ellipsoid") stops
+_cgd_vars lat1 lon1 lat2 lon2, opts(ellipsoid(a,b)) name("error: ellipsoid() not numbers") stops
+capture geodist lat1 lon1 lat2 lon2
+local rc_ref = _rc
 capture cgeonear lat1 lon1 lat2 lon2
-if _rc == 198 test_pass "error: no generate()"
-else test_fail "error: no generate()" "r(`=_rc')"
+if _rc == 198 & `rc_ref' == 198 test_pass "error: no generate()"
+else test_fail "error: no generate()" "r(`=_rc'), geodist r(`rc_ref')"
+capture geodist lat1 lon1 lat2 lon2, gen(lat1)
+local rc_ref = _rc
 capture cgeonear lat1 lon1 lat2 lon2, gen(lat1)
-if _rc == 110 test_pass "error: generate() exists"
-else test_fail "error: generate() exists" "r(`=_rc')"
+if _rc == 110 & `rc_ref' == 110 test_pass "error: generate() exists"
+else test_fail "error: generate() exists" "r(`=_rc'), geodist r(`rc_ref')"
 capture cgeonear lat1 lon1 lat2 lon2, gen(new) threads(-1)
 if _rc == 198 test_pass "error: threads()"
 else test_fail "error: threads()" "r(`=_rc')"
@@ -163,4 +114,4 @@ if _rc == 198 test_pass "scalar: nothing to generate"
 else test_fail "scalar: nothing to generate" "r(`=_rc')"
 }
 print_summary "cgeonear_dist"
-    global CTOOLS_TEST_COMPLETE "checks"
+global CTOOLS_TEST_COMPLETE "checks"

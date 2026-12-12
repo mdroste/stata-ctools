@@ -14,9 +14,17 @@ ST_plugin *_stata_ = &mock;
 static ST_int one(void) { return 1; }
 static ST_int obs(void) { return 12; }
 static ST_boolean selected(int i) { return 1; }
-static ST_retcode save(char *k, double v) { return ++publish_calls == publish_at ? 459 : 0; }
+static ST_retcode save(char *k, double v) {
+    if (++publish_calls == publish_at)
+        return 459;
+    output_record(k, 0, 0, v);
+    return 0;
+}
 static ST_retcode store(ST_int v, ST_int i, double x) {
-    return ++store_calls == store_at ? 459 : 0;
+    if (++store_calls == store_at)
+        return 459;
+    output_record("", v, i, x);
+    return 0;
 }
 int ctools_get_max_threads(void) { return 8; }
 double ctools_timer_seconds(void) { return 0; }
@@ -65,7 +73,7 @@ int main(int argc, char **argv) {
     if (store_at)
         assert(rc == 459);
     if (publish_at) assert(rc == 459);
-    printf("rc=%d allocations=%d alive=%d\n", rc, calls, alive);
+    printf("rc=%d allocations=%d alive=%d digest=%016llx\n", rc, calls, alive, output_digest);
     leftovers();
     assert(alive == 0);
     return 0;

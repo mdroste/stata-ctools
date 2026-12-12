@@ -529,15 +529,43 @@ struct _cencode_vl {
     string colvector text
 }
 
+/* Add the mappings to value label name. st_vlmodify() takes text made only
+   of spaces as a request to delete the mapping; label define keeps it, as
+   encode does, so those mappings go through label define. Such text holds no
+   quote or macro character to be expanded. */
+void _cencode_vlput(string scalar name, real colvector codes, string colvector texts)
+{
+    real scalar i
+    real colvector blank
+
+    st_vlmodify(name, codes, texts)
+    blank = (texts :!= "") :& (strtrim(texts) :== "")
+    if (!any(blank)) return
+    for (i = 1; i <= rows(codes); i++) {
+        if (blank[i]) {
+            stata("label define " + name + " " + strofreal(codes[i], "%12.0f") +
+                " " + char(34) + texts[i] + char(34) + ", modify")
+        }
+    }
+}
+
 /* Record each named value label exactly, or that it does not exist. */
 void _cencode_labels_save(string rowvector names)
 {
     external struct _cencode_vl rowvector __cencode_vl_saved
     external string rowvector __cencode_vl_names
     real scalar i
+    real rowvector valid
     real colvector values
     string colvector text
 
+    /* A name that is not a valid name cannot be a label: st_vlexists() would
+       stop with r(3300) before the command could give its own r(198). */
+    if (cols(names)) {
+        valid = J(1, cols(names), 0)
+        for (i = 1; i <= cols(names); i++) valid[i] = st_isname(names[i])
+        names = select(names, valid)
+    }
     __cencode_vl_names = cols(names) ? uniqrows(names')' : J(1, 0, "")
     __cencode_vl_saved = _cencode_vl(cols(__cencode_vl_names))
     for (i = 1; i <= cols(__cencode_vl_names); i++) {
@@ -560,7 +588,7 @@ void _cencode_labels_restore()
     for (i = 1; i <= cols(__cencode_vl_names); i++) {
         if (st_vlexists(__cencode_vl_names[i])) st_vldrop(__cencode_vl_names[i])
         if (__cencode_vl_saved[i].exists) {
-            st_vlmodify(__cencode_vl_names[i], __cencode_vl_saved[i].values,
+            _cencode_vlput(__cencode_vl_names[i], __cencode_vl_saved[i].values,
                 __cencode_vl_saved[i].text)
         }
     }
@@ -667,7 +695,7 @@ void _cencode_apply_labels(string scalar path, string scalar name, real scalar n
     }
     fclose(fh)
     if (!valid) _error(610)
-    st_vlmodify(name, codes, texts)
+    _cencode_vlput(name, codes, texts)
 }
 end
 

@@ -1,4 +1,5 @@
-/* Regression contracts for SEP22_ASTRA_AUDIT.md. No network data required. */
+* civreghdfe vce(cluster) gives the same e(V) for any labelling of the same
+* clusters (fractional, large, negative, string), and refuses one cluster.
 do tests/stata/lib/validate_setup.do
 capture noisily {
     clear
@@ -33,7 +34,6 @@ capture noisily {
 if _rc test_fail "S04 IV cluster labels" "r(`=_rc')"
 else test_pass "S04 IV cluster labels"
 print_summary "cluster_labels"
-if $TESTS_FAILED > 0 exit 9
 
 * Reached only after the complete component script.
     global CTOOLS_TEST_COMPLETE "checks"

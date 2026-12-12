@@ -1,104 +1,8 @@
 * Extra reference tests against Stata's joinby: key edge values, update and
 * replace cell by cell, names, paths, frames, settings and error states.
 do "tests/stata/lib/validate_setup.do"
-capture confirm file "tests/stata/lib/rollback_helpers.do"
-if !_rc do "tests/stata/lib/rollback_helpers.do"
-else do "rollback_helpers.do"
-
-* _cjx_parity: as _cjoinby_parity (case cjoinby), and when both commands fail
-* also the master must be as it was (state, observations, no leftover
-* globals or frames); rc() checks the expected return code.
-capture program drop _cjx_parity
-program define _cjx_parity
-    syntax, master(string) using(string) testname(string) [keys(string) ///
-        opts(string asis) copts(string asis) rc(integer -1)]
-    tempfile ref
-    quietly use `"`master'"', clear
-    capture joinby `keys' using `"`using'"', `opts'
-    local rc_native = _rc
-    if !`rc_native' {
-        _ctools_rb_state
-        local st_native `"`r(state)'"'
-        local all
-        foreach v of varlist _all {
-            local all `all' `v'
-        }
-        sort `all'
-        quietly save `"`ref'"'
-    }
-    quietly use `"`master'"', clear
-    _ctools_rb_state
-    local st_before `"`r(state)'"'
-    quietly frames dir
-    local frames_before `"`r(frames)'"'
-    capture cjoinby `keys' using `"`using'"', `opts' `copts'
-    local rc_ctools = _rc
-    quietly frames dir
-    local frames_after `"`r(frames)'"'
-    local left : all globals "CTOOLS_cjoinby*"
-    if `rc_native' != `rc_ctools' {
-        test_fail "`testname'" "joinby r(`rc_native'), cjoinby r(`rc_ctools')"
-        exit
-    }
-    if `rc' >= 0 & `rc_native' != `rc' {
-        test_fail "`testname'" "both r(`rc_native'), expected r(`rc')"
-        exit
-    }
-    if `"`frames_before'"' != `"`frames_after'"' | "`left'" != "" {
-        test_fail "`testname'" "left behind: frames [`frames_after'] globals [`left']"
-        exit
-    }
-    if `rc_native' {
-        _ctools_rb_state
-        local st_after `"`r(state)'"'
-        mata: st_local("same", strofreal(st_local("st_before") == st_local("st_after")))
-        capture cf _all using `"`master'"', all
-        if !`same' | _rc {
-            test_fail "`testname'" "the master changed after r(`rc_ctools')"
-        }
-        else test_pass "`testname'"
-        exit
-    }
-    _ctools_rb_state
-    local st_ctools `"`r(state)'"'
-    mata: st_local("same", strofreal(st_local("st_native") == st_local("st_ctools")))
-    if !`same' {
-        mata: _cjx_first_difference(st_local("st_native"), st_local("st_ctools"))
-        test_fail "`testname'" `"state differs: joinby [`macval(d_native)'] cjoinby [`macval(d_ctools)']"'
-        exit
-    }
-    local sortedby : sortedby
-    if "`sortedby'" != "" & _N > 0 {
-        tempvar pos
-        quietly generate long `pos' = _n
-        sort `sortedby', stable
-        capture assert `pos' == _n
-        if _rc {
-            test_fail "`testname'" "the data are not in the order of the sort marker (`sortedby')"
-            exit
-        }
-        drop `pos'
-    }
-    sort `all'
-    capture cf _all using `"`ref'"', all
-    if _rc test_fail "`testname'" "observations differ from joinby (cf r(`=_rc'))"
-    else test_pass "`testname'"
-end
-
-capture mata: mata drop _cjx_first_difference()
-mata:
-void _cjx_first_difference(string scalar a, string scalar b)
-{
-    real scalar i, n
-
-    n = min((strlen(a), strlen(b)))
-    for (i = 1; i <= n; i++) {
-        if (substr(a, i, 1) != substr(b, i, 1)) break
-    }
-    st_local("d_native", substr(a, max((1, i - 60)), 140))
-    st_local("d_ctools", substr(b, max((1, i - 60)), 140))
-}
-end
+do "tests/stata/lib/rollback_helpers.do"
+do "tests/stata/lib/cjoinby_helpers.do"
 
 * _cjx_rows <list of variables>: the observations as "v1:v2:..." words in
 * local rows of the caller, in the current order
@@ -121,9 +25,6 @@ end
 
 tempfile m u ref out
 
-* ------------------------------------------------------------------------
-print_section "Extra: string keys"
-* ------------------------------------------------------------------------
 * Bytes decide: case, leading and trailing blanks, composed and decomposed
 * accents, quotes, an invalid UTF-8 byte and the empty string are each a
 * key of their own.
@@ -173,7 +74,7 @@ quietly {
 }
 foreach unmatched in none both master using {
     foreach how in "" "update replace" {
-        _cjx_parity, master(`m') using(`u') keys(k) opts(unmatched(`unmatched') `how') ///
+        _cjoinby_parity, master(`m') using(`u') keys(k) opts(unmatched(`unmatched') `how') ///
             testname("string keys by bytes, unmatched(`unmatched') `how'")
     }
 }
@@ -182,7 +83,7 @@ quietly {
     sort k
     save `ref', replace
 }
-_cjx_parity, master(`ref') using(`u') keys(k) opts(unmatched(both)) ///
+_cjoinby_parity, master(`ref') using(`u') keys(k) opts(unmatched(both)) ///
     testname("string keys by bytes, master sorted by the key")
 * the counts behind it: "a" twice in each file, eight other keys once in each
 quietly {
@@ -193,9 +94,6 @@ local ok = r(N_3) == 4 + 8 & r(N_1) == 3 & r(N_2) == 4
 if `ok' test_pass "string keys by bytes, r(N_1) r(N_2) r(N_3)"
 else test_fail "string keys by bytes, r(N_1) r(N_2) r(N_3)" "r(N_1)=`r(N_1)' r(N_2)=`r(N_2)' r(N_3)=`r(N_3)'"
 
-* ------------------------------------------------------------------------
-print_section "Extra: numeric keys of different storage types"
-* ------------------------------------------------------------------------
 * byte master key against a double using key with near and non-integer values
 quietly {
     clear
@@ -228,10 +126,10 @@ quietly {
     save `u', replace
 }
 foreach how in "" "update" {
-    _cjx_parity, master(`m') using(`u') keys(id) opts(unmatched(both) `how') ///
+    _cjoinby_parity, master(`m') using(`u') keys(id) opts(unmatched(both) `how') ///
         testname("byte master key, double using key `how'")
 }
-_cjx_parity, master(`u') using(`m') keys(id) opts(unmatched(both)) ///
+_cjoinby_parity, master(`u') using(`m') keys(id) opts(unmatched(both)) ///
     testname("double master key, byte using key")
 * A non-integer master key one rounding step from an integer using key must
 * not match it, also when the using keys reach far below zero (the distance
@@ -257,7 +155,7 @@ foreach spec in "byte -127 2-epsdouble()" "byte -127 1e-15" "int -32767 5+1e-12"
         gen long mid = _n
         save `ref', replace
     }
-    _cjx_parity, master(`ref') using(`out') keys(id) opts(unmatched(both)) ///
+    _cjoinby_parity, master(`ref') using(`out') keys(id) opts(unmatched(both)) ///
         testname("near-integer double master key, `ut' using keys from `lo', `mval'")
 }
 * float precision: float(0.1) is not 0.1
@@ -285,7 +183,7 @@ quietly {
     gen long uid = _n
     save `u', replace
 }
-_cjx_parity, master(`m') using(`u') keys(id) opts(unmatched(both)) ///
+_cjoinby_parity, master(`m') using(`u') keys(id) opts(unmatched(both)) ///
     testname("float master key against float-rounded and exact doubles")
 quietly {
     use `m', clear
@@ -320,9 +218,9 @@ quietly {
     gen long uid = _n
     save `u', replace
 }
-_cjx_parity, master(`m') using(`u') keys(id) opts(unmatched(both)) ///
+_cjoinby_parity, master(`m') using(`u') keys(id) opts(unmatched(both)) ///
     testname("long master key edges against int using key")
-_cjx_parity, master(`u') using(`m') keys(id) opts(unmatched(both) update) ///
+_cjoinby_parity, master(`u') using(`m') keys(id) opts(unmatched(both) update) ///
     testname("int master key against long using key edges")
 
 * Doubles beyond the integer range of a 64-bit table position: large and
@@ -365,7 +263,7 @@ quietly {
     save `u', replace
 }
 foreach unmatched in none both {
-    _cjx_parity, master(`m') using(`u') keys(id) opts(unmatched(`unmatched')) ///
+    _cjoinby_parity, master(`m') using(`u') keys(id) opts(unmatched(`unmatched')) ///
         testname("huge and tiny double keys, unmatched(`unmatched')")
 }
 * the same values in a narrow range only: a direct table of large integers
@@ -381,7 +279,7 @@ quietly {
     gen long uid = _n
     save `u', replace
 }
-_cjx_parity, master(`m') using(`u') keys(id) opts(unmatched(both)) ///
+_cjoinby_parity, master(`m') using(`u') keys(id) opts(unmatched(both)) ///
     testname("large integers 1024 apart")
 quietly {
     clear
@@ -395,7 +293,7 @@ quietly {
     gen long uid = _n
     save `u', replace
 }
-_cjx_parity, master(`m') using(`u') keys(id) opts(unmatched(both)) ///
+_cjoinby_parity, master(`m') using(`u') keys(id) opts(unmatched(both)) ///
     testname("integers past 2^53 (rounded on input)")
 
 * Three long keys spanning their whole range: the combined range of the
@@ -421,7 +319,7 @@ quietly {
     gen long uid = _n
     save `u', replace
 }
-_cjx_parity, master(`m') using(`u') keys(a b c) opts(unmatched(both)) ///
+_cjoinby_parity, master(`m') using(`u') keys(a b c) opts(unmatched(both)) ///
     testname("three long keys over their whole range")
 * the same in three byte and int keys whose tuple range is small, and a
 * tuple whose first key covers the range and whose last is a double
@@ -436,9 +334,8 @@ quietly {
     replace c = c + .5 if mod(uid, 3) == 0
     save `out', replace
 }
-_cjx_parity, master(`ref') using(`out') keys(a b c) opts(unmatched(both)) ///
+_cjoinby_parity, master(`ref') using(`out') keys(a b c) opts(unmatched(both)) ///
     testname("byte, long and long keys against double, long and double")
-
 
 * Every missing value in byte, float and double keys
 quietly {
@@ -467,7 +364,7 @@ quietly {
     save `u', replace
 }
 foreach how in "" "update" {
-    _cjx_parity, master(`m') using(`u') keys(id) opts(unmatched(both) `how') ///
+    _cjoinby_parity, master(`m') using(`u') keys(id) opts(unmatched(both) `how') ///
         testname("every missing value, byte master key, double using key `how'")
 }
 quietly {
@@ -475,14 +372,14 @@ quietly {
     recast float id
     save `ref', replace
 }
-_cjx_parity, master(`ref') using(`u') keys(id) opts(unmatched(both)) ///
+_cjoinby_parity, master(`ref') using(`u') keys(id) opts(unmatched(both)) ///
     testname("every missing value, float master key")
 quietly {
     use `ref', clear
     replace id = id + .25 if !missing(id)
     save `ref', replace
 }
-_cjx_parity, master(`ref') using(`u') keys(id) opts(unmatched(both)) ///
+_cjoinby_parity, master(`ref') using(`u') keys(id) opts(unmatched(both)) ///
     testname("every missing value with non-integer keys")
 quietly {
     use `m', clear
@@ -493,9 +390,6 @@ local ok = r(N_3) == 6 + 3 + 8 + 21 & r(N_1) == 1 & r(N_2) == 1
 if `ok' test_pass "every missing value, pairing counts"
 else test_fail "every missing value, pairing counts" "r(N_1)=`r(N_1)' r(N_2)=`r(N_2)' r(N_3)=`r(N_3)'"
 
-* ------------------------------------------------------------------------
-print_section "Extra: sizes of many-to-many joins"
-* ------------------------------------------------------------------------
 quietly {
     clear
     set obs 13
@@ -508,7 +402,6 @@ quietly {
     gen long uid = _n
     save `u', replace
 }
-local okall 1
 foreach spec in "none 59 0 0" "both 62 1 2" "master 60 1 0" "using 61 0 2" {
     gettoken unm spec : spec
     gettoken n spec : spec
@@ -541,7 +434,7 @@ quietly {
     gen str4 us = "u" + string(mod(_n, 13))
     save `u', replace
 }
-_cjx_parity, master(`m') using(`u') keys(k) opts(unmatched(both)) ///
+_cjoinby_parity, master(`m') using(`u') keys(k) opts(unmatched(both)) ///
     testname("400 x 300 pairings of one key")
 quietly {
     use `m', clear
@@ -550,9 +443,6 @@ quietly {
 if _N == 120001 & r(N_3) == 120001 test_pass "400 x 300 + 1 x 1 = 120,001 observations"
 else test_fail "400 x 300 + 1 x 1 = 120,001 observations" "_N=`=_N'"
 
-* ------------------------------------------------------------------------
-print_section "Extra: update and replace, cell by cell"
-* ------------------------------------------------------------------------
 quietly {
     clear
     input long mid int id double v str2 s
@@ -581,7 +471,7 @@ quietly {
     save `u', replace
 }
 foreach how in "" "update" "update replace" {
-    _cjx_parity, master(`m') using(`u') keys(id) opts(unmatched(both) `how') ///
+    _cjoinby_parity, master(`m') using(`u') keys(id) opts(unmatched(both) `how') ///
         testname("update cells, parity `how'")
 }
 local exp_none "1:1:.: 2:1:.a:m 3:2:5: 4:3:6:m 5:4:.: 6:5:7:m 7:6:.: .:7:.:"
@@ -615,9 +505,6 @@ if `bad' == 0 & "`l4'" == "in both, missing in master data updated" & "`lv'" == 
 }
 else test_fail "update: _merge codes and __MERGE" "bad=`bad' label 4 [`l4'] value label [`lv']"
 
-* ------------------------------------------------------------------------
-print_section "Extra: option parsing"
-* ------------------------------------------------------------------------
 quietly {
     clear
     set seed 17004
@@ -641,19 +528,21 @@ foreach o in "unmatched(BOTH)" "unmatched(Ma)" "unmatched()" "unmatched(us)" ///
     "upd" "update rep" "replace update" "nolab update" ///
     "_merge(1abc) unmatched(both)" "_merge(a b)" "_merge(id) unmatched(both)" ///
     "_merge(src) unmatched(master)" "_merge(_merge)" {
-    _cjx_parity, master(`m') using(`u') keys(id) opts(`o') testname("options: `o'")
+    * joinby refuses these (r(198); _merge(id) names a key, r(110))
+    local r -1
+    if inlist("`o'", "unmatched(bothx)", "unmatched(both master)", "upd", "update rep") | ///
+        inlist("`o'", "_merge(1abc) unmatched(both)", "_merge(a b)") local r 198
+    if "`o'" == "_merge(id) unmatched(both)" local r 110
+    _cjoinby_parity, master(`m') using(`u') keys(id) opts(`o') rc(`r') testname("options: `o'")
 }
 * a _merge variable in the using data
-_cjx_parity, master(`m') using(`ref') keys(id) opts(unmatched(both)) rc(110) ///
+_cjoinby_parity, master(`m') using(`ref') keys(id) opts(unmatched(both)) rc(110) ///
     testname("_merge in the using data, unmatched(both) (r(110))")
-_cjx_parity, master(`m') using(`ref') keys(id) ///
+_cjoinby_parity, master(`m') using(`ref') keys(id) ///
     testname("_merge in the using data without unmatched() is a using variable")
-_cjx_parity, master(`m') using(`ref') keys(id) opts(_merge(src) unmatched(both)) ///
+_cjoinby_parity, master(`m') using(`ref') keys(id) opts(_merge(src) unmatched(both)) ///
     testname("_merge in the using data, _merge(src)")
 
-* ------------------------------------------------------------------------
-print_section "Extra: variable names and varlists"
-* ------------------------------------------------------------------------
 quietly {
     clear
     set seed 17005
@@ -671,21 +560,21 @@ quietly {
     gen double sh = -_n
     save `u', replace
 }
-_cjx_parity, master(`m') using(`u') keys(kfi kye) opts(unmatched(both)) ///
+_cjoinby_parity, master(`m') using(`u') keys(kfi kye) opts(unmatched(both)) ///
     testname("abbreviated key names")
-_cjx_parity, master(`m') using(`u') keys(k*) opts(unmatched(both)) ///
+_cjoinby_parity, master(`m') using(`u') keys(k*) opts(unmatched(both)) ///
     testname("wildcard key varlist")
-_cjx_parity, master(`m') using(`u') keys(kfirm-kyear) opts(unmatched(both)) ///
+_cjoinby_parity, master(`m') using(`u') keys(kfirm-kyear) opts(unmatched(both)) ///
     testname("key varlist range")
-_cjx_parity, master(`m') using(`u') keys(kyear kfirm) opts(unmatched(both) update) ///
+_cjoinby_parity, master(`m') using(`u') keys(kyear kfirm) opts(unmatched(both) update) ///
     testname("keys in the other order")
-_cjx_parity, master(`m') using(`u') keys(kfirm kfirm) opts(unmatched(both)) ///
+_cjoinby_parity, master(`m') using(`u') keys(kfirm kfirm) opts(unmatched(both)) ///
     testname("a key named twice")
 set varabbrev off
-_cjx_parity, master(`m') using(`u') keys(kfi) testname("varabbrev off, abbreviated key (r(111))")
-_cjx_parity, master(`m') using(`u') keys(kfirm kyear) opts(unmatched(both) update replace) ///
+_cjoinby_parity, master(`m') using(`u') keys(kfi) rc(111) testname("varabbrev off, abbreviated key (r(111))")
+_cjoinby_parity, master(`m') using(`u') keys(kfirm kyear) opts(unmatched(both) update replace) ///
     testname("varabbrev off, full names")
-_cjx_parity, master(`m') using(`u') opts(unmatched(using)) ///
+_cjoinby_parity, master(`m') using(`u') opts(unmatched(using)) ///
     testname("varabbrev off, common variables")
 set varabbrev on
 
@@ -706,7 +595,7 @@ quietly {
     gen int z`vk' = uid
     save `out', replace
 }
-_cjx_parity, master(`ref') using(`out') keys(`vk' kyear) opts(unmatched(both) update) ///
+_cjoinby_parity, master(`ref') using(`out') keys(`vk' kyear) opts(unmatched(both) update) ///
     testname("Unicode and 32-character variable names")
 
 * Variables of the using (or master) data named like the next temporary
@@ -816,9 +705,6 @@ foreach side in using master {
     else test_fail "`side' variables named like temporary variables" "r(`rc'), the names from `first' on"
 }
 
-* ------------------------------------------------------------------------
-print_section "Extra: labels, notes and characteristics of both files"
-* ------------------------------------------------------------------------
 quietly {
     clear
     set seed 17007
@@ -862,7 +748,7 @@ quietly {
     save `u', replace
 }
 foreach o in "unmatched(both)" "unmatched(both) update" "unmatched(both) nolabel update" "nolabel" {
-    _cjx_parity, master(`m') using(`u') keys(id) opts(`o') ///
+    _cjoinby_parity, master(`m') using(`u') keys(id) opts(`o') ///
         testname("labels, notes, characteristics, `o'")
 }
 quietly {
@@ -871,12 +757,9 @@ quietly {
     notes drop _all
     save `ref', replace
 }
-_cjx_parity, master(`ref') using(`u') keys(id) opts(unmatched(both) update) ///
+_cjoinby_parity, master(`ref') using(`u') keys(id) opts(unmatched(both) update) ///
     testname("labels, notes, characteristics, master without notes or data label")
 
-* ------------------------------------------------------------------------
-print_section "Extra: file names"
-* ------------------------------------------------------------------------
 quietly {
     clear
     set seed 17008
@@ -901,18 +784,19 @@ quietly {
 foreach f in "`dotdir'/using data" "`dotdir'/using data.dta" "`dotdir'/it's using" ///
     "`dotdir'/plain" "`dotdir'/absent file" {
     local short = substr(`"`f'"', strlen("`dotdir'") + 2, .)
-    _cjx_parity, master(`m') using(`"`f'"') keys(id) opts(unmatched(both)) ///
+    local r = cond("`short'" == "absent file", 601, -1)
+    _cjoinby_parity, master(`m') using(`"`f'"') keys(id) opts(unmatched(both)) rc(`r') ///
         testname("using file `short' in a directory with dots and spaces")
 }
 local back = subinstr("`dotdir'/using data", "/", "\", .)
-_cjx_parity, master(`m') using(`"`back'"') keys(id) opts(unmatched(both)) ///
+_cjoinby_parity, master(`m') using(`"`back'"') keys(id) opts(unmatched(both)) ///
     testname("using file with backslashes")
 * a file that is not a Stata dataset
 tempname fh
 quietly file open `fh' using "`dotdir'/not data.dta", write text replace
 file write `fh' "id,uid" _n "1,2" _n
 file close `fh'
-_cjx_parity, master(`m') using(`"`dotdir'/not data.dta"') keys(id) ///
+_cjoinby_parity, master(`m') using(`"`dotdir'/not data.dta"') keys(id) rc(610) ///
     testname("using file that is not a dataset")
 capture erase "`dotdir'/using data.dta"
 capture erase "`dotdir'/it's using.dta"
@@ -920,9 +804,6 @@ capture erase "`dotdir'/plain.dta"
 capture erase "`dotdir'/not data.dta"
 capture rmdir "`dotdir'"
 
-* ------------------------------------------------------------------------
-print_section "Extra: frames"
-* ------------------------------------------------------------------------
 * Joined in a frame other than default; the default frame stays as it was
 quietly {
     clear
@@ -978,9 +859,6 @@ if `rc' == 110 & !`rc_cf' & "`frs'" == "cjx_work default" {
 else test_fail "failed join in a frame other than default" "r(`rc'), cf r(`rc_cf'), frames `r(frames)'"
 frame drop cjx_work
 
-* ------------------------------------------------------------------------
-print_section "Extra: errors leave the master unchanged"
-* ------------------------------------------------------------------------
 quietly {
     clear
     set seed 17010
@@ -1005,14 +883,14 @@ quietly {
     destring g, replace ignore("g")
     save `out', replace
 }
-_cjx_parity, master(`m') using(`u') keys(mid) rc(111) testname("error: key not in the using data")
-_cjx_parity, master(`m') using(`ref') keys(id) rc(106) ///
+_cjoinby_parity, master(`m') using(`u') keys(mid) rc(111) testname("error: key not in the using data")
+_cjoinby_parity, master(`m') using(`ref') keys(id) rc(106) ///
     testname("error: numeric master key, string using key")
-_cjx_parity, master(`m') using(`out') keys(id g) rc(106) ///
+_cjoinby_parity, master(`m') using(`out') keys(id g) rc(106) ///
     testname("error: second key string in master, numeric in using")
-_cjx_parity, master(`m') using(`ref') keys(g id) opts(unmatched(both) update replace) rc(106) ///
+_cjoinby_parity, master(`m') using(`ref') keys(g id) opts(unmatched(both) update replace) rc(106) ///
     testname("error: type mismatch with update replace")
-_cjx_parity, master(`m') using(`u') keys(id nosuch) rc(111) testname("error: key not in the master")
+_cjoinby_parity, master(`m') using(`u') keys(id nosuch) rc(111) testname("error: key not in the master")
 * if/in are not allowed
 quietly use `m', clear
 capture joinby id using `u' if mid > 3
@@ -1021,7 +899,7 @@ quietly use `m', clear
 capture cjoinby id using `u' if mid > 3
 local rc_ctools = _rc
 capture cf _all using `m', all
-if `rc_native' == `rc_ctools' & `rc_native' & !_rc test_pass "error: if qualifier (r(`rc_native'))"
+if `rc_native' == 101 & `rc_ctools' == 101 & !_rc test_pass "error: if qualifier (r(101))"
 else test_fail "error: if qualifier" "joinby r(`rc_native'), cjoinby r(`rc_ctools'), cf r(`=_rc')"
 * no data in memory
 clear
@@ -1030,7 +908,7 @@ local rc_native = _rc
 clear
 capture cjoinby id using `u'
 local rc_ctools = _rc
-if `rc_native' == `rc_ctools' & `rc_native' test_pass "error: no variables in memory, key named (r(`rc_native'))"
+if `rc_native' == 111 & `rc_ctools' == 111 & c(k) == 0 test_pass "error: no variables in memory, key named (r(111))"
 else test_fail "error: no variables in memory, key named" "joinby r(`rc_native'), cjoinby r(`rc_ctools')"
 clear
 capture joinby using `u'
@@ -1038,12 +916,9 @@ local rc_native = _rc
 clear
 capture cjoinby using `u'
 local rc_ctools = _rc
-if `rc_native' == `rc_ctools' & `rc_native' test_pass "error: no variables in memory, common variables (r(`rc_native'))"
+if `rc_native' == 198 & `rc_ctools' == 198 & c(k) == 0 test_pass "error: no variables in memory, common variables (r(198))"
 else test_fail "error: no variables in memory, common variables" "joinby r(`rc_native'), cjoinby r(`rc_ctools')"
 
-* ------------------------------------------------------------------------
-print_section "Extra: tiny data and self-joins"
-* ------------------------------------------------------------------------
 quietly {
     clear
     set obs 1
@@ -1059,9 +934,9 @@ quietly {
     save `ref', replace
 }
 foreach unmatched in none both master using {
-    _cjx_parity, master(`m') using(`u') keys(id) opts(unmatched(`unmatched')) ///
+    _cjoinby_parity, master(`m') using(`u') keys(id) opts(unmatched(`unmatched')) ///
         testname("one observation each, matched, unmatched(`unmatched')")
-    _cjx_parity, master(`m') using(`ref') keys(id) opts(unmatched(`unmatched')) ///
+    _cjoinby_parity, master(`m') using(`ref') keys(id) opts(unmatched(`unmatched')) ///
         testname("one observation each, unmatched keys, unmatched(`unmatched')")
 }
 quietly {
@@ -1074,9 +949,9 @@ quietly {
     expand 2
     save `ref', replace
 }
-_cjx_parity, master(`out') using(`ref') keys(id) opts(unmatched(both)) ///
+_cjoinby_parity, master(`out') using(`ref') keys(id) opts(unmatched(both)) ///
     testname("only the key in each file")
-_cjx_parity, master(`out') using(`ref') testname("only the key in each file, common variables")
+_cjoinby_parity, master(`out') using(`ref') testname("only the key in each file, common variables")
 quietly {
     clear
     set seed 17011
@@ -1089,21 +964,19 @@ quietly {
     note x: self note
     save `m', replace
 }
-_cjx_parity, master(`m') using(`m') keys(id) opts(unmatched(both) update replace) ///
+_cjoinby_parity, master(`m') using(`m') keys(id) opts(unmatched(both) update replace) ///
     testname("self-join on a key, update replace")
-_cjx_parity, master(`m') using(`m') opts(unmatched(both)) ///
+* joinby stops with r(106) on the strL among the common variables
+_cjoinby_parity, master(`m') using(`m') opts(unmatched(both)) rc(106) ///
     testname("self-join on all variables, a strL among them")
 quietly {
     use `m', clear
     drop l
     save `m', replace
 }
-_cjx_parity, master(`m') using(`m') opts(unmatched(both)) ///
+_cjoinby_parity, master(`m') using(`m') opts(unmatched(both)) ///
     testname("self-join on all variables")
 
-* ------------------------------------------------------------------------
-print_section "Extra: master observations that stay in place"
-* ------------------------------------------------------------------------
 * The first observations match once (they do not move) while the key and
 * shared variables widen; later ones expand.
 quietly {
@@ -1127,14 +1000,11 @@ quietly {
 }
 foreach unmatched in master none both {
     foreach how in "" "update" "update replace" {
-        _cjx_parity, master(`m') using(`u') keys(id) opts(unmatched(`unmatched') `how') ///
+        _cjoinby_parity, master(`m') using(`u') keys(id) opts(unmatched(`unmatched') `how') ///
             testname("first observations stay, types widen, unmatched(`unmatched') `how'")
     }
 }
 
-* ------------------------------------------------------------------------
-print_section "Extra: large joins"
-* ------------------------------------------------------------------------
 quietly {
     clear
     set seed 17012
@@ -1156,7 +1026,7 @@ quietly {
     gen int mx = mod(_n, 30000)
     save `m', replace
 }
-_cjx_parity, master(`m') using(`u') keys(id) opts(unmatched(both) update) ///
+_cjoinby_parity, master(`m') using(`u') keys(id) opts(unmatched(both) update) ///
     testname("large string-key join, 300k x 100k, update")
 quietly {
     use `m', clear
@@ -1192,7 +1062,7 @@ quietly {
     drop r
     save `ref', replace
 }
-_cjx_parity, master(`ref') using(`u') keys(id) opts(unmatched(master)) ///
+_cjoinby_parity, master(`ref') using(`u') keys(id) opts(unmatched(master)) ///
     testname("large join, shuffled master, unmatched(master)")
 quietly {
     clear
@@ -1207,7 +1077,7 @@ quietly {
     gen float ux = _n
     save `u', replace
 }
-_cjx_parity, master(`m') using(`u') keys(id) opts(unmatched(master)) ///
+_cjoinby_parity, master(`m') using(`u') keys(id) opts(unmatched(master)) ///
     testname("1M-observation lookup join, unmatched(master)")
 
 print_summary "cjoinby_extra"

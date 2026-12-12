@@ -894,8 +894,13 @@ ST_retcode creghdfe_full_regression(int retain)
 
     if (N_orig <= 0) {
         ctools_filtered_data_free(&filtered);
+        /* Every row has a missing value: reghdfe stops with r(2001) */
+        if (screen_missing) {
+            SF_error("insufficient observations\n");
+            return 2001;
+        }
         SF_error("creghdfe: no observations\n");
-        return screen_missing ? 2000 : 198;
+        return 198;
     }
 
     /* Verify all variables were loaded successfully (defensive check) */

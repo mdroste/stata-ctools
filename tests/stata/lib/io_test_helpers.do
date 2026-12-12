@@ -1,14 +1,30 @@
-/* Exact values (including binary strL), variable and dataset metadata, and
-   label definitions. Native commands are reference fixtures, never fallback. */
-clear all
-set more off
-set linesize 255
-adopath ++ "build"
+/* io_test_helpers.do [pluginpath]: compare ctools' import and export with
+   native Stata's: exact values (including binary strL), variable and dataset
+   metadata, and label definitions. Native commands are reference fixtures,
+   never fallback. Checks report through test_pass and test_fail. Loads
+   validate_setup.do (which clears all) and keeps the check counts, so a case
+   may load this file again after a clear all of its own. */
 args pluginpath
-if `"`pluginpath'"' == "" local pluginpath : environment CTOOLS_TEST_PLUGIN_DIR
+local __io_counts "$TESTS_PASSED $TESTS_FAILED $TESTS_TOTAL $TESTS_SKIPPED $FAILURE_COUNT"
+forvalues __io_i = 1/100 {
+    local __io_failure`__io_i' `"${FAILURE_`__io_i'}"'
+}
+do "tests/stata/lib/validate_setup.do"
+if wordcount("`__io_counts'") == 5 {
+    tokenize `__io_counts'
+    global TESTS_PASSED = `1'
+    global TESTS_FAILED = `2'
+    global TESTS_TOTAL = `3'
+    global TESTS_SKIPPED = `4'
+    global FAILURE_COUNT = `5'
+    forvalues __io_i = 1/100 {
+        global FAILURE_`__io_i' `"`__io_failure`__io_i''"'
+    }
+}
+set linesize 255
 if `"`pluginpath'"' != "" adopath ++ `"`pluginpath'"'
-global IO_FORMATS_PASSED 0
-global IO_FORMATS_FAILED 0
+* cio_read_file(), cio_write_file() and cio_same_file()
+quietly do "tests/stata/lib/byte_files.do"
 
 mata:
 struct cio_snapshot {
@@ -81,18 +97,190 @@ void cio_compare(struct cio_snapshot scalar ref) {
     }
     st_local("same",strofreal(same))
 }
+/* r() as a command left it: one row per macro and number, "kind|name|value". */
+string colvector cio_r_snapshot() {
+    string colvector names, out
+    real scalar j
+    out = J(0, 1, "")
+    names = sort(st_dir("r()", "macro", "*"), 1)
+    for (j = 1; j <= rows(names); j++) out = out \ ("macro|" + names[j] + "|" + st_global("r(" + names[j] + ")"))
+    names = sort(st_dir("r()", "numscalar", "*"), 1)
+    for (j = 1; j <= rows(names); j++) out = out \ ("scalar|" + names[j] + "|" + strofreal(st_numscalar("r(" + names[j] + ")"), "%21x"))
+    return(out)
+}
+/* Every r() result of the reference is in r() now, with the same value. */
+void cio_r_compare(string colvector ref) {
+    string colvector got
+    real scalar j, same
+    got = cio_r_snapshot()
+    same = 1
+    for (j = 1; j <= rows(ref); j++) {
+        if (!anyof(got, ref[j])) {
+            same = 0
+            printf("DETAIL: r() differs: native %s\n", ref[j])
+        }
+    }
+    st_local("same", strofreal(same))
+}
 end
 
 program define cio_record
     args name rc
     if `rc' {
         di as error "FAIL: `name' (rc=`rc')"
-        global IO_FORMATS_FAILED = $IO_FORMATS_FAILED+1
+        test_fail `"`macval(name)'"' "rc=`rc'"
     }
     else {
         di "PASS: `name'"
-        global IO_FORMATS_PASSED = $IO_FORMATS_PASSED+1
+        test_pass `"`macval(name)'"'
     }
+end
+
+/* cio_error_test, name() cmd() [verb() expect(#) nonzero sentinel rcname]:
+   runs "verb cmd" (native; verb defaults to import) and "cverb cmd"
+   (ctools), each under capture noisily; <side> in cmd stands for native or
+   result, so each side can write its own file. Records name as passed when
+   both return codes are equal, and with expect(#) both are #, with nonzero
+   neither is 0, and with sentinel the data in memory (one observation of
+   one byte variable sentinel = 7, set up before the ctools command)
+   survive it. When both commands succeed their results must match: an
+   import leaves the same data (values, names, types, formats, labels,
+   characteristics) and r() results as native; an export writes a file
+   that native import reads back as native's own output (the quoted path in
+   cmd that holds <side>; every worksheet for excel, the bytes for
+   delimited). rcname ends the name with "(native rc=#, C rc=#)". */
+capture program drop cio_error_test
+program define cio_error_test
+    syntax, NAME(string) CMD(string asis) [VERB(name) EXPECT(integer -1) NONZERO SENTINEL RCNAME]
+    if "`verb'" == "" local verb import
+    local native : subinstr local cmd "<side>" "native", all
+    local ctools : subinstr local cmd "<side>" "result", all
+    capture noisily `verb' `native'
+    local nr = _rc
+    mata: cio_err_r = cio_r_snapshot()
+    local datalabel : data label
+    local sortedby : sortedby
+    quietly label dir
+    local labelsets `r(names)'
+    mata: cio_err_ref = cio_snapshot_data()
+    if "`sentinel'" != "" {
+        clear
+        quietly set obs 1
+        gen byte sentinel = 7
+    }
+    capture noisily c`verb' `ctools'
+    local cr = _rc
+    local rc = cond(`nr' == `cr', 0, 9)
+    if `expect' != -1 & (`nr' != `expect' | `cr' != `expect') local rc = 9
+    if "`nonzero'" != "" & !`nr' local rc = 9
+    if "`sentinel'" != "" & `cr' {
+        capture assert sentinel == 7
+        if _rc | c(k) != 1 | _N != 1 local rc = 9
+    }
+    if !`nr' & !`cr' {
+        if "`verb'" == "export" {
+            local same 0
+            if regexm(`"`macval(cmd)'"', `""([^"]*<side>[^"]*)""') {
+                local file = regexs(1)
+                local nfile : subinstr local file "<side>" "native", all
+                local cfile : subinstr local file "<side>" "result", all
+                gettoken kind : cmd
+                _cio_same_output `kind' `"`nfile'"' `"`cfile'"'
+            }
+            else di as error "DETAIL: no quoted output path with <side> to compare"
+            if !`same' local rc = 9
+        }
+        else {
+            mata: cio_r_compare(cio_err_r)
+            if !`same' local rc = 9
+            local datalabel : data label
+            local sortedby : sortedby
+            quietly label dir
+            local labelsets `r(names)'
+            mata: cio_compare(cio_err_ref)
+            if !`same' local rc = 9
+        }
+    }
+    capture mata: mata drop cio_err_r cio_err_ref
+    if "`rcname'" != "" local name "`name' (native rc=`nr', C rc=`cr')"
+    cio_record "`name'" `rc'
+end
+
+/* _cio_same_output kind native result: sets local same in the caller to 1
+   when native import reads the two files alike: every worksheet (names,
+   ranges and cells) for excel, the bytes for delimited, the data and
+   metadata for the other formats. The data in memory are kept. */
+capture program drop _cio_same_output
+program define _cio_same_output
+    args kind nfile cfile
+    local same 1
+    preserve
+    if "`kind'" == "delimited" {
+        mata: st_local("same", strofreal(cio_same_file(st_local("nfile"), st_local("cfile"))))
+    }
+    else if "`kind'" == "excel" {
+        foreach side in n c {
+            capture quietly import excel using `"``side'file'"', describe
+            if _rc {
+                local same 0
+                continue, break
+            }
+            local `side'sheets = r(N_worksheet)
+            forvalues j = 1/``side'sheets' {
+                local `side'sheet`j' `"`r(worksheet_`j')'"'
+                local `side'range`j' `"`r(range_`j')'"'
+            }
+        }
+        if `same' & `nsheets' != `csheets' local same 0
+        if `same' {
+            forvalues j = 1/`nsheets' {
+                if `"`nsheet`j''"' != `"`csheet`j''"' | `"`nrange`j''"' != `"`crange`j''"' {
+                    di `"DETAIL: worksheet `j': native [`nsheet`j''] `nrange`j'', C [`csheet`j''] `crange`j''"'
+                    local same 0
+                    continue, break
+                }
+                if `"`nrange`j''"' == "" continue
+                quietly import excel using `"`nfile'"', sheet(`"`nsheet`j''"') clear
+                local datalabel : data label
+                local sortedby : sortedby
+                quietly label dir
+                local labelsets `r(names)'
+                mata: cio_out_ref = cio_snapshot_data()
+                quietly import excel using `"`cfile'"', sheet(`"`csheet`j''"') clear
+                local datalabel : data label
+                local sortedby : sortedby
+                quietly label dir
+                local labelsets `r(names)'
+                mata: cio_compare(cio_out_ref)
+                if !`same' continue, break
+            }
+        }
+    }
+    else {
+        local clause = cond("`kind'" == "sasxport5", "", "using")
+        capture quietly import `kind' `clause' `"`nfile'"', clear
+        if _rc local same 0
+        else {
+            local datalabel : data label
+            local sortedby : sortedby
+            quietly label dir
+            local labelsets `r(names)'
+            mata: cio_out_ref = cio_snapshot_data()
+            capture quietly import `kind' `clause' `"`cfile'"', clear
+            if _rc local same 0
+            else {
+                local datalabel : data label
+                local sortedby : sortedby
+                quietly label dir
+                local labelsets `r(names)'
+                mata: cio_compare(cio_out_ref)
+            }
+        }
+    }
+    capture mata: mata drop cio_out_ref
+    restore
+    if !`same' di as error `"DETAIL: `kind' output differs: `nfile' vs `cfile'"'
+    c_local same `same'
 end
 
 program define cio_workbook_test
@@ -138,7 +326,7 @@ program define cio_import_test
     local rc=_rc
     if `rc' {
         di "REFERENCE FAILED: `name' (rc=`rc')"
-        global IO_FORMATS_FAILED = $IO_FORMATS_FAILED+1
+        test_fail `"`macval(name)'"' "reference failed: rc=`rc'"
         exit
     }
     if "`kind'"=="delimited" {
@@ -225,7 +413,12 @@ program define cio_import_state_test
     local labelsets `r(names)'
     mata: cio_compare(cio_ref)
     if !`same' local rc=9
-    cio_record "`kind' `filepath' memory state `state' native rc=`nr' C rc=`cr'" `rc'
+    * the name shows the path below the working folder, the same in every
+    * checkout
+    local shown `"`filepath'"'
+    local pwdlen = strlen(`"`c(pwd)'/"')
+    if substr(subinstr(`"`shown'"', "\", "/", .), 1, `pwdlen') == subinstr(`"`c(pwd)'/"', "\", "/", .) local shown = substr(`"`shown'"', `pwdlen' + 1, .)
+    cio_record "`kind' `shown' memory state `state' native rc=`nr' C rc=`cr'" `rc'
 end
 
 program define cio_companion_state_test
@@ -277,7 +470,7 @@ program define cio_export_test
     local rc=_rc
     if `rc' {
         di "REFERENCE FAILED: `name' (rc=`rc')"
-        global IO_FORMATS_FAILED = $IO_FORMATS_FAILED+1
+        test_fail `"`macval(name)'"' "reference failed: rc=`rc'"
         exit
     }
     capture noisily cexport `kind' `select' using "temp/io_allformats/result/output.`ext'", replace `opts'
@@ -306,15 +499,6 @@ end
    or a custom format code and kind is num, text, blank or other. XLSX parts
    are read after unzipfile; XLS through its compound file and BIFF8 records. */
 mata:
-string scalar cio_wb_text(string scalar path) {
-    real scalar fh
-    string scalar s, chunk
-    fh = fopen(path, "r")
-    s = ""
-    while ((chunk = fread(fh, 1048576)) != J(0, 0, "")) s = s + chunk
-    fclose(fh)
-    return(s)
-}
 string scalar cio_wb_attr(string scalar tag, string scalar name) {
     if (regexm(tag, "[ :]" + name + `"="([^"]*)""')) return(regexs(1))
     return("")
@@ -343,7 +527,7 @@ string colvector cio_xlsx_styles(string scalar dir) {
     string scalar styles, book, rels, sheet, tag, ref, letters, kind, path
     string colvector fmts, fids, fcodes, xfs, sheets, relations, cells, out
     real scalar i, j, k, col, row, xf
-    styles = cio_wb_text(dir + "/xl/styles.xml")
+    styles = cio_read_file(dir + "/xl/styles.xml")
     fmts = cio_wb_tags(styles, "numFmt")
     fids = J(rows(fmts), 1, "")
     fcodes = fids
@@ -352,8 +536,8 @@ string colvector cio_xlsx_styles(string scalar dir) {
         fcodes[i] = cio_wb_attr(fmts[i], "formatCode")
     }
     xfs = cio_wb_tags(substr(styles, strpos(styles, "<cellXfs"), strpos(styles, "</cellXfs>") - strpos(styles, "<cellXfs")), "xf")
-    book = cio_wb_text(dir + "/xl/workbook.xml")
-    rels = cio_wb_text(dir + "/xl/_rels/workbook.xml.rels")
+    book = cio_read_file(dir + "/xl/workbook.xml")
+    rels = cio_read_file(dir + "/xl/_rels/workbook.xml.rels")
     sheets = cio_wb_tags(book, "sheet")
     relations = cio_wb_tags(rels, "Relationship")
     out = J(0, 1, "")
@@ -363,7 +547,7 @@ string colvector cio_xlsx_styles(string scalar dir) {
             if (cio_wb_attr(relations[j], "Id") == cio_wb_attr(sheets[i], "r:id")) path = cio_wb_attr(relations[j], "Target")
         }
         path = substr(path, 1, 1) == "/" ? dir + path : dir + "/xl/" + path
-        sheet = cio_wb_text(path)
+        sheet = cio_read_file(path)
         cells = cio_wb_tags(sheet, "c")
         for (k = 1; k <= rows(cells); k++) {
             tag = cells[k]
@@ -413,7 +597,7 @@ string colvector cio_xls_styles(string scalar path) {
     string scalar name, kind
     string colvector fids, fcodes, names, out
     real colvector offsets
-    b = ascii(cio_wb_text(path))
+    b = ascii(cio_read_file(path))
     ss = 2 ^ cio_wb_u(b, 30, 2)
     ms = 2 ^ cio_wb_u(b, 32, 2)
     cutoff = cio_wb_u(b, 56, 4)

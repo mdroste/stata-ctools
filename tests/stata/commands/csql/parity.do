@@ -1,41 +1,15 @@
 do "tests/stata/lib/validate_setup.do"
+do "tests/stata/lib/csql_helpers.do"
 
 * The DuckDB library: environment CSQL_DUCKDB, then the installed one. The
 * suite is skipped where there is neither (DuckDB is not part of the
 * package; csql, install downloads it).
-local __lib : environment CSQL_DUCKDB
-if `"`__lib'"' != "" global CSQL_DUCKDB `"`__lib'"'
-capture quietly csql, version
-if _rc {
-    test_skip "csql" "no DuckDB library: type csql, install, or set CSQL_DUCKDB to its file"
-    print_summary "csql"
-    global CTOOLS_TEST_COMPLETE "checks"
-    exit
-}
-local __lib `"`r(library)'"'
-* each case starts a session of its own
-quietly csql, close
+csql_ready csql
+local __lib `"$CSQL_LIBRARY"'
 
 tempfile __base
 local __dir `"`__base'_csql"'
 capture mkdir `"`__dir'"'
-
-* _csql_sig: everything a dataset carries besides its values, in CSQL_SIG.
-capture program drop _csql_sig
-program define _csql_sig
-    local sig "N=`=_N' k=`=c(k)'"
-    foreach v of varlist * {
-        local sig `"`sig' | `v' `: type `v'' `: format `v'' [`: value label `v''] {`: variable label `v''}"'
-    }
-    foreach v of varlist * {
-        local l : value label `v'
-        if "`l'" != "" {
-            capture label list `l'
-            if _rc == 0 local sig `"`sig' L[`l':`r(k)':`r(min)':`r(max)']"'
-        }
-    }
-    global CSQL_SIG `"`sig'"'
-end
 
 * _csql_same <name> <file>: the data in memory equal those in file, values
 * and description.
@@ -253,6 +227,24 @@ local ok = n[1] == 74 & p[1] == 456229
 csql using `"`__dir'/a.json"', query("SELECT count(*) AS n, sum(price) AS p FROM data") clear
 if `ok' & n[1] == 74 & p[1] == 456229 test_pass "csql saving() csv and json round trip"
 else test_fail "csql saving() csv and json round trip" "counts differ"
+* the same files read by Stata's own readers, not by csql: import delimited
+* for the .csv, import parquet (Stata 19) for the .parquet
+sysuse auto, clear
+keep make price
+tempfile __mp
+quietly save `__mp'
+capture import delimited using `"`__dir'/a.csv"', varnames(1) encoding(utf-8) clear
+if !_rc capture cf _all using `__mp'
+if !_rc test_pass "csql saving() csv read by import delimited"
+else test_fail "csql saving() csv read by import delimited" "r(`=_rc')"
+capture which import_parquet
+if _rc | c(stata_version) < 19 test_skip "csql saving() parquet read by import parquet" "import parquet needs Stata 19"
+else {
+    capture import parquet using `"`__dir'/a.parquet"', clear
+    if !_rc capture cf _all using `__auto'
+    if !_rc test_pass "csql saving() parquet read by import parquet"
+    else test_fail "csql saving() parquet read by import parquet" "r(`=_rc')"
+}
 capture csql, query("SELECT 1 AS x") saving(`"`__dir'/a.csv"')
 if _rc == 602 test_pass "csql saving() without replace refuses an existing file"
 else test_fail "csql saving() without replace refuses an existing file" "r(`=_rc')"

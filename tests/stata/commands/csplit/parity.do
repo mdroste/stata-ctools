@@ -1,5 +1,6 @@
 * Reference comparisons for C string tokenization and result metadata.
 do "tests/stata/lib/validate_setup.do"
+do "tests/stata/lib/logged_output.do"
 quietly {
 clear
 input str100 s
@@ -23,10 +24,17 @@ foreach opts in "" `"parse(",")"' `"parse("::" ":")"' `"parse(":" "::")"' ///
         split s `sample', gen(ref) `opts'
         local k = r(k_new)
         csplit s `sample', gen(got) `opts'
-        assert r(k_new)==`k'
+        local k_got = r(k_new)
         forvalues j=1/`k' {
-            assert_strvar_equal got`j' ref`j' "split `++test' field `j'"
-            assert "`: type got`j''" == "`: type ref`j''"
+            local ++test
+            capture confirm variable got`j'
+            if _rc | `k_got' != `k' {
+                test_fail "split `test' field `j'" "r(k_new)=`k_got', split's `k'"
+            }
+            else if "`: type got`j''" != "`: type ref`j''" {
+                test_fail "split `test' field `j'" "type `: type got`j'' vs split's `: type ref`j''"
+            }
+            else assert_strvar_equal got`j' ref`j' "split `test' field `j'"
         }
         drop ref* got*
     }
@@ -43,33 +51,53 @@ foreach opts in `"parse(",") destring"' `"parse(",") destring force float"' ///
     `"parse(",") destring force percent"' `"parse(",") destring ignore("%" "x")"' {
     split s, gen(ref) `opts'
     csplit s, gen(got) `opts'
-    forvalues j=1/3 {
-        assert got`j'==ref`j'
-        assert "`: type got`j''" == "`: type ref`j''"
+    capture {
+        forvalues j=1/3 {
+            assert got`j'==ref`j'
+            assert "`: type got`j''" == "`: type ref`j''"
+        }
     }
-    test_pass "destring `opts'"
+    if _rc test_fail "destring `opts'" "values or types differ from split"
+    else test_pass "destring `opts'"
     drop ref* got*
 }
 * Repeated calls after a naming conflict cannot reuse stale cached strings.
 gen got2=123
+capture split s, gen(got) parse(",")
+local rc_ref = _rc
+capture drop got1 got3
 capture csplit s, gen(got) parse(",")
-assert _rc==110
-capture confirm variable got1
-assert _rc==111
-assert got2==123
-test_pass "name conflict is atomic"
+local rc = _rc
+capture {
+    assert `rc'==110 & `rc_ref'==110
+    capture confirm variable got1
+    assert _rc==111
+    assert got2==123
+}
+if _rc test_fail "name conflict is atomic" "csplit r(`rc'), split r(`rc_ref'), or variables changed"
+else test_pass "name conflict is atomic"
 drop got2
-csplit s, gen(got) parse(",")
-assert got1=="1" in 1
-drop got*
-test_pass "recovery after error"
+split s, gen(ref) parse(",")
+capture noisily {
+    csplit s, gen(got) parse(",")
+    forvalues j=1/3 {
+        assert got`j'==ref`j'
+    }
+}
+if _rc test_fail "recovery after error" "r(`=_rc')"
+else test_pass "recovery after error"
+drop got* ref*
 * Long strings use the documented native path, without truncation.
 recast strL s
 replace s = 2500*"x" + ",end" in 1
 split s, gen(ref) parse(",")
-csplit s, gen(got) parse(",") verbose
-assert ref1==got1 & ref2==got2 & ref3==got3
-test_pass "strL fallback preserves long fields"
+capture noisily {
+    csplit s, gen(got) parse(",") verbose
+    assert ref1==got1 & ref2==got2 & ref3==got3
+    assert strlen(got1[1]) == 2500
+}
+if _rc test_fail "strL fallback preserves long fields" "r(`=_rc')"
+else test_pass "strL fallback preserves long fields"
 clear
 set obs 25000
 gen str80 s=" first :: second :: 東京 ::last "
@@ -78,12 +106,16 @@ csplit s, gen(got) parse("::") threads(4) verbose
 forvalues j=1/4 {
     assert_strvar_equal got`j' ref`j' "parallel split field `j'"
 }
+capture split s if 0, gen(none)
+local rc_ref = _rc
 capture csplit s if 0, gen(none)
-assert _rc==2000
-test_pass "empty selected sample"
+if _rc==2000 & `rc_ref'==2000 test_pass "empty selected sample"
+else test_fail "empty selected sample" "csplit r(`=_rc'), split r(`rc_ref')"
+capture split s, gen(none) force
+local rc_ref = _rc
 capture csplit s, gen(none) force
-assert _rc==198
-test_pass "destring options require destring"
+if _rc==198 & `rc_ref'==198 test_pass "destring options require destring"
+else test_fail "destring options require destring" "csplit r(`=_rc'), split r(`rc_ref')"
 * DAT-07: parse("") is the default space parsing, as in split
 clear
 input str20 name
@@ -94,8 +126,8 @@ split name, parse("") generate(ref)
 local k = r(k_new)
 capture csplit name, parse("") generate(got)
 if _rc test_fail "DAT-07 empty parse()" "r(`=_rc')"
+else if r(k_new) != `k' test_fail "DAT-07 empty parse()" "r(k_new)=`r(k_new)', split's `k'"
 else {
-    assert r(k_new) == `k'
     forvalues j = 1/`k' {
         assert_strvar_equal got`j' ref`j' "DAT-07 empty parse() field `j'"
     }
@@ -111,82 +143,6 @@ csplit s, parse(",") destring generate(c)
 mata: st_local("same", strofreal(subinstr(st_global("r1[destring_cmd]"), "r1 r2 r3", "c1 c2 c3") == st_global("c1[destring_cmd]")))
 if `same' test_pass "DATA-10 destring_cmd characteristic"
 else test_fail "DATA-10 destring_cmd characteristic" "differs from split"
-* _ct_output runs a command and returns its output (r(text), lines joined
-* by |) and return code (r(rc)). _ct_same_output runs a native and a ctools
-* command on copies of the data in memory and passes when the output, return
-* code, variable names and types, and (unless "nodata") values agree.
-capture program drop _ct_output
-program define _ct_output, rclass
-    _ct_loud _ct_output
-    tempfile f
-    tempname fh
-    capture log close _ctout
-    quietly log using `"`f'"', text replace name(_ctout)
-    capture noisily `0'
-    local rc = _rc
-    quietly log close _ctout
-    local text
-    file open `fh' using `"`f'"', read text
-    file read `fh' line
-    while !r(eof) {
-        if `"`macval(line)'"' != "" & substr(`"`macval(line)'"', 1, 5) != "r; t=" {
-            local text `"`macval(text)'`macval(line)'|"'
-        }
-        file read `fh' line
-    }
-    file close `fh'
-    return local text `"`macval(text)'"'
-    return scalar rc = `rc'
-end
-capture program drop _ct_same_output
-program define _ct_same_output
-    args name native ctools nodata
-    tempfile want
-    preserve
-    _ct_output `native'
-    local want_text `"`r(text)'"'
-    local want_rc = r(rc)
-    local want_vars
-    local want_types
-    forvalues j = 1/`c(k)' {
-        mata: st_local("v", st_varname(`j'))
-        local want_vars `want_vars' `v'
-        local want_types `want_types' `: type `v''
-    }
-    capture quietly save `"`want'"', emptyok
-    restore, preserve
-    _ct_output `ctools'
-    local got_text `"`r(text)'"'
-    local got_rc = r(rc)
-    local got_vars
-    local got_types
-    forvalues j = 1/`c(k)' {
-        mata: st_local("v", st_varname(`j'))
-        local got_vars `got_vars' `v'
-        local got_types `got_types' `: type `v''
-    }
-    local same_data = 1
-    if "`nodata'" == "" & "`got_vars'" != "" {
-        capture cf _all using `"`want'"'
-        local same_data = !_rc
-    }
-    restore
-    if "`nodata'" != "" {
-        local want_vars
-        local got_vars
-        local want_types
-        local got_types
-    }
-    if `"`macval(want_text)'"' == `"`macval(got_text)'"' & `want_rc' == `got_rc' & ///
-        "`want_vars'" == "`got_vars'" & "`want_types'" == "`got_types'" & `same_data' {
-        test_pass "`name'"
-    }
-    else {
-        noisily di as error `"`name': ctools [`macval(got_text)'] rc `got_rc' vars `got_vars' (`got_types')"'
-        noisily di as error `"`name': native [`macval(want_text)'] rc `want_rc' vars `want_vars' (`want_types') same data `same_data'"'
-        test_fail "`name'" "output, return code, variables or data differ from the native command"
-    }
-end
 * SPLIT-01, SPLIT-02: split's report (variables created or born as string,
 * the ds listing, destring's messages) and r(varlist)
 clear
@@ -215,4 +171,4 @@ if `"`r(varlist)'"' == subinstr(`"`want'"', "ref", "got", .) & r(k_new) == `want
 else test_fail "SPLIT-02 r(varlist) as split" `"[`r(varlist)'] vs [`want']"'
 }
 print_summary "csplit"
-    global CTOOLS_TEST_COMPLETE "checks"
+global CTOOLS_TEST_COMPLETE "checks"

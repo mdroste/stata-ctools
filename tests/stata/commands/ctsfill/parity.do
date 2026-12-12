@@ -36,7 +36,9 @@ end
 capture program drop _ctsf_same
 program define _ctsf_same
     gettoken name 0 : 0
-    syntax [, Opts(string) ROUTE(string) TIE(string) THReads(string)]
+    syntax [, Opts(string) CTOPTS(string) ROUTE(string) TIE(string) THReads(string)]
+    * ctopts(): ctsfill's options when they differ from tsfill's opts()
+    if `"`ctopts'"' == "" local ctopts `"`opts'"'
     tempfile want
     local tvar : char _dta[_TStvar]
     local pvar : char _dta[_TSpanel]
@@ -51,7 +53,7 @@ program define _ctsf_same
     local topt
     if "`threads'" != "" local topt threads(`threads')
     global CTOOLS_ctsfill_route "`route'"
-    capture ctsfill, `opts' `topt'
+    capture ctsfill, `ctopts' `topt'
     local rc_c = _rc
     global CTOOLS_ctsfill_route
     _ctsf_sig
@@ -601,8 +603,7 @@ noisily _ct_says "option foo not allowed" 198 : ctsfill, foo
 noisily _ct_says "threads() may not be negative" 198 : ctsfill, threads(-1)
 noisily _ct_says "variable id already defined" 110 : ctsfill, generate(id)
 noisily _ct_says "may not be combined with by" 190 : bysort id: ctsfill
-ctsfill, f
-test_pass "abbreviation f of full"
+_ctsf_same "abbreviation f of full", opts(full) ctopts(f)
 
 * a gap too large to fill: a clear error, the data unchanged
 clear
@@ -761,16 +762,16 @@ input t
 5
 end
 tsset t
-noisily ctsfill, verbose
-noisily ctsfill, verbose full
-global CTOOLS_ctsfill_route medium
+* each call gives tsfill's data (verbose only adds output)
+_ctsf_same "verbose", ctopts(verbose)
+tsfill
+_ctsf_same "verbose full", opts(full) ctopts(verbose full)
+tsfill, full
 replace t = 9 in 5
-noisily ctsfill, verbose
-global CTOOLS_ctsfill_route tsfill
+_ctsf_same "verbose, medium route", ctopts(verbose) route(medium)
+tsfill
 replace t = 15 in 9
-noisily ctsfill, verbose
-global CTOOLS_ctsfill_route
-test_pass "verbose"
+_ctsf_same "verbose, tsfill route", ctopts(verbose) route(tsfill)
 }
 print_summary "ctsfill"
-    global CTOOLS_TEST_COMPLETE "checks"
+global CTOOLS_TEST_COMPLETE "checks"

@@ -1,12 +1,8 @@
-/* Regression contracts for the S2 functionality gaps closed on 4 Nov 2026.
-   Each check compares with the
-   command ctools replaces. */
+* cbinscatter with several y variables, compared with binscatter.
 do tests/stata/lib/validate_setup.do
 set seed 20261105
-* -------------------------------------------------------------------------
 * BIN-01: several y variables, as binscatter y1 y2 x: each y's bins equal
 * binscatter's on the common sample, and the series share one graph
-* -------------------------------------------------------------------------
 local fails
 tempfile anchor
 mata: st_local("stem", pathrmsuffix(st_local("anchor")))
@@ -69,5 +65,4 @@ if _rc local fails `"`fails' [graph/savedata r(`=_rc')]"'
 if `"`fails'"' != "" test_fail "BIN-01 cbinscatter several y" `"`fails'"'
 else test_pass "BIN-01 cbinscatter several y"
 print_summary "several_outcomes"
-if $TESTS_FAILED > 0 exit 9
     global CTOOLS_TEST_COMPLETE "checks"

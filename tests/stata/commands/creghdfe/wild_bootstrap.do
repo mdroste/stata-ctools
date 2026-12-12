@@ -11,20 +11,6 @@ quietly {
 
 noi di as text "Running creghdfe wildbootstrap() checks..."
 
-* boottest's p-value for H0: coef = value, after the current estimates
-capture program drop _wb_bt
-program define _wb_bt, rclass
-    syntax, coef(string) [value(real 0) opts(string)]
-    capture noisily boottest (`coef' = `value'), nograph noci `opts'
-    if _rc {
-        return scalar p = .
-        return scalar reps = .
-        exit
-    }
-    return scalar p = r(p)
-    return scalar reps = r(reps)
-end
-
 * The data: 60 women of nlswork, no singleton panels
 capture program drop _wb_data
 program define _wb_data
@@ -44,7 +30,6 @@ if !`have_bt' {
     test_skip "wildbootstrap() against boottest" "boottest or reghdfe is not installed"
 }
 else {
-    print_section "p-values and intervals against boottest"
 
     * designs: label | creghdfe and reghdfe options | boottest options | ptype
     local d1 "nested|absorb(idcode) vce(cluster idcode)|weighttype(rademacher)"
@@ -75,7 +60,7 @@ else {
         local j 0
         foreach c in tenure ttl_exp {
             local ++j
-            _wb_bt, coef(`c') opts(reps(199) seed(31) `btopts')
+            bsref_boottest, coef(`c') opts(reps(199) seed(31) `btopts')
             if abs(r(p) - P[1, `j']) > 1e-12 local bad `bad' p(`c')=`=P[1,`j']'/`r(p)'
             * the interval: boottest's p just inside and just outside each bound
             if !`nonull' {
@@ -83,11 +68,11 @@ else {
                 foreach side in 1 2 {
                     local x = CI[`j', `side']
                     local dir = cond(`side' == 1, 1, -1)
-                    _wb_bt, coef(`c') value(`=string(`x' + `dir' * 1e-5 * `se', "%21.17g")') opts(reps(199) seed(31) `btopts')
+                    bsref_boottest, coef(`c') value(`=string(`x' + `dir' * 1e-5 * `se', "%21.17g")') opts(reps(199) seed(31) `btopts')
                     local pin = r(p)
-                    _wb_bt, coef(`c') value(`=string(`x' - `dir' * 1e-5 * `se', "%21.17g")') opts(reps(199) seed(31) `btopts')
+                    bsref_boottest, coef(`c') value(`=string(`x' - `dir' * 1e-5 * `se', "%21.17g")') opts(reps(199) seed(31) `btopts')
                     local pout = r(p)
-                    if !(`pin' > 0.05 & `pout' <= 0.05) local bad `bad' ci(`c',`side')=`pin'/`pout'
+                    if missing(`pin', `pout') | !(`pin' > 0.05 & `pout' <= 0.05) local bad `bad' ci(`c',`side')=`pin'/`pout'
                 }
             }
         }
@@ -128,9 +113,9 @@ else {
     matrix P = e(wb_p)
     local path `e(wb_fe_path)'
     areg ln_wage tenure ttl_exp i.year, absorb(idcode) vce(cluster idcode)
-    _wb_bt, coef(tenure) opts(reps(199) seed(32) weighttype(webb))
+    bsref_boottest, coef(tenure) opts(reps(199) seed(32) weighttype(webb))
     local p1 = r(p)
-    _wb_bt, coef(ttl_exp) opts(reps(199) seed(32) weighttype(webb))
+    bsref_boottest, coef(ttl_exp) opts(reps(199) seed(32) weighttype(webb))
     if abs(`p1' - P[1, 1]) < 1e-12 & abs(r(p) - P[1, 2]) < 1e-12 & "`path'" == "projected" ///
         test_pass "two effects (projected): p-values equal boottest after areg with year dummies"
     else test_fail "two effects" "p `=P[1,1]' `=P[1,2]' vs `p1' `r(p)'; path `path'"
@@ -146,9 +131,9 @@ else {
         gen double d_`v' = `v' - m_`v'
     }
     regress d_ln_wage d_tenure d_ttl_exp, nocons vce(cluster idcode)
-    _wb_bt, coef(d_tenure) opts(reps(199) seed(33))
+    bsref_boottest, coef(d_tenure) opts(reps(199) seed(33))
     local p1 = r(p)
-    _wb_bt, coef(d_ttl_exp) opts(reps(199) seed(33))
+    bsref_boottest, coef(d_ttl_exp) opts(reps(199) seed(33))
     if abs(`p1' - P[1, 1]) < 1e-12 & abs(r(p) - P[1, 2]) < 1e-12 & "`path'" == "partialled" ///
         test_pass "fedgp(partialled): p-values equal boottest on the demeaned regression"
     else test_fail "fedgp(partialled)" "p `=P[1,1]' `=P[1,2]' vs `p1' `r(p)'; path `path'"
@@ -165,13 +150,12 @@ else {
     local enum = e(wb_enumerated)
     local C = e(wb_N_clust)
     reghdfe ln_wage tenure ttl_exp, absorb(idcode) vce(cluster idcode)
-    _wb_bt, coef(tenure) opts(reps(999))
+    bsref_boottest, coef(tenure) opts(reps(999))
     if `enum' == 1 & `reps' == 2^`C' & r(reps) == `reps' & `same' & abs(r(p) - P[1, 1]) < 1e-12 ///
         test_pass "enumeration: all 2^`C' sign vectors, RNG state unchanged, p equals boottest's"
     else test_fail "enumeration" "enum `enum' reps `reps'/`r(reps)' same `same' p `=P[1,1]' vs `r(p)'"
 }
 
-print_section "Paths, outputs and errors"
 
 * The projected path on a nested design gives the aggregate path's results
 _wb_data

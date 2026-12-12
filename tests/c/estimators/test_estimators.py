@@ -1,18 +1,21 @@
 """Estimator numerics: covariances, cppmlhdfe, cqreg and civreghdfe (C, no Stata)."""
 
-import argparse
 import os
-import platform
-import statistics
-import subprocess
 import tempfile
 from pathlib import Path
 
+import pytest
+
 from tests import ROOT
-from tests.harness.native import compile_native, harness, run_test, unit
+from tests.harness.native import (allocation_build, allocation_run, build, build_and_run, compiler,
+                                  darwin, harness, memory_sweep, run, run_cleanup, run_o3,
+                                  run_test, system, team_openmp, unit)
+
+PARALLEL = pytest.mark.parametrize("parallel", [False, True], ids=["serial", "openmp"])
 
 
-def test_cross_products_native():
+@PARALLEL
+def test_cross_products_native(parallel):
     """Cross products, compensated sums and sandwich meats against sequential references.
 
     Holds the estimators' cross products (ctools_matmul_ata/atb/atdb), the compensated ones
@@ -23,236 +26,127 @@ def test_cross_products_native():
     against four, across block, chunk and wave edges, with every weight type and with clusters
     random, sorted and empty, and builds the clustered meat both ways (CTOOLS_VCE_CLUSTER_SUMS).
     """
-    source = (ROOT / 'tests/c/estimators/cross_products.c').read_text(encoding='utf-8')
-    source = source.replace(
-        '#include "../support/newcommands_mock.h"',
-        '#include "' + (ROOT / 'tests/c/support/newcommands_mock.h').as_posix() + '"',
-    )
+    source = harness("cross_products")
     # The clustered meat has two paths, chosen by how many cluster sums there
     # are: the default takes the designs with few clusters in one pass per
     # regressor, a budget of a few sums sends them all through the sorted
     # blocks. Both must give the bits of the definition.
     sorted_path = '#define CTOOLS_VCE_CLUSTER_SUMS 8\n' + source
     with tempfile.TemporaryDirectory(prefix='ctools-cross-') as tmp:
-        for parallel in (False, True):
-            run_test(Path(tmp), 'cross_products_' + str(parallel), source, openmp=parallel)
-            run_test(Path(tmp), 'cross_products_sorted_' + str(parallel), sorted_path, openmp=parallel)
+        run_test(Path(tmp), 'cross_products_' + str(parallel), source, openmp=parallel)
+        run_test(Path(tmp), 'cross_products_sorted_' + str(parallel), sorted_path, openmp=parallel)
 
 
-def test_cppmlhdfe_native():
-    SOURCE = harness("cppmlhdfe_separation_solvers.c")
-    with tempfile.TemporaryDirectory(prefix="ctools-ppml-native-") as tmp:
-        src = Path(tmp) / "test.c"
-        binary = Path(tmp) / "test"
-        src.write_text(SOURCE)
-        flags = [
-            "-std=c11",
-            "-O1",
-            "-g",
-            "-fno-fast-math",
-            "-fno-omit-frame-pointer",
-            "-fsanitize=address,undefined",
-            "-I",
-            str(ROOT / "src"),
-        ]
-        if platform.system() == "Darwin":
-            flags += ["-DSYSTEM=APPLEMAC", "-Wl,-dead_strip"]
-        else:
-            flags += [
-                "-DSYSTEM=STUNIX",
-                "-ffunction-sections",
-                "-fdata-sections",
-                "-Wl,--gc-sections",
-            ]
-        compile_native(
-            [
-                os.environ.get(
-                    "CC", "/usr/bin/clang" if platform.system() == "Darwin" else "clang"
-                ),
-                *flags,
-                str(src),
-                "-lm",
-                "-o",
-                str(binary),
-            ],
-            check=True,
-        )
-        subprocess.run([str(binary)], check=True, timeout=60)
-        print(
-            "PASS: native regressor/FE separation, overlap, tiny positive outcomes, heterogeneous slopes, simplex, LSMR (ASan/UBSan)"
-        )
+def run_asan(prefix, program, **tail):
+    """-O1 -g under ASan and UBSan, with -lm on every platform."""
+    flags = ["-std=c11", "-O1", "-g", "-fno-fast-math", "-fno-omit-frame-pointer",
+             "-fsanitize=address,undefined", "-I", str(ROOT / "src"), *system(gnu=False, **tail)]
+    with tempfile.TemporaryDirectory(prefix=prefix) as tmp:
+        build_and_run(tmp, "test", harness(program), flags=flags, libs=["-lm"],
+                      cc=compiler("/usr/bin/clang" if darwin() else "clang"))
 
 
-def test_cqreg_native(argv=()):
+def test_cppmlhdfe_separation_solvers_native():
+    run_asan("ctools-ppml-native-", "cppmlhdfe_separation_solvers.c", lookup=False)
+    print(
+        "PASS: native regressor/FE separation, overlap, tiny positive outcomes, heterogeneous slopes, simplex, LSMR (ASan/UBSan)"
+    )
 
-    def build(directory, output, *, baseline=False, fallback=False):
-        flags = [
-            "-O3",
-            "-fno-fast-math",
-            "-ffp-contract=off",
-            "-funroll-loops",
-            "-Wno-deprecated-declarations",
-            "-I" + str(directory),
-            "-I" + str(ROOT / "src"),
-            "-I" + str(ROOT / "src/cqreg"),
-        ]
-        link = ["-lm"]
-        if platform.system() == "Darwin":
-            flags += ["-DSYSTEM=APPLEMAC"]
-            link += ["-framework", "Accelerate"]
-        else:
-            flags += ["-DSYSTEM=STUNIX"]
+
+@pytest.mark.parametrize("name, fallback", [("current", False), ("fallback", True)],
+                         ids=["current", "fallback"])
+def test_cqreg_native(name, fallback):
+    directory = ROOT / "src/cqreg"
+
+    def build_cqreg(output, *, fallback=False):
+        flags = ["-O3", "-fno-fast-math", "-ffp-contract=off", "-funroll-loops",
+                 "-Wno-deprecated-declarations", "-I" + str(directory), "-I" + str(ROOT / "src"),
+                 "-I" + str(ROOT / "src/cqreg"), "-DSYSTEM=" + ("APPLEMAC" if darwin() else "STUNIX")]
+        link = ["-lm", *(["-framework", "Accelerate"] if darwin() else [])]
         if fallback:
             flags += ["-DUSE_BLAS=0"]
-        if baseline:
-            flags += ["-DCQREG_BASELINE"]
         if os.environ.get("CTOOLS_SANITIZERS"):
-            flags += [
-                "-fsanitize=" + os.environ["CTOOLS_SANITIZERS"],
-                "-fno-sanitize-recover=all",
-                "-g",
-            ]
-        prefix = os.environ.get("CTOOLS_TEST_OPENMP_PREFIX")
-        if prefix:
-            flags += ["-Xpreprocessor", "-fopenmp", "-I" + prefix + "/include"]
-            link += [prefix + "/lib/libomp.a"]
-        elif platform.system() != "Darwin":
-            flags += ["-fopenmp"]
-        sources = [unit(output.parent, "cqreg_bounded")]
+            flags += ["-fsanitize=" + os.environ["CTOOLS_SANITIZERS"], "-fno-sanitize-recover=all", "-g"]
+        omp = team_openmp(joined=True)
+        runtime = [part for part in omp if part.endswith(".a")]  # LLVM's static runtime follows the sources
+        flags += [part for part in omp if part not in runtime]
+        link += runtime
         counted_types = output.with_suffix(".c")
         counted_types.write_text(
             f"""#include <stdlib.h>\nextern int cqreg_record_alloc(void **, size_t, size_t);\n#define posix_memalign cqreg_record_alloc\n#include "{(directory / 'cqreg_types.c').as_posix()}"\n"""
         )
-        sources += [counted_types]
-        sources += [directory / ("cqreg_" + s + ".c") for s in ("linalg", "blas", "sparsity")]
-        compile_native(
-            [os.environ.get("CC", "cc"), *flags, *map(str, sources), *link, "-o", str(output)],
-            check=True,
-            timeout=60,
-        )
+        modules = [counted_types, *(directory / ("cqreg_" + s + ".c") for s in ("linalg", "blas", "sparsity"))]
+        return build(output.parent, output.name, unit(output.parent, "cqreg_bounded"), modules,
+                     flags=flags, cc=compiler("cc"), libs=link, timeout=60)
 
-    def run(binary, args=()):
-        env = dict(os.environ, OMP_NUM_THREADS="4")
-        result = subprocess.run(
-            [str(binary), *map(str, args)],
-            env=env,
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        print(result.stdout, end="", flush=True)
-        return [line.split(",") for line in result.stdout.splitlines()]
-
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--benchmark", action="store_true")
-    parser.add_argument("--rows", type=int, default=20000)
-    parser.add_argument("--columns", type=int, default=6)
-    parser.add_argument("--baseline-dir", type=Path)
-    parser.add_argument("--repetitions", type=int, default=3)
-    args = parser.parse_args(argv)
-    if not 100 <= args.rows <= 200000 or not 2 <= args.columns <= 32:
-        parser.error("use 100..200000 rows and 2..32 columns to keep runs bounded")
-    if not 1 <= args.repetitions <= 5:
-        parser.error("use 1..5 repetitions")
     with tempfile.TemporaryDirectory(prefix="cqreg-native-") as tmp:
-        tmp = Path(tmp)
-        current = tmp / "current"
-        build(ROOT / "src/cqreg", current)
-        run(current)
-        fallback = tmp / "fallback"
-        build(ROOT / "src/cqreg", fallback, fallback=True)
-        run(fallback)
-        if args.benchmark:
-            if args.baseline_dir:
-                baseline = tmp / "baseline"
-                build(args.baseline_dir.resolve(), baseline, baseline=True)
-            new_times, old_times = ({}, {})
-            for _ in range(args.repetitions):
-                current_results = run(current, (args.rows, args.columns))
-                if args.baseline_dir:
-                    old_results = run(baseline, (args.rows, args.columns))
-                    assert len(current_results) == len(old_results)
-                    for new, old in zip(current_results, old_results):
-                        assert new[:3] == old[:3]
-                        if new[0] == "workspace":
-                            assert int(new[4]) < int(old[4])
-                            print(
-                                f"workspace allocation saved: {int(old[4]) - int(new[4]):,} bytes"
-                            )
-                            continue
-                        assert new[4:] == old[4:], (new, old)
-                        new_times.setdefault(new[0], []).append(float(new[3]))
-                        old_times.setdefault(old[0], []).append(float(old[3]))
-            for name in new_times:
-                before = statistics.median(old_times[name])
-                after = statistics.median(new_times[name])
-                print(f"{name}: {before:.6f}s -> {after:.6f}s ({before / after:.2f}x)")
+        result = run(build_cqreg(Path(tmp) / name, fallback=fallback), env={"OMP_NUM_THREADS": "4"},
+                     capture_output=True, text=True, timeout=30)
+        print(result.stdout, end="", flush=True)
 
 
 def test_cqreg_publication_native():
     """Required cqreg result writes must propagate the original host error."""
     with tempfile.TemporaryDirectory(prefix="cqreg-publication-") as directory:
-        output = Path(directory) / "publication"
-        system = platform.system()
-        flags = ["-std=gnu11", "-O2", "-flto", "-DSD_FASTMODE", "-I" + str(ROOT / "src")]
-        if system == "Darwin":
-            flags += ["-DSYSTEM=APPLEMAC", "-Wl,-dead_strip", "-Wl,-undefined,dynamic_lookup"]
-        else:
-            flags += ["-DSYSTEM=" + ("STWIN32" if system == "Windows" else "STUNIX"),
-                      "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"]
-        compile_native([os.environ.get("CC", "cc"), *flags,
-                        str(ROOT / "tests/c/estimators/cqreg_publication.c"), "-o", str(output)], check=True)
-        subprocess.run([str(output)], check=True, timeout=60)
+        build_and_run(directory, "publication", ROOT / "tests/c/estimators/cqreg_publication.c",
+                      flags=["-std=gnu11", "-O2", "-flto", "-DSD_FASTMODE", "-I" + str(ROOT / "src"),
+                             *system(gnu=False, windows=True)], cc=compiler("cc"), libs=())
 
 
 def test_cue_convergence_native():
     """CUE iteration-limit reporting and singular final covariance rejection."""
-    source=(ROOT/'tests/c/estimators/cue_convergence.c').read_text(encoding='utf-8')
     with tempfile.TemporaryDirectory(prefix='ctools-cue-') as tmp:
-        run_test(Path(tmp),'cue_convergence',source)
+        run_test(Path(tmp), 'cue_convergence', harness('cue_convergence'))
 
 
 def test_cluster_ids_ppml_selection_native():
     """Full-double cluster ids and PPML sample selection, with allocation failures."""
-    SOURCE = harness("cluster_ids_ppml_selection.c")
-    with tempfile.TemporaryDirectory(prefix="ctools-ppml-selection-") as tmp:
-        cfile = Path(tmp) / "test.c"
-        binary = Path(tmp) / "test"
-        cfile.write_text(SOURCE)
-        flags = [
-            "-std=c11",
-            "-O1",
-            "-g",
-            "-fno-fast-math",
-            "-fno-omit-frame-pointer",
-            "-fsanitize=address,undefined",
-            "-I",
-            str(ROOT / "src"),
-        ]
-        if platform.system() == "Darwin":
-            flags += ["-DSYSTEM=APPLEMAC", "-Wl,-dead_strip", "-Wl,-undefined,dynamic_lookup"]
-        else:
-            flags += [
-                "-DSYSTEM=STUNIX",
-                "-ffunction-sections",
-                "-fdata-sections",
-                "-Wl,--gc-sections",
-            ]
-        compile_native(
-            [
-                os.environ.get(
-                    "CC", "/usr/bin/clang" if platform.system() == "Darwin" else "clang"
-                ),
-                *flags,
-                str(cfile),
-                "-lm",
-                "-o",
-                str(binary),
-            ],
-            check=True,
-        )
-        subprocess.run([str(binary)], check=True, timeout=60)
-        print(
-            "PASS: full-double clusters; original-row selection; singleton chains; every selection allocation failure (ASan/UBSan)"
-        )
+    run_asan("ctools-ppml-selection-", "cluster_ids_ppml_selection.c")
+    print(
+        "PASS: full-double clusters; original-row selection; singleton chains; every selection allocation failure (ASan/UBSan)"
+    )
+
+
+def test_compensated_sum_native():
+    """Compensated summation (the sort allocation programs' -O3 recipe)."""
+    with tempfile.TemporaryDirectory(prefix="ctools-sort-oom-") as tmp:
+        run_o3(Path(tmp), "compensated_sum", harness("compensated_sum.c"))
+
+
+def test_vce_alloc_faults_native():
+    """Failed allocations in the covariance code clean up."""
+    with tempfile.TemporaryDirectory(prefix="ctools-failure-cleanup-") as directory:
+        run_cleanup(Path(directory), "vce_faults", harness("fault_alloc.c") + harness("vce_alloc_faults.c"))
+
+
+def test_memory_regress_native():
+    """creghdfe under every allocation, store, scalar and matrix failure (memory_regress.c)."""
+    # minimum: about half the 56-89 allocations per variant counted on Windows (MinGW)
+    memory_sweep("regress", variants=[(0, 0, 0), (1, 1, 0), (1, 2, 0), (1, 1, 2), (0, 0, 1), (1, 1, 3)],
+                 scalars=(1, 8, 20), matrices=(1, 2, 4), minimum=28)
+
+
+def test_memory_ppml_native():
+    """cppmlhdfe under every allocation, scalar and matrix failure (memory_ppml.c)."""
+    # minimum: about half the 92 and 106 allocations counted on Windows (MinGW)
+    memory_sweep("ppml", variants=[(0, 0, 0), (1, 1, 0)], stores=(), scalars=(1, 2), matrices=(1, 2),
+                 minimum=46)
+
+
+def test_iv_failures_native():
+    """civreghdfe under every allocation failure, failed scalar saves and unset configuration
+    scalars (memory_iv.c)."""
+    with tempfile.TemporaryDirectory(prefix="ctools-hdfe-failures-") as tmp:
+        iv = allocation_build(tmp, "iv")
+        for variant in [(0, 0, 0), (1, 0, 1), (0, 1, 1), (1, 1, 1)]:
+            count = allocation_run(iv, 0, *variant)
+            # about half the 114-160 allocations per variant counted on Windows (MinGW)
+            assert count >= 57, f"IV {variant}: {count} allocations, expected at least 57"
+            for failure in range(1, count + 1):
+                allocation_run(iv, failure, *variant)
+            print(f"PASS IV {variant}: {count} allocation failures, estimates and recovery", flush=True)
+        for save in (1, 2):
+            allocation_run(iv, 0, 0, 0, 0, save)
+        for missing in ("__civreghdfe_has_cluster2", "__civreghdfe_tolerance", "__civreghdfe_center"):
+            allocation_run(iv, 0, 0, 0, 0, 0, missing)
+        print("PASS IV: failed scalar saves and unset configuration scalars are errors", flush=True)

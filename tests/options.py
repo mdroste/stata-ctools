@@ -6,6 +6,8 @@ Tuning options must preserve reference results; they are not acceptance smoke te
 
 import hashlib
 import json
+import os
+import platform
 import re
 import tempfile
 from pathlib import Path
@@ -1269,12 +1271,11 @@ for opt in ["", "full"]:
 case("ctsfill", "restore with nothing held", "restore",
      "capture assert 1", "capture ctsfill, restore", setup=tsfill_setup)
 
-"""Audit public option declarations against executable differential cases.
-
-This is an inventory gate, not a claim that a passing call proves equivalence.
-The runner separately checks all case/fixture results. Existing specialized
-suites remain authoritative for format metadata, random draws, and diagnostics.
-"""
+# Audit public option declarations against executable differential cases.
+#
+# This is an inventory gate, not a claim that a passing call proves equivalence.
+# The runner separately checks all case/fixture results. Existing specialized
+# suites remain authoritative for format metadata, random draws, and diagnostics.
 
 
 def program_lines(root, file, program):
@@ -1356,6 +1357,46 @@ def exercised(case, option, declaration):
     return any(option.startswith(t) and len(t) >= len(minimum) for t in tokens)
 
 
+def stata_code(text):
+    """Each line of a do-file with its comments removed: /* */ blocks, // and ///
+    comments, and * lines. Comment markers inside "..." and `"..."' strings are text."""
+    lines, block = [], False
+    for line in text.splitlines():
+        code, i, depth, plain = [], 0, 0, False
+        while i < len(line):
+            if block:
+                j = line.find("*/", i)
+                if j < 0:
+                    break
+                block, i = False, j + 2
+                continue
+            two = line[i:i + 2]
+            if two == '`"':
+                depth += 1
+            elif two == '"\'' and depth:
+                depth -= 1
+            elif line[i] == '"' and not depth:
+                plain = not plain
+            elif not depth and not plain:
+                if two == "/*":
+                    block, i = True, i + 2
+                    continue
+                if two == "//" and (i == 0 or line[i - 1] in " \t"):
+                    break
+            code.append(line[i])
+            i += 1
+        code = "".join(code)
+        lines.append("" if code.lstrip().startswith("*") else code)
+    return lines
+
+
+def anchored_in_code(text, anchor):
+    """True if anchor is in a do-file's code, other than a program's first line: a check's
+    name or its commands, not a comment about them or the name of a helper."""
+    header = re.compile(r"\s*(?:capture\s+)?program\s+(?:define\s+)?\w")
+    return any(anchor in code and not header.match(code) for code in stata_code(text))
+
+
 def records():
     legacy = json.loads((ROOT / "tests/option_evidence.json").read_text())
     rows = []
@@ -1385,6 +1426,10 @@ def records():
                     path = ROOT / e["path"]
                     if not path.exists() or e["anchor"] not in path.read_text():
                         raise ValueError(f"stale evidence: {cmd}.{option}: {e}")
+                    if path.suffix == ".do" and not anchored_in_code(path.read_text(), e["anchor"]):
+                        raise ValueError(
+                            f"evidence anchored to a comment or a program line: {cmd}.{option}: {e}"
+                        )
             rows.append(
                 dict(
                     command=cmd,
@@ -1448,7 +1493,7 @@ def report(rows):
     return "\n".join(lines) + "\n"
 
 
-"""Run every explicit option comparison, retaining per-case failures and coverage."""
+# Run every explicit option comparison, retaining per-case failures and coverage.
 
 
 def quote(s):
@@ -1537,6 +1582,24 @@ def validate_cases(text, cases):
     return results
 
 
+def plugins_under_test():
+    """The plugin Stata loads on this platform (_ctools_load.ado's choice of name), from
+    $CTOOLS_TEST_PLUGIN_DIR, which validate_setup.do puts first on the ado path, and
+    from build/; at least one must exist."""
+    if platform.system() == "Windows":
+        name = "ctools_windows.plugin"
+    elif platform.system() == "Darwin":
+        arm = platform.machine().lower() in ("arm64", "aarch64")
+        name = "ctools_mac_arm.plugin" if arm else "ctools_mac_x86.plugin"
+    else:
+        name = "ctools_linux.plugin"
+    folders = [Path(d) for d in [os.environ.get("CTOOLS_TEST_PLUGIN_DIR", "")] if d] + [ROOT / "build"]
+    found = [folder / name for folder in folders if (folder / name).is_file()]
+    if not found:
+        raise SystemExit(f"no {name} in {', '.join(map(str, folders))}")
+    return found
+
+
 def run(output, commands=None):
     from types import SimpleNamespace
 
@@ -1546,9 +1609,11 @@ def run(output, commands=None):
         raise SystemExit("No cases selected")
     a.output.mkdir(parents=True, exist_ok=True)
     log = a.output / "results.log"
-    inputs = list((ROOT / "build").glob("*.ado")) + list((ROOT / "build").glob("*mac_arm.plugin"))
+    inputs = list((ROOT / "build").glob("*.ado")) + plugins_under_test()
     hashes = lambda: {
-        str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs
+        (p.relative_to(ROOT).as_posix() if p.is_relative_to(ROOT) else str(p)):
+            hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in inputs
     }
     before_hashes = hashes()
     launch_error = None

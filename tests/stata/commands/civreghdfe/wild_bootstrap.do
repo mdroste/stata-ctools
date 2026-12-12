@@ -19,19 +19,6 @@ quietly {
 
 noi di as text "Running civreghdfe wildbootstrap() checks..."
 
-capture program drop _civwb_bt
-program define _civwb_bt, rclass
-    syntax, coef(string) [value(real 0) opts(string)]
-    capture noisily boottest (`coef' = `value'), nograph noci `opts'
-    if _rc {
-        return scalar p = .
-        return scalar reps = .
-        exit
-    }
-    return scalar p = r(p)
-    return scalar reps = r(reps)
-end
-
 * 30 firms of 20 rows, years crossing them, weak effects
 capture program drop _civwb_data
 program define _civwb_data
@@ -75,18 +62,18 @@ program define _civwb_design, rclass
     local j 0
     foreach c of local names {
         local ++j
-        _civwb_bt, coef(`c') opts(`btopts')
+        bsref_boottest, coef(`c') opts(`btopts')
         if !(abs(r(p) - P[1, `j']) < 1e-12) local bad `bad' p(`c')=`=P[1,`j']'/`r(p)'
         if !`hasci' continue
         local s = _se[`c']
         foreach side in 1 2 {
             local x = CI[`j', `side']
             local dir = cond(`side' == 1, 1, -1)
-            _civwb_bt, coef(`c') value(`=string(`x' + `dir' * `tol' * `s', "%21.17g")') opts(`btopts')
+            bsref_boottest, coef(`c') value(`=string(`x' + `dir' * `tol' * `s', "%21.17g")') opts(`btopts')
             local pin = r(p)
-            _civwb_bt, coef(`c') value(`=string(`x' - `dir' * `tol' * `s', "%21.17g")') opts(`btopts')
+            bsref_boottest, coef(`c') value(`=string(`x' - `dir' * `tol' * `s', "%21.17g")') opts(`btopts')
             local pout = r(p)
-            if !(`pin' > 0.05 & `pout' <= 0.05) local bad `bad' ci(`c',`side')=`pin'/`pout'
+            if missing(`pin', `pout') | !(`pin' > 0.05 & `pout' <= 0.05) local bad `bad' ci(`c',`side')=`pin'/`pout'
         }
     }
     return local bad `bad'
@@ -101,7 +88,6 @@ if !`have_bt' {
     test_skip "wildbootstrap() against boottest" "boottest or ivreg2 is not installed"
 }
 else {
-    print_section "p-values and intervals against boottest (effects as dummies)"
 
     local m1 "y (x = z1 z2) wx"
     local m2 "y2 (x x2 = z1 z2 z3) wx"
@@ -149,17 +135,15 @@ else {
     local enum = e(wb_enumerated)
     local C = e(wb_N_clust)
     quietly ivreg2 y (x = z1 z2) wx i.firm, cluster(firm)
-    _civwb_bt, coef(x) opts(reps(999))
+    bsref_boottest, coef(x) opts(reps(999))
     local p1 = r(p)
     local r1 = r(reps)
-    _civwb_bt, coef(wx) opts(reps(999))
+    bsref_boottest, coef(wx) opts(reps(999))
     if `enum' == 1 & `reps' == 2^`C' & `r1' == `reps' & `same' & abs(`p1' - P[1, 1]) < 1e-12 & ///
         abs(r(p) - P[1, 2]) < 1e-12 ///
         test_pass "enumeration: all 2^`C' sign vectors, RNG state unchanged, p equals boottest's"
     else test_fail "enumeration" "enum `enum' reps `reps'/`r1' same `same' p `=P[1,1]' `=P[1,2]' vs `p1' `r(p)'"
 }
-
-print_section "Fuller, k-class and coarser bootstrap clusters against the Mata WRE"
 
 * The firm effects as dummies, the draws regenerated from the seed
 * label | options | est | kc | bootcluster
@@ -221,15 +205,13 @@ forvalues k = 1/2 {
                 st_data(., "z1 z2 z3"), J(st_nobs(), 1, 1), st_data(., "firm"), st_data(., "firm"), `k', `b0', 1, 0, _ctools_wild_v)
             mata: st_local("p`w'", strofreal(sum(abs(_wb_t[|2 \ .|]) :> abs(_wb_t[1])) / 199, "%21.17g"))
         }
-        if !(`pin' > 0.05 & `pout' <= 0.05) local bad `bad' ci(`k',`side')=`pin'/`pout'
+        if missing(`pin', `pout') | !(`pin' > 0.05 & `pout' <= 0.05) local bad `bad' ci(`k',`side')=`pin'/`pout'
     }
 }
 mata: mata drop _wb_t
 _ctools_hdfe_boot wildclear
 if "`bad'" == "" test_pass "LIML, two endogenous (projected): interval bounds exact against the Mata WRE (1e-6 se)"
 else test_fail "LIML interval bounds" "`bad'"
-
-print_section "Paths, outputs and errors"
 
 * The projected path on a nested design gives the aggregate path's results
 _civwb_data

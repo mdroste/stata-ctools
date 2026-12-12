@@ -1,13 +1,8 @@
-/* Regression contracts for the S2 functionality gaps closed on 4 Nov 2026.
-   Each check compares with the
-   command ctools replaces. */
+* Several outcomes share one match, as in psmatch2.
 do tests/stata/lib/validate_setup.do
 set seed 20261105
-capture mata: mata drop colsum_and_rows()
 
-* -------------------------------------------------------------------------
 * PSM-01: several outcomes share one match, as in psmatch2
-* -------------------------------------------------------------------------
 capture noisily {
     ctools_fixture nlswork, clear
     keep if year == 88
@@ -30,5 +25,4 @@ capture noisily {
 if _rc test_fail "PSM-01 cpsmatch several outcomes" "r(`=_rc')"
 else test_pass "PSM-01 cpsmatch several outcomes"
 print_summary "several_outcomes"
-if $TESTS_FAILED > 0 exit 9
     global CTOOLS_TEST_COMPLETE "checks"

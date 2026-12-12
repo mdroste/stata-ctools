@@ -15,7 +15,9 @@
  * and other characteristics, the data label, the sort marker and c(changed).
  * It also checks that no undo record (globals CTOOLS_u_*), plugin handle or
  * frame is left behind. With fast it checks that the failure is reported and
- * that the data did change (so the fault came after the first change).
+ * that the data did change (so the fault came after the first change), or
+* with option fastany only that the failure is reported (for faults such as
+* join errors that come before any change).
  * Characteristics are compared by name: Stata's own restore does not keep
  * their internal order.
  ******************************************************************************/
@@ -65,8 +67,8 @@ end
 * Default and snapshot must leave the data in memory as they were.
 capture program drop _ctools_rb_case
 program define _ctools_rb_case
-    syntax , cmd(string asis) global(name) fault(string) testname(string) ///
-        [rc(integer 1) modes(string)]
+    syntax , cmd(string asis) global(name) testname(string) ///
+        [fault(string) rc(integer 1) modes(string) fastany]
     if "`modes'" == "" local modes "default snapshot fast"
     tempfile copy
     quietly save `copy'
@@ -97,13 +99,14 @@ program define _ctools_rb_case
         * fast undoes nothing, so the data must differ: otherwise the fault
         * came before the first change and the other modes prove nothing
         if "`mode'" == "fast" {
-            if `same' & !`cf_rc' test_fail "`name'" "the fault came before any change"
+            if `same' & !`cf_rc' & "`fastany'" == "" test_fail "`name'" "the fault came before any change"
             else test_pass "`name'"
             continue
         }
         local left : all globals "CTOOLS_u_*"
         foreach g in CTOOLS_cwinsor_plugin CTOOLS_crangejoin_plugin CTOOLS_cjoinby_plugin ///
-            CTOOLS_cjoinby_mvars CTOOLS_cjoinby_esvar {
+            CTOOLS_cjoinby_mvars CTOOLS_cjoinby_esvar CTOOLS_cmu_active ///
+            CTOOLS_cmerge_plugin CTOOLS_cmerge_snapframe {
             if "${`g'}" != "" local left `left' `g'
         }
         local frames_now ""

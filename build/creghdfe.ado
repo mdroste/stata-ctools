@@ -72,7 +72,8 @@ program define _creghdfe_impl, eclass
 
     * reghdfe's options with its abbreviations; its solver and memory
     * options are parsed as reghdfe parses them (see _creghdfe_solver_opts)
-    syntax varlist(min=1 fv ts) [aw fw pw] [if] [in] [, Absorb(string) NOABsorb VCE(string) FEVCE(string) ///
+    * numeric: a string variable stops with r(109) as in reghdfe
+    syntax varlist(min=1 numeric fv ts) [aw fw pw] [if] [in] [, Absorb(string) NOABsorb VCE(string) FEVCE(string) ///
         CLuster(string) Verbose ///
         TOLerance(real 1e-8) ITERATE(integer 16000) NOSTANDardize ///
         DOFadjustments(string) GROUPVar(name) THReads(integer 0) QUAD SNAPshot FAST ///

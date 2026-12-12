@@ -6,10 +6,15 @@ set seed 20261104
 * e(df_a_nested), e(N_clust), e(N_clust#), e(dkraay_bw), e(N_hdfe) and
 * e(N_hdfe_extended), the absorbed degrees of freedom e(dof_table)
 * exactly, and the names in e(absvars), e(extended_absvars), e(clustvar#),
-* e(vce), e(vcetype), e(title3) and e(title4)
+* e(vce), e(vcetype), e(title3) and e(title4). model(m) runs reghdfe m and
+* creghdfe m
 capture program drop _s2h_cmp
 program define _s2h_cmp
-    syntax, REF(string) CT(string) NAME(string) [TOL(real 1e-7) FIT]
+    syntax, NAME(string) [REF(string) CT(string) MODEL(string) TOL(real 1e-7) FIT]
+    if `"`model'"' != "" {
+        local ref `"reghdfe `model'"'
+        local ct `"creghdfe `model'"'
+    }
     capture noisily {
         ereturn clear
         quietly `ref'
@@ -109,52 +114,37 @@ program define _s2h_vars
     else test_pass "`name'"
 end
 
-* =========================================================================
 * HDFE-01: multi-way clustering
-* =========================================================================
 ctools_fixture nlswork, clear
 keep if idcode < 600
 generate byte w = 1 + mod(idcode, 3)
 generate sgrade = string(grade)
 
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode year) vce(cluster idcode year)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode year) vce(cluster idcode year)) ///
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode year) vce(cluster idcode year)) ///
     name("HDFE-01 two-way clusters equal to the absorbed effects")
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode year) vce(cluster idcode year ind_code)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode year) vce(cluster idcode year ind_code)) ///
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode year) vce(cluster idcode year ind_code)) ///
     name("HDFE-01 three-way clusters")
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode year) cluster(year idcode)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode year) cluster(year idcode)) ///
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode year) cluster(year idcode)) ///
     name("HDFE-01 cluster() with two variables, reversed order")
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode) vce(cluster race#year occ_code)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode) vce(cluster race#year occ_code)) ///
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode) vce(cluster race#year occ_code)) ///
     name("HDFE-01 an interaction as a cluster variable")
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode year) vce(cluster idcode#year year)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode year) vce(cluster idcode#year year)) ///
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode year) vce(cluster idcode#year year)) ///
     name("HDFE-01 cluster on an interaction of absorbed effects")
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode occ_code) vce(cluster birth_yr year)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode occ_code) vce(cluster birth_yr year)) ///
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode occ_code) vce(cluster birth_yr year)) ///
     name("HDFE-01 absorbed effect nested in one cluster variable")
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode year) vce(cluster sgrade year)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode year) vce(cluster sgrade year)) ///
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode year) vce(cluster sgrade year)) ///
     name("HDFE-01 string cluster variable")
-_s2h_cmp, ref(reghdfe ln_wage age tenure [fw=w], absorb(idcode year) vce(cluster idcode year ind_code)) ///
-    ct(creghdfe ln_wage age tenure [fw=w], absorb(idcode year) vce(cluster idcode year ind_code)) ///
+_s2h_cmp, model(ln_wage age tenure [fw=w], absorb(idcode year) vce(cluster idcode year ind_code)) ///
     name("HDFE-01 three-way clusters, fweights")
-_s2h_cmp, ref(reghdfe ln_wage age tenure [pw=w], absorb(idcode year) vce(cluster idcode year)) ///
-    ct(creghdfe ln_wage age tenure [pw=w], absorb(idcode year) vce(cluster idcode year)) ///
+_s2h_cmp, model(ln_wage age tenure [pw=w], absorb(idcode year) vce(cluster idcode year)) ///
     name("HDFE-01 two-way clusters, pweights")
-_s2h_cmp, ref(reghdfe ln_wage age tenure [aw=w], absorb(idcode occ_code) vce(cluster ind_code year)) ///
-    ct(creghdfe ln_wage age tenure [aw=w], absorb(idcode occ_code) vce(cluster ind_code year)) ///
+_s2h_cmp, model(ln_wage age tenure [aw=w], absorb(idcode occ_code) vce(cluster ind_code year)) ///
     name("HDFE-01 two-way clusters, aweights")
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode year) vce(cluster idcode year) dofadjustments(none)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode year) vce(cluster idcode year) dofadjustments(none)) ///
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode year) vce(cluster idcode year) dofadjustments(none)) ///
     name("HDFE-01 two-way clusters, dofadjustments(none)")
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode year occ_code) vce(cluster ind_code year)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode year occ_code) vce(cluster ind_code year)) ///
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode year occ_code) vce(cluster ind_code year)) ///
     name("HDFE-01 two-way clusters, three absorbed effects")
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode##c.ttl_exp year) vce(cluster idcode year)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode##c.ttl_exp year) vce(cluster idcode year)) ///
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode##c.ttl_exp year) vce(cluster idcode year)) ///
     name("HDFE-01 two-way clusters with a heterogeneous slope")
 * The covariance correction is announced as in reghdfe
 capture noisily {
@@ -197,42 +187,28 @@ foreach order in "turn foreign" "foreign turn" {
     else test_pass "HDFE-27 two-way clusters, indefinite PSD correction (`order')"
 }
 * An indefinite correction that Stata keeps is posted as reghdfe posts it
-_s2h_cmp, ref(reghdfe price weight length mpg, absorb(turn) vce(cluster turn foreign)) ///
-    ct(creghdfe price weight length mpg, absorb(turn) vce(cluster turn foreign)) ///
+_s2h_cmp, model(price weight length mpg, absorb(turn) vce(cluster turn foreign)) ///
     name("HDFE-27 indefinite correction kept as reghdfe's")
 generate byte hi = mpg > 20
-_s2h_cmp, ref(reghdfe price weight length, absorb(turn) vce(cluster turn foreign hi)) ///
-    ct(creghdfe price weight length, absorb(turn) vce(cluster turn foreign hi)) ///
+_s2h_cmp, model(price weight length, absorb(turn) vce(cluster turn foreign hi)) ///
     name("HDFE-27 three-way clusters with 2-cluster dimensions")
 restore
 
-* =========================================================================
 * HDFE-04: vce(dkraay [#])
-* =========================================================================
 tsset idcode year
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode) vce(dkraay 3)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode) vce(dkraay 3)) ///
-    name("HDFE-04 vce(dkraay 3)")
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode year) vce(dkraay)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode year) vce(dkraay)) ///
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode) vce(dkraay 3)) name("HDFE-04 vce(dkraay 3)")
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode year) vce(dkraay)) ///
     name("HDFE-04 default bandwidth, time effect nested in the periods")
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode) vce(dkraay 40)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode) vce(dkraay 40)) ///
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode) vce(dkraay 40)) ///
     name("HDFE-04 bandwidth beyond the time periods")
-_s2h_cmp, ref(reghdfe ln_wage age tenure [aw=w], absorb(idcode) vce(dkraay 2)) ///
-    ct(creghdfe ln_wage age tenure [aw=w], absorb(idcode) vce(dkraay 2)) ///
-    name("HDFE-04 aweights")
-_s2h_cmp, ref(reghdfe ln_wage age tenure [fw=w], absorb(idcode) vce(dkraay 4)) ///
-    ct(creghdfe ln_wage age tenure [fw=w], absorb(idcode) vce(dkraay 4)) ///
-    name("HDFE-04 fweights")
-_s2h_cmp, ref(reghdfe ln_wage age tenure [pw=w], absorb(idcode##c.ttl_exp) vce(dkraay 1)) ///
-    ct(creghdfe ln_wage age tenure [pw=w], absorb(idcode##c.ttl_exp) vce(dkraay 1)) ///
+_s2h_cmp, model(ln_wage age tenure [aw=w], absorb(idcode) vce(dkraay 2)) name("HDFE-04 aweights")
+_s2h_cmp, model(ln_wage age tenure [fw=w], absorb(idcode) vce(dkraay 4)) name("HDFE-04 fweights")
+_s2h_cmp, model(ln_wage age tenure [pw=w], absorb(idcode##c.ttl_exp) vce(dkraay 1)) ///
     name("HDFE-04 pweights and a slope, bandwidth 1")
 _s2h_cmp, ref(reghdfe ln_wage age tenure, noabsorb vce(dkraay 2)) ///
     ct(creghdfe ln_wage age tenure, vce(dkraay 2)) ///
     name("HDFE-04 without absorbed effects")
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode year) vce(dkr 2) dofadjustments(none)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode year) vce(dkr 2) dofadjustments(none)) ///
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode year) vce(dkr 2) dofadjustments(none)) ///
     name("HDFE-04 abbreviation dkr, dofadjustments(none)")
 * Header: reghdfe's titles, the period count and the bandwidth
 capture noisily {
@@ -274,44 +250,31 @@ if _rc != `rc_ref' | `rc_ref' == 0 local dk_ok = 0
 if `dk_ok' test_pass "HDFE-04 vce(dkraay) errors as reghdfe"
 else test_fail "HDFE-04 vce(dkraay) errors as reghdfe" "return codes differ"
 
-* =========================================================================
 * HDFE-02: heterogeneous slopes
-* =========================================================================
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode##c.ttl_exp year)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode##c.ttl_exp year)) ///
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode##c.ttl_exp year)) ///
     name("HDFE-02 id##c.x with a second effect")
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode##c.(ttl_exp hours) year#c.age)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode##c.(ttl_exp hours) year#c.age)) ///
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode##c.(ttl_exp hours) year#c.age)) ///
     name("HDFE-02 id##c.(x z) and a slope-only effect")
 * reghdfe fails on this sample with id##(c.x c.z) (r(3498), missing values
 * after partialling out); it is compared on the auto data below
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode#c.ttl_exp year)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode#c.ttl_exp year)) ///
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode#c.ttl_exp year)) ///
     name("HDFE-02 slope without intercept, id#c.x")
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode#c.ttl_exp idcode)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode#c.ttl_exp idcode)) ///
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode#c.ttl_exp idcode)) ///
     name("HDFE-02 slope-only effect before its intercept")
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(i.idcode#i.race##c.ttl_exp year)) ///
-    ct(creghdfe ln_wage age tenure, absorb(i.idcode#i.race##c.ttl_exp year)) ///
+_s2h_cmp, model(ln_wage age tenure, absorb(i.idcode#i.race##c.ttl_exp year)) ///
     name("HDFE-02 interaction with a slope")
-_s2h_cmp, ref(reghdfe ln_wage age tenure [aw=w], absorb(idcode#c.ttl_exp year)) ///
-    ct(creghdfe ln_wage age tenure [aw=w], absorb(idcode#c.ttl_exp year)) ///
+_s2h_cmp, model(ln_wage age tenure [aw=w], absorb(idcode#c.ttl_exp year)) ///
     name("HDFE-02 slopes, aweights")
-_s2h_cmp, ref(reghdfe ln_wage age tenure [fw=w], absorb(idcode##c.ttl_exp year) vce(robust)) ///
-    ct(creghdfe ln_wage age tenure [fw=w], absorb(idcode##c.ttl_exp year) vce(robust)) ///
+_s2h_cmp, model(ln_wage age tenure [fw=w], absorb(idcode##c.ttl_exp year) vce(robust)) ///
     name("HDFE-02 slopes, fweights, robust")
-_s2h_cmp, ref(reghdfe ln_wage age tenure [pw=w], absorb(idcode##c.(ttl_exp hours) year)) ///
-    ct(creghdfe ln_wage age tenure [pw=w], absorb(idcode##c.(ttl_exp hours) year)) ///
+_s2h_cmp, model(ln_wage age tenure [pw=w], absorb(idcode##c.(ttl_exp hours) year)) ///
     name("HDFE-02 several slopes, pweights")
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode##c.ttl_exp year) vce(cluster idcode)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode##c.ttl_exp year) vce(cluster idcode)) ///
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode##c.ttl_exp year) vce(cluster idcode)) ///
     name("HDFE-02 slopes, intercept nested in the cluster")
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode#c.ttl_exp year) vce(cluster idcode)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode#c.ttl_exp year) vce(cluster idcode)) ///
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode#c.ttl_exp year) vce(cluster idcode)) ///
     name("HDFE-02 a slope is never nested in the cluster")
 foreach dof in none pairwise firstpair "clusters continuous" {
-    _s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode##c.ttl_exp year occ_code) dofadjustments(`dof')) ///
-        ct(creghdfe ln_wage age tenure, absorb(idcode##c.ttl_exp year occ_code) dofadjustments(`dof')) ///
+    _s2h_cmp, model(ln_wage age tenure, absorb(idcode##c.ttl_exp year occ_code) dofadjustments(`dof')) ///
         name("HDFE-02 slopes, dofadjustments(`dof')")
 }
 * Levels where a slope is constant (with an intercept) or zero (without):
@@ -328,17 +291,13 @@ generate x0 = x
 replace x0 = 0 if id == 4
 generate z = rnormal()
 generate y = z + id / 10 * x + rnormal()
-_s2h_cmp, ref(reghdfe y z, absorb(id##c.x grp)) ct(creghdfe y z, absorb(id##c.x grp)) ///
-    name("HDFE-02 slopes constant within levels")
-_s2h_cmp, ref(reghdfe y z, absorb(id#c.x0 grp)) ct(creghdfe y z, absorb(id#c.x0 grp)) ///
-    name("HDFE-02 slopes zero within a level")
+_s2h_cmp, model(y z, absorb(id##c.x grp)) name("HDFE-02 slopes constant within levels")
+_s2h_cmp, model(y z, absorb(id#c.x0 grp)) name("HDFE-02 slopes zero within a level")
 restore
 
 preserve
 sysuse auto, clear
-_s2h_cmp, ref(reghdfe price length, absorb(rep78##(c.mpg c.weight) foreign)) ///
-    ct(creghdfe price length, absorb(rep78##(c.mpg c.weight) foreign)) ///
-    name("HDFE-02 id##(c.x c.z)")
+_s2h_cmp, model(price length, absorb(rep78##(c.mpg c.weight) foreign)) name("HDFE-02 id##(c.x c.z)")
 restore
 
 * savefe and predict, d with slopes
@@ -377,34 +336,25 @@ else test_pass "HDFE-02 groupvar() with slopes"
 
 * Slopes alone: nothing absorbs the constant, and reghdfe fits without one
 * (no _cons, uncentered e(tss), e(report_constant) 0) under every VCE
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode#c.ttl_exp)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode#c.ttl_exp)) fit ///
-    name("HDFE-02 slopes only, no constant, unadjusted")
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode#c.ttl_exp) vce(robust)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode#c.ttl_exp) vce(robust)) fit ///
-    name("HDFE-02 slopes only, no constant, robust")
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode#c.ttl_exp) vce(cluster idcode)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode#c.ttl_exp) vce(cluster idcode)) fit ///
-    name("HDFE-02 slopes only, no constant, one-way cluster")
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode#c.ttl_exp) vce(cluster idcode year)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode#c.ttl_exp) vce(cluster idcode year)) fit ///
-    name("HDFE-02 slopes only, no constant, two-way cluster")
-_s2h_cmp, ref(reghdfe ln_wage age tenure [aw=w], absorb(idcode#c.(ttl_exp hours) year#c.grade)) ///
-    ct(creghdfe ln_wage age tenure [aw=w], absorb(idcode#c.(ttl_exp hours) year#c.grade)) fit ///
-    name("HDFE-02 slopes only, no constant, several slopes, aweights")
-_s2h_cmp, ref(reghdfe ln_wage age tenure [fw=w], absorb(idcode#c.ttl_exp) vce(robust)) ///
-    ct(creghdfe ln_wage age tenure [fw=w], absorb(idcode#c.ttl_exp) vce(robust)) fit ///
-    name("HDFE-02 slopes only, no constant, fweights")
-_s2h_cmp, ref(reghdfe ln_wage age tenure [pw=w], absorb(idcode#c.ttl_exp)) ///
-    ct(creghdfe ln_wage age tenure [pw=w], absorb(idcode#c.ttl_exp)) fit ///
-    name("HDFE-02 slopes only, no constant, pweights")
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode#c.ttl_exp) dofadjustments(none)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode#c.ttl_exp) dofadjustments(none)) fit ///
-    name("HDFE-02 slopes only, no constant, dofadjustments(none)")
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode#c.ttl_exp)) ///
+    fit name("HDFE-02 slopes only, no constant, unadjusted")
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode#c.ttl_exp) vce(robust)) ///
+    fit name("HDFE-02 slopes only, no constant, robust")
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode#c.ttl_exp) vce(cluster idcode)) ///
+    fit name("HDFE-02 slopes only, no constant, one-way cluster")
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode#c.ttl_exp) vce(cluster idcode year)) ///
+    fit name("HDFE-02 slopes only, no constant, two-way cluster")
+_s2h_cmp, model(ln_wage age tenure [aw=w], absorb(idcode#c.(ttl_exp hours) year#c.grade)) ///
+    fit name("HDFE-02 slopes only, no constant, several slopes, aweights")
+_s2h_cmp, model(ln_wage age tenure [fw=w], absorb(idcode#c.ttl_exp) vce(robust)) ///
+    fit name("HDFE-02 slopes only, no constant, fweights")
+_s2h_cmp, model(ln_wage age tenure [pw=w], absorb(idcode#c.ttl_exp)) ///
+    fit name("HDFE-02 slopes only, no constant, pweights")
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode#c.ttl_exp) dofadjustments(none)) ///
+    fit name("HDFE-02 slopes only, no constant, dofadjustments(none)")
 tsset idcode year
-_s2h_cmp, ref(reghdfe ln_wage age tenure, absorb(idcode#c.ttl_exp) vce(dkraay 2)) ///
-    ct(creghdfe ln_wage age tenure, absorb(idcode#c.ttl_exp) vce(dkraay 2)) fit ///
-    name("HDFE-02 slopes only, no constant, dkraay")
+_s2h_cmp, model(ln_wage age tenure, absorb(idcode#c.ttl_exp) vce(dkraay 2)) ///
+    fit name("HDFE-02 slopes only, no constant, dkraay")
 tsset, clear
 capture noisily {
     quietly reghdfe ln_wage age tenure, absorb(idcode#c.ttl_exp, savefe) resid(r_ref) tol(1e-12)
@@ -440,9 +390,7 @@ local ok = `ok' & (_rc == 111)
 if `ok' test_pass "HDFE-02 slopes only without regressors exit r(198)"
 else test_fail "HDFE-02 slopes only without regressors exit r(198)" "unexpected return code"
 
-* =========================================================================
 * HDFE-03: newvar= targets
-* =========================================================================
 capture noisily {
     quietly reghdfe ln_wage age tenure, absorb(FR=idcode YR=year) tol(1e-12)
     quietly creghdfe ln_wage age tenure, absorb(FC=idcode YC=year) tol(1e-12)
@@ -493,45 +441,6 @@ capture drop F
 if `ok' test_pass "HDFE-02 civreghdfe absorbs slopes, saves targets"
 else test_fail "HDFE-02 civreghdfe absorbs slopes, saves targets" "unexpected return code"
 
-* =========================================================================
-* PPML-04: cppmlhdfe absorb(id##(c.x c.z))
-* =========================================================================
-sysuse auto, clear
-capture noisily {
-    quietly ppmlhdfe price length, absorb(rep78##(c.mpg))
-    tempname b V
-    matrix `b' = e(b)
-    matrix `V' = e(V)
-    local absvars `e(absvars)'
-    quietly cppmlhdfe price length, absorb(rep78##(c.mpg))
-    assert mreldif(`b', e(b)) < 1e-7 & mreldif(`V', e(V)) < 1e-7
-    assert "`absvars'" == "`e(absvars)'"
-}
-if _rc test_fail "PPML-04 cppmlhdfe absorb(id##(c.x)) vs ppmlhdfe" "r(`=_rc')"
-else test_pass "PPML-04 cppmlhdfe absorb(id##(c.x)) vs ppmlhdfe"
-* ppmlhdfe 2.3 fails (r(3201)) with two slopes in one effect; the
-* alternative syntax must give what id##c.(x z) gives
-capture noisily {
-    quietly cppmlhdfe price length, absorb(rep78##c.(mpg weight) foreign)
-    tempname b V
-    matrix `b' = e(b)
-    matrix `V' = e(V)
-    local dfa = e(df_a)
-    quietly cppmlhdfe price length, absorb(rep78##(c.mpg c.weight) foreign)
-    assert mreldif(`b', e(b)) == 0 & mreldif(`V', e(V)) == 0 & e(df_a) == `dfa'
-    assert "`e(absvars)'" == "rep78##(c.mpg c.weight) foreign"
-    quietly cppmlhdfe price length, absorb(rep78#c.(mpg weight) foreign)
-    matrix `b' = e(b)
-    quietly cppmlhdfe price length, absorb(PF=rep78#(c.mpg c.weight) foreign)
-    assert mreldif(`b', e(b)) == 0
-    confirm numeric variable PFSlope1 PFSlope2
-}
-if _rc test_fail "PPML-04 absorb(id##(c.x c.z)) equals id##c.(x z)" "r(`=_rc')"
-else test_pass "PPML-04 absorb(id##(c.x c.z)) equals id##c.(x z)"
-capture cppmlhdfe price length, absorb(rep78##(mpg c.weight))
-if _rc == 198 test_pass "PPML-04 a non-continuous term in id##( ) is r(198)"
-else test_fail "PPML-04 a non-continuous term in id##( ) is r(198)" "r(`=_rc')"
-
 /* HDFE-05: group(), individual() and aggregation(), against reghdfe 6.13.1:
    one regression row per group (patent), and an absorbed individual
    (inventor) effect aggregated within the groups. reghdfe's singleton
@@ -570,16 +479,12 @@ foreach c in "y|absorb(year inventor)" "ys|absorb(year inventor) aggregation(sum
     "y|absorb(year inventor) noconstant" "y|absorb(year inventor) tolerance(1e-10)" {
     gettoken dv o : c, parse("|")
     local o : subinstr local o "|" ""
-    _s2h_cmp, ref(reghdfe `dv' x x2, `o' `T' `K') ct(creghdfe `dv' x x2, `o' `T' `K') ///
-        name("HDFE-05 `dv' `o'") fit
+    _s2h_cmp, model(`dv' x x2, `o' `T' `K') name("HDFE-05 `dv' `o'") fit
 }
-_s2h_cmp, ref(reghdfe y x x2 if year != 3, absorb(year inventor) `T' `K') ///
-    ct(creghdfe y x x2 if year != 3, absorb(year inventor) `T' `K') name("HDFE-05 if") fit
-_s2h_cmp, ref(reghdfe y x i.firm, absorb(year inventor) `T' `K') ///
-    ct(creghdfe y x i.firm, absorb(year inventor) `T' `K') name("HDFE-05 factor regressor") fit
+_s2h_cmp, model(y x x2 if year != 3, absorb(year inventor) `T' `K') name("HDFE-05 if") fit
+_s2h_cmp, model(y x i.firm, absorb(year inventor) `T' `K') name("HDFE-05 factor regressor") fit
 foreach o in "absorb(year)" "absorb(year firm) vce(cluster firm)" {
-    _s2h_cmp, ref(reghdfe y x x2, `o' group(patent)) ct(creghdfe y x x2, `o' group(patent)) ///
-        name("HDFE-05 group() alone `o'") fit
+    _s2h_cmp, model(y x x2, `o' group(patent)) name("HDFE-05 group() alone `o'") fit
 }
 * residuals: reghdfe's are accurate to its tolerance
 capture noisily {
@@ -690,10 +595,8 @@ if _rc != 459 local fails `"`fails' [duplicate pair: `=_rc']"'
 if `"`fails'"' == "" test_pass "HDFE-05 errors and refusals"
 else test_fail "HDFE-05 errors and refusals" `"`fails'"'
 
-* =========================================================================
 * S3/S4 items (HDFE-06 to HDFE-26): reghdfe 6.13.1's options, abbreviations,
 * errors, output and stored results
-* =========================================================================
 set seed 20261109
 * The display of a command without the lines that name it or count its
 * iterations: caller local s2h_lines, the lines joined by "|"
@@ -931,8 +834,7 @@ else test_fail "HDFE-18 programming options refused" `"`fails'"'
 
 * HDFE-19 and HDFE-20: a factor-variable depvar, ib#. and ibn. in absorb()
 sysuse auto, clear
-_s2h_cmp, ref(reghdfe 1.foreign weight, absorb(turn)) ct(creghdfe 1.foreign weight, absorb(turn)) ///
-    name("HDFE-19 factor-variable depvar") fit
+_s2h_cmp, model(1.foreign weight, absorb(turn)) name("HDFE-19 factor-variable depvar") fit
 capture noisily {
     quietly creghdfe 1.foreign weight, absorb(turn)
     assert "`e(depvar)'" == "1.foreign"
@@ -941,11 +843,9 @@ capture noisily {
 }
 if _rc test_fail "HDFE-19 factor-variable depvar names" "r(`=_rc')"
 else test_pass "HDFE-19 factor-variable depvar names"
-_s2h_cmp, ref(reghdfe price weight, absorb(ib2.rep78)) ct(creghdfe price weight, absorb(ib2.rep78)) ///
-    name("HDFE-20 ib#. in absorb()") fit
-_s2h_cmp, ref(reghdfe price weight, absorb(ibn.rep78 turn)) ct(creghdfe price weight, absorb(ibn.rep78 turn)) ///
-    name("HDFE-20 ibn. in absorb()") fit
-_s2h_cmp, ref(reghdfe price weight, absorb(ib2.rep78#foreign)) ct(creghdfe price weight, absorb(ib2.rep78#foreign)) ///
+_s2h_cmp, model(price weight, absorb(ib2.rep78)) name("HDFE-20 ib#. in absorb()") fit
+_s2h_cmp, model(price weight, absorb(ibn.rep78 turn)) name("HDFE-20 ibn. in absorb()") fit
+_s2h_cmp, model(price weight, absorb(ib2.rep78#foreign)) ///
     name("HDFE-20 ib#. in an absorbed interaction") fit
 
 * HDFE-22 and HDFE-23: the header and the absorbed degrees of freedom as
@@ -1082,5 +982,4 @@ if _rc test_fail "empty estimation sample gives reghdfe's r(2001)" "r(`=_rc')"
 else test_pass "empty estimation sample gives reghdfe's r(2001)"
 
 print_summary s2_hdfe
-if $TESTS_FAILED > 0 exit 9
     global CTOOLS_TEST_COMPLETE "checks"

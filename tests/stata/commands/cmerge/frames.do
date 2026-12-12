@@ -1,4 +1,5 @@
-/* Targeted regression tests for audit findings A01--A17. Run from the root. */
+* cmerge called from a frame other than default: it merges into that frame,
+* leaves the others alone, and fails as merge does
 do tests/stata/lib/validate_setup.do
 set seed 530467
 program p1_merge
@@ -19,8 +20,12 @@ program p1_merge
     assert val == 100 + id
     frame default: assert val == 999
     drop _merge
+    preserve
+    capture merge 1:1 id using `usingdata', keepusing(not_a_variable)
+    local want = _rc
+    restore
     capture cmerge 1:1 id using `usingdata', keepusing(not_a_variable)
-    assert _rc != 0
+    assert _rc == `want' & `want' != 0
     assert "`c(frame)'" == "`master'"
     frame default: assert val == 999
     frame change default

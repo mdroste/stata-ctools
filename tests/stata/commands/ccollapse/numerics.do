@@ -15,9 +15,13 @@ foreach wt in aw iw pw fw {
     quietly save `reference'
     foreach threads in 1 4 {
         use `input', clear
-        ccollapse (p1) q1=x (p25) q25=x (median) q50=x (p75) q75=x ///
-            (p99) q99=x (iqr) spread=x [`wt'=w], by(g) threads(`threads')
-        cf _all using `reference'
+        capture noisily {
+            ccollapse (p1) q1=x (p25) q25=x (median) q50=x (p75) q75=x ///
+                (p99) q99=x (iqr) spread=x [`wt'=w], by(g) threads(`threads')
+            cf _all using `reference'
+        }
+        if _rc test_fail "boundary percentiles [`wt'] threads(`threads') match collapse" "r(`=_rc')"
+        else test_pass "boundary percentiles [`wt'] threads(`threads') match collapse"
     }
 }
 
@@ -29,12 +33,19 @@ generate double w = 1 + (_n==_N)*2^(-23)
 tempfile large reference
 quietly save `large'
 collapse (median) q=x [aw=w]
-assert q==5
+capture assert q==5
+if _rc test_fail "collapse's large-group [aw] median at the boundary is 5" "q = `=q[1]'"
+else test_pass "collapse's large-group [aw] median at the boundary is 5"
 quietly save `reference'
 foreach threads in 1 4 {
     use `large', clear
-    ccollapse (median) q=x [aw=w], threads(`threads')
-    cf _all using `reference'
+    capture noisily {
+        ccollapse (median) q=x [aw=w], threads(`threads')
+        cf _all using `reference'
+    }
+    if _rc test_fail "large-group [aw] median at the boundary, threads(`threads'), matches collapse" "r(`=_rc')"
+    else test_pass "large-group [aw] median at the boundary, threads(`threads'), matches collapse"
 }
 set processors `processors'
-global CTOOLS_TEST_COMPLETE "asserts"
+print_summary "ccollapse numerics"
+global CTOOLS_TEST_COMPLETE "checks"

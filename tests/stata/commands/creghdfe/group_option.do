@@ -42,5 +42,4 @@ if _rc test_fail "group(): base levels after rows with a missing group id, as re
 else test_pass "group(): base levels after rows with a missing group id, as reghdfe"
 
 print_summary "group_option"
-if $TESTS_FAILED > 0 exit 9
     global CTOOLS_TEST_COMPLETE "checks"
