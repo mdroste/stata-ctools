@@ -22,8 +22,7 @@ See [Compatibility](docs/COMPATIBILITY.md) for changed defaults and unsupported 
 
 ## Installation
 
-ctools requires Stata 14.1+, macOS 11 or later (Apple Silicon or Intel), Windows 10 or
-later (x86-64), or x86-64 Linux with glibc 2.17 or later. See [PLATFORMS.md](docs/development/PLATFORMS.md).
+ctools requires Stata 14.1+, macOS 11+ (Apple Silicon or Intel), Windows 10/11 (x86-64), or Linux (x86-64). See [PLATFORMS.md](docs/development/PLATFORMS.md).
 
 Install the latest release directly from GitHub:
 ```stata
@@ -35,7 +34,7 @@ Alternatively, you can install a recent stable version from SSC:
 ssc install ctools, replace
 ```
 
-You can also manually install ctools by downloading the latest ZIP from [Releases](https://github.com/mdroste/stata-ctools/releases)
+You can manually install ctools by downloading the latest ZIP from [Releases](https://github.com/mdroste/stata-ctools/releases)
 and copying its contents to a directory on your Stata [ADOPATH](https://www.stata.com/support/faqs/programming/search-path-for-ado-files/).
 
 Once ctools is installed, you can run the following command to update to the latest version at any time:
