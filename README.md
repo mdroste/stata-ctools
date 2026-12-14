@@ -15,10 +15,9 @@
 
 ## Overview
 
-**ctools** speeds up common Stata commands. Most use the original syntax,
-with additional options where useful. See [Compatibility](docs/COMPATIBILITY.md)
-for changed defaults and unsupported options, or browse the
-[command guides](docs/README.md).
+**ctools** is a suite of Stata programs that provides really fast drop-in replacements for many commonly-used Stata programs, sometimes with additional features. 
+
+See [Compatibility](docs/COMPATIBILITY.md) for changed defaults and unsupported options, or browse the [command guides](docs/README.md).
 
 
 ## Installation
@@ -26,12 +25,12 @@ for changed defaults and unsupported options, or browse the
 ctools requires Stata 14.1+, macOS 11 or later (Apple Silicon or Intel), Windows 10 or
 later (x86-64), or x86-64 Linux with glibc 2.17 or later. See [PLATFORMS.md](docs/development/PLATFORMS.md).
 
-Install the current development build from GitHub:
+Install the latest release directly from GitHub:
 ```stata
 net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace
 ```
 
-Or install the version published on SSC:
+Alternatively, you can install a recent stable version from SSC:
 ```stata
 ssc install ctools, replace
 ```
@@ -39,15 +38,12 @@ ssc install ctools, replace
 You can also manually install ctools by downloading the latest ZIP from [Releases](https://github.com/mdroste/stata-ctools/releases)
 and copying its contents to a directory on your Stata [ADOPATH](https://www.stata.com/support/faqs/programming/search-path-for-ado-files/).
 
-To install the latest GitHub release if it is newer, run the following
-command. On Windows, run it first in a fresh Stata session.
+Once ctools is installed, you can run the following command to update to the latest version at any time:
 ```stata
 ctools, update
 ```
 
-Restart Stata after installation. See
-[installation and upgrades](docs/INSTALLATION.md) for release channels,
-manual installation, and migration notes.
+Restart Stata after installation. See [installation and upgrades](docs/INSTALLATION.md) for additional installation info.
 
 
 ## Commands
@@ -97,7 +93,7 @@ See [Attribution](docs/ATTRIBUTION.md) for authors and reference versions.
 
 <p align="center"><img src="docs/benchmarks/readme_profile/speedups.svg" alt="Speedup of each ctools command over the commands it replaces" width="760"></p>
 
-<sub>One timed pass, after an untimed warm-up of each ctools command, on an Apple M4 Pro with four Stata/MP processors and 12 ctools threads. See [benchmark details and results](docs/performance/README.md).</sub>
+<sub>These represent speedups on a handful of synthetic benchmarks for each command. Your mileage may vary. See [benchmark details and results](docs/performance/README.md).</sub>
 
 
 ## Documentation
@@ -112,7 +108,7 @@ See the [documentation index](docs/README.md) for command guides, development an
 
 ## Authorship
 
-99.9% of this code was written by AI. Most of the package was written in January 2026 by a combination of Claude Opus 4.5 and ChatGPT 5.2. More recent improvements have been written by successive models up to and including Claude Fable 5.2 / Opus 5.5, Gemini 4 Neon, and ChatGPT 6.2 Astra/Sol.
+Almost all of the code for ctools was written by AI coding agents. Most of ctools was written in January 2026 by a combination of Claude Opus 4.5 and ChatGPT 5.2. More recent improvements have been written by successive models up to and including Claude Fable 5.2 / Opus 5.5, Gemini 4 Neon, and ChatGPT 6/6.2/6.3 Astra/Sol.
 
 
 ## Thanks
