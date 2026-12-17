@@ -1,4 +1,4 @@
-*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
+*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
 *! _ctools_strw — set string width metadata for ctools flat buffer optimization
 *!
 *! Usage:  _ctools_strw varlist

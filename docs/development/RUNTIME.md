@@ -47,7 +47,9 @@ shared solver receives that state as an argument.
 Stata's `ereturn post, esample()` reads every observation in turn: about 6.5 ms
 per million observations. `ctools_async.h` lets an estimation command finish its
 computation meanwhile. `creghdfe` uses it (subcommands `fitstart` and
-`fitfinish`); `cregress` has its own split of the same kind.
+`fitfinish`); `cregress`, `clogistic` and `cprobit` have their own split of
+the same kind (a load step on Stata's thread, then the computation on a
+thread of its own).
 
 - `ctools_async_run()`, in the first plugin call, runs the fit on a thread of
   its own. Until the fit calls `ctools_async_detach()`, Stata's thread answers
@@ -454,11 +456,13 @@ and `c(changed)`. Each ado wrapper runs `nobreak { capture noisily break <impl> 
 - `cfuzzyjoin link` and `match` read the master data and then the using file in place of it, inside `preserve`, so an error brings the master back. The plugin keeps the master's columns between its calls: `link_master`, `link_using`, `link_layout` and `link_store` for `link`, and `match_master`, `match_using` and `match_store` for `match`. `link` adds its variables to the restored master, appending an empty dataset of the using variables to carry their descriptions; `match` replaces the data with the pairs. `group` is one call that only fills its new variable.
 - `cimport` and `_cio_import` copy the dataset into a temporary frame before replacing it, then restore it with `frame copy ..., replace` if needed. They use `preserve` before Stata 16 or with an empty dataset. Replacing the original frame by renaming another frame triggers a StataNow 19.5 bug: after `import excel`, a later `import spss` can return the wrong string for a user-missing value. Copying the data back avoids that problem.
 - `cbinscatter` leaves the dataset unchanged; `savedata()` builds the bins in a temporary frame.
+- `cappend` only adds observations and variables, widens storage types and adds labels, notes and characteristics, so the `_ctools_undo` record, with the types, formats, labels and characteristics of the variables each file names and the order of the variables, undoes it; the plugin keeps nothing (see [Appending](COMMANDS.md#appending-cappend)).
 
 Tests set `$CTOOLS_<command>_fault` to simulate errors after a command starts
 changing data: `outputs` or `post` for `creghdfe` and `crangestat`; `outputs`,
 `store` or `post` for `cwinsor`; `schema`, `store` or `post` for `crangejoin`;
-`record`, `schema`, `store`, `post` or `strl` for `cjoinby`;
+`record`, `schema`, `store`, `post` or `strl` for `cjoinby`; `gen`, `widen`,
+`schema`, `setobs`, `store`, `native` or `post` for `cappend`;
 and `load` for `cimport`. `tests/stata/lib/rollback_helpers.do` tests each
 case in the default, `snapshot` and `fast` modes.
 

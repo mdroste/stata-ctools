@@ -207,6 +207,112 @@ type "build/cppmlhdfe.ado", lines(35)
 exit
 }
 
+if "`__workload'" == "cappend_thresholds" {
+* The size rules of build/cappend.ado. Small files: ten files of n
+* observations of 20 variables onto masters of 3,000 to 300,000
+* observations, files that change no variable and files with a note (which
+* need the template), through append, through cappend (its rules) and
+* through the plugin (the validation hook that keeps small files on it).
+* Widening: variables that widen are copied with the rest of the dataset
+* after them when that tail has at most 16 variables for each one that
+* widens (Stata converts each widened variable separately). Medians of nine
+* runs, in milliseconds; the commands of one comparison run in turn in each
+* run, so that other work on the machine weighs on each alike.
+clear all
+set more off
+set linesize 255
+adopath ++ "src/ado"
+adopath ++ "build"
+set seed 41213
+tempfile base master part promoted
+* _ct_time setup "cmd1" "cmd2" ...: r(t1), r(t2), ... the median times of
+* the commands, each run on the data in setup; "plugin:" before a command
+* runs it with the hook that keeps small files on the plugin
+program define _ct_time, rclass
+    gettoken setup 0 : 0
+    local k 0
+    while `"`0'"' != "" {
+        gettoken cmd 0 : 0
+        local ++k
+        local cmd`k' `"`cmd'"'
+        local ts`k'
+    }
+    forvalues r = 1/9 {
+        forvalues j = 1/`k' {
+            local cmd `"`cmd`j''"'
+            global CTOOLS_cappend_route
+            if substr(`"`cmd'"', 1, 7) == "plugin:" {
+                global CTOOLS_cappend_route any
+                local cmd = substr(`"`cmd'"', 8, .)
+            }
+            quietly use `setup', clear
+            _ctools_clock t0
+            quietly `cmd'
+            _ctools_clock t1
+            global CTOOLS_cappend_route
+            local ts`j' `ts`j'' `=(`t1' - `t0') * 1000'
+        }
+    }
+    forvalues j = 1/`k' {
+        mata: st_numscalar("r(t`j')", sort(strtoreal(tokens(st_local("ts`j'")))', 1)[5])
+        return scalar t`j' = r(t`j')
+    }
+end
+quietly {
+    set obs 1000000
+    gen long id = _n
+    forvalues j = 1/8 {
+        gen double d`j' = rnormal()
+    }
+    forvalues j = 1/4 {
+        gen float f`j' = rnormal()
+        gen int i`j' = mod(_n * `j', 30000)
+    }
+    gen byte b1 = mod(_n, 100)
+    gen str8 s1 = "s" + string(mod(_n, 9999))
+    gen str12 s2 = "t" + string(mod(_n, 99999))
+    save `base'
+}
+foreach N0 in 3000 10000 100000 300000 {
+    quietly {
+        use `base', clear
+        keep in 1/`N0'
+        save `master', replace
+    }
+    foreach kind in same note {
+        foreach n in 100 1000 2000 4000 {
+            quietly {
+                use `base', clear
+                keep in 1/`n'
+                if "`kind'" == "note" note: a note
+                save `part', replace
+            }
+            local files
+            forvalues j = 1/10 {
+                local files `files' `part'
+            }
+            _ct_time `master' "append using `files'" "cappend using `files'" ///
+                "plugin:cappend using `files'"
+            di "CAPPEND_SMALL N0=`N0' `kind' n=`n' values=`=`n' * 20' append=" ///
+                %6.2f r(t1) " cappend=" %6.2f r(t2) " plugin=" %6.2f r(t3)
+        }
+    }
+}
+* widening: k of the 20 variables wider in the file, at 1M observations,
+* through the tail copy and through the template's append (recast)
+foreach k in 1 3 9 {
+    quietly use `base', clear
+    local wvars : word 1 of b1 i1 i2 i3 i4 f1 f2 f3 f4
+    if `k' == 3 local wvars b1 i1 f1
+    if `k' == 9 local wvars b1 i1 i2 i3 i4 f1 f2 f3 f4
+    quietly recast double `wvars'
+    quietly save `promoted', replace
+    _ct_time `base' "append using `promoted'" "cappend using `promoted'"
+    di "CAPPEND_WIDEN k=`k' append=" %6.1f r(t1) " cappend=" %6.1f r(t2)
+}
+exit
+}
+
 if "`__workload'" == "settings" {
 clear all
 adopath + build

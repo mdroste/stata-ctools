@@ -59,7 +59,9 @@ These commands are pinned to official Stata commands as shipped with StataNow/MP
 | [`cdestring`](#cdestring) | `destring` | `destring.ado` 2.4.4 | September 15, 2016 | Originally written by Nicholas J. Cox |
 | [`csort`](#csort) | `sort` | Built in |  |  |
 | [`creplace`](#creplace) | `replace` | Built in |  |  |
+| [`cgenerate`](#cgenerate) | `generate` | Built in |  |  |
 | [`cmerge`](#cmerge) | `merge` | `merge.ado` 3.2.13 | September 12, 2023 |  |
+| [`cappend`](#cappend) | `append` | `append.ado` 1.0.2 | April 23, 2020 |  |
 | [`cjoinby`](#cjoinby) | `joinby` | `joinby.ado` 2.1.0 | December 22, 2022 |  |
 | [`creshape`](#creshape) | `reshape` | `reshape.ado` 4.7.1 | October 4, 2023 |  |
 | [`cimport`](#cimport) | `import delimited` | `import_delimited.ado` 1.3.5 | April 18, 2022 |  |
@@ -77,6 +79,9 @@ These commands are pinned to official Stata commands as shipped with StataNow/MP
 | [`cqreg`](#cqreg) | `qreg` | `qreg.ado` 4.4.2 | May 8, 2020 |  |
 | [`cregress`](#cregress) | `regress` | `regress.ado` 1.6.4 | December 1, 2025 |  |
 | [`cregress`](#cregress) | `areg` | `areg.ado` 2.6.5 | January 7, 2026 |  |
+| [`cstatsby`](#cstatsby) | `statsby` | `statsby.ado` 3.7.2 | April 9, 2024 |  |
+| [`clogistic`](#clogistic) | `logit` | `logit.ado` 11.3.1 | June 25, 2020 |  |
+| [`cprobit`](#cprobit) | `probit` | `probit.ado` 11.3.1 | June 25, 2020 |  |
 
 ## New commands
 
@@ -520,6 +525,17 @@ References:
 | **Version** | Built in (no version line) |
 | **Shipped with** | StataNow 19.5 (revision 14 Oct 2026) |
 
+### `cgenerate`
+
+`cgenerate` (and its short name `cgen`) replaces Stata's built-in `generate` and follows its syntax, results and error messages. Expressions in its grammar are evaluated in C; other expressions and small datasets run the installed `generate` under the caller's version.
+
+|  |  |
+| --- | --- |
+| **Command** | `generate` (official Stata) |
+| **Authors** | StataCorp LLC |
+| **Version** | Built in (no version line) |
+| **Shipped with** | StataNow 19.5 (revision 14 Oct 2026) |
+
 ### `cmerge`
 
 `cmerge` reimplements `merge`, an official Stata command. It follows the syntax and results of `merge`.
@@ -533,6 +549,20 @@ References:
 | **Header line** | `*! version 3.2.13  12sep2023` |
 | **Shipped with** | StataNow 19.5 (revision 14 Oct 2026) |
 | **SHA-256** | `0f70fa2a4389d8b6956733e0a06e4e4f82d7a9709bee1d4f2c460dae42aa9ac1` (`merge.ado`) |
+
+### `cappend`
+
+`cappend` reimplements `append`, an official Stata command. It follows the syntax, results and error messages of `append`.
+
+|  |  |
+| --- | --- |
+| **Command** | `append` (official Stata) |
+| **Authors** | StataCorp LLC |
+| **Version** | `append.ado` 1.0.2 |
+| **Date** | April 23, 2020 |
+| **Header line** | `*! version 1.0.2  23apr2020` |
+| **Shipped with** | StataNow 19.5 (revision 14 Oct 2026) |
+| **SHA-256** | `ea9f3eb2b9d2f691fefa5fd636ddf62cede6f54381afe5cea84e4dcc7f7ba56a` (`append.ado`) |
 
 ### `cjoinby`
 
@@ -821,6 +851,50 @@ References:
 | **Header line** | `*! version 2.6.5  07jan2026` |
 | **Shipped with** | StataNow 19.5 (revision 14 Oct 2026) |
 | **SHA-256** | `ebfe62f1243db6ce7912092e3625a7e270de0fc8390d6ca3ac74486edd2f4bb1` (`areg.ado`) |
+
+### `cstatsby`
+
+`cstatsby` reimplements `statsby`, an official Stata command. It follows the syntax, results, legend and error messages of `statsby`; its `threads()` option is a ctools extension, and `verbose` also displays a timing breakdown.
+
+|  |  |
+| --- | --- |
+| **Command** | `statsby` (official Stata) |
+| **Authors** | StataCorp LLC |
+| **Version** | `statsby.ado` 3.7.2 |
+| **Date** | April 9, 2024 |
+| **Header line** | `*! version 3.7.2  09apr2024` |
+| **Shipped with** | StataNow 19.5 (revision 14 Oct 2026) |
+| **SHA-256** | `a6833fce0620d615df1a069ea964453c91e06c6a7ae09b38f4cc9bca4084f8fe` (`statsby.ado`) |
+
+`cstatsby` calls the prefix utilities that `statsby` calls (`_prefix_command`, `_prefix_explist`, `_prefix_expand`, `_prefix_legend`, `_prefix_saving`, `_get_dots_option`), so the result variables, their labels and the legend are those of `statsby`. The results of `count`, `summarize`, `regress` and `mean` follow those commands.
+
+### `clogistic`
+
+`clogistic` replaces `logit`, an official Stata command, and follows its syntax and results. The checks `logit` runs before it estimates (`_rmcoll`'s collinearity rule and perfect-prediction screen), the Newton-Raphson iteration `ml` runs for `logit`, and the oim, opg, robust and clustered covariances are implemented in ctools.
+
+|  |  |
+| --- | --- |
+| **Command** | `logit` (official Stata) |
+| **Authors** | StataCorp LLC |
+| **Version** | `logit.ado` 11.3.1 |
+| **Date** | June 25, 2020 |
+| **Header line** | `*! version 11.3.1  25jun2020` |
+| **Shipped with** | StataNow 19.5 (revision 14 Oct 2026) |
+| **SHA-256** | `d8a3fde925fdca55c1c5530b613eb3c050860b740fdbd6e24986ebd240b55824` (`logit.ado`) |
+
+### `cprobit`
+
+`cprobit` replaces `probit`, an official Stata command, and follows its syntax and results. The checks `probit` runs before it estimates (`_rmcoll`'s collinearity rule and perfect-prediction screen), the Newton-Raphson iteration `ml` runs for `probit`, and the oim, opg, robust and clustered covariances are implemented in ctools.
+
+|  |  |
+| --- | --- |
+| **Command** | `probit` (official Stata) |
+| **Authors** | StataCorp LLC |
+| **Version** | `probit.ado` 11.3.1 |
+| **Date** | June 25, 2020 |
+| **Header line** | `*! version 11.3.1  25jun2020` |
+| **Shipped with** | StataNow 19.5 (revision 14 Oct 2026) |
+| **SHA-256** | `34921cbf1c232ee13cf395a6ccb73a9fc3aec3b4ef1d8dd382076f869249cf68` (`probit.ado`) |
 
 ### `csql`
 

@@ -27,17 +27,19 @@ set graphics off
 if `"`outdir'"' == "" local outdir "docs/benchmarks/readme_profile"
 if `"`sizes'"' == "" local sizes "1000000 10000000 25000000"
 if "`threads'" == "" local threads = c(processors)
-local allpairs "export export_excel export_spss export_sasxport8 export_dbase export_pq import import_excel import_spss import_sas import_sasxport8 import_dbase import_parquet import_pq sort sort_str merge merge_11 join joinby reshape_wide reshape_long greshape_wide greshape_long fastreshape_wide fastreshape_long collapse_mean collapse_stats collapse_str collapse_w gcollapse_mean gcollapse_stats gcollapse_str gcollapse_w fcollapse_mean fcollapse_stats fcollapse_str fcollapse_w egen_mean egen_tag egen_group egen_median gegen_mean gegen_tag gegen_group gegen_median sample bsample encode decode destring replace replace_if replace_float replace_int replace_str distinct gdistinct ineqdeco ineqdec0 ipolate cipolate tsfill tsfill_full tsfill_ts split rangejoin rangejoin_wide geonear geodist winsor winsor2 rangestat rangestat_stats rangestat_x binscatter binscatter_controls binscatter2 binscatter2_controls binscatter2_absorb binscatter2_3fe binscatter2_4fe binscatter2_5fe binsreg binsreg_absorb binsreg_controls binsreg_3fe binsreg_4fe binsreg_5fe reghdfe reghdfe_1fe reghdfe_3fe reghdfe_4fe reghdfe_5fe reghdfe_cluster reghdfe_aw fereg fereg_1fe fereg_3fe fereg_4fe fereg_5fe fereg_cluster fereg_aw xhdfe xhdfe_1fe xhdfe_3fe xhdfe_4fe xhdfe_5fe xhdfe_cluster xhdfe_aw ivreghdfe ivreghdfe_3fe ivreghdfe_4fe ivreghdfe_5fe ivreghdfe_cluster ppmlhdfe ppmlhdfe_1fe ppmlhdfe_3fe ppmlhdfe_4fe ppmlhdfe_5fe ppmlhdfe_cluster feppml feppml_1fe feppml_3fe feppml_4fe feppml_5fe feppml_cluster hdfe hdfe_1fe hdfe_3fe hdfe_many psmatch2 psmatch2_nn5 psmatch2_probit psmatch2_ate qreg"
+local allpairs "export export_excel export_spss export_sasxport8 export_dbase export_pq import import_excel import_spss import_sas import_sasxport8 import_dbase import_parquet import_pq sort sort_str merge merge_11 join joinby append append_many append_wide append_str reshape_wide reshape_long greshape_wide greshape_long fastreshape_wide fastreshape_long collapse_mean collapse_stats collapse_str collapse_w gcollapse_mean gcollapse_stats gcollapse_str gcollapse_w fcollapse_mean fcollapse_stats fcollapse_str fcollapse_w egen_mean egen_tag egen_group egen_median gegen_mean gegen_tag gegen_group gegen_median sample bsample encode decode destring replace replace_if replace_float replace_int replace_str generate generate_if generate_float generate_fn generate_lag generate_str distinct gdistinct ineqdeco ineqdec0 ipolate cipolate tsfill tsfill_full tsfill_ts split rangejoin rangejoin_wide geonear geodist winsor winsor2 rangestat rangestat_stats rangestat_x binscatter binscatter_controls binscatter2 binscatter2_controls binscatter2_absorb binscatter2_3fe binscatter2_4fe binscatter2_5fe binsreg binsreg_absorb binsreg_controls binsreg_3fe binsreg_4fe binsreg_5fe reghdfe reghdfe_1fe reghdfe_3fe reghdfe_4fe reghdfe_5fe reghdfe_cluster reghdfe_aw fereg fereg_1fe fereg_3fe fereg_4fe fereg_5fe fereg_cluster fereg_aw xhdfe xhdfe_1fe xhdfe_3fe xhdfe_4fe xhdfe_5fe xhdfe_cluster xhdfe_aw ivreghdfe ivreghdfe_3fe ivreghdfe_4fe ivreghdfe_5fe ivreghdfe_cluster ppmlhdfe ppmlhdfe_1fe ppmlhdfe_3fe ppmlhdfe_4fe ppmlhdfe_5fe ppmlhdfe_cluster feppml feppml_1fe feppml_3fe feppml_4fe feppml_5fe feppml_cluster hdfe hdfe_1fe hdfe_3fe hdfe_many psmatch2 psmatch2_nn5 psmatch2_probit psmatch2_ate qreg logit logit_robust logit_cluster logit_fe probit probit_cluster statsby statsby_sum statsby_many statsby_generic"
 if `"`pairs'"' == "" local pairs "`allpairs'"
 capture mkdir "`outdir'"
 log using "`outdir'/profile.log", text replace name(profile)
 
-* One replace takes a few milliseconds at 1M observations, close to the
-* timer's resolution, so the replace pairs time ten identical statements.
+* One replace or generate takes a few milliseconds at 1M observations, close
+* to the timer's resolution, so these pairs time ten identical statements. A
+* # in the statement is the repetition's number (generate's new variables).
 program define profile_repeat
     gettoken times 0 : 0
     forvalues i = 1/`times' {
-        `0'
+        local statement : subinstr local 0 "#" "`i'", all
+        `statement'
     }
 end
 
@@ -51,9 +53,9 @@ program define profile_readme
     about
     ctools, version
     di "PROFILE_SETTINGS sizes=`sizes' variables=20 processors=`threads' seed=95183 pairs=`pairs'"
-    foreach cmd in cimport cexport csort cmerge cjoinby csample cbsample cencode cdecode ///
-        cdestring creplace ctsfill cdistinct distinct cinterpolate csplit crangejoin cqreg cwinsor crangestat cpsmatch ///
-        cbinscatter creghdfe civreghdfe cppmlhdfe chdfe rangejoin rangestat gstats winsor2 ///
+    foreach cmd in cimport cexport csort cmerge cappend cjoinby csample cbsample cencode cdecode ///
+        cdestring creplace cgenerate ctsfill cdistinct distinct cinterpolate csplit crangejoin cqreg cwinsor crangestat cpsmatch ///
+        cbinscatter creghdfe civreghdfe cppmlhdfe chdfe cstatsby rangejoin rangestat gstats winsor2 ///
         psmatch2 binscatter binscatter2 binsreg reghdfe fereg xhdfe ivreghdfe ppmlhdfe feppml hdfe ///
         cipolate ftools ivreg2 cgeonear geonear geodist cineq ineqdeco ineqdec0 ///
         ccollapse cegen creshape join fcollapse gcollapse gegen greshape ///
@@ -79,8 +81,9 @@ program define profile_readme
     * An Excel worksheet holds at most 1,048,576 rows.
     local limit_export_excel 1000000
     local limit_import_excel 1000000
-    * The other file formats, the wider joins and the extra matching cases
-    * would add tens of minutes at 25M observations without a different result.
+    * The other file formats, the wider joins and appends and the extra
+    * matching cases would add tens of minutes (and, for the appends, tens of
+    * GB) at 25M observations without a different result.
     local limit_export_spss 10000000
     local limit_export_sasxport8 10000000
     local limit_export_dbase 10000000
@@ -89,10 +92,15 @@ program define profile_readme
     local limit_import_sasxport8 10000000
     local limit_import_dbase 10000000
     local limit_rangejoin_wide 10000000
+    local limit_append_wide 10000000
+    local limit_append_str 10000000
     local limit_rangestat_x 10000000
     local limit_psmatch2_nn5 10000000
     local limit_psmatch2_probit 10000000
     local limit_psmatch2_ate 10000000
+    * statsby runs its command on the whole dataset for each group: by firm
+    * that is minutes per run at 10M observations.
+    local limit_statsby_many 1000000
     * Names of each pair's two commands: the Stata command (as the README chart
     * labels it) and the ctools command.
     foreach p of local allpairs {
@@ -154,6 +162,12 @@ program define profile_readme
     }
     foreach p in psmatch2 psmatch2_nn5 psmatch2_probit psmatch2_ate {
         local ctools_`p' "cpsmatch"
+    }
+    foreach p in logit logit_robust logit_cluster logit_fe {
+        local ctools_`p' "clogistic"
+    }
+    foreach p in probit probit_cluster {
+        local ctools_`p' "cprobit"
     }
     tempname names
     file open `names' using "`outdir'/pairs.csv", write text replace
@@ -229,7 +243,8 @@ program define profile_readme
             quietly tabulate group
             local group_count = r(r)
         }
-        tempfile base lookup events offers places inputcsv outputcsv idfile
+        tempfile base lookup events offers places inputcsv outputcsv idfile ///
+            appsame appquarter appwide appstr
         quietly save `base'
         * Input files for the import pairs, written before timing. Only ctools
         * writes SAS7BDAT, and Stata has no Parquet writer, so ctools (or pq)
@@ -295,6 +310,37 @@ program define profile_readme
         quietly replace month = month+.25
         quietly save `offers'
         restore
+        * Files for the append pairs: the same 20 variables (append); a
+        * quarter of the observations, appended four times (append_many); 50
+        * more variables, 40 doubles and 10 str12 (append_wide); region and
+        * sector widened to str20 and eight str24 variables more (append_str).
+        if strpos(" `pairs' ", " append") {
+            quietly save `appsame'
+            preserve
+            quietly keep in 1/`=`N'/4'
+            quietly save `appquarter'
+            restore
+            if `N' <= `limit_append_wide' {
+                preserve
+                forvalues j = 1/40 {
+                    quietly gen double w`j' = runiform()
+                }
+                forvalues j = 1/10 {
+                    quietly gen str12 ws`j' = "wide" + string(id)
+                }
+                quietly save `appwide'
+                restore
+            }
+            if `N' <= `limit_append_str' {
+                preserve
+                quietly recast str20 region sector
+                forvalues j = 1/8 {
+                    quietly gen str24 s`j' = sector + "-" + string(`j') + region
+                }
+                quietly save `appstr'
+                restore
+            }
+        }
 
         local ref_export `"export delimited using "`inputcsv'", replace nolabel"'
         local c_export `"cexport delimited using "`outputcsv'", replace nolabel"'
@@ -306,6 +352,14 @@ program define profile_readme
         local c_merge `"cmerge m:1 firm using "`lookup'", nogen"'
         local ref_joinby `"joinby firm using "`events'""'
         local c_joinby `"cjoinby firm using "`events'""'
+        local ref_append `"append using "`appsame'""'
+        local c_append `"cappend using "`appsame'""'
+        local ref_append_many `"append using "`appquarter'" "`appquarter'" "`appquarter'" "`appquarter'""'
+        local c_append_many `"cappend using "`appquarter'" "`appquarter'" "`appquarter'" "`appquarter'""'
+        local ref_append_wide `"append using "`appwide'""'
+        local c_append_wide `"cappend using "`appwide'""'
+        local ref_append_str `"append using "`appstr'""'
+        local c_append_str `"cappend using "`appstr'""'
         local ref_sample "sample 10"
         local c_sample "csample 10"
         local ref_bsample "bsample"
@@ -329,6 +383,20 @@ program define profile_readme
         local c_replace_int "profile_repeat 10 creplace count = 0 if flag == 1"
         local ref_replace_str `"profile_repeat 10 replace region = "Other" if category == 4"'
         local c_replace_str `"profile_repeat 10 creplace region = "Other" if category == 4"'
+        * generate: the same kinds of statement, each making ten new variables;
+        * all are statements cgenerate runs itself.
+        local ref_generate "profile_repeat 10 generate double r# = x1 * 2 + 1"
+        local c_generate "profile_repeat 10 cgenerate double r# = x1 * 2 + 1"
+        local ref_generate_if "profile_repeat 10 generate double r# = sqrt(abs(x1)) if x2 > 0"
+        local c_generate_if "profile_repeat 10 cgenerate double r# = sqrt(abs(x1)) if x2 > 0"
+        local ref_generate_float "profile_repeat 10 generate r# = x2 * 1.1"
+        local c_generate_float "profile_repeat 10 cgenerate r# = x2 * 1.1"
+        local ref_generate_fn "profile_repeat 10 generate double r# = round(ln(abs(x1) + 1), .001)"
+        local c_generate_fn "profile_repeat 10 cgenerate double r# = round(ln(abs(x1) + 1), .001)"
+        local ref_generate_lag "profile_repeat 10 generate double r# = x1 - x1[_n-1]"
+        local c_generate_lag "profile_repeat 10 cgenerate double r# = x1 - x1[_n-1]"
+        local ref_generate_str `"profile_repeat 10 generate r# = region + "-" + sector"'
+        local c_generate_str `"profile_repeat 10 cgenerate r# = region + "-" + sector"'
         * The gaps are made when the data are loaded for these pairs (below).
         local ref_tsfill "tsfill"
         local c_tsfill "ctsfill"
@@ -357,6 +425,20 @@ program define profile_readme
         local c_ineqdec0 "cineq income [aw=w], nonpositive"
         local ref_qreg "qreg y x1 x2 x3"
         local c_qreg "cqreg y x1 x2 x3"
+        * Binary outcomes: treat on four regressors; clusters are the firms
+        * (200 rows each), the fixed effects 100 groups and 4 categories.
+        local ref_logit "logit treat x1 x2 x3 z, nolog"
+        local c_logit "clogistic treat x1 x2 x3 z, nolog"
+        local ref_logit_robust "logit treat x1 x2 x3 z, vce(robust) nolog"
+        local c_logit_robust "clogistic treat x1 x2 x3 z, vce(robust) nolog"
+        local ref_logit_cluster "logit treat x1 x2 x3 z, vce(cluster firm) nolog"
+        local c_logit_cluster "clogistic treat x1 x2 x3 z, vce(cluster firm) nolog"
+        local ref_logit_fe "logit treat x1 x2 x3 z i.category i.group, nolog"
+        local c_logit_fe "clogistic treat x1 x2 x3 z i.category i.group, nolog"
+        local ref_probit "probit treat x1 x2 x3 z, nolog"
+        local c_probit "cprobit treat x1 x2 x3 z, nolog"
+        local ref_probit_cluster "probit treat x1 x2 x3 z, vce(cluster firm) nolog"
+        local c_probit_cluster "cprobit treat x1 x2 x3 z, vce(cluster firm) nolog"
         local ref_winsor "gstats winsor x1 x2 x3, cuts(1 99) replace"
         local c_winsor "cwinsor x1 x2 x3, cuts(1 99) replace"
         local ref_winsor2 "winsor2 x1 x2 x3, cuts(1 99) replace"
@@ -585,6 +667,16 @@ program define profile_readme
         local c_ivreghdfe_3fe "civreghdfe y x2 (x1=z), absorb(firm group year) tolerance(1e-8)"
         local ref_ivreghdfe_cluster "ivreghdfe y x2 (x1=z), absorb(firm group) cluster(firm) tolerance(1e-8)"
         local c_ivreghdfe_cluster "civreghdfe y x2 (x1=z), absorb(firm group) cluster(firm) tolerance(1e-8)"
+        * statsby: regress by 100 groups, summarize, regress by firm
+        * (N/200 groups) and a command cstatsby runs in Stata for each group.
+        local ref_statsby "statsby _b _se, by(group) clear nodots: regress y x1 x2"
+        local c_statsby "cstatsby _b _se, by(group) clear nodots: regress y x1 x2"
+        local ref_statsby_sum "statsby, by(group) clear nodots: summarize y"
+        local c_statsby_sum "cstatsby, by(group) clear nodots: summarize y"
+        local ref_statsby_many "statsby _b _se, by(firm) clear nodots: regress y x1 x2"
+        local c_statsby_many "cstatsby _b _se, by(firm) clear nodots: regress y x1 x2"
+        local ref_statsby_generic "statsby r(mean) r(lb) r(ub), by(group) clear nodots: ci means y"
+        local c_statsby_generic "cstatsby r(mean) r(lb) r(ub), by(group) clear nodots: ci means y"
         * Matching: five neighbors, a probit score, and the ATE.
         local ref_psmatch2_nn5 "psmatch2 treat x1 x2, outcome(y) logit neighbor(5)"
         local c_psmatch2_nn5 "cpsmatch treat x1 x2, outcome(y) logit neighbor(5)"
@@ -680,19 +772,20 @@ program define profile_readme
                     local expected = `N'
                     if "`cmd'"=="sample" local expected = `N'/10
                     if "`cmd'"=="joinby" local expected = 400*floor(`N'/400)
+                    if "`stem'"=="append" local expected = 2*`N'
                     if "`variant'"=="wide" & inlist("`stem'","reshape","greshape","fastreshape") {
                         local expected = `N'/200
                     }
                     * Results whose size the data decide: the ctools result has
                     * as many observations as the Stata one.
-                    if inlist("`stem'","collapse","gcollapse","fcollapse") | "`cmd'"=="rangejoin_wide" {
+                    if inlist("`stem'","collapse","gcollapse","fcollapse","statsby") | "`cmd'"=="rangejoin_wide" {
                         if "`method'"=="ref" local expected = cond(_N>0, _N, -1)
                         else local expected = `n_ref'
                     }
                     local n_ref = _N
                     capture assert _N==`expected'
                     local checkrc = _rc
-                    if inlist("`stem'","qreg","reghdfe","fereg","xhdfe","ivreghdfe","ppmlhdfe","feppml") {
+                    if inlist("`stem'","qreg","reghdfe","fereg","xhdfe","ivreghdfe","ppmlhdfe","feppml","logit","probit") {
                         capture assert e(N)==`N'
                         if _rc local checkrc = _rc
                     }
@@ -705,7 +798,7 @@ program define profile_readme
                         if _rc local checkrc = _rc
                     }
                     * Both commands leave the same values in every variable.
-                    if inlist("`stem'","replace","tsfill") {
+                    if inlist("`stem'","replace","generate","tsfill") {
                         quietly _datasignature, fast
                         if "`method'"=="ref" local signature_ref "`r(datasignature)'"
                         else {

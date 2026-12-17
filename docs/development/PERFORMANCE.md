@@ -70,6 +70,56 @@ crossover on compact and padded layouts, from 1k to 10M rows. The default is six
 alternating measured trials plus a warm-up, with identical physical target
 columns, resets and comparisons outside timing, and exact value/type assertions.
 
+### Expressions in C (cgenerate and creplace)
+
+`src/ctools_expr.c` parses a Stata expression into nodes in topological
+order and evaluates them for tiles of 256 observations, one node at a time.
+`creplace` uses its original grammar (`CE_GRAMMAR_REPLACE`); `cgenerate` adds
+`^`, subscripts, `sum()`, more functions and strings (`CE_GRAMMAR_GENERATE`).
+The parser reads nothing but bound scalars and variable types, and refuses
+anything outside its grammar, so both commands decide before their first
+write. The inline functions in `ctools_expr.h` are Stata's definitions,
+established by comparing every function with Stata over wide random ranges:
+`abs()`, `sign()` and `min()`/`max()` keep the sign of an exact zero (and
+`min`/`max` the first of equal arguments), `int(-0.3)` is +0, `round(x, y)`
+is `y*floor(x/y + .5)` (missing `y` first, then missing `x` unchanged),
+`mod(x, y)` is `x - y*floor(x/y)` plus `y` once if negative, `exp()` is 0
+below -709 and missing above 709, `log10(x)` is `ln(x)/ln(10)`, and `x^y`
+multiplies term by term for integer exponents up to 64 in magnitude (by
+`1/x` for negative ones) and is `exp(y*ln|x|)` otherwise. `sum()` adds its
+terms in observation order. Arithmetic keeps finite results beyond missing,
+as Stata does; powers turn them into missing. Functions whose results
+differed from the C library in the last bit (`normal()`, trigonometric
+functions) are not in the grammar. `tests/c/commands/cgenerate_kernels.c`
+pins these values without Stata; `tests/stata/commands/cgenerate/numerics.do`
+compares each function with `generate` bit for bit, including the sign of
+zero.
+
+`cgenerate` creates the new variable without filling it (`st_addvar` with
+nofill costs microseconds) and writes every observation, missing outside the
+selection. Workers take segments of 32 tiles dynamically. By-groups come from
+comparing each row's keys with the row above (Stata has checked the sort);
+with `sum()` the segments start at group boundaries so that one worker adds
+each group in order; without by-groups a parallel pass reads the terms, a
+serial pass adds them and the main pass reads the sums. String results are
+evaluated into per-segment buffers first, so the variable is created with
+its final `str#` width, then written. The ado file scans the expression once
+in Mata (names, literals, functions), not with regular expressions, which
+cost more than the C work at 100,000 observations.
+
+Every SPI read and store costs a few nanoseconds more than `generate`'s own
+access (a lone read of one variable per observation took 8-10 ns single
+threaded at 1M observations of 20 variables, a store 5 ns), and each call
+costs about 0.13 milliseconds in the ado file and plugin. Small datasets
+therefore run `generate` without parsing. The crossover depends on the
+statement (`benchmarks/cgenerate.do` with route `c`, StataNow/MP 4
+processors, 12 ctools threads): plain arithmetic broke even near 200,000
+observations (0.82 times `generate`'s speed at 100,000, 1.1 at 200,000),
+by-groups near 300,000 (0.8 at 100,000, 0.93-1.27 at 200,000); an `if`
+condition, a subscript or `sum()` were 1.5-2.6 times faster at 50,000, a
+string expression 2-4 times, and functions 1.35 at 100,000. A worker takes at
+least 8,192 rows (`CG_MIN_ROWS`).
+
 ### Measuring changes
 
 Measure changes with the same data and options in both builds. The

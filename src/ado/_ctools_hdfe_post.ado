@@ -1,4 +1,4 @@
-*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
+*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
 *! e() results shared by creghdfe and cppmlhdfe.
 * _ctools_hdfe_post, stub(name) absvars(string) nhdfe(#) vce(name)
 *     [extended(string) clustvars(string) nclust(numlist) dofmethod(string)]

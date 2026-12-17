@@ -85,7 +85,8 @@ with 4 processors):
 
 The ado file checks the statement and hands only the target and the referenced
 variables to the plugin, which recognizes the expression before writing
-anything. It evaluates and stores in parallel over separate observations,
+anything (with the expression engine it shares with
+[`cgenerate`](cgenerate.md)). It evaluates and stores in parallel over separate observations,
 without temporary variables or a copy of the data. Decimal constants are parsed
 by Stata, so they have the same bits as in `replace`. Break is held while the
 values are written.

@@ -1,4 +1,4 @@
-*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
+*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
 *! ctools weight-expression staging; caller owns generate() tempvar
 * Sets the caller's local __ctools_wvar to the variable that holds the
 * weights: generate(), filled here and checked. With option marked the

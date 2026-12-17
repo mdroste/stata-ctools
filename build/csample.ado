@@ -1,4 +1,4 @@
-*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
+*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
 *! original: Stata's sample (sample.ado 2.4.0, January 20, 2021)
 *! original: see help csample for details
 
@@ -247,9 +247,9 @@ program define csample, byable(onecall)
     if "`verbose'" != "" local opts "`opts' verbose"
     if `whole' local opts "`opts' skipif"
     else local opts "`opts' touse fillall emptyok"
-    * compact: the plugin moves a small sample (at most a quarter) to the
-    * top of the dataset and the rest is dropped by range, where
-    * st_keepobsif() reads every flag and rewrites what is left. Not with e(sample) in
+    * compact: the plugin moves a small sample (at most 10%) to the top of
+    * the dataset and the rest is dropped by range, where st_keepobsif()
+    * reads every flag and rewrites what is left. Not with e(sample) in
     * memory, whose hidden column the plugin cannot move with the
     * observations.
     local esample : e(functions)
@@ -441,7 +441,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "7"
+    local __ado_protocol "8"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

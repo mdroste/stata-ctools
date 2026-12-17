@@ -5,458 +5,32 @@
  * No data-sized allocations; each worker owns disjoint observations. */
 #include "creplace_impl.h"
 #include "ctools_config.h"
+#include "ctools_expr.h"
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #define CR_NODES 128
 #define CR_TEXT 8192
-#define CR_TILE 256
-enum
-{
-    CR_CONST,
-    CR_VAR,
-    CR_ROW,
-    CR_N,
-    CR_NEG,
-    CR_NOT,
-    CR_ADD,
-    CR_SUB,
-    CR_MUL,
-    CR_DIV,
-    CR_EQ,
-    CR_NE,
-    CR_LT,
-    CR_LE,
-    CR_GT,
-    CR_GE,
-    CR_AND,
-    CR_OR,
-    CR_ABS,
-    CR_SQRT,
-    CR_FLOOR,
-    CR_CEIL,
-    CR_INT,
-    CR_SIGN,
-    CR_MISSING,
-    CR_MIN,
-    CR_MAX,
-    CR_INRANGE,
-    CR_COND
-};
-typedef struct
-{
-    int op, a, b, c, d;
-    double value;
-} cr_node;
-typedef struct
-{
-    const char *p, *vars, *scalars;
-    cr_node nodes[CR_NODES];
-    int count, failed, depth;
-    double missing;
-} cr_parser;
+#define CR_TILE CE_TILE
 
-static void cr_space(cr_parser *p)
-{
-    while (isspace((unsigned char)*p->p))
-        p->p++;
-}
+/* The parser and tile evaluator are shared with cgenerate (ctools_expr.h);
+ * creplace accepts the original replace grammar only. */
+typedef ce_parser cr_parser;
 
-static int cr_node_add(cr_parser *p, int op, int a, int b, double value)
+static int cr_thread(void)
 {
-    if (p->count == CR_NODES)
-    {
-        p->failed = 1;
-        return 0;
-    }
-    if ((op == CR_NEG || op == CR_NOT) && p->nodes[a].op == CR_CONST)
-    {
-        double v = p->nodes[a].value;
-        value = op == CR_NOT ? v == 0 : v >= p->missing ? p->missing : -v;
-        op = CR_CONST;
-    }
-    /* Repeated variable references share one read per tile, including self
-     * replacements. Constants and observation counters are shared as well. */
-    if (op <= CR_N)
-        for (int i = 0; i < p->count; i++)
-            if (p->nodes[i].op == op && p->nodes[i].a == a &&
-                !memcmp(&p->nodes[i].value, &value, sizeof(value)))
-                return i;
-    int n = p->count++;
-    p->nodes[n] = (cr_node){op, a, b, 0, -1, value};
-    return n;
-}
-
-static int cr_variable(const char *vars, const char *name, size_t len)
-{
-    int index = 0;
-    if (!vars)
-        return 0;
-    while (*vars)
-    {
-        while (*vars == ' ')
-            vars++;
-        if (!*vars)
-            break;
-        const char *end = strchr(vars, ' ');
-        size_t n = end ? (size_t)(end - vars) : strlen(vars);
-        index++;
-        if (n == len && !memcmp(vars, name, n))
-            return index;
-        vars += n;
-    }
-    return 0; /* Abbreviations and scalar names belong to Stata. */
-}
-
-static int cr_expression(cr_parser *p, int level);
-static int cr_function(cr_parser *p, const char *name, size_t len)
-{
-    static const struct
-    {
-        const char *name;
-        int op, arity;
-    } functions[] = {{"abs", CR_ABS, 1},         {"sqrt", CR_SQRT, 1}, {"floor", CR_FLOOR, 1},
-                     {"ceil", CR_CEIL, 1},       {"int", CR_INT, 1},   {"sign", CR_SIGN, 1},
-                     {"missing", CR_MISSING, 0}, {"min", CR_MIN, 0},   {"max", CR_MAX, 0},
-                     {"inrange", CR_INRANGE, 3}, {"cond", CR_COND, -1}};
-    int op = -1, arity = 0, args[16], count = 0;
-    for (size_t i = 0; i < sizeof(functions) / sizeof(*functions); i++)
-    {
-        if (strlen(functions[i].name) == len && !memcmp(functions[i].name, name, len))
-        {
-            op = functions[i].op;
-            arity = functions[i].arity;
-            break;
-        }
-    }
-    if (op < 0)
-    {
-        p->failed = 1;
-        return 0;
-    }
-    p->p++; /* opening parenthesis */
-    do
-    {
-        if (count == 16)
-        {
-            p->failed = 1;
-            return 0;
-        }
-        args[count++] = cr_expression(p, 0);
-        cr_space(p);
-        if (*p->p != ',')
-            break;
-        p->p++;
-    } while (!p->failed);
-    if (p->failed || *p->p != ')' || (arity > 0 && count != arity) ||
-        (arity < 0 && count != 3 && count != 4) || ((op == CR_MIN || op == CR_MAX) && count < 2))
-    {
-        p->failed = 1;
-        return 0;
-    }
-    p->p++;
-    if (!arity)
-    {
-        int result = op == CR_MISSING ? cr_node_add(p, op, args[0], 0, 0) : args[0];
-        for (int i = 1; i < count; i++)
-        {
-            int right = op == CR_MISSING ? cr_node_add(p, op, args[i], 0, 0) : args[i];
-            result = cr_node_add(p, op == CR_MISSING ? CR_OR : op, result, right, 0);
-        }
-        return result;
-    }
-    int result = cr_node_add(p, op, args[0], count > 1 ? args[1] : 0, 0);
-    if (count > 2)
-        p->nodes[result].c = args[2];
-    if (count > 3)
-        p->nodes[result].d = args[3];
-    return result;
-}
-static int cr_atom(cr_parser *p)
-{
-    cr_space(p);
-    if (++p->depth > 32)
-    {
-        p->failed = 1;
-        return 0;
-    }
-    int result = 0;
-    char c = *p->p;
-    if (c == '(')
-    {
-        p->p++;
-        result = cr_expression(p, 0);
-        cr_space(p);
-        if (*p->p != ')')
-            p->failed = 1;
-        else
-            p->p++;
-    }
-    else if (c == '-' || c == '!' || c == '~')
-    {
-        p->p++;
-        int child = cr_atom(p);
-        result = cr_node_add(p, c == '-' ? CR_NEG : CR_NOT, child, 0, 0);
-    }
-    else if (isdigit((unsigned char)c))
-    {
-        /* Only exact small integers: decimal conversion/hex/exponents are
-         * delegated, avoiding differences between strtod and Stata's lexer. */
-        double value = 0;
-        do
-        {
-            value = value * 10 + (*p->p++ - '0');
-        } while (isdigit((unsigned char)*p->p));
-        if (value > 9007199254740991.0)
-            p->failed = 1;
-        result = cr_node_add(p, CR_CONST, 0, 0, value);
-    }
-    else if (c == '.')
-    {
-        p->p++;
-        double value = p->missing;
-        if (*p->p >= 'a' && *p->p <= 'z')
-            value += (double)(*p->p++ - 'a' + 1) * 0x1p+1011;
-        result = cr_node_add(p, CR_CONST, 0, 0, value);
-    }
-    else if (isalpha((unsigned char)c) || c == '_')
-    {
-        const char *start = p->p++;
-        while (isalnum((unsigned char)*p->p) || *p->p == '_')
-            p->p++;
-        size_t len = (size_t)(p->p - start);
-        cr_space(p);
-        if (*p->p == '(')
-            result = cr_function(p, start, len);
-        else if (len == 2 && start[0] == '_' && (start[1] == 'n' || start[1] == 'N'))
-            result = cr_node_add(p, start[1] == 'n' ? CR_ROW : CR_N, 0, 0, 0);
-        else
-        {
-            int v = cr_variable(p->vars, start, len);
-            if (v && !SF_var_is_string(v))
-                result = cr_node_add(p, CR_VAR, v, 0, 0);
-            else if (!v && len <= 32 && cr_variable(p->scalars, start, len))
-            {
-                char scalar[33];
-                double value;
-                memcpy(scalar, start, len);
-                scalar[len] = 0;
-                if (SF_scal_use(scalar, &value))
-                    p->failed = 1;
-                result = cr_node_add(p, CR_CONST, 0, 0, value);
-            }
-            else
-                p->failed = 1;
-        }
-    }
-    else
-        p->failed = 1;
-    p->depth--;
-    return result;
-}
-
-/* Stata's operator.sthlp gives DISTINCT precedence to / and *, - and +,
- * and each comparison. Do not substitute C's usual precedence groups.
- * Low to high: | & == >= <= < > != + - * / unary. */
-static int cr_expression(cr_parser *p, int level)
-{
-    if (level == 12)
-        return cr_atom(p);
-    int left = cr_expression(p, level + 1);
-    while (!p->failed)
-    {
-        cr_space(p);
-        int op = -1, width = 1;
-        const char *s = p->p;
-        if (level == 0 && s[0] == '|')
-            op = CR_OR;
-        if (level == 1 && s[0] == '&')
-            op = CR_AND;
-        if (level == 2 && s[0] == '=' && s[1] == '=')
-        {
-            op = CR_EQ;
-            width = 2;
-        }
-        if (level == 3 && s[0] == '>' && s[1] == '=')
-        {
-            op = CR_GE;
-            width = 2;
-        }
-        if (level == 4 && s[0] == '<' && s[1] == '=')
-        {
-            op = CR_LE;
-            width = 2;
-        }
-        if (level == 5 && s[0] == '<' && s[1] != '=')
-            op = CR_LT;
-        if (level == 6 && s[0] == '>' && s[1] != '=')
-            op = CR_GT;
-        if (level == 7 && (s[0] == '!' || s[0] == '~') && s[1] == '=')
-        {
-            op = CR_NE;
-            width = 2;
-        }
-        if (level == 8 && s[0] == '+')
-            op = CR_ADD;
-        if (level == 9 && s[0] == '-')
-            op = CR_SUB;
-        if (level == 10 && s[0] == '*')
-            op = CR_MUL;
-        if (level == 11 && s[0] == '/')
-            op = CR_DIV;
-        if (op < 0)
-            break;
-        p->p += width;
-        int right = cr_expression(p, level + 1);
-        left = cr_node_add(p, op, left, right, 0);
-    }
-    return left;
-}
-
-/* A node-major tile removes recursive interpretation from the observation loop.
- * Each source column is read once, and arithmetic loops are vectorizable without
- * reassociation or FMA. Only calling-thread parsing touches scalars/macros.
- * slots belongs to one worker; rows contains one-based SPI observation indices. */
-static int cr_eval_tile(const cr_parser *p, const int *rows, int count, int nobs,
-                        double slots[CR_NODES][CR_TILE])
-{
-    const double missing = p->missing;
-    for (int node = 0; node < p->count; node++)
-    {
-        const cr_node *n = &p->nodes[node];
-        double *out = slots[node];
-        const double *a = slots[n->op <= CR_N ? 0 : n->a], *b = slots[n->b], *c = slots[n->c];
-#define CR_MAP(expression)                                                                         \
-    do                                                                                             \
-    {                                                                                              \
-        for (int i = 0; i < count; i++)                                                            \
-            out[i] = (expression);                                                                 \
-    } while (0)
-#define CR_ARITH(expression)                                                                       \
-    do                                                                                             \
-    {                                                                                              \
-        for (int i = 0; i < count; i++)                                                            \
-        {                                                                                          \
-            double value = (a[i] >= missing || b[i] >= missing) ? missing : (expression);          \
-            out[i] = isfinite(value) ? value : missing;                                            \
-        }                                                                                          \
-    } while (0)
-        switch (n->op)
-        {
-        case CR_CONST:
-            CR_MAP(n->value);
-            break;
-        case CR_VAR:
-            for (int i = 0; i < count; i++)
-            {
-                int rc = SF_vdata(n->a, rows[i], &out[i]);
-                if (rc)
-                    return rc;
-            }
-            break;
-        case CR_ROW:
-            CR_MAP(rows[i]);
-            break;
-        case CR_N:
-            CR_MAP(nobs);
-            break;
-        case CR_NEG:
-            CR_MAP(a[i] >= missing ? missing : -a[i]);
-            break;
-        case CR_NOT:
-            CR_MAP(a[i] == 0);
-            break;
-        case CR_ADD:
-            CR_ARITH(a[i] + b[i]);
-            break;
-        case CR_SUB:
-            CR_ARITH(a[i] - b[i]);
-            break;
-        case CR_MUL:
-            CR_ARITH(a[i] * b[i]);
-            break;
-        case CR_DIV:
-            CR_ARITH(b[i] == 0 ? missing : a[i] / b[i]);
-            break;
-        case CR_EQ:
-            CR_MAP(a[i] == b[i]);
-            break;
-        case CR_NE:
-            CR_MAP(a[i] != b[i]);
-            break;
-        case CR_LT:
-            CR_MAP(a[i] < b[i]);
-            break;
-        case CR_LE:
-            CR_MAP(a[i] <= b[i]);
-            break;
-        case CR_GT:
-            CR_MAP(a[i] > b[i]);
-            break;
-        case CR_GE:
-            CR_MAP(a[i] >= b[i]);
-            break;
-        case CR_AND:
-            CR_MAP(a[i] != 0 && b[i] != 0);
-            break;
-        case CR_OR:
-            CR_MAP(a[i] != 0 || b[i] != 0);
-            break;
-        case CR_ABS:
-            CR_MAP(a[i] >= missing ? missing : fabs(a[i]));
-            break;
-        case CR_SQRT:
-            CR_MAP(a[i] < 0 || a[i] >= missing ? missing : sqrt(a[i]));
-            break;
-        case CR_FLOOR:
-            CR_MAP(floor(a[i]));
-            break;
-        case CR_CEIL:
-            CR_MAP(ceil(a[i]));
-            break;
-        case CR_INT:
-            CR_MAP(trunc(a[i]));
-            break;
-        case CR_SIGN:
-            CR_MAP(a[i] >= missing ? missing : (a[i] > 0) - (a[i] < 0));
-            break;
-        case CR_MISSING:
-            CR_MAP(a[i] >= missing);
-            break;
-        case CR_MIN:
-            CR_MAP(a[i] >= missing                  ? (b[i] >= missing ? missing : b[i])
-                   : b[i] >= missing || a[i] < b[i] ? a[i]
-                                                    : b[i]);
-            break;
-        case CR_MAX:
-            CR_MAP(a[i] >= missing                  ? (b[i] >= missing ? missing : b[i])
-                   : b[i] >= missing || a[i] > b[i] ? a[i]
-                                                    : b[i]);
-            break;
-        case CR_INRANGE:
-            CR_MAP(a[i] < missing && (b[i] >= missing || b[i] <= a[i]) &&
-                   (c[i] >= missing || a[i] <= c[i]));
-            break;
-        case CR_COND:
-            if (n->d >= 0)
-            {
-                const double *d = slots[n->d];
-                CR_MAP(a[i] >= missing ? d[i] : a[i] != 0 ? b[i] : c[i]);
-            }
-            else
-                CR_MAP(a[i] != 0 ? b[i] : c[i]);
-            break;
-        default:
-            return 198;
-        }
-#undef CR_MAP
-#undef CR_ARITH
-    }
+#ifdef _OPENMP
+    return omp_get_thread_num();
+#else
     return 0;
+#endif
 }
 
 /* Fuse common expressions with their stores. These kernels avoid materializing
@@ -464,7 +38,7 @@ static int cr_eval_tile(const cr_parser *p, const int *rows, int count, int nobs
  * The general evaluator remains the single fallback for all other plans. */
 enum
 {
-    CR_AFFINE = CR_COND + 1,
+    CR_AFFINE = CE_OP_COUNT,
     CR_AFFINE_LADD,
     CR_AFFINE_LMUL,
     CR_AFFINE_LBOTH,
@@ -482,56 +56,40 @@ typedef struct
 
 static cr_stream cr_stream_plan(const cr_parser *p, int root, int target)
 {
-    const cr_node *n = &p->nodes[root];
+    const ce_node *n = &p->nodes[root];
     cr_stream plan = {-1, 0, 0, 0};
-    if (n->op == CR_CONST)
-        return (cr_stream){CR_CONST, 0, n->value, 0};
-    if (n->op == CR_VAR)
-        return (cr_stream){CR_VAR, n->a, 0, 0};
-    const cr_node *a = &p->nodes[n->a], *b = &p->nodes[n->b];
-    if (n->op >= CR_ABS && n->op <= CR_MISSING && a->op == CR_VAR)
+    if (n->op == CE_CONST)
+        return (cr_stream){CE_CONST, 0, n->value, 0};
+    if (n->op == CE_VAR)
+        return (cr_stream){CE_VAR, n->a, 0, 0};
+    const ce_node *a = &p->nodes[n->a], *b = &p->nodes[n->b];
+    if (n->op >= CE_ABS && n->op <= CE_MISSING && a->op == CE_VAR)
         return (cr_stream){n->op, a->a, 0, 0};
-    if (n->op >= CR_ADD && n->op <= CR_DIV && a->op == CR_VAR && b->op == CR_CONST)
+    if (n->op >= CE_ADD && n->op <= CE_DIV && a->op == CE_VAR && b->op == CE_CONST)
         return (cr_stream){n->op, a->a, b->value, 0};
-    if (n->op >= CR_ADD && n->op <= CR_DIV && a->op == CR_CONST && b->op == CR_VAR)
-        return (cr_stream){CR_LEFT_ADD + n->op - CR_ADD, b->a, a->value, 0};
-    if ((n->op == CR_MIN || n->op == CR_MAX) && a->op == CR_VAR && b->op == CR_CONST)
+    if (n->op >= CE_ADD && n->op <= CE_DIV && a->op == CE_CONST && b->op == CE_VAR)
+        return (cr_stream){CR_LEFT_ADD + n->op - CE_ADD, b->a, a->value, 0};
+    if ((n->op == CE_MIN || n->op == CE_MAX) && a->op == CE_VAR && b->op == CE_CONST)
         return (cr_stream){n->op, a->a, b->value, 0};
-    if (n->op == CR_INRANGE && a->op == CR_VAR && b->op == CR_CONST &&
-        p->nodes[n->c].op == CR_CONST)
+    if (n->op == CE_INRANGE && a->op == CE_VAR && b->op == CE_CONST &&
+        p->nodes[n->c].op == CE_CONST)
         return (cr_stream){n->op, a->a, b->value, p->nodes[n->c].value};
-    if (n->op == CR_ADD) {
-        const int left_add = a->op == CR_CONST;
-        const cr_node *mul = left_add ? b : a, *add = left_add ? a : b;
-        if (mul->op == CR_MUL && add->op == CR_CONST) {
-            const cr_node *ma = &p->nodes[mul->a], *mb = &p->nodes[mul->b];
-            const int left_mul = ma->op == CR_CONST;
-            const cr_node *var = left_mul ? mb : ma, *factor = left_mul ? ma : mb;
-            if (var->op == CR_VAR && factor->op == CR_CONST)
+    if (n->op == CE_ADD) {
+        const int left_add = a->op == CE_CONST;
+        const ce_node *mul = left_add ? b : a, *add = left_add ? a : b;
+        if (mul->op == CE_MUL && add->op == CE_CONST) {
+            const ce_node *ma = &p->nodes[mul->a], *mb = &p->nodes[mul->b];
+            const int left_mul = ma->op == CE_CONST;
+            const ce_node *var = left_mul ? mb : ma, *factor = left_mul ? ma : mb;
+            if (var->op == CE_VAR && factor->op == CE_CONST)
                 return (cr_stream){CR_AFFINE + left_add + 2 * left_mul,
                                    var->a, factor->value, add->value};
         }
     }
-    if (n->op == CR_ADD && a->op == CR_VAR && a->a == target && b->op == CR_DIV &&
-        p->nodes[b->a].op == CR_VAR && p->nodes[b->b].op == CR_CONST)
+    if (n->op == CE_ADD && a->op == CE_VAR && a->a == target && b->op == CE_DIV &&
+        p->nodes[b->a].op == CE_VAR && p->nodes[b->b].op == CE_CONST)
         return (cr_stream){CR_SELF_DIV, p->nodes[b->a].a, p->nodes[b->b].value, 0};
     return plan;
-}
-
-static double cr_stream_add(double a, double b, double missing)
-{
-    double value = a >= missing || b >= missing ? missing : a + b;
-    return isfinite(value) ? value : missing;
-}
-static double cr_stream_multiply(double a, double b, double missing)
-{
-    double value = a >= missing || b >= missing ? missing : a * b;
-    return isfinite(value) ? value : missing;
-}
-static double cr_stream_divide(double a, double b, double missing)
-{
-    double value = a >= missing || b >= missing || b == 0 ? missing : a / b;
-    return isfinite(value) ? value : missing;
 }
 
 /* Let Stata convert rare underflow/range/noncanonical-missing encodings.
@@ -618,82 +176,82 @@ static int cr_stream_store(cr_stream plan, int target, int is_float, const int *
     } while (0)
     switch (plan.op)
     {
-    case CR_CONST:
+    case CE_CONST:
         CR_STREAM(b);
         break;
-    case CR_VAR:
+    case CE_VAR:
         CR_STREAM(a);
         break;
-    case CR_ADD:
-        CR_STREAM(cr_stream_add(a, b, missing));
+    case CE_ADD:
+        CR_STREAM(ce_add(a, b, missing));
         break;
-    case CR_SUB:
-        CR_STREAM(a >= missing || b >= missing ? missing : isfinite(a - b) ? a - b : missing);
+    case CE_SUB:
+        CR_STREAM(ce_sub(a, b, missing));
         break;
-    case CR_MUL:
-        CR_STREAM(cr_stream_multiply(a, b, missing));
+    case CE_MUL:
+        CR_STREAM(ce_mul(a, b, missing));
         break;
-    case CR_DIV:
-        CR_STREAM(cr_stream_divide(a, b, missing));
+    case CE_DIV:
+        CR_STREAM(ce_div(a, b, missing));
         break;
-    case CR_ABS:
-        CR_STREAM(a >= missing ? missing : fabs(a));
+    case CE_ABS:
+        CR_STREAM(ce_abs(a, missing));
         break;
-    case CR_SQRT:
-        CR_STREAM(a < 0 || a >= missing ? missing : sqrt(a));
+    case CE_SQRT:
+        CR_STREAM(ce_sqrt(a, missing));
         break;
-    case CR_FLOOR:
+    case CE_FLOOR:
         CR_STREAM(floor(a));
         break;
-    case CR_CEIL:
+    case CE_CEIL:
         CR_STREAM(ceil(a));
         break;
-    case CR_INT:
-        CR_STREAM(trunc(a));
+    case CE_INT:
+        CR_STREAM(ce_int(a));
         break;
-    case CR_SIGN:
-        CR_STREAM(a >= missing ? missing : (a > 0) - (a < 0));
+    case CE_SIGN:
+        CR_STREAM(ce_sign(a, missing));
         break;
-    case CR_MISSING:
+    case CE_MISSING:
         CR_STREAM(a >= missing);
         break;
-    case CR_MIN:
-        CR_STREAM(a >= missing ? (b >= missing ? missing : b) : b >= missing || a < b ? a : b);
+    case CE_MIN:
+        CR_STREAM(ce_min(a, b, missing));
         break;
-    case CR_MAX:
-        CR_STREAM(a >= missing ? (b >= missing ? missing : b) : b >= missing || a > b ? a : b);
+    case CE_MAX:
+        CR_STREAM(ce_max(a, b, missing));
         break;
-    case CR_INRANGE:
-        CR_STREAM(a < missing && (b >= missing || b <= a) && (c >= missing || a <= c));
+    case CE_INRANGE:
+        CR_STREAM(ce_inrange(a, b, c, missing));
         break;
     /* Keep both operations and missing propagation exactly as the AST orders
      * them. No multiply-add contraction or algebraic rewriting is permitted. */
     case CR_AFFINE:
-        CR_STREAM(cr_stream_add(cr_stream_multiply(a, b, missing), c, missing));
+        CR_STREAM(ce_add(ce_mul(a, b, missing), c, missing));
         break;
     case CR_AFFINE_LADD:
-        CR_STREAM(cr_stream_add(c, cr_stream_multiply(a, b, missing), missing));
+        CR_STREAM(ce_add(c, ce_mul(a, b, missing), missing));
         break;
     case CR_AFFINE_LMUL:
-        CR_STREAM(cr_stream_add(cr_stream_multiply(b, a, missing), c, missing));
+        CR_STREAM(ce_add(ce_mul(b, a, missing), c, missing));
         break;
     case CR_AFFINE_LBOTH:
-        CR_STREAM(cr_stream_add(c, cr_stream_multiply(b, a, missing), missing));
+        CR_STREAM(ce_add(c, ce_mul(b, a, missing), missing));
         break;
     case CR_LEFT_ADD:
-        CR_STREAM(cr_stream_add(b, a, missing));
+        CR_STREAM(ce_add(b, a, missing));
         break;
     case CR_LEFT_SUB:
-        CR_STREAM(b >= missing || a >= missing ? missing : isfinite(b - a) ? b - a : missing);
+        CR_STREAM(ce_sub(b, a, missing));
         break;
     case CR_LEFT_MUL:
-        CR_STREAM(cr_stream_multiply(b, a, missing));
+        CR_STREAM(ce_mul(b, a, missing));
         break;
     case CR_LEFT_DIV:
-        CR_STREAM(cr_stream_divide(b, a, missing));
+        CR_STREAM(ce_div(b, a, missing));
         break;
     case CR_SELF_DIV:
-        CR_STREAM(cr_stream_add(old, cr_stream_divide(a, b, missing), missing));
+        CR_STREAM(ce_add(old, ce_div(a, b, missing), missing));
         break;
     default:
         return 198;
@@ -718,8 +276,10 @@ ST_retcode creplace_main(const char *args)
     int target = atoi(target_text), first = SF_in1(), last = SF_in2(), nobs = SF_nobs();
     if (target < 1 || target > SF_nvars() || first < 1 || last > nobs)
         return 198;
-    cr_parser p = {.p = expr, .vars = vars, .scalars = scalars, .missing = SV_missval};
-    cr_parser q = {.p = condition, .vars = vars, .scalars = scalars, .missing = SV_missval};
+    cr_parser p, q;
+    ce_node pnodes[CR_NODES], qnodes[CR_NODES];
+    ce_parser_init(&p, pnodes, CR_NODES, CE_GRAMMAR_REPLACE, vars, scalars, NULL);
+    ce_parser_init(&q, qnodes, CR_NODES, CE_GRAMMAR_REPLACE, vars, scalars, NULL);
     int root = 0, filter = -1, string = SF_var_is_string(target);
     char *literal = NULL;
     if (string)
@@ -744,15 +304,14 @@ ST_retcode creplace_main(const char *args)
     }
     else
     {
-        root = cr_expression(&p, 0);
-        cr_space(&p);
-        if (p.failed || *p.p)
+        root = ce_parse(&p, expr);
+        if (root < 0)
             return 0;
         /* Integer targets accept exact constants known to fit. Stata owns
          * integer promotion and nopromote truncation. */
         if (strcmp(type, "double") && strcmp(type, "float"))
         {
-            if (p.nodes[root].op != CR_CONST)
+            if (p.nodes[root].op != CE_CONST)
                 return 0;
             double v = p.nodes[root].value;
             if (v < SV_missval)
@@ -765,14 +324,11 @@ ST_retcode creplace_main(const char *args)
             }
         }
     }
-    cr_space(&q);
-    if (*q.p)
-    {
-        filter = cr_expression(&q, 0);
-        cr_space(&q);
-        if (q.failed || *q.p)
-            return 0;
-    }
+    const char *c = condition;
+    while (isspace((unsigned char)*c))
+        c++;
+    if (*c && (filter = ce_parse(&q, c)) < 0)
+        return 0;
     long long changes = 0, missing = 0;
     int error = 0;
     int workers = ctools_get_openmp_threads();
@@ -785,12 +341,12 @@ ST_retcode creplace_main(const char *args)
         workers = 1;
     int old_node = -1;
     for (int i = 0; i < p.count; i++)
-        if (p.nodes[i].op == CR_VAR && p.nodes[i].a == target)
+        if (p.nodes[i].op == CE_VAR && p.nodes[i].a == target)
             old_node = i;
     cr_stream stream = string ? (cr_stream){-1, 0, 0, 0} : cr_stream_plan(&p, root, target);
     int is_float = !strcmp(type, "float");
     int stream_float = is_float;
-    if (is_float && stream.op == CR_CONST &&
+    if (is_float && stream.op == CE_CONST &&
         (stream.b == 0 || (fabs(stream.b) >= 0x1p-126 && fabs(stream.b) <= 0x1.fffffep+126)))
     {
         /* Bind ordinary float constants once, retaining the double store loop.
@@ -799,10 +355,25 @@ ST_retcode creplace_main(const char *args)
         stream_float = 0;
     }
     long long tiles = ((long long)last - first + CR_TILE) / CR_TILE;
+    /* One tile of every node per worker, allocated before the first write. */
+    ce_scratch scratch[CTOOLS_MAX_THREADS];
+    int nodes = p.count > q.count ? p.count : q.count;
+    if (workers > CTOOLS_MAX_THREADS)
+        workers = CTOOLS_MAX_THREADS;
+    for (int w = 0; w < workers; w++)
+        if (ce_scratch_init(&scratch[w], nodes, 0))
+        {
+            while (w-- > 0)
+                ce_scratch_free(&scratch[w]);
+            return 920;
+        }
+    const ce_rows context = {NULL, 0, nobs, NULL, NULL, NULL};
 #pragma omp parallel num_threads(workers) reduction(+ : changes, missing) reduction(max : error)
     {
-        double slots[CR_NODES][CR_TILE];
+        ce_scratch *slots = &scratch[cr_thread()];
+        ce_rows r = context;
         int rows[CR_TILE];
+        r.rows = rows;
 #pragma omp for schedule(static)
         for (long long tile = 0; tile < tiles; tile++)
         {
@@ -815,7 +386,8 @@ ST_retcode creplace_main(const char *args)
             int rc = 0;
             if (filter >= 0)
             {
-                rc = cr_eval_tile(&q, rows, count, nobs, slots);
+                r.count = count;
+                rc = ce_eval_tile(&q, NULL, &r, slots);
                 if (rc)
                 {
                     if (rc > error)
@@ -823,8 +395,9 @@ ST_retcode creplace_main(const char *args)
                     continue;
                 }
                 int keep = 0;
+                const double *selected = ce_slot(slots, filter);
                 for (int i = 0; i < count; i++)
-                    if (slots[filter][i] != 0)
+                    if (selected[i] != 0)
                         rows[keep++] = rows[i];
                 count = keep;
             }
@@ -863,18 +436,21 @@ ST_retcode creplace_main(const char *args)
             }
             else
             {
-                rc = cr_eval_tile(&p, rows, count, nobs, slots);
+                r.count = count;
+                rc = ce_eval_tile(&p, NULL, &r, slots);
                 if (rc)
                 {
                     if (rc > error)
                         error = rc;
                     continue;
                 }
+                const double *olds = old_node >= 0 ? ce_slot(slots, old_node) : NULL;
+                const double *values = ce_slot(slots, root);
                 for (int i = 0; i < count; i++)
                 {
                     double old;
-                    if (old_node >= 0)
-                        old = slots[old_node][i];
+                    if (olds)
+                        old = olds[i];
                     else
                     {
                         rc = SF_vdata(target, rows[i], &old);
@@ -885,7 +461,7 @@ ST_retcode creplace_main(const char *args)
                             continue;
                         }
                     }
-                    double value = slots[root][i];
+                    double value = values[i];
                     rc = cr_store_number(CR_READ_FN, (_stata_)->safestore, target, rows[i],
                                          is_float, old, value, SV_missval, &changes, &missing);
                     if (rc > error)
@@ -895,6 +471,8 @@ ST_retcode creplace_main(const char *args)
         }
     }
 
+    for (int w = 0; w < workers; w++)
+        ce_scratch_free(&scratch[w]);
     if (error)
         return error; /* Never retry native after any write. */
     char text[32];

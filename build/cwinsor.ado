@@ -1,4 +1,4 @@
-*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
+*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
 *! original: winsor2 1.1 (December 16, 2014) by Yujun Lian
 *! original: gstats winsor from gtools 1.10.1 (December 5, 2022) by Mauricio Caceres Bravo
 *! original: see help cwinsor for details
@@ -742,7 +742,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "7"
+    local __ado_protocol "8"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

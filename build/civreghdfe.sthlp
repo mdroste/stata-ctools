@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.6.0 20261212}{...}
+{* *! version 1.7.0 20261216}{...}
 {viewerjumpto "Syntax" "civreghdfe##syntax"}{...}
 {viewerjumpto "Description" "civreghdfe##description"}{...}
 {viewerjumpto "Options" "civreghdfe##options"}{...}

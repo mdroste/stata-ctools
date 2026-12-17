@@ -213,12 +213,14 @@ profile_PAIRS = (
     "export", "export_excel", "export_spss", "export_sasxport8", "export_dbase", "export_pq",
     "import", "import_excel", "import_spss", "import_sas", "import_sasxport8", "import_dbase",
     "import_parquet", "import_pq", "sort", "sort_str", "merge",
-    "merge_11", "join", "joinby", "reshape_wide", "reshape_long",
+    "merge_11", "join", "joinby", "append", "append_many", "append_wide", "append_str",
+    "reshape_wide", "reshape_long",
     "greshape_wide", "greshape_long", "fastreshape_wide", "fastreshape_long", "collapse_mean", "collapse_stats",
     "collapse_str", "collapse_w", "gcollapse_mean", "gcollapse_stats", "gcollapse_str", "gcollapse_w",
     "fcollapse_mean", "fcollapse_stats", "fcollapse_str", "fcollapse_w", "egen_mean", "egen_tag",
     "egen_group", "egen_median", "gegen_mean", "gegen_tag", "gegen_group", "gegen_median",
     "sample", "bsample", "encode", "decode", "destring", "replace", "replace_if", "replace_float", "replace_int", "replace_str",
+    "generate", "generate_if", "generate_float", "generate_fn", "generate_lag", "generate_str",
     "distinct", "gdistinct", "ineqdeco", "ineqdec0", "ipolate", "cipolate",
     "tsfill", "tsfill_full", "tsfill_ts", "split", "rangejoin", "rangejoin_wide", "geonear", "geodist", "winsor",
     "winsor2", "rangestat", "rangestat_stats", "rangestat_x", "binscatter", "binscatter_controls",
@@ -232,6 +234,8 @@ profile_PAIRS = (
     "ppmlhdfe_cluster", "feppml", "feppml_1fe", "feppml_3fe", "feppml_4fe", "feppml_5fe",
     "feppml_cluster", "hdfe", "hdfe_1fe", "hdfe_3fe",
     "hdfe_many", "psmatch2", "psmatch2_nn5", "psmatch2_probit", "psmatch2_ate", "qreg",
+    "statsby", "statsby_sum", "statsby_many", "statsby_generic",
+    "logit", "logit_robust", "logit_cluster", "logit_fe", "probit", "probit_cluster",
 )
 
 
@@ -255,6 +259,7 @@ def profile_ctools_name(pair):
         "cipolate": "cinterpolate, cubic", "ineqdeco": "cineq", "ineqdec0": "cineq, nonpositive",
         "geodist": "cgeonear", "binscatter2": "cbinscatter", "binsreg": "cbinscatter",
         "fereg": "creghdfe", "xhdfe": "creghdfe", "feppml": "cppmlhdfe", "psmatch2": "cpsmatch",
+        "logit": "clogistic", "probit": "cprobit",
     }
     if pair == "export_pq":
         return "cexport"
@@ -288,10 +293,13 @@ profile_LIMITS = {
     "import_sasxport8": 10_000_000,
     "import_dbase": 10_000_000,
     "rangejoin_wide": 10_000_000,
+    "append_wide": 10_000_000,
+    "append_str": 10_000_000,
     "rangestat_x": 10_000_000,
     "psmatch2_nn5": 10_000_000,
     "psmatch2_probit": 10_000_000,
     "psmatch2_ate": 10_000_000,
+    "statsby_many": 1_000_000,
 }
 
 
@@ -379,11 +387,14 @@ profile_CHART = [
         [
             ("csort", ["sort"]),
             ("cmerge", ["merge"]),
+            ("cappend", ["append"]),
             ("cjoinby", ["joinby"]),
             ("crangejoin", ["rangejoin"]),
             ("creshape", ["reshape", "greshape"]),
             ("ccollapse", ["collapse", "gcollapse"]),
+            ("cstatsby", ["statsby"]),
             ("cegen", ["egen", "gegen"]),
+            ("cgenerate", ["generate"]),
             ("creplace", ["replace"]),
             ("crangestat", ["rangestat"]),
             ("cdistinct", ["distinct", "gdistinct"]),
@@ -404,6 +415,8 @@ profile_CHART = [
             ("cineq", ["ineqdeco", "ineqdec0"]),
             ("cbinscatter", ["binscatter", "binscatter2", "binsreg"]),
             ("cqreg", ["qreg"]),
+            ("clogistic", ["logit"]),
+            ("cprobit", ["probit"]),
             ("creghdfe", ["reghdfe", "fereg", "xhdfe"]),
             ("civreghdfe", ["ivreghdfe"]),
             ("cppmlhdfe", ["ppmlhdfe", "feppml"]),

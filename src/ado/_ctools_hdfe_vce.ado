@@ -1,4 +1,4 @@
-*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
+*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
 *! vce() of the HDFE estimators.
 * _ctools_hdfe_vce, spec(string) touse(varname) cmd(name)
 *

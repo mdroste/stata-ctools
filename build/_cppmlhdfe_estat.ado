@@ -1,4 +1,4 @@
-*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
+*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
 * estat after cppmlhdfe, named in e(estat_cmd), with the subcommands and
 * conventions of ppmlhdfe's (reghdfe's) estat: summarize, vce, and ic with
 * e(df_m) + 1 degrees of freedom.

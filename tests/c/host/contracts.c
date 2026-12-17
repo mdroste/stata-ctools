@@ -15,7 +15,7 @@
 #include "ctools_ols.h"
 static ST_plugin mock;
 ST_plugin *_stata_ = &mock;
-static int freed[32];
+static int freed[64];
 void cmerge_cleanup_cache(void) { freed[CTOOLS_CMD_CMERGE]++; }
 void cimport_cleanup_cache(void) { freed[CTOOLS_CMD_CIMPORT]++; }
 void cio_cleanup(void) { freed[CTOOLS_CMD_CIO]++; }
@@ -36,6 +36,8 @@ static const ctools_command_descriptor sorter={"csort",CTOOLS_CMD_CSORT,NULL,cso
 void cencode_cleanup_state(void) { freed[CTOOLS_CMD_CENCODE]++; }
 void cdecode_cleanup_state(void) { freed[CTOOLS_CMD_CDECODE]++; }
 static const ctools_command_descriptor encoder={"cencode",CTOOLS_CMD_CENCODE,NULL,cencode_cleanup_state};
+void cstatsby_cleanup_state(void) { freed[CTOOLS_CMD_CSTATSBY]++; }
+static const ctools_command_descriptor statsby={"cstatsby",CTOOLS_CMD_CSTATSBY,NULL,cstatsby_cleanup_state};
 static const ctools_command_descriptor decoder={"cdecode",CTOOLS_CMD_CDECODE,NULL,cdecode_cleanup_state};
 static void invoke(const ctools_command_descriptor *d,const char *phase,int rc) {
  assert(ctools_command_begin(d,phase)==0); ctools_command_finish(rc);
@@ -108,6 +110,24 @@ static void lifecycle(void) {
  assert(ctools_command_begin(&sorter,"put")==198);
  invoke(&sorter,"hold keyslocal",0); invoke(&sorter,"keyslocal",0);
  assert(ctools_command_begin(&sorter,"put")==198);
+ // cstatsby plan keeps the groups and results for rows (any number of
+ // calls) and store; store, a failure or any other call frees them, and rows
+ // and store need a plan.
+ ctools_command_reset();
+ int stats=freed[CTOOLS_CMD_CSTATSBY];
+ invoke(&statsby,"plan nby=1",0); invoke(&statsby,"rows",0); invoke(&statsby,"rows",0);
+ assert(freed[CTOOLS_CMD_CSTATSBY]==stats);
+ invoke(&statsby,"store",0); assert(freed[CTOOLS_CMD_CSTATSBY]==stats+1);
+ assert(ctools_command_begin(&statsby,"rows")==198);
+ assert(ctools_command_begin(&statsby,"store")==198);
+ invoke(&statsby,"plan nby=1",0); invoke(&statsby,"rows",459);
+ assert(ctools_command_begin(&statsby,"store")==198);
+ stats=freed[CTOOLS_CMD_CSTATSBY];
+ invoke(&statsby,"plan nby=1",0); invoke(&merge,"load_using",0);
+ assert(freed[CTOOLS_CMD_CSTATSBY]==stats+1);
+ assert(ctools_command_begin(&statsby,"store")==198);
+ invoke(&statsby,"plan nby=1",0); invoke(&statsby,"discard",0);
+ assert(ctools_command_begin(&statsby,"store")==198);
  // Qualifier snapshots are consumed once and invalidated by every other call.
  ctools_command_reset();
  invoke(&encoder,"sample",0); invoke(&encoder,"sample_store",0);

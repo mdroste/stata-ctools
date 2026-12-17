@@ -563,9 +563,12 @@ ST_retcode csample_main(const char *args) {
      * the last plugin variable, move the kept observations to the top, in
      * their order, so that the ado only truncates the dataset. Only for a
      * small sample: every kept observation crosses the plugin interface
-     * twice, where the ado's st_keepobsif() moves memory. */
+     * twice, where the ado's st_keepobsif() moves memory. On 20 variables
+     * (four strings; benchmarks/sampling.do) compaction was faster up to
+     * about 5% of 1M observations and 12% of 5M: keeping 0.1% of 5M took
+     * 57 ms against 89, keeping 20% 111 ms against 98. */
     if (ctools_parse_bool_option(args, "compact") && skip_if && keep_idx == SF_nvars() &&
-        kept > 0 && kept <= nobs / 4) {
+        kept > 0 && kept <= nobs / 10) {
         rc = csample_compact(kept, &compacted, &saved);
         if (rc) goto cleanup;
     }

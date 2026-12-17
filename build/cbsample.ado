@@ -1,4 +1,4 @@
-*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
+*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
 *! original: Stata's bsample (bsample.ado 2.0.8, January 17, 2025)
 *! original: see help cbsample for details
 
@@ -69,9 +69,11 @@ program define cbsample
 
     * A stratified draw with no eligible strata has zero weight. An empty
     * unstratified selection in nonempty data is an error instead.
-    * Without if, in, strata() and a resample size, the sample is every
-    * observation: there is no marker to fill and count.
-    if `"`if'`in'`strata'`n'"' == "" {
+    * Without if, in and strata(), and with no resample size or a number,
+    * the sample is every observation: there is no marker to fill and count
+    * (a resample size that is an expression is evaluated on the sample).
+    capture confirm number `n'
+    if `"`if'`in'`strata'"' == "" & (`"`n'"' == "" | !_rc) {
         local touse
         local nobs_sample = _N
     }
@@ -119,7 +121,7 @@ program define cbsample
     * Sizes that differ across strata are stored by stratum in a variable.
     tempvar nsampvar
     if `"`n_exp'"' == "" | `nobs_sample' == 0 local n = 0
-    else _cbsample_size n : `"`n_exp'"' `touse' "`strata'" `nsampvar' "`cluster'"
+    else _cbsample_size n : `"`n_exp'"' "`touse'" "`strata'" `nsampvar' "`cluster'"
     if `nobs_sample' == 0 {
         if "`strata'" == "" {
             * Without clusters bsample evaluates the size on the empty range
@@ -642,7 +644,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "7"
+    local __ado_protocol "8"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

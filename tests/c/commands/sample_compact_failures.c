@@ -101,11 +101,12 @@ int main(void) {
     host.nobs1=one; host.nobs2=twelve; host.nobs=twelve; host.nvars=three;
     host.isstrl=no; host.selobs=yes; host.scalsave=save;
     host.store=flag; host.safestore=flag; host.spouterr=message;
-    const char *args="3 0 count=2 seedhi=1 seedlo=2 skipif compact verbose";
+    /* One of the 12 rows: compaction keeps at most a tenth of the data */
+    const char *args="3 0 count=1 seedhi=1 seedlo=2 skipif compact verbose";
     reset(); assert(csample_main(args)==0);
     int publications=publishes;
-    assert(publications==16 && compacted==1 && payload[0]==5 && payload[1]==12);
-    assert(!strcmp(text[0],"row5") && !strcmp(text[1],"row12") && live==0);
+    assert(publications==16 && compacted==1 && payload[0]==12 && payload[1]==2);
+    assert(!strcmp(text[0],"row12") && !strcmp(text[1],"row2") && live==0);
     for (int failure=1;failure<=publications;failure++) {
         reset(); publish_at=failure;
         assert(csample_main(args)==459);

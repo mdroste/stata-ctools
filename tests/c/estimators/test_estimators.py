@@ -37,6 +37,23 @@ def test_cross_products_native(parallel):
         run_test(Path(tmp), 'cross_products_sorted_' + str(parallel), sorted_path, openmp=parallel)
 
 
+@PARALLEL
+def test_binary_engine_native(parallel):
+    """clogistic and cprobit's engine (binary_model.c) without Stata.
+
+    The per-row logit and probit terms against their definitions and derivatives in both
+    tails (completely determined rows zero, the probit series beyond -37), the gradient and
+    Hessian against differences of the log likelihood with dense and structured (by-level)
+    designs that must agree, the Newton iteration against an independent plain Newton,
+    iterate(0) and a tighter stopping rule, the perfect-prediction rules (a term that predicts
+    one outcome, a subsample kept, separation, a constant term skipped, indicators by level),
+    the collinearity rule (the later term omitted, the constant, the gray zone) and the
+    Cholesky inverse, serially and with OpenMP.
+    """
+    with tempfile.TemporaryDirectory(prefix='ctools-binary-') as tmp:
+        run_test(Path(tmp), 'binary_engine_' + str(parallel), harness('binary_engine'), openmp=parallel)
+
+
 def run_asan(prefix, program, **tail):
     """-O1 -g under ASan and UBSan, with -lm on every platform."""
     flags = ["-std=c11", "-O1", "-g", "-fno-fast-math", "-fno-omit-frame-pointer",

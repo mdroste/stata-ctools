@@ -1,4 +1,4 @@
-*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
+*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
 *! Bootstrap options and Stata-RNG draws of the HDFE estimators.
 * Design: docs/development/REGRESSION.md, "Bootstrap for the HDFE estimators".
 *

@@ -1,4 +1,4 @@
-*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
+*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
 *! ctools: estimated terms and base/omitted placeholders of an fvexpand-ed list
 * names() is an fvexpand result. A term is a placeholder, not estimated, only
 * when every #-component carries a base (b.) or omitted (o.) marker:

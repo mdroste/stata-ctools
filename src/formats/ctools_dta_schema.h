@@ -67,6 +67,11 @@ typedef struct
 typedef struct
 {
     int release; /* 118 or 119 */
+    /* As read from a file (ctools_dta_schema_write ignores them): the number
+     * of observations, where the first observation's record starts and
+     * where the strls section starts (the records end 7 bytes before it,
+     * at </data>). */
+    uint64_t nobs, data_offset, strls_offset;
     size_t nvars;
     ctools_dta_schema_var *vars; /* owned [nvars] */
     size_t nsort;

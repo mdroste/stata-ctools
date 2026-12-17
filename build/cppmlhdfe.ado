@@ -1,4 +1,4 @@
-*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
+*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
 *! original: ppmlhdfe 2.3.3 (November 2, 2025) by Sergio Correia, Paulo Guimarães, and Thomas Zylkin
 *! original: see help cppmlhdfe for details
 
@@ -3008,7 +3008,7 @@ end
 
 * ctools: ereturn post with buildfvinfo, on a few rows when that gives the same results
 * _ctools_fvpost_setup <terms>, stub(name) names(#) varlist(string)
-* _ctools_fvpost <b> <V>, touse(varname) stub(name) [terms(string) depname() obs()]
+* _ctools_fvpost <b> <V>, touse(varname) stub(name) [terms(string) depname() obs() cns(name)]
 *
 * ereturn post's buildfvinfo computes the estimability matrix H (get(H),
 * which margins checks) and the factor-variable information (empty cells,
@@ -3045,7 +3045,8 @@ end
 * the kept columns and integers elsewhere (exact combinations; with all
 * cells there, those are the whole sample's). Otherwise, or when the frame
 * post fails, it posts on the whole sample. b and V are consumed, as by
-* ereturn post.
+* ereturn post; cns() names a constraint matrix posted with them (ereturn
+* post b V Cns), also consumed.
 program define _ctools_fvpost_setup
     version 14.1
     syntax anything(name=terms), STUB(name) NAMES(integer) [VARLIST(string)]
@@ -3071,7 +3072,7 @@ end
 program define _ctools_fvpost, eclass
     version 14.1
     syntax namelist(min=2 max=2), TOUSE(name) STUB(name) ///
-        [TERMS(string) DEPname(string) OBS(string)]
+        [TERMS(string) DEPname(string) OBS(string) CNS(name)]
     gettoken b V : namelist
     local V : list retokenize V
     local opts
@@ -3080,13 +3081,18 @@ program define _ctools_fvpost, eclass
     local n 0
     capture local n = scalar(`stub'_nhrows)
     if !(`n' > 0 & `n' < .) {
-        ereturn post `b' `V', buildfvinfo esample(`touse') `opts'
+        ereturn post `b' `V' `cns', buildfvinfo esample(`touse') `opts'
         exit
     }
-    tempname b0 V0 fr H rhold
+    tempname b0 V0 C0 fr H rhold
     tempvar s
     matrix `b0' = `b'
     matrix `V0' = `V'
+    local cns0
+    if "`cns'" != "" {
+        matrix `C0' = `cns'
+        local cns0 `C0'
+    }
     * (r() as the caller left it)
     _return hold `rhold'
     * the variables e(b) names
@@ -3099,7 +3105,7 @@ program define _ctools_fvpost, eclass
         frame `fr' {
             mata: _ctools_fvh_put("`hvars'")
             generate byte `s' = 1
-            ereturn post `b' `V', buildfvinfo esample(`s') `opts'
+            ereturn post `b' `V' `cns', buildfvinfo esample(`s') `opts'
         }
     }
     local rc = _rc
@@ -3126,7 +3132,7 @@ program define _ctools_fvpost, eclass
         local touse `again'
     }
     else _return restore `rhold'
-    ereturn post `b0' `V0', buildfvinfo esample(`touse') `opts'
+    ereturn post `b0' `V0' `cns0', buildfvinfo esample(`touse') `opts'
 end
 
 capture mata: mata drop _ctools_fvh_parse()
@@ -4652,7 +4658,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "7"
+    local __ado_protocol "8"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

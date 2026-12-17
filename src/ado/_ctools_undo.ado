@@ -1,4 +1,4 @@
-*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
+*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
 *! Exact undo of a ctools wrapper's changes without a dataset snapshot.
 * The wrappers that use it only add observations and variables at the end of
 * the dataset, add value labels and _dta characteristics or notes, change

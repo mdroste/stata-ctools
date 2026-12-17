@@ -1,4 +1,4 @@
-*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
+*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
 *! ctools: an absorb() list names variables that exist
 * _ctools_absorb_check terms: the base variables of absorb() terms (i.x,
 * x#y, id##c.(x z), newvar=term) must exist, so that a misspelled name is an

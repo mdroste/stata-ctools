@@ -56,16 +56,19 @@ not accepted. Follow a command link for its detailed differences.
 | [cexport](commands/cexport.md) | export | — | Parquet support; see [file-format compatibility](IO_PARITY.md) for conversions and metadata. |
 | [cdistinct](commands/cdistinct.md) | distinct | — | Follows version 1.4.3; SSC distributes 1.2.1. With `in`, every variable uses the same observations. |
 | [cegen](commands/cegen.md) | egen | — | Grouped sums and ties use observation order. Unsupported functions and long strings fall back to `egen`; see the guide for numerical limits. |
+| [cgenerate](commands/cgenerate.md) | generate | — | Expressions outside its C grammar, `strL` results and small datasets (below 50,000 to 300,000 observations, by statement) run `generate`. |
 | [creplace](commands/creplace.md) | replace | — | Exploratory. Accelerates supported expressions on large datasets; other cases run `replace`. |
 | [chdfe](commands/chdfe.md) | hdfe | aw/fw/pw | Supports categorical effects and slopes. Solver iteration counts can differ. |
 | [csort](commands/csort.md) | sort | — | Stable by default. `in` ranges and datasets containing `strL` use `sort, stable`. Replaces the caller's `r()` unless `compat(sort)` is requested. |
 | [cmerge](commands/cmerge.md) | merge | — | Keys must have matching string/numeric types, even with `force`. Failed `assert()` leaves the merged data in memory. |
+| [cappend](commands/cappend.md) | append | — | Same result, messages and return codes. A failure leaves the data in memory as they were, where `append` keeps the files appended before the error. Files with `strL`s, older formats, URLs and small files use `append`. |
 | [cjoinby](commands/cjoinby.md) | joinby | — | Pairs follow master order, then using order. Keys cannot be `strL`. |
 | [cfuzzyjoin](commands/cfuzzyjoin.md) | reclink / matchit / strgroup | — | `match` and `link` compare full text. Use `longtext` for grouping beyond 2,045 bytes. Duplicate pairing, ties, and blank trimming have documented differences. |
 | [creshape](commands/creshape.md) | reshape | — | `favor()` records the method. `compat(reshape)` uses it. The default plugin path avoids the file-backed method. |
 | [csql](commands/csql.md) | New command | — | SQL numeric missing values become `NULL` and return as `.`. SQL names ignore case; check integer and metadata limits. |
 | [cineq](commands/cineq.md) | ineqdeco / ineqdec0 | aw/fw/pw/iw | `by()` gives separate estimates unless a reference mode requests decomposition. `bygroup()` always requests decomposition. |
 | [ccollapse](commands/ccollapse.md) | collapse | aw/fw/pw/iw | Summation and weighted-percentile boundaries can differ through rounding. `strL` sources or groups use `collapse`. |
+| [cstatsby](commands/cstatsby.md) | statsby | aw/fw/iw | Needs Stata 16 (frames); earlier versions, `noisily`, `trace`, no `by()` and commands that read observations by number use `statsby`. Each group's command runs on a copy of its observations; a command that changes them stops with error 459. |
 | [csample](commands/csample.md) | sample | — | The fast draw retains input order within groups. `compat(sample)` reproduces the reference draw and subsequent RNG state. |
 | [cbsample](commands/cbsample.md) | bsample | — | Draws and row order can differ even with `weight()`. Use `compat(bsample)` for replication. |
 | [cencode](commands/cencode.md) | encode | — | Accepts multiple variables and `replace`; adds `r(N_unique)` and `r(N_vars)`. |
@@ -84,6 +87,8 @@ not accepted. Follow a command link for its detailed differences.
 | [cppmlhdfe](commands/cppmlhdfe.md) | ppmlhdfe | aw/fw/pw | Adds bootstrap and spatial HAC inference. Extreme offsets and exposures can produce rounding differences. |
 | [cqreg](commands/cqreg.md) | qreg | fw/iw/pw | `iterate()` limits each interior-point solve. Version 12 and earlier use historical `qreg`, including analytic weights. Negative iweights and `absorb()` are unavailable. |
 | [cregress](commands/cregress.md) | regress / areg | aw/fw/iw/pw | Experimental. HAC, multiway clusters and HC2/HC3 with clusters or `dfadjust` run `regress`; more than one absorbed effect runs `creghdfe`. `suest` does not accept its results. |
+| [clogistic](commands/clogistic.md) | logit | fw/iw/pw | Posts `e(cmd)` `logit`. `from()`, `technique()`, `constraints()` and multiway clusters run `logit`. Where `logit`'s last step is below the rounding of its log likelihood, estimates can differ by about 1e-7 standard errors. |
+| [cprobit](commands/cprobit.md) | probit | fw/iw/pw | As `clogistic`, with `probit`. |
 | [cpsmatch](commands/cpsmatch.md) | psmatch2 | — | Follows version 4.1.0. Tied-neighbor matching and some error cases differ; see below. |
 
 ## cpsmatch matching
@@ -108,9 +113,10 @@ or binary data, but some commands reject those values or use Stata to process th
 
 | Command or role | `strL` behavior |
 | --- | --- |
-| `cencode`, `cdecode`, `csplit`, `cmerge`, `creshape`, `csort` | Use Stata commands where the plugin cannot process the strings. See the command guide for restrictions. |
+| `cencode`, `cdecode`, `csplit`, `cmerge`, `cappend`, `creshape`, `csort` | Use Stata commands where the plugin cannot process the strings. See the command guide for restrictions. |
 | `cegen` | Passes unsupported string operations and values longer than 2,045 bytes to `egen`. |
 | `ccollapse` | Calls `collapse` for `strL` source or grouping variables. |
+| `cstatsby` | Calls `statsby` for a `strL` `by()` variable. |
 | `cfuzzyjoin` matching variables | `match` and `link` read full text. For `group` specify `longtext` above 2,045 bytes. Binary matching values cause an error. |
 | `chdfe` grouping keys | Text must fit within 2,045 bytes. |
 | `cgeonear` identifiers | The plugin requires fixed width. `compat(geonear)` accepts `strL` neighbor IDs. |
@@ -128,8 +134,8 @@ with more than 2,147,483,647 rows can exceed that limit even with a small
 fits. The installed Stata edition, host memory and file formats impose
 separate limits.
 
-- `csort`, `csplit`, `ctsfill`, `creshape`, `cqreg`, `cregress` and `cdistinct` can use
-  the original command for oversized input. Use original syntax for this
+- `csort`, `csplit`, `ctsfill`, `creshape`, `cqreg`, `cregress`, `cgenerate`, `cstatsby`, `clogistic`, `cprobit`, `cdistinct` and
+  `cappend` can use the original command for oversized input. Use original syntax for this
   fallback. `cencode` supports one source and `generate()`. `cdestring`
   requires an unqualified call.
 - Use `compat(sample)`, `compat(bsample)`, `compat(merge)`, `compat(joinby)`,

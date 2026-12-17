@@ -611,7 +611,8 @@ program define _csample_compact_case
     else test_fail "`testname'" "same=`same' intact=`intact' flagged=`flagged' moved=`moved' N=`=_N' sortedby=`sorted'"
 end
 _csample_compact_case, cmd(csample 5) testname("compact: 5 percent")
-_csample_compact_case, cmd(csample 25) testname("compact: 25 percent")
+_csample_compact_case, cmd(csample 10) testname("compact: 10 percent")
+_csample_compact_case, cmd(csample 11) testname("compact: not above 10 percent") nocompact
 _csample_compact_case, cmd(csample 40, count) testname("compact: count")
 _csample_compact_case, cmd(csample 10, by(g)) testname("compact: by()")
 _csample_compact_case, cmd(csample 60) testname("compact: not for a large sample") nocompact

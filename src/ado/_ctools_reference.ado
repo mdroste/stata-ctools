@@ -1,4 +1,4 @@
-*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
+*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
 *! Narrow delegation of unsupported reference options; no work on native paths
 program define _ctools_reference
     version 14.1

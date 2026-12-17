@@ -3,6 +3,7 @@
 [Developer guide](README.md) · [Style](STYLE.md)
 
 - [OLS and Regression Functions](#ols-and-regression-functions)
+- [Binary outcomes: clogistic and cprobit](#binary-outcomes-clogistic-and-cprobit)
 - [Bootstrap for the HDFE estimators](#bootstrap-for-the-hdfe-estimators)
 
 ## OLS and Regression Functions
@@ -247,6 +248,53 @@ missing-valued outputs with Mata's `st_addvar()`, whose missing fill must stay:
 skipping it would leave excluded rows undefined. Clock laps reuse the
 registered clock plugin; estimator loading still checks the plugin's identity
 and protocol.
+
+---
+
+## Binary outcomes: clogistic and cprobit
+
+`clogistic` and `cprobit` share one engine, `src/binary/binary_model.{h,c}`
+(no SPI; `tests/c/estimators/binary_engine.c` runs it alone), and one adapter,
+`src/binary/binary_impl.c`. The ado side is `src/ado/_ctools_binary.ado`,
+inlined into both wrappers; they post `e(cmd)` `logit` or `probit`, so
+Stata's own `logit_p`, `probit_p`, `logit_estat`, `probit_estat`, `lroc`,
+`lsens` and replay serve the results, and `e(ctools_cmd)` names the ctools
+command.
+
+The results reproduce `logit` and `probit` to their last digits because the
+engine follows `ml`'s path, not only its maximum: `ml` stops some 1e-6
+standard errors from the maximum, so a fit converged further agrees only to
+about six digits. What the path depends on:
+
+- `_rmcoll`'s checks (the plugin's for plain, `i.`, `ib#.` and `ibn.` terms;
+  `_rmcoll` itself, called as `logit` calls it, for other factor-variable
+  forms, whose kept terms the plugin then fits with `asis`): the outcome must
+  vary; the perfect-prediction rules
+  of `_binperfect`, screened over the terms in order (constant terms
+  skipped, base levels included), restarting after each; then collinearity
+  in order with the constant first, a pivot below 1e-9 of the term's raw
+  weighted sum of squares omitting the term (pivots within a factor of four
+  of that bound go to Stata).
+- The start: `logit(n1/N)` or `invnormal(n1/N)`, less the offset's
+  unweighted sum over the weights' sum rounded to an integer.
+- The evaluator: observations whose linear prediction is beyond 18 (logit)
+  or 6 (probit) on their own side have zero log likelihood, score and
+  Hessian weight; the log likelihood is a compensated sum (`ml` takes a
+  quad-precision sum: with a plain sum the step search's comparisons differ
+  from `ml`'s on about one bootstrap replicate in 25).
+- The step: the Newton step; if it lowers the log likelihood, halved up to
+  60 times (then no step); otherwise continued by 1/8, 1/4, ... of it while
+  the log likelihood rises. A change below 64 machine epsilons of the log
+  likelihood counts as none, where `ml` follows its rounding.
+- Convergence: `mreldif(b, b_prev) <= tolerance()` or
+  `reldif(ll, ll_prev) <= ltolerance()`, and `g H^-1 g' < nrtolerance()`.
+
+A negative Hessian whose relative pivot is below 4e-9 (`ml` calls it not
+concave below about 1e-9 and steps otherwise), or a final one below 1e-6
+(fewer than seven digits in its inverse), leaves the fit to Stata. The
+reference cases are in `tests/stata/commands/clogistic/` and
+`tests/stata/commands/cprobit/` (`parity`, `perfect_prediction`,
+`display`, which compares the printed output line by line).
 
 ---
 

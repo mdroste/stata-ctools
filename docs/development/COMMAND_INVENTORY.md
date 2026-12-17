@@ -16,12 +16,15 @@ by the package and validation inventories.
 | `civreghdfe` | `CTOOLS_CMD_CIVREGHDFE` | `civreghdfe_main` | `civreghdfe_cleanup_state` |
 | `cqreg` | `CTOOLS_CMD_CQREG` | `cqreg_main` | `NULL` |
 | `cregress` | `CTOOLS_CMD_CREGRESS` | `cregress_main` | `cregress_cleanup_state` |
+| `clogistic` | `CTOOLS_CMD_CBINARY` | `clogistic_main` | `cbinary_cleanup_state` |
+| `cprobit` | `CTOOLS_CMD_CBINARY` | `cprobit_main` | `cbinary_cleanup_state` |
 | `cbinscatter` | `CTOOLS_CMD_CBINSCATTER` | `cbinscatter_main` | `NULL` |
 | `cencode` | `CTOOLS_CMD_CENCODE` | `cencode_main` | `cencode_cleanup_state` |
 | `cdecode` | `CTOOLS_CMD_CDECODE` | `cdecode_main` | `cdecode_cleanup_state` |
 | `cwinsor` | `CTOOLS_CMD_CWINSOR` | `cwinsor_main` | `cwinsor_cleanup_state` |
 | `cdestring` | `CTOOLS_CMD_CDESTRING` | `cdestring_main` | `cdestring_cleanup_state` |
 | `creplace` | `CTOOLS_CMD_OTHER` | `creplace_main` | `NULL` |
+| `cgenerate` | `CTOOLS_CMD_CGENERATE` | `cgenerate_main` | `cgenerate_cleanup_state` |
 | `csample` | `CTOOLS_CMD_CSAMPLE` | `csample_main` | `NULL` |
 | `cbsample` | `CTOOLS_CMD_CBSAMPLE` | `cbsample_main` | `NULL` |
 | `crangestat` | `CTOOLS_CMD_CRANGESTAT` | `crangestat_main` | `NULL` |
@@ -48,4 +51,6 @@ by the package and validation inventories.
 | `cgeonear` | `CTOOLS_CMD_CGEONEAR` | `cgeonear_main` | `cgeonear_cleanup_state` |
 | `cineq` | `CTOOLS_CMD_CINEQ` | `cineq_main` | `cineq_cleanup_state` |
 | `ctsfill` | `CTOOLS_CMD_CTSFILL` | `ctsfill_main` | `ctsfill_cleanup_state` |
+| `cstatsby` | `CTOOLS_CMD_CSTATSBY` | `cstatsby_main` | `cstatsby_cleanup_state` |
+| `cappend` | `CTOOLS_CMD_CAPPEND` | `cappend_main` | `NULL` |
 | `dta` | `CTOOLS_CMD_OTHER` | `ctools_dta_main` | `NULL` |

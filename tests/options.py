@@ -258,6 +258,81 @@ for vce in ["", "vce(robust)", "vce(cluster g) noabsorbtest", "vce(cluster h)"]:
         scalars="df_m df_r F r2 r2_a rmse rss tss df_a rank",
     )
 
+# clogistic against logit and cprobit against probit, on the binary treat.
+# The ml options clogistic leaves to logit (difficult, technique()) run logit
+# itself (the same call on both sides).
+for cmd, ref, extra in [("clogistic", "logit", ["or"]), ("cprobit", "probit", [])]:
+    bin_opts = [
+        "",
+        "vce(robust)",
+        "robust",
+        "cluster(g)",
+        "vce(cluster g)",
+        "vce(opg)",
+        "vce(oim)",
+        "noconstant",
+        "offset(z2)",
+        "asis",
+        "level(90) nolog",
+        "nocoef",
+        "noheader notable",
+        "iterate(2) nowarning",
+        "tolerance(1e-4) ltolerance(1e-5)",
+        "nrtolerance(1e-8)",
+        "nonrtolerance",
+        "log",
+        "threads(2) verbose",
+        f"compat({ref})",
+        "difficult",
+        "technique(bfgs)",
+        "grouped",
+    ] + extra
+    estimate(
+        cmd,
+        ref,
+        "treat x z",
+        bin_opts,
+        [o.replace("threads(2) verbose", "").replace(f"compat({ref})", "") for o in bin_opts],
+        [
+            "",
+            "vce",
+            "robust",
+            "cluster",
+            "vce",
+            "vce",
+            "vce",
+            "noconstant",
+            "offset",
+            "asis",
+            "level nolog",
+            "nocoef",
+            "noheader notable",
+            "iterate nowarning",
+            "tolerance ltolerance",
+            "nrtolerance",
+            "nonrtolerance",
+            "log",
+            "threads verbose",
+            "compat",
+            "difficult",
+            "technique",
+            "grouped",
+        ]
+        + extra,
+        predict="pr xb stdp",
+        scalars="ll ll_0 chi2 df_m rank ic converged N_cdf N_cds",
+    )
+    for weight in ["fw=fw", "pw=w", "iw=w"]:
+        estimate(
+            cmd,
+            ref,
+            f"treat x z i.g [{weight}]",
+            ["", "vce(cluster h)"],
+            names=["", "vce"],
+            predict="pr xb",
+            scalars="ll chi2 df_m rank ic",
+        )
+
 olsopts = [
     "absorb(g)",
     "absorb(g h)",
@@ -1003,6 +1078,41 @@ case(
     "replace y = x / 3 if x < ., nopromote",
     "creplace y = x / 3 if x < ., nopromote",
 )
+# cgenerate against generate, in C on the 600-row fixture (the validation hook
+# CTOOLS_cgenerate_route c skips the size crossover).
+cgenerate_setup = "global CTOOLS_cgenerate_route c"
+for opt in ["before(y)", "after(g)"]:
+    case(
+        "cgenerate",
+        f"generate {opt}",
+        opt.split("(")[0],
+        f"generate double v = x * 2 + 1 if g > 3, {opt}",
+        f"cgenerate double v = x * 2 + 1 if g > 3, {opt}",
+        setup=cgenerate_setup,
+    )
+    case(
+        "cgenerate",
+        f"generate string {opt}",
+        opt.split("(")[0],
+        f'generate v = s + "-", {opt}',
+        f'cgenerate v = s + "-", {opt}',
+        setup=cgenerate_setup,
+    )
+case(
+    "cgenerate",
+    "generate threads verbose",
+    "threads verbose",
+    "by group: generate v = sum(x) / _n",
+    "by group: cgenerate v = sum(x) / _n, threads(2) verbose",
+    setup=cgenerate_setup + "\nsort group id",
+)
+case(
+    "cgenerate",
+    "generate compat",
+    "compat",
+    "generate v = ln(abs(y))",
+    "cgenerate v = ln(abs(y)), compat(generate)",
+)
 
 for cmd, ref in [("creghdfe", "reghdfe"), ("civreghdfe", "ivreghdfe")]:
     lhs = "y x z" if cmd == "creghdfe" else "y x (endog=z z2)"
@@ -1353,6 +1463,107 @@ for opt in ["", "full"]:
 case("ctsfill", "restore with nothing held", "restore",
      "capture assert 1", "capture ctsfill, restore", setup=tsfill_setup)
 
+# cstatsby against statsby: regress, summarize and count run in the plugin,
+# other commands in a work frame per group. The result datasets are compared;
+# with saving() the data statsby leaves in memory, sorted by id (its sort puts
+# tied observations in a random order). Results are doubles where float
+# storage could round two equal results to neighbouring floats.
+for qualifier, weight in [("", ""), ("if x > -1", ""), ("", "[aw=w]")]:
+    case(
+        "cstatsby",
+        f"statsby regress {qualifier} {weight}",
+        "by clear double threads verbose",
+        f"statsby _b _se e(N) e(r2), by(g) clear double: regress y x z {weight} {qualifier}",
+        f"cstatsby _b _se e(N) e(r2), by(g) clear double threads(2) verbose: regress y x z {weight} {qualifier}",
+    )
+for opt, cmd in [
+    ("total", "count"),
+    ("subsets double", "summarize y, detail"),
+    ("forcedrop double", "summarize y"),
+    ("nolegend", "count if x > 0"),
+    ("level(90) double", "regress y x"),
+    ("basepop(x > 0) double", "regress y x"),
+    ("double", "ci means y"),
+    ("trace", "count"),
+]:
+    exps = "_b" if cmd.startswith("regress") else ""
+    case(
+        "cstatsby",
+        f"statsby {opt} {cmd}",
+        opt.replace("(90)", "").replace("(x > 0)", ""),
+        f"statsby {exps}, by(group) clear {opt}: {cmd}",
+        f"cstatsby {exps}, by(group) clear {opt}: {cmd}",
+    )
+case(
+    "cstatsby",
+    "statsby force svy",
+    "force double",
+    "statsby _b, by(group) clear force double: svy: mean y",
+    "cstatsby _b, by(group) clear force double: svy: mean y",
+    setup="svyset _n",
+)
+case(
+    "cstatsby",
+    "statsby saving",
+    "saving",
+    'statsby, by(g) saving("temp/options_statsby_ref", replace): summarize y',
+    'cstatsby, by(g) saving("temp/options_statsby_new", replace): summarize y',
+    sortby="id",
+)
+case(
+    "cstatsby",
+    "statsby compat",
+    "compat",
+    "statsby _b, by(g) clear double: regress y x",
+    "cstatsby _b, by(g) clear double compat(statsby): regress y x",
+)
+# cappend against append: the using file holds most of the fixture's
+# variables, one of them widened (g), one new (extra), a value label, a note
+# and a characteristic; a second file holds y as a string for force. The
+# hook keeps these small files on the plugin (help cappend: small files go
+# to append).
+append_setup = """tempfile usingdata stringdata
+global CTOOLS_cappend_route any
+preserve
+keep id g s y group
+recast double g
+replace y=y+1
+gen double extra=id/3
+label define using_groups 0 "from using" 5 "five"
+label values group using_groups
+notes y: using note
+char y[source] using
+save `usingdata'
+tostring y, replace force
+save `stringdata'
+restore"""
+for opt in ["", "generate(src)", "keep(id y extra)", "nolabel", "nonotes", "nolabel nonotes keep(g s)"]:
+    case(
+        "cappend",
+        f"append {opt}",
+        "generate keep nolabel nonotes threads verbose",
+        f'append using "`usingdata\'" "`usingdata\'", {opt}',
+        f'cappend using "`usingdata\'" "`usingdata\'", {opt} threads(2) verbose',
+        setup=append_setup,
+    )
+case(
+    "cappend",
+    "append force",
+    "force",
+    'append using "`usingdata\'" "`stringdata\'", force',
+    'cappend using "`usingdata\'" "`stringdata\'", force',
+    setup=append_setup,
+)
+for opt in ["snapshot", "fast", "compat(append)"]:
+    case(
+        "cappend",
+        f"append {opt}",
+        opt.split("(")[0],
+        'append using "`usingdata\'", generate(src)',
+        f'cappend using "`usingdata\'", generate(src) {opt}',
+        setup=append_setup,
+    )
+
 # Audit public option declarations against executable differential cases.
 #
 # This is an inventory gate, not a claim that a passing call proves equivalence.
@@ -1389,7 +1600,12 @@ def inventory(root=ROOT):
                 pass
             elif path.stem == "cmerge" and program == "_cmerge_mode":
                 pass
+            elif path.stem == "cappend" and program == "_cappend_mode":
+                pass
             elif path.stem == "cimport" and program in ("_cimport_dispatch", "_cimport_parquet"):
+                pass
+            # clogistic and cprobit parse in their shared helper, inlined
+            elif path.stem in ("clogistic", "cprobit") and program == "_ctools_binary":
                 pass
             elif program not in (path.stem, path.stem + "_excel", "_" + path.stem + "_impl"):
                 continue
@@ -1410,8 +1626,9 @@ def inventory(root=ROOT):
                 opts[token.lower()] = token
         if path.stem == "cbsample":
             opts["weight"] = "weight"
-        # creg is cregress's short name: it passes its arguments on
-        if path.stem == "creg":
+        # creg and cgen are short names of cregress and cgenerate: they pass
+        # their arguments on
+        if path.stem in ("creg", "cgen"):
             continue
         if not opts:
             raise ValueError("public command has no audited syntax: " + str(path))

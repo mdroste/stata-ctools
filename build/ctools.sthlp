@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.6.0 20261212}{...}
+{* *! version 1.7.0 20261216}{...}
 {viewerjumpto "Syntax" "ctools##syntax"}{...}
 {viewerjumpto "Description" "ctools##description"}{...}
 {viewerjumpto "Options" "ctools##options"}{...}
@@ -182,12 +182,14 @@ in {cmd:r(threads_default)}.
 Stata's plugin interface can address at most 2,147,483,647 observations.
 Commands that check the size of the dataset before applying {cmd:if} or
 {cmd:in} require the entire input to fit. On larger datasets, {help cdecode},
-{help creplace}, {help ctsfill}, {help csort}, {help csplit}, {help creshape},
-{help cqreg} and {help cregress} can use Stata's own commands. {help cdistinct} requires
+{help cgenerate}, {help creplace}, {help ctsfill}, {help csort}, {help csplit}, {help creshape},
+{help cqreg}, {help cregress}, {help clogistic}, {help cprobit} and {help cstatsby} can use Stata's own commands. {help cdistinct} requires
 the installed {cmd:distinct}. {help cencode} can call {cmd:encode}
 with one source variable and {opt generate()}.
 {help cdestring} uses {cmd:destring} on these datasets when neither
-{cmd:if} nor {cmd:in} is specified.
+{cmd:if} nor {cmd:in} is specified. {help cappend} uses {cmd:append}
+when the data in memory already exceed the limit, and for a file that
+would take them past it.
 
 {pstd}
 Check the size of the result separately. The plugin in {help ctsfill}
@@ -208,11 +210,14 @@ need against Stata's matrix limit.
 {p2col:{help csql}}Query data and Parquet, CSV, JSON and .dta files with SQL (DuckDB){p_end}
 {p2col:{help cdistinct}}Report distinct values{p_end}
 {p2col:{help cegen}}Extensions to generate{p_end}
+{p2col:{help cgenerate}}Create variables ({cmd:generate}){p_end}
 {p2col:{help creplace}}Replace values (exploratory){p_end}
 {p2col:{help ccollapse}}Make dataset of summary statistics{p_end}
+{p2col:{help cstatsby}}Collect a command's results for each group{p_end}
 {p2col:{help chdfe}}Remove fixed effects from variables{p_end}
 {p2col:{help csort}}Sort dataset{p_end}
 {p2col:{help cmerge}}Merge (join) datasets{p_end}
+{p2col:{help cappend}}Append datasets{p_end}
 {p2col:{help cjoinby}}Form all pairwise combinations within groups{p_end}
 {p2col:{help creshape}}Convert data from wide to long form and vice versa{p_end}
 {p2col:{help cfuzzyjoin}}Fuzzy record linkage, similarity joins and groups of similar strings{p_end}
@@ -238,6 +243,8 @@ need against Stata's matrix limit.
 {p2col:{help cppmlhdfe}}PPML with multi-way fixed effects{p_end}
 {p2col:{help cqreg}}Quantile regression{p_end}
 {p2col:{help cregress}}Linear regression ({cmd:creg}){p_end}
+{p2col:{help clogistic}}Logistic regression, as {cmd:logit}{p_end}
+{p2col:{help cprobit}}Probit regression{p_end}
 {p2col:{help cpsmatch}}Propensity score matching{p_end}
 
 {pstd}
@@ -360,8 +367,12 @@ J. Cox{p_end}
 in){p_end}
 {p2col:{help creplace##acknowledgments:creplace}}Stata's {cmd:replace} (built
 in){p_end}
+{p2col:{help cgenerate##acknowledgments:cgenerate}}Stata's {cmd:generate}
+(built in){p_end}
 {p2col:{help cmerge##acknowledgments:cmerge}}Stata's {cmd:merge}
 ({cmd:merge.ado} 3.2.13, September 12, 2023){p_end}
+{p2col:{help cappend##acknowledgments:cappend}}Stata's {cmd:append}
+({cmd:append.ado} 1.0.2, April 23, 2020){p_end}
 {p2col:{help cjoinby##acknowledgments:cjoinby}}Stata's {cmd:joinby}
 ({cmd:joinby.ado} 2.1.0, December 22, 2022){p_end}
 {p2col:{help creshape##acknowledgments:creshape}}Stata's {cmd:reshape}
@@ -389,6 +400,12 @@ in){p_end}
 {p2col:{help cregress##acknowledgments:cregress}}Stata's {cmd:regress}
 ({cmd:regress.ado} 1.6.4, December 1, 2025); Stata's {cmd:areg}
 ({cmd:areg.ado} 2.6.5, January 7, 2026){p_end}
+{p2col:{help cstatsby##acknowledgments:cstatsby}}Stata's {cmd:statsby}
+({cmd:statsby.ado} 3.7.2, April 9, 2024){p_end}
+{p2col:{help clogistic##acknowledgments:clogistic}}Stata's {cmd:logit}
+({cmd:logit.ado} 11.3.1, June 25, 2020){p_end}
+{p2col:{help cprobit##acknowledgments:cprobit}}Stata's {cmd:probit}
+({cmd:probit.ado} 11.3.1, June 25, 2020){p_end}
 
 {pstd}
 {ul:New commands}
@@ -455,10 +472,11 @@ DuckDB inside Stata and does much of what {cmd:csql} does.{p_end}
 Online: {help cimport}, {help cexport}, {help csql}, {help csort}, {help cmerge}, {help cencode},
 {help cdecode}, {help cdestring}, {help csample}, {help cbsample}, {help cwinsor},
 {help cegen}, {help cineq},
-{help crangestat}, {help creghdfe}, {help civreghdfe}, {help cqreg}, {help cregress}, {help cpsmatch},
+{help crangestat}, {help creghdfe}, {help civreghdfe}, {help cqreg}, {help cregress}, {help clogistic},
+{help cprobit}, {help cpsmatch},
 {help cbinscatter}, {help cppmlhdfe}, {help cinterpolate}, {help csplit},
 {help crangejoin}, {help cgeonear}, {help cjoinby}, {help creshape}, {help cfuzzyjoin}, {help cdistinct}, {help chdfe},
-{help ccollapse}, {help creplace}, {help ctsfill}
+{help ccollapse}, {help cgenerate}, {help cstatsby}, {help creplace}, {help ctsfill}, {help cappend}
 {p_end}
 
 

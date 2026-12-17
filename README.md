@@ -9,7 +9,7 @@
 ```
 
 [![Build](https://github.com/mdroste/stata-ctools/actions/workflows/build.yml/badge.svg)](https://github.com/mdroste/stata-ctools/actions/workflows/build.yml)
-![Version](https://img.shields.io/badge/version-1.6.0-blue)
+![Version](https://img.shields.io/badge/version-1.7.0-blue)
 
 **Please report problems and suggestions on [Issues](https://github.com/mdroste/stata-ctools/issues).**
 
@@ -56,11 +56,14 @@ See [Attribution](docs/ATTRIBUTION.md) for authors and reference versions.
 | [`cexport`](docs/commands/cexport.md) | `export`<br>[`pq`](https://github.com/jrothbaum/stata_parquet_io)† | Export text, Excel, Parquet, dBase, SAS, SPSS and shapefiles |
 | [`csort`](docs/commands/csort.md) | `sort` | Sort the dataset |
 | [`cmerge`](docs/commands/cmerge.md) | `merge`<br>[`join`](https://github.com/sergiocorreia/ftools)† | Merge (join) datasets |
+| [`cappend`](docs/commands/cappend.md) | `append` | Append datasets on disk |
 | [`cjoinby`](docs/commands/cjoinby.md) | `joinby` | All pairwise combinations within groups |
 | [`crangejoin`](docs/commands/crangejoin.md) | [`rangejoin`](https://ideas.repec.org/c/boc/bocode/s458162.html) | Join observations within inclusive intervals |
 | [`creshape`](docs/commands/creshape.md) | `reshape`<br>[`greshape`](https://github.com/mcaceresb/gtools)† | Wide to long and back |
 | [`ccollapse`](docs/commands/ccollapse.md) | `collapse`<br>[`gcollapse`](https://github.com/mcaceresb/gtools)† | Dataset of summary statistics |
+| [`cstatsby`](docs/commands/cstatsby.md) | `statsby` | Collect a command's results for each group |
 | [`cegen`](docs/commands/cegen.md) | `egen`<br>[`gegen`](https://github.com/mcaceresb/gtools)† | Extensions to `generate` |
+| [`cgenerate`](docs/commands/cgenerate.md) | `generate` | Create a variable from an expression (`cgen`) |
 | [`creplace`](docs/commands/creplace.md) | `replace` | Replace values of a variable |
 | [`crangestat`](docs/commands/crangestat.md) | [`rangestat`](https://ideas.repec.org/c/boc/bocode/s458161.html) | Statistics over ranges of observations |
 | [`cdistinct`](docs/commands/cdistinct.md) | [`distinct`](https://doi.org/10.1177/1536867X231212454)<br>[`gdistinct`](https://github.com/mcaceresb/gtools)† | Report distinct values |
@@ -77,6 +80,8 @@ See [Attribution](docs/ATTRIBUTION.md) for authors and reference versions.
 | [`cbinscatter`](docs/commands/cbinscatter.md) | [`binscatter`](https://github.com/michaelstepner/binscatter)<br>`binscatter2`†<br>[`binsreg`](https://github.com/nppackages/binsreg) | Binned scatter plots |
 | [`cqreg`](docs/commands/cqreg.md) | `qreg` | Quantile regression |
 | [`cregress`](docs/commands/cregress.md) | `regress`<br>`areg` | Linear regression (`creg`); experimental |
+| [`clogistic`](docs/commands/clogistic.md) | `logit` | Logistic regression |
+| [`cprobit`](docs/commands/cprobit.md) | `probit` | Probit regression |
 | [`creghdfe`](docs/commands/creghdfe.md) | [`reghdfe`](https://github.com/sergiocorreia/reghdfe)<br>`fereg`†<br>[`xhdfe`](https://github.com/reisportela/xhdfe-xfe)† | OLS with multi-way fixed effects |
 | [`civreghdfe`](docs/commands/civreghdfe.md) | [`ivreghdfe`](https://github.com/sergiocorreia/ivreghdfe) | 2SLS/GMM with multi-way fixed effects |
 | [`cppmlhdfe`](docs/commands/cppmlhdfe.md) | [`ppmlhdfe`](https://github.com/sergiocorreia/ppmlhdfe)<br>`feppml`† | PPML with multi-way fixed effects |

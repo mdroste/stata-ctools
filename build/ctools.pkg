@@ -8,16 +8,20 @@ d
 d Included commands:
 d   csort           - Parallel sorting (IPS4o, radix, timsort, etc.)
 d   cmerge          - C-accelerated dataset merging
+d   cappend         - Append datasets on disk
 d   cimport         - Text, Excel, Parquet and binary statistical file import
 d   cexport         - Delimited text, Excel, Parquet and binary statistical file export
 d   creghdfe        - HDFE regression with CG solver
 d   civreghdfe      - IV/2SLS regression with HDFE
 d   cqreg           - Quantile regression with IPM solver
 d   cregress/creg   - Linear regression (regress), experimental
+d   clogistic       - Logistic regression (logit)
+d   cprobit         - Probit regression (probit)
 d   cbinscatter     - Binned scatter plots
 d   cencode/cdecode - Convert value labels
 d   cdestring       - Convert strings to numeric data
 d   creplace        - Exploratory acceleration of replace
+d   cgenerate/cgen  - Create variables (generate)
 d   csample/cbsample - Sampling and bootstrap draws
 d   cwinsor         - Winsorize or trim variables
 d   crangestat      - Range statistics
@@ -33,16 +37,17 @@ d   csql            - SQL queries on data and files, through DuckDB
 d   cdistinct       - Distinct value counts
 d   cegen           - Extensions to generate (egen functions)
 d   ccollapse       - Summary statistics by group
+d   cstatsby        - Collect a command's results for each group (statsby)
 d   cineq           - Inequality measures and distributional statistics
 d   cpsmatch        - Propensity score matching (ATT)
 d   cppmlhdfe       - PPML with high-dimensional fixed effects
 d   chdfe           - Partial out high-dimensional fixed effects
 d
-d Version: 1.6.0
+d Version: 1.7.0
 d
 d Requires: Stata 14.1 or later
 d
-d Distribution-Date: 20261212
+d Distribution-Date: 20261216
 
 f ctools.ado
 f ctools.sthlp
@@ -67,6 +72,10 @@ f cregress.ado
 f cregress.sthlp
 f cregress_p.ado
 f creg.ado
+f clogistic.ado
+f clogistic.sthlp
+f cprobit.ado
+f cprobit.sthlp
 f cbinscatter.ado
 f cbinscatter.sthlp
 f cbsample.ado
@@ -76,6 +85,9 @@ f cdecode.sthlp
 f cdestring.ado
 f creplace.ado
 f creplace.sthlp
+f cgenerate.ado
+f cgenerate.sthlp
+f cgen.ado
 f cdestring.sthlp
 f cencode.ado
 f cencode.sthlp
@@ -101,6 +113,8 @@ f crangejoin.ado
 f crangejoin.sthlp
 f cjoinby.ado
 f cjoinby.sthlp
+f cappend.ado
+f cappend.sthlp
 f creshape.ado
 f creshape.sthlp
 f cfuzzyjoin.ado
@@ -121,6 +135,8 @@ f cegen.ado
 f cegen.sthlp
 f ccollapse.ado
 f ccollapse.sthlp
+f cstatsby.ado
+f cstatsby.sthlp
 f cineq.ado
 f cineq.sthlp
 f chdfe.ado

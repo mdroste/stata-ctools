@@ -3712,5 +3712,17 @@
         }
       ]
     }
+  },
+  "cprobit": {
+    "or": {
+      "kind": "rejection",
+      "reason": "or is logit's: cprobit refuses it with r(198), as probit refuses an option it does not have.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cprobit/errors.do",
+          "anchor": "\"foreign mpg, or\""
+        }
+      ]
+    }
   }
 }

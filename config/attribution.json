@@ -570,6 +570,17 @@
       ]
     },
     {
+      "command": "cgenerate",
+      "intro": "`cgenerate` (and its short name `cgen`) replaces Stata's built-in `generate` and follows its syntax, results and error messages. Expressions in its grammar are evaluated in C; other expressions and small datasets run the installed `generate` under the caller's version.",
+      "originals": [
+        {
+          "name": "generate",
+          "kind": "builtin",
+          "authors": "StataCorp LLC"
+        }
+      ]
+    },
+    {
       "command": "cmerge",
       "intro": "`cmerge` reimplements `merge`, an official Stata command. It follows the syntax and results of `merge`.",
       "originals": [
@@ -582,6 +593,22 @@
           "header": "*! version 3.2.13  12sep2023",
           "file": "merge.ado",
           "sha256": "0f70fa2a4389d8b6956733e0a06e4e4f82d7a9709bee1d4f2c460dae42aa9ac1"
+        }
+      ]
+    },
+    {
+      "command": "cappend",
+      "intro": "`cappend` reimplements `append`, an official Stata command. It follows the syntax, results and error messages of `append`.",
+      "originals": [
+        {
+          "name": "append",
+          "kind": "official",
+          "authors": "StataCorp LLC",
+          "version": "1.0.2",
+          "date": "April 23, 2020",
+          "header": "*! version 1.0.2  23apr2020",
+          "file": "append.ado",
+          "sha256": "ea9f3eb2b9d2f691fefa5fd636ddf62cede6f54381afe5cea84e4dcc7f7ba56a"
         }
       ]
     },
@@ -919,6 +946,57 @@
           "header": "*! version 2.6.5  07jan2026",
           "file": "areg.ado",
           "sha256": "ebfe62f1243db6ce7912092e3625a7e270de0fc8390d6ca3ac74486edd2f4bb1"
+        }
+      ]
+    },
+    {
+      "command": "cstatsby",
+      "intro": "`cstatsby` reimplements `statsby`, an official Stata command. It follows the syntax, results, legend and error messages of `statsby`; its `threads()` option is a ctools extension, and `verbose` also displays a timing breakdown.",
+      "originals": [
+        {
+          "name": "statsby",
+          "kind": "official",
+          "authors": "StataCorp LLC",
+          "version": "3.7.2",
+          "date": "April 9, 2024",
+          "header": "*! version 3.7.2  09apr2024",
+          "file": "statsby.ado",
+          "sha256": "a6833fce0620d615df1a069ea964453c91e06c6a7ae09b38f4cc9bca4084f8fe"
+        }
+      ],
+      "credits": [
+        "`cstatsby` calls the prefix utilities that `statsby` calls (`_prefix_command`, `_prefix_explist`, `_prefix_expand`, `_prefix_legend`, `_prefix_saving`, `_get_dots_option`), so the result variables, their labels and the legend are those of `statsby`. The results of `count`, `summarize`, `regress` and `mean` follow those commands."
+      ]
+    },
+    {
+      "command": "clogistic",
+      "intro": "`clogistic` replaces `logit`, an official Stata command, and follows its syntax and results. The checks `logit` runs before it estimates (`_rmcoll`'s collinearity rule and perfect-prediction screen), the Newton-Raphson iteration `ml` runs for `logit`, and the oim, opg, robust and clustered covariances are implemented in ctools.",
+      "originals": [
+        {
+          "name": "logit",
+          "kind": "official",
+          "authors": "StataCorp LLC",
+          "version": "11.3.1",
+          "date": "June 25, 2020",
+          "header": "*! version 11.3.1  25jun2020",
+          "file": "logit.ado",
+          "sha256": "d8a3fde925fdca55c1c5530b613eb3c050860b740fdbd6e24986ebd240b55824"
+        }
+      ]
+    },
+    {
+      "command": "cprobit",
+      "intro": "`cprobit` replaces `probit`, an official Stata command, and follows its syntax and results. The checks `probit` runs before it estimates (`_rmcoll`'s collinearity rule and perfect-prediction screen), the Newton-Raphson iteration `ml` runs for `probit`, and the oim, opg, robust and clustered covariances are implemented in ctools.",
+      "originals": [
+        {
+          "name": "probit",
+          "kind": "official",
+          "authors": "StataCorp LLC",
+          "version": "11.3.1",
+          "date": "June 25, 2020",
+          "header": "*! version 11.3.1  25jun2020",
+          "file": "probit.ado",
+          "sha256": "34921cbf1c232ee13cf395a6ccb73a9fc3aec3b4ef1d8dd382076f869249cf68"
         }
       ]
     }

@@ -1,4 +1,4 @@
-*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
+*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
 *! Exploratory accelerator; unrecognized expressions run native replace.
 *! original: Stata's replace (built in)
 *! original: see help creplace for details
@@ -185,7 +185,7 @@ program define creplace, byable(onecall)
     * A loaded plugin can verify its identity without repeating path discovery.
     * Missing or incompatible plugins still use the shared loader diagnostics.
     * Stamped with the loader from config/release.json by sync_release.py.
-    local __ado_protocol "7"
+    local __ado_protocol "8"
     capture plugin call ctools_plugin, "version"
     if _rc | "`ctools_plugin_protocol'" != "`__ado_protocol'" {
         _ctools_load
@@ -259,7 +259,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "7"
+    local __ado_protocol "8"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

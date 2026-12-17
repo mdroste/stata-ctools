@@ -1110,13 +1110,13 @@ local oldmax = c(maxvar)
 set maxvar 2048
 set obs 12
 gen c = _n
-forvalues j = 1/2041 {
+forvalues j = 1/2042 {
     gen byte v`j' = 1
 }
 capture noisily {
     capture cbsample 6, cluster(c) idcluster(newid)
     local rc = _rc
-    assert `rc' == 900 & _N == 12 & c(k) == 2042
+    assert `rc' == 900 & _N == 12 & c(k) == 2043
     assert c == _n
     capture confirm variable newid
     assert _rc == 111

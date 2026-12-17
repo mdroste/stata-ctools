@@ -5,7 +5,8 @@
 ctools requires Stata 14.1 or later (plugin interface 3.0) on macOS 11 or later (Apple Silicon or Intel), Windows 10 or later (x86-64), or x86-64 Linux with glibc 2.17 or later (RHEL/CentOS 7 and newer). The OpenMP runtime is built into the plugin. See the [platform requirements](development/PLATFORMS.md) for details.
 
 The plugin supports at most 2,147,483,647 (2^31−1) observations. On larger
-datasets, `cdecode`, `creplace` and `ctsfill` can use Stata's own commands.
+datasets, `cdecode`, `cgenerate`, `creplace`, `ctsfill` and `cappend` can use Stata's own
+commands.
 See `help ctools` and each command's help for input and output limits.
 
 `csql` also requires a DuckDB shared library; `csql, install` downloads it.

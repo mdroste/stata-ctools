@@ -283,10 +283,21 @@ int ctools_command_begin(const ctools_command_descriptor *cmd, const char *args)
         if (!strcmp(op, "fitstart")) next_phase = 1;
         else if (!strcmp(op, "fitfinish")) required = 1;
         break;
+    case CTOOLS_CMD_CBINARY:
+        /* clogistic and cprobit: fitstart leaves the fit computing on a
+         * thread of its own for fitfinish; any other call joins and frees it */
+        if (!strcmp(op, "fitstart")) next_phase = 1;
+        else if (!strcmp(op, "fitfinish")) required = 1;
+        break;
     case CTOOLS_CMD_CSORT:
         /* hold keeps the sorted observations for put; any other call frees them */
         if (!strcmp(op, "hold")) next_phase = 1;
         else if (!strcmp(op, "put")) required = 1;
+        break;
+    case CTOOLS_CMD_CGENERATE:
+        /* eval keeps the values for store; any other call frees them */
+        if (!strcmp(op, "eval")) next_phase = 1;
+        else if (!strcmp(op, "store")) required = 1;
         break;
     case CTOOLS_CMD_CEGEN:
         /* compute keeps the result for store; any other call frees it */
@@ -329,6 +340,13 @@ int ctools_command_begin(const ctools_command_descriptor *cmd, const char *args)
         if (!strcmp(op, "plan")) next_phase = 1;
         else if (!strcmp(op, "write")) { required = 1; next_phase = 1; }
         else if (!strcmp(op, "fill") || !strcmp(op, "restore")) required = 1;
+        break;
+    case CTOOLS_CMD_CSTATSBY:
+        /* plan keeps the groups and results for rows and store; store
+         * frees them, and so does any other call */
+        if (!strcmp(op, "plan")) next_phase = 1;
+        else if (!strcmp(op, "rows")) { required = 1; next_phase = 1; }
+        else if (!strcmp(op, "store")) required = 1;
         break;
     case CTOOLS_CMD_CFUZZYJOIN:
         /* a weights file stays for the master or column call after it; the

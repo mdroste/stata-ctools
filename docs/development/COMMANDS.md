@@ -7,6 +7,8 @@
 - [SQL through DuckDB (csql)](#sql-through-duckdb-csql)
 - [Counting values and transforming fixed effects](#counting-values-and-transforming-fixed-effects)
 - [Reshaping](#reshaping)
+- [Results by group (cstatsby)](#results-by-group-cstatsby)
+- [Appending (cappend)](#appending-cappend)
 
 ## Interpolation, splitting, and interval joins
 
@@ -408,3 +410,188 @@ form is loaded and sized (`store`); `tests/stata/commands/creshape/` checks with
 with `reshape` in both directions on labelled, random and large datasets.
 `tests/stata/shared/plugin_wire_arguments.do` checks that `schema` and `store` are refused
 without a plan and that `clear` can be repeated.
+
+## Results by group (cstatsby)
+
+`cstatsby` (`build/cstatsby.ado`, `src/cstatsby/`) is `statsby` with two
+faster ways to run the groups. The ado follows statsby's `StatsBy` step by
+step and calls the same prefix utilities (`_prefix_command`,
+`_prefix_explist`, `_prefix_expand`, `_prefix_legend`, `_prefix_saving`,
+`_get_dots_option`), so names, labels, legend and messages are statsby's.
+
+### Plugin calls
+
+| Call | Requires | Does | Afterwards |
+|------|----------|------|------------|
+| `cstatsby plan nby=# nvar=# kind=# wtype=# nitems=# [ilen=#] ...` | — | Loads the by() variables, the command's variables, the weight and a 0/1 marker of the command's `if`/`in`; groups the observations statsby groups (`cc_group_rows`, every subset with `subsets`); with kind `count`, `summarize`, `regress` or `mean` computes every row of the result dataset (`cstatsby_stats.c`, percentiles through `cc_compute_quantiles`), with kind `none` only the groups | phase 1 |
+| `cstatsby rows` | phase 1 | Writes the observation numbers of the groups Stata runs, where each starts and its result row, into three variables of a frame the ado sizes | phase 1 |
+| `cstatsby store` | phase 1 | Writes the by() values, results and status of every row into the result frame | freed |
+| `cstatsby discard` | — | Frees everything | freed |
+
+`store` runs before any group's command: a user command may itself call the
+plugin, which frees whatever another command kept.
+
+### Routes
+
+- **Fast** (`_cstatsby_fastcmd`, `_cstatsby_known`, `_cstatsby_item`):
+  plain variable names and the expressions the plugin computes. The whole
+  sample stands for statsby's first call: `plan` sets `__cstatsby_ok` to 0
+  when that call would differ (a regressor regress would omit, a weight it
+  refuses), and the ado then takes the generic route. For `regress` and
+  `mean` the ado posts a placeholder `e(b)` (`_cstatsby_fakepost`) so that
+  `_prefix_expand` names the columns as after the real first call. Rows the
+  plugin cannot vouch for have status 2 and run in Stata; so does the last row
+  the plugin computed, which leaves `e()` as statsby does.
+- **Generic**: statsby's own first call, then `plan` with kind `none`. The
+  Mata loop `_cstatsby_loop` copies each group's observations (from the main
+  frame, by observation number) into a work frame made once with
+  `frame put ... in 1/1`, runs the command with `_stata()`, and evaluates the
+  expressions in the main frame. A command that changes a group's
+  observations or variables stops the run (r(459)).
+- **statsby**: the cases listed in the ado's header, decided before anything
+  is printed (`__cstatsby_redirect`).
+
+The result dataset is built in a frame and replaces the data with
+`frame rename`, as in `ccollapse`; with `saving()` it is saved and the data
+are sorted as statsby's `PostGroups` leaves them (`_cstatsby_resort`).
+Mata code switches frames with `frame change` (Stata's command): Mata's frame
+functions are not in Stata 14, where the ado file must still load.
+
+### Files
+
+| File | Role |
+|------|------|
+| `cstatsby_impl.c` | The plugin calls, the state, the samples of the result rows, weighted percentiles |
+| `cstatsby_stats.c` | `count`, `summarize`, `regress` and `mean` on one sample; regress sums fixed blocks of rows, in parallel for the whole sample and large groups |
+| `cstatsby_internal.h` | Items, statuses, the job and scratch shared by the two |
+
+### Validation
+
+`tests/stata/commands/cstatsby/` compares every result dataset with
+statsby's (names, types, formats, labels, sort order, `c(changed)`, values,
+`r()`, `e()`), the saved files and the data left with `saving()`, the
+printed output and the errors; `$CTOOLS_cstatsby_fault` (`plan`, `rows`,
+`store`, `groups`, `swap`) fails the call for `_ctools_rb_case`. With
+`$CTOOLS_cstatsby_report` set to 1, `$CTOOLS_cstatsby_route` names the route
+taken. `tests/c/commands/cstatsby_kernels.c` checks the kernels against
+long double references and the block sums across thread counts.
+
+## Appending (cappend)
+
+`cappend` (`src/cappend/`) adds observations, and sometimes variables, to the
+data in memory and changes nothing the data already hold, so it keeps no
+state in the plugin and needs no copy of the data for its undo. Every change
+of description (new variables, widened storage types, value labels, notes,
+characteristics, the sort marker, `c(changed)` and the messages about them)
+is made by `append` itself, on a file without observations; the plugin only
+reads observations from the files and writes them into the new rows.
+
+### Plugin calls
+
+| Call | Does |
+|------|------|
+| `cappend plan n0=# nobs=# nvars=# nwlen=#` | Reads the file's description (`ctools_dta_schema_read`; the name in `__cappend_path` resolved as `append` opens it: `.dta` added, a leading `~` from `__cappend_home`, URLs left to `append`); decides whether the plugin reads the file (format 118 or 119, little-endian, every record present, no `strL`, no variable of the local `__cappend_nowrite`, the size `describe using` reported). Returns `_cappend_route`, `_cappend_N`, `_cappend_names`, `_cappend_types` (codes), `_cappend_tnames` (type names), `_cappend_meta` (characteristics, or a value label the file attaches without defining it) and `_cappend_vlabs` (the value labels it defines and attaches, in its order) |
+| `cappend template ...` | As `plan`, then writes the template to `__cappend_tpl`: the description without observations and with the characteristic `ctools_cappend_src` on every variable. Only for a file that changes variables |
+| `cappend copy n=#` | Copies every observation of the first `n` variables of the varlist into the other `n`, made without filling them: one SPI read and write per cell, row tile by row tile, from several threads, without staging the columns. For the variables a file widens |
+| `cappend zero` | Writes 0 into every observation of the one variable of the varlist, the `generate()` marker made without filling it |
+| `cappend fill obs1=# nobs=# gen=# [nfiles=#]` | After `set obs`: reads the file's records in blocks of 64 to 512 KiB (at least 8 per thread) with positional reads, from several threads, and writes each tile of up to 256 rows variable by variable through the SPI; the varlist and the local `__cappend_cols` (or `all`) pair each variable with its file column, and `gen` > 0 writes the file number into the last variable. With `nfiles` > 1, one file after another: files that change no variable and hold the same variables (`__cappend_path1` ..., `__cappend_nobs`, `__cappend_gens`) |
+
+### The ado's part
+
+For each file, after `describe using` has checked them all (append's own
+messages and `r()`):
+
+```stata
+plugin call ctools_plugin, "cappend plan ..."      // route, names, types
+mata: _cappend_check(...)                          // changes nothing? widens what?
+plugin call ctools_plugin, "cappend template ..."  // unless it changes nothing
+_append using `"`tpl'"', `options'                 // every change but the observations
+mata: _cappend_kept(...)                           // the marker says which variables append kept
+set obs `=_N + N'
+plugin call ctools_plugin `vars' `generate', "cappend fill ..."
+```
+
+- **Kept variables.** `append` parses `keep()` as a varlist against the
+  using data (abbreviations, wildcards, ranges). Rather than parse it again,
+  the template carries `ctools_cappend_src` on every variable: `append`
+  copies a characteristic onto every variable it keeps, so the variables
+  that have it afterwards are exactly the kept ones, and it is then removed.
+- **No template.** A file whose variables are all in memory, at least as
+  wide, without notes or characteristics, whose attached value labels the
+  data in memory define already (or `nolabel`), and no option but
+  `nolabel`, `nonotes` and `force`, changes no variable: the template's
+  `append` (a pass over the dataset) is skipped, the "label already
+  defined" messages `append` would print are shown, and the sort marker is
+  cleared once at the end (`_ctools_undo_unsort`). Consecutive files of
+  this kind with the same variables wait and are added by one `set obs` and
+  filled by one `cappend fill ... nfiles=#`, before the next file that
+  changes a variable or goes to `append`.
+- **generate().** The marker is made with `st_addvar(..., 1)` and the
+  zeros written by `cappend zero` (`generate` evaluates its expression for
+  each observation, about 4 ns each); `gen` itself where Stata cannot add it,
+  for `append`'s error.
+- **Widening.** Stata widens each variable with a pass over the dataset
+  (about 0.07 s per number and 0.12 s per string at 1M observations of 20
+  variables). Where the template's `append` then cannot fail (no `keep()`,
+  no string/numeric mismatch), the variables from the first one that widens
+  to the last are created at the end in their new types without being
+  filled, copied by `cappend copy`, and the old ones dropped; the copies
+  already stand in order (at 1M observations of 20 variables, 0.035 to 0.05 s
+  for 1 to 9 widened variables against 0.14 to 0.28 s through `append`,
+  workload `cappend_thresholds` of `benchmarks/diagnostics.do`). That runs
+  when it covers at most 16 variables per widened one and none is a `strL`
+  or alias; moving only the widened copies into place with `order` cost
+  0.03 to 0.18 s.
+  The widened strings take `append`'s format (alignment kept, the new type's
+  default width) and `cappend` prints `append`'s messages, in file order.
+- **Small files.** Below 80,000 values (observations times variables) a
+  file that needs the template goes to `append` (the template's `append` is
+  a second pass over the data) unless the plugin copies variables it widens
+  (`append` widens at about 70 ns an observation); a file that changes no
+  variable goes to the plugin, whose plan, `set obs` and fill cost less
+  than `append`'s pass, except below 20,000 values onto fewer than 10,000
+  observations, where the plan is left out. The ado comment holds the
+  measurements (workload `cappend_thresholds`).
+- **Files left to `append`.** `strL` variables in the file or in memory,
+  alias variables, older formats, URLs, the small files above, the first
+  file into an empty dataset
+  (`append` loads it as `use` does, with value labels in another order) and
+  data past the SPI's 2,147,483,647 observations. With `generate()`, an error
+  of `append` drops the marker and the appended observations and `append`
+  goes on with the next file (its `exit _rc` ends only the loop's iteration),
+  which then also goes to `append`.
+- **Undo.** Before the first change `_ctools_undo record` keeps `_N`, `c(k)`,
+  the sort marker, `c(changed)`, the value-label names and the `_dta`
+  characteristics; `_cappend_undo_vars` keeps the storage type, format,
+  labels and characteristics of each variable in memory that a file names
+  (not for a file that changes no variable), and `_cappend_undo_order` the
+  order of the variables. `_cappend_rollback`
+  drops the added observations and variables, puts the order back, recasts
+  and restores the recorded variables, then lets `_ctools_undo rollback`
+  finish.
+
+### Files
+
+| File | Role |
+|------|------|
+| `cappend_impl.c` | The plugin calls: the plan and the template, the copy, the marker's zeros, the parallel fill |
+| `cappend_read.c` | The record layout of a file, the check that every record is present, positional reads that several threads may issue |
+| `cappend_internal.h` | Decoding a record's cells to the SPI's doubles, the 27 missing values included, and str# cells (a full-width value has no terminator) |
+| `formats/ctools_dta_schema.{h,c}` | The file's description; it also records the observation count and where the records and the strls start |
+
+### Validation
+
+`tests/stata/commands/cappend/` compares the whole dataset with `append`'s
+(`_cappend_parity` in `tests/stata/lib/cappend_helpers.do`: values with `cf,
+all`, the `_ctools_rb_state` description and `r()`), on every pair of
+storage types, strings of every width, extended missing values, labels and
+their conflicts, notes, characteristics, every option, several and empty
+files, errors and each route. `$CTOOLS_cappend_route` names the route every
+file must take (`plugin`, `template`, `same`, `native`; `any` only keeps
+small files on the plugin; with the prefix `auto:`, as in `auto:native`, the
+small-file rules stay in force), and `$CTOOLS_cappend_fault` fails a call after
+the marker (`gen`), the widening (`widen`), the template (`schema`), `set
+obs` (`setobs`), inside the fill after half of the rows (`store`), after a
+file `append` read (`native`) and at the end (`post`); `rollback.do` checks
+with `_ctools_rb_case` that the data come back exactly.
+`tests/c/formats/cappend_reader.c` reads files the `.dta` writer made.

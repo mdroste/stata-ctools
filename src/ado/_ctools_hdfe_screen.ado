@@ -1,4 +1,4 @@
-*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
+*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
 *! Native sample preparation before factor expansion or weight staging
 program define _ctools_hdfe_screen
     version 14.1

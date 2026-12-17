@@ -1,4 +1,4 @@
-*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
+*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
 * The absorbed degrees of freedom after creghdfe, named in e(footnote) (for
 * the displays of bootstrap, jackknife and other prefixes) and shown by
 * creghdfe itself: reghdfe's footnote table from e(dof_table), with ? where

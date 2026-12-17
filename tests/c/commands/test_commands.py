@@ -187,6 +187,13 @@ def test_creplace_paths_native(parallel):
         run_test(Path(tmp), f"creplace_{parallel}", source, openmp=parallel)
 
 
+def test_cgenerate_kernels_native():
+    """The expression engine of cgenerate and creplace: Stata's definition of each operator and
+    function bit for bit, precedence, refusals, by-groups, subscripts and strings."""
+    with tempfile.TemporaryDirectory(prefix="ctools-cgenerate-") as tmp:
+        run_test(Path(tmp), "cgenerate_kernels", harness("cgenerate_kernels"))
+
+
 def test_csql_paths_native():
     """csql without DuckDB: SQL scanning, COPY, names, JSON, dates, distributions,
     Parquet metadata."""
@@ -223,6 +230,16 @@ def test_group_moments_native():
             harness("group_moments.c"),
             ["crangestat/crangestat_kernels.c"],
         )
+
+
+@PARALLEL
+def test_cstatsby_kernels_native(parallel):
+    """cstatsby's grouped kernels: summarize's moments (weighted and not), regress's
+    coefficients and fit against long double references, mean and count, the samples
+    left to Stata or failed, and regress's block sums, the same on one thread and four."""
+    with tempfile.TemporaryDirectory(prefix="ctools-cstatsby-kernels-") as tmp:
+        run_test(Path(tmp), "cstatsby_kernels_" + str(parallel), harness("cstatsby_kernels.c"),
+                 ["cstatsby/cstatsby_stats.c", "ctools_ols.c"], openmp=parallel)
 
 
 @pytest.mark.parametrize("case", ["COLLAPSE", "RANGE", "WINSOR", "EGEN"])

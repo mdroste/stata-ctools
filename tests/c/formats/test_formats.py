@@ -232,6 +232,13 @@ def test_dta_keeps_target_on_failure_native():
         run_test(Path(tmp), "dta_keeps_target_on_failure", harness("dta_keeps_target_on_failure"))
 
 
+def test_cappend_reader_native():
+    """cappend's .dta record reader: every storage type and missing value, str#
+    of full width, the schema's offsets, reads from four threads, a cut file."""
+    with tempfile.TemporaryDirectory(prefix="ctools-cappend-reader-") as tmp:
+        run_test(Path(tmp), "cappend_reader", harness("cappend_reader"))
+
+
 def test_encoding_and_schema_bounds_native():
     """Encoding, schema bounds, and host-thread SPI checks."""
     # Give the unused plugin entry point internal linkage so MinGW can discard

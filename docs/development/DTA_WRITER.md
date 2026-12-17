@@ -545,7 +545,11 @@ file without observations takes the file's sort list and `set obs` keeps it,
 so a plugin that then writes the observations in that order has a sorted
 dataset without `sort`; and fixed-width fields are best copied byte for byte,
 since a display format such as `%tcHH:MM:SS.sss` is numeric but ends in `s`.
-See [the developer guide](COMMANDS.md#reshaping).
+See [the developer guide](COMMANDS.md#reshaping). `cappend` reads the
+description of each using file the same way, writes it back without
+observations for `append` to make its changes, and reads the records itself
+from the offsets the reader records (`nobs`, `data_offset`, `strls_offset`);
+see [Appending](COMMANDS.md#appending-cappend).
 
 ## Open questions
 

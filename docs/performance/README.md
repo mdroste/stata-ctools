@@ -33,11 +33,14 @@ speedup over all its cases and sizes.
 | `cexport` | `export` (delimited), `export_excel`, `export_spss`, `export_sasxport8`, `export_dbase`, `export_pq` (`pq save`) |
 | `csort` | `sort`, `sort_str` |
 | `cmerge` | `merge` (m:1), `merge_11`, `join` (ftools) |
+| `cappend` | `append` (the same 20 variables), `append_many` (four files of a quarter of the observations), `append_wide` (50 more variables), `append_str` (two strings widened, eight more) |
 | `creshape` | `reshape_wide`, `reshape_long`, and the same for `greshape` and `fastreshape` |
 | `ccollapse` | `collapse_mean`, `collapse_stats`, `collapse_str`, `collapse_w`, and the same for `gcollapse` and `fcollapse` |
+| `cstatsby` | `statsby` (`regress` by 100 groups), `statsby_sum` (`summarize`), `statsby_many` (`regress` by firm), `statsby_generic` (`ci means`, run in Stata for each group) |
 | `cegen` | `egen_mean`, `egen_tag`, `egen_group`, `egen_median`, and the same for `gegen` |
 | `cdistinct` | `distinct`, `gdistinct` |
 | `creplace` | `replace`, `replace_if`, `replace_float`, `replace_int`, `replace_str` (ten identical statements each) |
+| `cgenerate` | `generate`, `generate_if`, `generate_float`, `generate_fn`, `generate_lag`, `generate_str` (ten statements each) |
 | `ctsfill` | `tsfill`, `tsfill_full`, `tsfill_ts` (one time series) |
 | `crangejoin` | `rangejoin`, `rangejoin_wide` (about five matches per row) |
 | `crangestat` | `rangestat`, `rangestat_stats`, `rangestat_x` (window on a continuous key) |
@@ -49,6 +52,8 @@ speedup over all its cases and sizes.
 | `chdfe` | `hdfe`, `hdfe_1fe`, `hdfe_3fe`, `hdfe_many` (six variables) |
 | `cpsmatch` | `psmatch2`, `psmatch2_nn5`, `psmatch2_probit`, `psmatch2_ate` |
 | `cineq` | `ineqdeco`, `ineqdec0` (`cineq, nonpositive`) |
+| `clogistic` | `logit`, `logit_robust`, `logit_cluster` (clusters of 200 rows), `logit_fe` (`i.category i.group`, 104 levels) |
+| `cprobit` | `probit`, `probit_cluster` |
 
 The commands of every comparison are in the `profile_readme` block of
 `benchmarks/profiles.do`, which also writes `pairs.csv` (each
@@ -72,9 +77,12 @@ comparisons ask for the 20 quantile bins the others use (`nbins(20)`).
 
 Some comparisons are not run above a size, because they take many minutes per
 run at 25M observations (`qreg`, the `ppmlhdfe` cases,
-`geonear`, the extra file formats, `rangejoin_wide`, `rangestat_x` and the
-extra `psmatch2` cases: 10M), or because an Excel sheet holds at most
-1,048,576 rows (`export_excel`, `import_excel`: 1M). The limits are in
+`geonear`, the extra file formats, `rangejoin_wide`, `rangestat_x`, the extra
+`psmatch2` cases, and `append_wide` and `append_str`, whose files and results
+take tens of GB there: 10M; `statsby_many`, where `statsby` runs `regress`
+on the whole dataset for each of 5,000 firms per million observations: 1M), or
+because an Excel sheet holds at most 1,048,576 rows (`export_excel`,
+`import_excel`: 1M). The limits are in
 `profiles.do`, `readme_benchmarks.do` and `profile_LIMITS` in
 `benchmarks/bench_profiles.py`. A full run takes well over an hour.
 
@@ -173,12 +181,17 @@ published but not drawn. To redraw the chart alone:
 python3 benchmarks/bench.py chart-profile
 ```
 
-## Compare replace and tsfill
+## Compare replace, generate and tsfill
 
 The `replace` comparisons time ten identical statements, because one takes only
 milliseconds at 1M observations. They are statements `creplace` runs itself
 (see [what runs in C](../commands/creplace.md#what-runs-in-c)); statements it
-passes to `replace` are not timed. The `tsfill` comparisons take about a tenth
+passes to `replace` are not timed. The `generate` comparisons likewise make
+ten new variables with the same statement, all statements `cgenerate` runs
+itself (see [what runs in C](../commands/cgenerate.md#what-runs-in-c)).
+`benchmarks/cgenerate.do` times more kinds of statement, by-groups among
+them, at 100,000 and 1M observations; run `do benchmarks/cgenerate.do` in
+Stata from the ctools folder (its first lines list the arguments). The `tsfill` comparisons take about a tenth
 of the observations out of 200-period panels (`tsfill_full` also starts the
 panels late) or out of one time series, `tsset` the data outside the timed
 region, and fill the gaps. After both, every variable is checked against the

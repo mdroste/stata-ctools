@@ -134,8 +134,11 @@ int main(void)
     const char *fused[] = {"2+y", "17-y", "2*y", "17/y", "1+2*y",
                            "1+y*2", "2*y+1", "y*2+1"};
     for (size_t k = 0; k < sizeof(fused)/sizeof(*fused); k++) {
-        cr_parser p = {.p = fused[k], .vars = "x y", .missing = 0x1p+1023};
-        int root = cr_expression(&p, 0);
+        cr_parser p;
+        ce_node nodes[CR_NODES];
+        ce_parser_init(&p, nodes, CR_NODES, CE_GRAMMAR_REPLACE, "x y", "", NULL);
+        p.missing = 0x1p+1023;
+        int root = ce_parse(&p, fused[k]);
         assert(!p.failed && cr_stream_plan(&p, root, 1).op >= 0);
     }
     api.nobs = api.nobs2 = cr_mock_nobs;
@@ -240,8 +243,10 @@ int main(void)
             assert(values[0] == want[k] && values[1] == missing_want);
         }
     }
-    cr_parser plan = {.p = "x + x * x", .vars = "x y", .missing = api.missval};
-    cr_expression(&plan, 0);
+    cr_parser plan;
+    ce_node plan_nodes[CR_NODES];
+    ce_parser_init(&plan, plan_nodes, CR_NODES, CE_GRAMMAR_REPLACE, "x y", "", NULL);
+    ce_parse(&plan, "x + x * x");
     assert(!plan.failed && plan.count == 3); /* one source read, two operations */
     cr_mock_reset();
     storage = "float";

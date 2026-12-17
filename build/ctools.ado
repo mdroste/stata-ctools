@@ -1,4 +1,4 @@
-*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
+*! version 1.7.0 20261216 github.com/mdroste/stata-ctools
 
 program define ctools, rclass
     version 14.1
@@ -14,7 +14,7 @@ program define ctools, rclass
         exit 198
     }
 
-    local __ado_version "1.6.0"
+    local __ado_version "1.7.0"
     if "`update'" != "" {
         if "`version'`environment_check'`verbose'`permanently'" != "" | `"`threads'"' != "" {
             di as error "update may only be combined with force"
@@ -281,7 +281,7 @@ program define ctools, rclass
     di as result "╚██████╗   ██║   ╚██████╔╝╚██████╔╝███████╗███████║"
     di as result " ╚═════╝   ╚═╝    ╚═════╝  ╚═════╝ ╚══════╝╚══════╝"
     di as text ""
-    di as text "  {it:C-accelerated tools for Stata}{col 56}v1.6.0"
+    di as text "  {it:C-accelerated tools for Stata}{col 56}v1.7.0"
     di as text "{hline 60}"
     di as text ""
     di as text "{ul:Data Management}"
@@ -290,12 +290,15 @@ program define ctools, rclass
     di as text "  {help csql:csql}         SQL on data, Parquet, CSV and .dta files"
     di as text "  {help cdistinct:cdistinct}    Report distinct values"
     di as text "  {help cegen:cegen}        Extensions to generate"
+    di as text "  {help cgenerate:cgenerate}    Create variables (generate)"
     di as text "  {help creplace:creplace}     Replace values (exploratory)"
     di as text "  {help ccollapse:ccollapse}    Collapse to summary statistics"
+    di as text "  {help cstatsby:cstatsby}     Collect results for each group"
     di as text "  {help cineq:cineq}        Inequality and distributional statistics"
     di as text "  {help chdfe:chdfe}        Remove fixed effects from variables"
     di as text "  {help csort:csort}        Sort dataset"
     di as text "  {help cmerge:cmerge}       Merge datasets"
+    di as text "  {help cappend:cappend}      Append datasets"
     di as text "  {help cjoinby:cjoinby}      Join all pairs within groups"
     di as text "  {help creshape:creshape}     Reshape wide to long and back"
     di as text "  {help cfuzzyjoin:cfuzzyjoin}   Fuzzy joins and string groups"
@@ -318,6 +321,8 @@ program define ctools, rclass
     di as text "  {help civreghdfe:civreghdfe}   2SLS/GMM with multi-way FE"
     di as text "  {help cqreg:cqreg}        Quantile regression"
     di as text "  {help cregress:cregress}     Linear regression (creg)"
+    di as text "  {help clogistic:clogistic}    Logistic regression (logit)"
+    di as text "  {help cprobit:cprobit}      Probit regression"
     di as text "  {help cppmlhdfe:cppmlhdfe}    PPML with multi-way FE"
     di as text "  {help cpsmatch:cpsmatch}     Propensity score matching"
     di as text ""
@@ -385,7 +390,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "7"
+    local __ado_protocol "8"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

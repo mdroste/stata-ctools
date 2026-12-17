@@ -203,7 +203,7 @@ int ctools_dta_schema_read(const char *path, ctools_dta_schema *s, char *msg, si
     schema_tag(&c, "</byteorder><K>");
     uint64_t K = schema_uint(&c, kbytes);
     schema_tag(&c, "</K><N>");
-    (void)schema_uint(&c, 8);
+    uint64_t N = schema_uint(&c, 8);
     schema_tag(&c, "</N><label>");
     size_t label_len = (size_t)schema_uint(&c, 2);
     const unsigned char *label = schema_take(&c, label_len);
@@ -223,6 +223,9 @@ int ctools_dta_schema_read(const char *path, ctools_dta_schema *s, char *msg, si
         goto done;
     }
     s->release = release;
+    s->nobs = N;
+    s->data_offset = map[9] + strlen("<data>");
+    s->strls_offset = map[10];
     memcpy(s->data_label, label, label_len);
     s->data_label[label_len] = '\0';
 
