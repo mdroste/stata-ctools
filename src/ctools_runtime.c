@@ -234,9 +234,13 @@ int ctools_command_begin(const ctools_command_descriptor *cmd, const char *args)
         else if (!strcmp(op, "load")) preserve = 1;
         break;
     case CTOOLS_CMD_CREGHDFE:
+        /* fitstart leaves the fit running for fitfinish while Stata posts
+         * e(sample); any other call drops it (ctools_async.h) */
+        if (!strcmp(op, "fitstart")) next_phase = 5;
+        else if (!strcmp(op, "fitfinish")) required = 5;
         /* vce(bootstrap): full_regression retain keeps the model through
          * boot_chunk calls until boot_finish (or any other call) frees it */
-        if (!strcmp(op, "full_regression") && args && strstr(args, " retain")) next_phase = 1;
+        else if (!strcmp(op, "full_regression") && args && strstr(args, " retain")) next_phase = 1;
         else if (!strcmp(op, "boot_chunk")) { required = 1; next_phase = 1; }
         else if (!strcmp(op, "boot_finish")) required = 1;
         /* wildbootstrap(): wild_finish keep leaves the fit for fevce() */
@@ -272,6 +276,12 @@ int ctools_command_begin(const ctools_command_descriptor *cmd, const char *args)
             required = 1;
             if (args && strstr(args, " keep")) next_phase = 1;
         }
+        break;
+    case CTOOLS_CMD_CREGRESS:
+        /* fitstart leaves the fit computing on a thread of its own for
+         * fitfinish; any other call joins and frees it */
+        if (!strcmp(op, "fitstart")) next_phase = 1;
+        else if (!strcmp(op, "fitfinish")) required = 1;
         break;
     case CTOOLS_CMD_CSORT:
         /* hold keeps the sorted observations for put; any other call frees them */

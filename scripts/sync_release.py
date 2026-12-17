@@ -79,21 +79,21 @@ def generated():
     ado_helpers.inline_all(files)
     for source in ("LICENSE", "docs/licenses/THIRD_PARTY_NOTICES"):
         files[f"build/{Path(source).name}"] = (ROOT / source).read_text()
-    # net install leaves LICENSE and THIRD_PARTY_NOTICES behind as ancillary
-    # files, so the same text is also installed as a help file. {asis} shows
-    # the text verbatim; only {smcl} would end it.
-    texts = [(ROOT / name).read_text() for name in ("LICENSE", "docs/licenses/THIRD_PARTY_NOTICES")]
-    if any("{smcl}" in text for text in texts):
+    # Keep the full notices available offline in the installed package help.
+    license_text = files["build/LICENSE"]
+    notices = files["build/THIRD_PARTY_NOTICES"]
+    if "{smcl}" in license_text or "{smcl}" in notices:
         raise SystemExit("License texts must not contain {smcl}")
-    files["build/ctools_licenses.sthlp"] = (
-        "{smcl}\n" + help_stamp + "\n"
-        "{title:Title}\n\n"
-        "{phang}\n{bf:ctools licenses} {hline 2} License of ctools and notices for the"
-        " third-party code compiled into its plugins\n\n"
-        "{pstd}\nThis is the text of the {cmd:LICENSE} and {cmd:THIRD_PARTY_NOTICES} files"
-        " distributed with ctools. See {help ctools}.\n\n"
-        "{title:ctools license}\n\n{asis}\n" + texts[0].rstrip("\n") + "\n{smcl}\n\n"
-        "{title:Third-party notices}\n\n{asis}\n" + texts[1].rstrip("\n") + "\n{smcl}\n"
+    help_file = "build/ctools.sthlp"
+    begin, end = "{* ctools-licenses:begin}{...}", "{* ctools-licenses:end}{...}"
+    text = files[help_file]
+    if text.count(begin) != 1 or text.count(end) != 1 or text.index(begin) > text.index(end):
+        raise SystemExit(f"{help_file}: damaged license markers")
+    files[help_file] = (
+        text.partition(begin)[0] + begin + "\n"
+        "{title:ctools license}\n\n{asis}\n" + license_text.rstrip("\n") + "\n{smcl}\n\n"
+        "{title:Third-party notices}\n\n{asis}\n" + notices.rstrip("\n") + "\n{smcl}\n"
+        + end + text.partition(end)[2]
     )
     return files
 

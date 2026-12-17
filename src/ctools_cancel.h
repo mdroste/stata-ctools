@@ -8,6 +8,9 @@ typedef int (*ctools_cancel_poll)(void);
 void ctools_cancel_begin(ctools_cancel_poll poll);
 void ctools_cancel_end(void);
 int ctools_cancel_requested(void);
+/* Latch a cancellation for the workers without asking the host (a job that
+ * outlives its plugin call, ctools_async.h) */
+void ctools_cancel_request(void);
 
 /* Use after an OpenMP for nowait, as the last statement of the parallel
  * region. The command's calling thread stays here, polling the host about

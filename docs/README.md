@@ -17,7 +17,7 @@ In Stata, run `help command` for the complete reference.
 | Transform data | [cegen](commands/cegen.md), [creplace](commands/creplace.md), [cinterpolate](commands/cinterpolate.md), [ctsfill](commands/ctsfill.md), [cwinsor](commands/cwinsor.md) |
 | Sample observations | [csample](commands/csample.md), [cbsample](commands/cbsample.md) |
 | Summarize data | [ccollapse](commands/ccollapse.md), [crangestat](commands/crangestat.md), [cdistinct](commands/cdistinct.md), [cineq](commands/cineq.md), [cbinscatter](commands/cbinscatter.md) |
-| Estimate models | [creghdfe](commands/creghdfe.md), [civreghdfe](commands/civreghdfe.md), [cppmlhdfe](commands/cppmlhdfe.md), [cqreg](commands/cqreg.md), [cpsmatch](commands/cpsmatch.md) |
+| Estimate models | [creghdfe](commands/creghdfe.md), [civreghdfe](commands/civreghdfe.md), [cppmlhdfe](commands/cppmlhdfe.md), [cqreg](commands/cqreg.md), [cregress](commands/cregress.md), [cpsmatch](commands/cpsmatch.md) |
 | Remove fixed effects | [chdfe](commands/chdfe.md) |
 
 ## Reference

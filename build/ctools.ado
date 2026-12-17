@@ -317,6 +317,7 @@ program define ctools, rclass
     di as text "  {help creghdfe:creghdfe}     OLS with multi-way FE"
     di as text "  {help civreghdfe:civreghdfe}   2SLS/GMM with multi-way FE"
     di as text "  {help cqreg:cqreg}        Quantile regression"
+    di as text "  {help cregress:cregress}     Linear regression (creg)"
     di as text "  {help cppmlhdfe:cppmlhdfe}    PPML with multi-way FE"
     di as text "  {help cpsmatch:cpsmatch}     Propensity score matching"
     di as text ""
@@ -384,7 +385,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "6"
+    local __ado_protocol "7"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

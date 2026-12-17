@@ -83,6 +83,7 @@ not accepted. Follow a command link for its detailed differences.
 | [civreghdfe](commands/civreghdfe.md) | ivreghdfe | aw/fw/pw; iw without absorb() | The default projection retains rank safeguards. `compat(ivreghdfe)` uses the original omission and inference rules. Use `compat(ivreg2)` without absorption. |
 | [cppmlhdfe](commands/cppmlhdfe.md) | ppmlhdfe | aw/fw/pw | Adds bootstrap and spatial HAC inference. Extreme offsets and exposures can produce rounding differences. |
 | [cqreg](commands/cqreg.md) | qreg | fw/iw/pw | `iterate()` limits each interior-point solve. Version 12 and earlier use historical `qreg`, including analytic weights. Negative iweights and `absorb()` are unavailable. |
+| [cregress](commands/cregress.md) | regress / areg | aw/fw/iw/pw | Experimental. HAC, multiway clusters and HC2/HC3 with clusters or `dfadjust` run `regress`; more than one absorbed effect runs `creghdfe`. `suest` does not accept its results. |
 | [cpsmatch](commands/cpsmatch.md) | psmatch2 | — | Follows version 4.1.0. Tied-neighbor matching and some error cases differ; see below. |
 
 ## cpsmatch matching
@@ -127,7 +128,7 @@ with more than 2,147,483,647 rows can exceed that limit even with a small
 fits. The installed Stata edition, host memory and file formats impose
 separate limits.
 
-- `csort`, `csplit`, `ctsfill`, `creshape`, `cqreg` and `cdistinct` can use
+- `csort`, `csplit`, `ctsfill`, `creshape`, `cqreg`, `cregress` and `cdistinct` can use
   the original command for oversized input. Use original syntax for this
   fallback. `cencode` supports one source and `generate()`. `cdestring`
   requires an unqualified call.

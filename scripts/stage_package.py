@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts.package_contract import check_package
+from scripts.package_contract import ARCHIVE_FILES, check_package
 
 PLATFORMS = ('mac_arm', 'mac_x86', 'windows', 'linux')
 
@@ -41,14 +41,15 @@ def stage(source, output, selected, revision, binaries=None):
                     and not (line.startswith('f ') and line.endswith('.plugin') and line[2:] not in keep)]
     staged_lines.insert(1, 'd Platforms: ' + ' '.join(selected))
     entries = [line[2:] for line in staged_lines if line.startswith('f ')]
-    for entry in entries + ['stata.toc']:
+    entries.extend(['stata.toc', *ARCHIVE_FILES])
+    for entry in entries:
         if Path(entry).name != entry or not entry_path(entry).is_file():
             raise ValueError(f'missing or invalid package entry: {entry}')
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.ctools-package-', dir=output.parent) as tmp:
         stage_dir = Path(tmp) / 'package'
         stage_dir.mkdir()
-        for entry in entries + ['stata.toc']:
+        for entry in entries:
             shutil.copy2(entry_path(entry), stage_dir / entry)
         (stage_dir / 'ctools.pkg').write_text('\n'.join(staged_lines) + '\n')
         errors = check_package(stage_dir)

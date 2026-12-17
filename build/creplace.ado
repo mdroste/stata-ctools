@@ -185,7 +185,7 @@ program define creplace, byable(onecall)
     * A loaded plugin can verify its identity without repeating path discovery.
     * Missing or incompatible plugins still use the shared loader diagnostics.
     * Stamped with the loader from config/release.json by sync_release.py.
-    local __ado_protocol "6"
+    local __ado_protocol "7"
     capture plugin call ctools_plugin, "version"
     if _rc | "`ctools_plugin_protocol'" != "`__ado_protocol'" {
         _ctools_load
@@ -259,7 +259,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "6"
+    local __ado_protocol "7"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

@@ -1,6 +1,25 @@
 #include "ctools_transport_internal.h"
 #include <math.h>
 
+/* Stores large enough for several units of IO_STORE_TILE_ROWS rows per
+ * thread hand the units to whichever worker is free: an equal share per
+ * thread leaves the fast cores waiting for the slow ones where cores differ
+ * in speed (Apple's performance and efficiency cores). Smaller stores keep
+ * one equal share per thread, so every thread takes part. */
+static int ctools_io_store_dynamic(size_t nobs, size_t *unit_rows)
+{
+    size_t threads = (size_t)ctools_get_max_threads();
+    if (threads < 1)
+        threads = 1;
+    if (nobs / threads >= IO_STORE_TILE_ROWS)
+    {
+        *unit_rows = IO_STORE_TILE_ROWS;
+        return 1;
+    }
+    *unit_rows = nobs ? (nobs + threads - 1) / threads : 1;
+    return 0;
+}
+
 stata_retcode ctools_io_store_status(int rc)
 {
     if (rc)
@@ -259,6 +278,44 @@ void *ctools_io_store_chunk_thread(void *arg)
     return NULL;
 }
 
+/* Every column of rows [tile, tile + rows) of the bulk store, in up to
+ * IO_STORE_TILE_ROWS-row pieces */
+static void ctools_io_store_tile(stata_data *data, const int *var_indices, size_t nvars,
+                                 size_t obs1, const perm_idx_t *order, size_t tile, size_t rows,
+                                 atomic_int *error)
+{
+    const size_t nobs = data->nobs;
+    const size_t end = nobs - tile < rows ? nobs : tile + rows;
+    for (size_t piece = tile; piece < end && !atomic_load(error); piece += IO_STORE_TILE_ROWS)
+    {
+        const size_t count = end - piece < IO_STORE_TILE_ROWS ? end - piece : IO_STORE_TILE_ROWS;
+        for (size_t j = 0; j < nvars; j++)
+        {
+            stata_variable view = data->vars[j];
+            if (!order)
+            {
+                if (view.type == STATA_TYPE_DOUBLE)
+                    view.data.dbl += piece;
+                else
+                {
+                    view.data.str += piece;
+                    size_t width = view.str_maxlen;
+                    if (width > 0 && width < STATA_STR_MAXLEN &&
+                        nobs > (256ULL * 1024 * 1024) / (width + 1))
+                        view.str_maxlen = 0;
+                }
+            }
+            int rc = ctools_io_store_single_variable(&view, var_indices ? var_indices[j] : (int)j + 1,
+                                                     obs1 + piece, count, order ? order + piece : NULL);
+            if (rc)
+            {
+                ctools_io_record_io_error(error, rc);
+                return;
+            }
+        }
+    }
+}
+
 stata_retcode ctools_io_data_store_impl(stata_data *data, int *var_indices, size_t nvars,
                                         size_t obs1, const perm_idx_t *order)
 {
@@ -335,48 +392,22 @@ stata_retcode ctools_io_data_store_impl(stata_data *data, int *var_indices, size
     if (few_columns || (store_tile_ok && (IO_AUTO_TILES || string_bytes >= IO_MIN_TILED_STRING_BYTES)))
     {
         atomic_int row_error = 0;
-#pragma omp parallel
+        size_t tile_rows;
+        const int dynamic = ctools_io_store_dynamic(nobs, &tile_rows);
+        const size_t ntiles = nobs ? 1 + (nobs - 1) / tile_rows : 0;
+        if (dynamic)
         {
-            size_t team = 1;
-            size_t tid = 0;
-#ifdef _OPENMP
-            team = (size_t)omp_get_num_threads();
-            tid = (size_t)omp_get_thread_num();
-#endif
-            size_t base = nobs / team, extra = nobs % team;
-            size_t start = tid * base + (tid < extra ? tid : extra);
-            size_t count = base + (tid < extra);
-            for (size_t tile = start; tile < start + count; tile += IO_STORE_TILE_ROWS)
-            {
-                size_t tile_count = start + count - tile;
-                if (tile_count > IO_STORE_TILE_ROWS)
-                    tile_count = IO_STORE_TILE_ROWS;
-                for (size_t j = 0; j < nvars; j++)
-                {
-                    stata_variable view = data->vars[j];
-                    if (!order)
-                    {
-                        if (view.type == STATA_TYPE_DOUBLE)
-                            view.data.dbl += tile;
-                        else
-                        {
-                            view.data.str += tile;
-                            size_t width = view.str_maxlen;
-                            if (width > 0 && width < STATA_STR_MAXLEN &&
-                                nobs > (256ULL * 1024 * 1024) / (width + 1))
-                                view.str_maxlen = 0;
-                        }
-                    }
-                    int rc = ctools_io_store_single_variable(
-                        &view, var_indices ? var_indices[j] : (int)j + 1, obs1 + tile, tile_count,
-                        order ? order + tile : NULL);
-                    if (rc)
-                    {
-                        ctools_io_record_io_error(&row_error, rc);
-                        break;
-                    }
-                }
-            }
+#pragma omp parallel for schedule(dynamic, 1)
+            for (size_t t = 0; t < ntiles; t++)
+                ctools_io_store_tile(data, var_indices, nvars, obs1, order, t * tile_rows, tile_rows,
+                                     &row_error);
+        }
+        else
+        {
+#pragma omp parallel for schedule(static, 1)
+            for (size_t t = 0; t < ntiles; t++)
+                ctools_io_store_tile(data, var_indices, nvars, obs1, order, t * tile_rows, tile_rows,
+                                     &row_error);
         }
         ctools_memory_barrier();
         return ctools_io_store_status(atomic_load(&row_error));
@@ -395,40 +426,60 @@ stata_retcode ctools_io_data_store_impl(stata_data *data, int *var_indices, size
         ST_int stata_var = (ST_int)var_idx;
 
         atomic_int error = 0;
+        size_t unit;
+        const int dynamic = ctools_io_store_dynamic(nobs, &unit);
+        const int parallel = nobs >= MIN_OBS_PER_THREAD * 2;
+        (void)parallel; /* only read by OpenMP pragmas */
         if (var->type == STATA_TYPE_DOUBLE)
         {
             const double *restrict dbl_data = var->data.dbl;
             /* Cache SPI function pointer — avoid reloading _stata_ per iteration */
             ST_IIID store_fn = IO_VSTORE_FN;
-#pragma omp parallel for schedule(static) if (nobs >= MIN_OBS_PER_THREAD * 2)
-            for (size_t i = 0; i < nobs; i++)
+#define IO_STORE_ROW                                                                               \
+    {                                                                                              \
+        int io_rc = store_fn(stata_var, (ST_int)(i + obs1), dbl_data[order ? order[i] : i]);       \
+        if (io_rc)                                                                                 \
+            ctools_io_record_io_error(&error, ctools_spi_status(io_rc, STATA_ERR_STATA_WRITE));    \
+    }
+            if (dynamic)
             {
-                size_t row = order ? order[i] : i;
-                {
-                    int io_rc = store_fn(stata_var, (ST_int)(i + obs1), dbl_data[row]);
-                    if (io_rc)
-                        ctools_io_record_io_error(&error,
-                                                  ctools_spi_status(io_rc, STATA_ERR_STATA_WRITE));
-                }
+#pragma omp parallel for schedule(dynamic, IO_STORE_TILE_ROWS) if (parallel)
+                for (size_t i = 0; i < nobs; i++)
+                    IO_STORE_ROW
             }
+            else
+            {
+#pragma omp parallel for schedule(static) if (parallel)
+                for (size_t i = 0; i < nobs; i++)
+                    IO_STORE_ROW
+            }
+#undef IO_STORE_ROW
         }
         else
         {
             /* String store: row-parallel from pointer array */
             char *const *restrict str_data = var->data.str;
             ST_IIIS sstore_fn = (_stata_)->sstore;
-#pragma omp parallel for schedule(static) if (nobs >= MIN_OBS_PER_THREAD * 2)
-            for (size_t i = 0; i < nobs; i++)
+#define IO_STORE_ROW                                                                               \
+    {                                                                                              \
+        size_t row = order ? order[i] : i;                                                         \
+        int io_rc = sstore_fn(stata_var, (ST_int)(i + obs1), str_data[row] ? str_data[row] : "");  \
+        if (io_rc)                                                                                 \
+            ctools_io_record_io_error(&error, ctools_spi_status(io_rc, STATA_ERR_STATA_WRITE));    \
+    }
+            if (dynamic)
             {
-                size_t row = order ? order[i] : i;
-                {
-                    int io_rc = sstore_fn(stata_var, (ST_int)(i + obs1),
-                                          str_data[row] ? str_data[row] : "");
-                    if (io_rc)
-                        ctools_io_record_io_error(&error,
-                                                  ctools_spi_status(io_rc, STATA_ERR_STATA_WRITE));
-                }
+#pragma omp parallel for schedule(dynamic, IO_STORE_TILE_ROWS) if (parallel)
+                for (size_t i = 0; i < nobs; i++)
+                    IO_STORE_ROW
             }
+            else
+            {
+#pragma omp parallel for schedule(static) if (parallel)
+                for (size_t i = 0; i < nobs; i++)
+                    IO_STORE_ROW
+            }
+#undef IO_STORE_ROW
         }
 
         ctools_memory_barrier();
@@ -759,14 +810,121 @@ stata_retcode ctools_store_filtered_rowpar(double *values, size_t n_filtered, in
      * SPI writes to disjoint destinations. The map proof establishes that
      * disjointness before any worker may modify Stata's data. */
     atomic_int error = 0;
-#pragma omp parallel for schedule(static)
-    for (size_t i = 0; i < n_filtered; i++)
-    {
-        int io_rc = store_fn(var_idx, (ST_int)obs_map[i], values[i]);
-        if (io_rc)
-            ctools_io_record_io_error(&error, ctools_spi_status(io_rc, STATA_ERR_STATA_WRITE));
+    size_t unit;
+#define IO_STORE_ROW                                                                               \
+    {                                                                                              \
+        int io_rc = store_fn(var_idx, (ST_int)obs_map[i], values[i]);                              \
+        if (io_rc)                                                                                 \
+            ctools_io_record_io_error(&error, ctools_spi_status(io_rc, STATA_ERR_STATA_WRITE));    \
     }
+    if (ctools_io_store_dynamic(n_filtered, &unit))
+    {
+#pragma omp parallel for schedule(dynamic, IO_STORE_TILE_ROWS)
+        for (size_t i = 0; i < n_filtered; i++)
+            IO_STORE_ROW
+    }
+    else
+    {
+#pragma omp parallel for schedule(static)
+        for (size_t i = 0; i < n_filtered; i++)
+            IO_STORE_ROW
+    }
+#undef IO_STORE_ROW
     return ctools_io_store_status(atomic_load(&error));
+}
+
+/* One unit of ctools_store_filtered_cols: rows [u * unit_rows, ...) of every
+ * column, in IO_STORE_TILE_ROWS-row tiles. Returns 1 if a value was not
+ * storable (written as missing). */
+typedef struct
+{
+    const double *const *columns;
+    const double *scale, *fill;
+    const int *var_idx;
+    size_t ncols, n_filtered;
+    const perm_idx_t *obs_map;
+    size_t fill_rows, rows, unit_rows;
+    ST_IIID store_fn;
+    double missval;
+    atomic_int *error;
+} ctools_io_cols_store;
+
+static int ctools_io_store_cols_unit(const ctools_io_cols_store *job, size_t u)
+{
+    const size_t start = u * job->unit_rows;
+    const size_t stop = job->rows - start < job->unit_rows ? job->rows : start + job->unit_rows;
+    const size_t n_filtered = job->n_filtered;
+    const perm_idx_t *obs_map = job->obs_map;
+    const double missval = job->missval;
+    int bad_value = 0;
+    size_t q = start;
+    if (job->fill_rows)
+    {
+        /* the first filtered row at or after observation start + 1 */
+        size_t lo = 0, hi = n_filtered;
+        while (lo < hi)
+        {
+            size_t mid = lo + (hi - lo) / 2;
+            if ((size_t)obs_map[mid] < start + 1)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        q = lo;
+    }
+    for (size_t tile = start; tile < stop && !atomic_load(job->error); tile += IO_STORE_TILE_ROWS)
+    {
+        const size_t tile_end = stop - tile > IO_STORE_TILE_ROWS ? tile + IO_STORE_TILE_ROWS : stop;
+        size_t next = q;
+        for (size_t j = 0; j < job->ncols; j++)
+        {
+            const double *col = job->columns[j];
+            const double s = job->scale ? job->scale[j] : 1.0;
+            const double other = job->fill ? job->fill[j] : missval;
+            const int var = job->var_idx[j];
+            size_t p = q;
+            int io_rc = 0;
+            if (job->fill_rows)
+            {
+                for (size_t o = tile + 1; o <= tile_end && !io_rc; o++)
+                {
+                    double v = other;
+                    if (p < n_filtered && (size_t)obs_map[p] == o)
+                    {
+                        v = col ? col[p] * s : s;
+                        if (!(v < missval && v > -INFINITY))
+                        {
+                            bad_value = 1;
+                            v = missval;
+                        }
+                        p++;
+                    }
+                    io_rc = job->store_fn(var, (ST_int)o, v);
+                }
+            }
+            else
+            {
+                for (; p < tile_end && !io_rc; p++)
+                {
+                    double v = col ? col[p] * s : s;
+                    if (!(v < missval && v > -INFINITY))
+                    {
+                        bad_value = 1;
+                        v = missval;
+                    }
+                    io_rc = job->store_fn(var, (ST_int)obs_map[p], v);
+                }
+            }
+            if (io_rc)
+            {
+                ctools_io_record_io_error(job->error, ctools_spi_status(io_rc, STATA_ERR_STATA_WRITE));
+                return bad_value;
+            }
+            next = p;
+        }
+        q = next;
+    }
+    return bad_value;
 }
 
 stata_retcode ctools_store_filtered_cols(const double *const *columns, const double *scale,
@@ -815,87 +973,26 @@ stata_retcode ctools_store_filtered_cols(const double *const *columns, const dou
         threads = 1;
     atomic_int error = 0;
     int bad_value = 0;
-    /* Each worker owns a contiguous range of rows (filtered indices, or with
-     * fill_rows the observations themselves) and writes every column of a
-     * tile of rows before the next tile: each record is fetched once while
-     * all its outputs are written, not once per column. */
-#pragma omp parallel num_threads(threads) if (threads > 1) reduction(| : bad_value)
+    /* Workers take units of rows (filtered indices, or with fill_rows the
+     * observations themselves) and write every column of a unit before the
+     * next: each record is fetched once while all its outputs are written,
+     * not once per column. */
+    size_t unit_rows;
+    const int dynamic = ctools_io_store_dynamic(rows, &unit_rows);
+    const size_t units = 1 + (rows - 1) / unit_rows;
+    const ctools_io_cols_store job = {columns, scale, fill, var_idx, ncols, n_filtered, obs_map,
+                                      fill_rows, rows, unit_rows, store_fn, missval, &error};
+    if (dynamic)
     {
-        size_t team = 1, tid = 0;
-#ifdef _OPENMP
-        team = (size_t)omp_get_num_threads();
-        tid = (size_t)omp_get_thread_num();
-#endif
-        const size_t base = rows / team, extra = rows % team;
-        const size_t start = tid * base + (tid < extra ? tid : extra);
-        const size_t stop = start + base + (tid < extra);
-        size_t q = start;
-        if (fill_rows)
-        {
-            /* the first filtered row at or after observation start + 1 */
-            size_t lo = 0, hi = n_filtered;
-            while (lo < hi)
-            {
-                size_t mid = lo + (hi - lo) / 2;
-                if ((size_t)obs_map[mid] < start + 1)
-                    lo = mid + 1;
-                else
-                    hi = mid;
-            }
-            q = lo;
-        }
-        for (size_t tile = start; tile < stop && !atomic_load(&error); tile += IO_STORE_TILE_ROWS)
-        {
-            const size_t tile_end = stop - tile > IO_STORE_TILE_ROWS ? tile + IO_STORE_TILE_ROWS : stop;
-            size_t next = q;
-            for (size_t j = 0; j < ncols; j++)
-            {
-                const double *col = columns[j];
-                const double s = scale ? scale[j] : 1.0;
-                const double other = fill ? fill[j] : missval;
-                const int var = var_idx[j];
-                size_t p = q;
-                int io_rc = 0;
-                if (fill_rows)
-                {
-                    for (size_t o = tile + 1; o <= tile_end && !io_rc; o++)
-                    {
-                        double v = other;
-                        if (p < n_filtered && (size_t)obs_map[p] == o)
-                        {
-                            v = col ? col[p] * s : s;
-                            if (!(v < missval && v > -INFINITY))
-                            {
-                                bad_value = 1;
-                                v = missval;
-                            }
-                            p++;
-                        }
-                        io_rc = store_fn(var, (ST_int)o, v);
-                    }
-                }
-                else
-                {
-                    for (; p < tile_end && !io_rc; p++)
-                    {
-                        double v = col ? col[p] * s : s;
-                        if (!(v < missval && v > -INFINITY))
-                        {
-                            bad_value = 1;
-                            v = missval;
-                        }
-                        io_rc = store_fn(var, (ST_int)obs_map[p], v);
-                    }
-                }
-                if (io_rc)
-                {
-                    ctools_io_record_io_error(&error, ctools_spi_status(io_rc, STATA_ERR_STATA_WRITE));
-                    break;
-                }
-                next = p;
-            }
-            q = next;
-        }
+#pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if (threads > 1) reduction(| : bad_value)
+        for (size_t u = 0; u < units; u++)
+            bad_value |= ctools_io_store_cols_unit(&job, u);
+    }
+    else
+    {
+#pragma omp parallel for schedule(static, 1) num_threads(threads) if (threads > 1) reduction(| : bad_value)
+        for (size_t u = 0; u < units; u++)
+            bad_value |= ctools_io_store_cols_unit(&job, u);
     }
     ctools_memory_barrier();
     if (unstorable)
@@ -942,13 +1039,26 @@ stata_retcode ctools_store_filtered_str(char **strings, size_t n_filtered, int v
     if (ordered && n_filtered >= MIN_OBS_PER_THREAD * 2)
     {
         atomic_int error = 0;
-#pragma omp parallel for schedule(static)
-        for (size_t i = 0; i < n_filtered; i++)
+        size_t unit;
+#define IO_STORE_ROW                                                                               \
+    {                                                                                              \
+        int io_rc = store_fn(var_idx, (ST_int)obs_map[i], strings[i] ? strings[i] : "");           \
+        if (io_rc)                                                                                 \
+            ctools_io_record_io_error(&error, ctools_spi_status(io_rc, STATA_ERR_STATA_WRITE));    \
+    }
+        if (ctools_io_store_dynamic(n_filtered, &unit))
         {
-            int io_rc = store_fn(var_idx, (ST_int)obs_map[i], strings[i] ? strings[i] : "");
-            if (io_rc)
-                ctools_io_record_io_error(&error, ctools_spi_status(io_rc, STATA_ERR_STATA_WRITE));
+#pragma omp parallel for schedule(dynamic, IO_STORE_TILE_ROWS)
+            for (size_t i = 0; i < n_filtered; i++)
+                IO_STORE_ROW
         }
+        else
+        {
+#pragma omp parallel for schedule(static)
+            for (size_t i = 0; i < n_filtered; i++)
+                IO_STORE_ROW
+        }
+#undef IO_STORE_ROW
         return ctools_io_store_status(atomic_load(&error));
     }
     for (size_t i = 0; i < n_filtered; i++)

@@ -47,6 +47,8 @@ between accepting an option, executing it in ctools and calling Stata.
 | `crangestat` | `interval`, `by`, `excludeself`, `casewise`, `describe`, `local`, `nocheck`, `verbose`, `threads`, `compat` | `excludeby` (behavior), `snapshot` (behavior), `fast` (behavior) |
 | `creghdfe` | `absorb`, `noabsorb`, `vce`, `fevce`, `cluster`, `verbose`, `tolerance`, `iterate`, `nostandardize`, `dofadjustments`, `groupvar`, `threads`, `quad`, `noconstant`, `keepsingletons`, `noheader`, `notable`, `nofootnote`, `technique`, `transform`, `acceleration`, `preconditioner`, `prune`, `poolsize`, `compact`, `parallel`, `fastregress`, `group_id`, `individual_id`, `aggregation`, `compat` | `snapshot` (behavior), `fast` (behavior), `nowildtable` (behavior), `nosample` (behavior), `timeit` (behavior), `nowarn` (behavior), `version` (error), `nopartialout` (behavior), `noregress` (behavior), `keepmata` (behavior), `varlist_is_touse` (behavior) |
 | `creghdfe_p` | `score`, `xb`, `stdp`, `residuals`, `d`, `xbd`, `dresiduals` | — |
+| `cregress` | `threads`, `verbose`, `compat`, `vce`, `noconstant`, `hascons`, `tsscons`, `robust`, `cluster`, `hc2`, `hc3`, `level`, `beta`, `eform`, `depname`, `mse1`, `noheader`, `notable`, `plus`, `absorb`, `noabsorbtest`, `dfci`, `dfpvalues`, `clustertable` | — |
+| `cregress_p` | `residuals`, `scores`, `cooksd`, `hat`, `leverage`, `rstandard`, `rstudent`, `stdf`, `stdr`, `covratio`, `dfbeta`, `dfits`, `welsch`, `e`, `pr`, `ystar`, `nooffset` | — |
 | `creplace` | `nopromote` | — |
 | `creshape` | `compat`, `i`, `j`, `string` | `threads` (behavior), `verbose` (behavior), `atwl` (behavior), `favor` (behavior) |
 | `csample` | `count`, `by`, `verbose`, `threads`, `compat` | `pduplicates` (behavior) |

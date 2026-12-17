@@ -116,6 +116,7 @@ void ctools_filtered_data_release(ctools_filtered_data *d) { ctools_filtered_dat
 #include "cppmlhdfe/cppmlhdfe_relu.c"
 #include "cppmlhdfe/cppmlhdfe_moments.c"
 #include "cppmlhdfe/cppmlhdfe_separation.c"
+#include "ctools_fvinfo.c"
 /* vce(conley) */
 #include "ctools_conley.c"
 #include "cgeonear/cgeo_math.c"

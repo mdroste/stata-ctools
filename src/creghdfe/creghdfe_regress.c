@@ -223,13 +223,18 @@ static inline ST_double creghdfe_kept_value(const creghdfe_kept_store *s, ST_int
 }
 
 /* Each kept row's values in variables stores[0..nv) at its observation, all
- * of a row's variables together. Returns the first SPI error. */
+ * of a row's variables together. Returns the first SPI error. Blocks go to
+ * whichever worker is free: equal shares leave the fast cores waiting for the
+ * slow ones where cores differ in speed (M4 Pro, 12 threads, 10M rows: 15.0
+ * against 15.9 ms for one column, 15.6 against 17.3 for two). The shared
+ * ctools_store_filtered_cols() needs the kept rows' observations and double
+ * columns built first: 15.5 to 22.5 ms. */
 static ST_retcode creghdfe_store_kept(const creghdfe_kept_blocks *kb, const perm_idx_t *obs_map,
                                       const creghdfe_kept_store *stores, ST_int nv)
 {
     ST_retcode first_rc = 0;
     ST_int b;
-    #pragma omp parallel for schedule(static) if (kb->B > 2)
+    #pragma omp parallel for schedule(dynamic, 1) if (kb->B > 2)
     for (b = 0; b < kb->B; b++) {
         const ST_int i0 = b * CREGHDFE_ROW_BLOCK;
         const ST_int i1 = kb->N_orig - i0 < CREGHDFE_ROW_BLOCK ? kb->N_orig : i0 + CREGHDFE_ROW_BLOCK;
@@ -247,6 +252,54 @@ static ST_retcode creghdfe_store_kept(const creghdfe_kept_blocks *kb, const perm
         }
     }
     return first_rc;
+}
+
+/* The final sample in the wrapper's marker (__creghdfe_sample_idx): a
+ * wrapper that passes its sample marker as the output (it is 1 on every
+ * loaded row) sets __creghdfe_sample_prefilled: only the dropped rows are
+ * then written, one store per dropped row, where a separate sample variable
+ * takes one per kept row and a fill in Stata. __creghdfe_marked tells the
+ * wrapper that the marker was updated. */
+static ST_retcode creghdfe_mark_sample(const ST_int *mask, const perm_idx_t *obs_map, ST_int N,
+                                       ST_int N_orig, ST_double no_sample)
+{
+    ST_retcode output_rc = 0;
+    ST_double val;
+    ST_int sample_var_idx = 0;
+    if (SF_scal_use("__creghdfe_sample_idx", &val) == 0)
+        sample_var_idx = (ST_int)val;
+    ST_int sample_prefilled = 0;
+    if (SF_scal_use("__creghdfe_sample_prefilled", &val) == 0)
+        sample_prefilled = (val == 1.0);
+    if (sample_var_idx > 0 && sample_prefilled) {
+        /* the dropped rows, in parallel blocks (distinct observations) */
+        if (N < N_orig) {
+            const ST_int B = (ST_int)(((size_t)N_orig + CREGHDFE_ROW_BLOCK - 1) / CREGHDFE_ROW_BLOCK);
+            ST_int b;
+            #pragma omp parallel for schedule(static) if (B > 2)
+            for (b = 0; b < B; b++) {
+                const ST_int i0 = b * CREGHDFE_ROW_BLOCK;
+                const ST_int i1 = N_orig - i0 < CREGHDFE_ROW_BLOCK ? N_orig : i0 + CREGHDFE_ROW_BLOCK;
+                ST_retcode rc_b = 0;
+                for (ST_int r = i0; r < i1 && !rc_b; r++)
+                    if (!mask[r]) rc_b = SF_vstore(sample_var_idx, (ST_int)obs_map[r], 0.0);
+                if (rc_b) {
+                    #pragma omp critical(creghdfe_store_rc)
+                    if (!output_rc) output_rc = rc_b;
+                }
+            }
+        }
+        if (!output_rc) output_rc = ctools_scal_save("__creghdfe_marked", 1.0);
+    } else if (no_sample) {
+        output_rc = ctools_scal_save("__creghdfe_marked", 1.0);
+    } else if (sample_var_idx > 0) {
+        creghdfe_kept_blocks kb;
+        if (creghdfe_kept_blocks_init(&kb, mask, N_orig)) return 920;
+        const creghdfe_kept_store one = {.var = sample_var_idx, .constant = 1.0};
+        output_rc = creghdfe_store_kept(&kb, obs_map, &one, 1);
+        creghdfe_kept_blocks_free(&kb);
+    }
+    return output_rc;
 }
 
 static void *creghdfe_free_run(void *arg)
@@ -590,11 +643,19 @@ static ST_retcode creghdfe_gather_kept(double *dst, const double *src, const ST_
  *   __creghdfe_mobility_groups: mobility groups (if G>=2)
  *   __creghdfe_ols_N, __creghdfe_K_keep, etc.: OLS results
  */
+/* fitstart's fit detaches from its plugin call once the sample is final,
+ * from this many kept rows on. Stata's e(sample) post takes about 6.5 ms per
+ * million rows (M4 Pro); the thread, the calls it hands to Stata's thread,
+ * the second plugin call and the repost about 0.4 ms. In paired runs (one
+ * session, one plugin, the wrapper's $CTOOLS_creghdfe_async off against the
+ * overlap) fits of 50,000 rows were 1-3% slower overlapped, of 100,000 rows
+ * 1-7% faster, of 1M rows 7-24% and of 10M rows 11-23% faster. */
+#define CREGHDFE_OVERLAP_MIN 100000
+
 ST_retcode creghdfe_full_regression(int retain)
 {
     ST_int K, G, N_orig, N, in1, in2;
     ST_int k, g, i, j, idx;
-    ST_double val;
     ST_int drop_singletons, verbose, compute_dof;
     ST_int num_singletons;
     ST_int *mask = NULL;  /* 1 = keep, 0 = drop */
@@ -828,6 +889,32 @@ ST_retcode creghdfe_full_regression(int retain)
     /* Load all variables in parallel with if/in filtering */
     ctools_filtered_data filtered;
     ctools_filtered_data_init(&filtered);
+
+    /* (read before the load: no call to Stata comes after fitstart's detach)
+     * Factor-variable indicators built here instead of by fvrevar (the
+     * ado's _ctools_fvnative): with __creghdfe_fvspec, regressor k (column
+     * k of the loaded data) holds a factor variable when entry k of
+     * __creghdfe_fvlev is a level (>= 0), and becomes 1 where the variable
+     * equals it, 0 elsewhere: the doubles fvrevar's indicator holds */
+    {
+        ST_double use_fv = 0;
+        if (SF_scal_use("__creghdfe_fvspec", &use_fv) == 0 && use_fv == 1 && K > 1) {
+            fv_level = (ST_double *)malloc((size_t)K * sizeof(ST_double));
+            if (!fv_level) { ctools_filtered_data_free(&filtered); return 920; }
+            fv_level[0] = -1;
+            for (k = 1; k < K; k++) {
+                if (SF_mat_el("__creghdfe_fvlev", 1, k, &fv_level[k]) != 0 ||
+                    !(fv_level[k] >= -1 && fv_level[k] == floor(fv_level[k]))) {
+                    SF_error("creghdfe: invalid factor-variable specification\n");
+                    free(fv_level);
+                    ctools_filtered_data_free(&filtered);
+                    return 198;
+                }
+            }
+            ST_retcode fv_rc = ctools_scal_save("__creghdfe_fvdone", 1.0);
+            if (fv_rc) { free(fv_level); ctools_filtered_data_free(&filtered); return fv_rc; }
+        }
+    }
 
     /* __creghdfe_marker_all: the wrapper's marker is 1 on every observation
      * (no if, in or weight), so every row is loaded without reading it; 2,
@@ -1239,6 +1326,24 @@ ST_retcode creghdfe_full_regression(int retain)
                                                has_weights ? weights : NULL))) goto cleanup;
     }
 
+    /* fitstart (creghdfe_fitstart): the sample is final here. Write the
+     * marker and e(N) now and leave the rest to this thread, which reads no
+     * more of the data, while Stata posts e(sample) (ctools_async.h). The
+     * wrapper asks for it only where nothing after this point writes to the
+     * data (no residuals, groupvar, savefe or bootstrap) and e(N) is the
+     * kept rows (no fweights). */
+    ST_int sample_marked = 0;
+    if (creghdfe_async_detach_hook && !compute_resid && !compute_groupvar && !savefe && !input.bs_retain &&
+        !input.indiv && !(has_weights && weight_type == 2) &&
+        N >= CREGHDFE_OVERLAP_MIN) {
+        if ((output_rc = creghdfe_mark_sample(mask, obs_map, N, N_orig, no_sample))) goto cleanup;
+        if ((output_rc = ctools_scal_save("__creghdfe_N", (ST_double)N))) goto cleanup;
+        if ((output_rc = ctools_scal_save("__creghdfe_num_singletons", (ST_double)num_singletons))) goto cleanup;
+        if ((output_rc = ctools_scal_save("__creghdfe_started", 1.0))) goto cleanup;
+        sample_marked = 1;
+        creghdfe_async_detach_hook();
+    }
+
     /* Levels left after singleton removal; the individual effect has one
      * coefficient per individual, none counted as redundant (reghdfe's
      * dof_update_individual_fe() counts none) */
@@ -1383,28 +1488,6 @@ ST_retcode creghdfe_full_regression(int retain)
         #pragma omp parallel for schedule(static) if(N > 200000)
         for (idx = 0; idx < N; idx++) {
             weights_compact[idx] = weights[compact_map ? compact_map[idx] : idx];
-        }
-    }
-
-    /* Factor-variable indicators built here instead of by fvrevar (the
-     * ado's _ctools_fvnative): with __creghdfe_fvspec, regressor k (column
-     * k of the loaded data) holds a factor variable when entry k of
-     * __creghdfe_fvlev is a level (>= 0), and becomes 1 where the variable
-     * equals it, 0 elsewhere: the doubles fvrevar's indicator holds */
-    {
-        ST_double use_fv = 0;
-        if (SF_scal_use("__creghdfe_fvspec", &use_fv) == 0 && use_fv == 1 && K > 1) {
-            fv_level = (ST_double *)malloc((size_t)K * sizeof(ST_double));
-            if (!fv_level) { output_rc = 920; goto cleanup; }
-            fv_level[0] = -1;
-            for (k = 1; k < K; k++) {
-                if (SF_mat_el("__creghdfe_fvlev", 1, k, &fv_level[k]) != 0 ||
-                    !(fv_level[k] >= -1 && fv_level[k] == floor(fv_level[k]))) {
-                    SF_error("creghdfe: invalid factor-variable specification\n");
-                    output_rc = 198; goto cleanup;
-                }
-            }
-            if ((output_rc = ctools_scal_save("__creghdfe_fvdone", 1.0))) goto cleanup;
         }
     }
 
@@ -1771,46 +1854,8 @@ ST_retcode creghdfe_full_regression(int retain)
         if ((output_rc = ctools_scal_save(scalar_name, (ST_double)is_collinear[k]))) goto cleanup;
     }
 
-    ST_int sample_var_idx = 0;
-    if (SF_scal_use("__creghdfe_sample_idx", &val) == 0)
-        sample_var_idx = (ST_int)val;
-    /* A wrapper that passes its sample marker as the output (it is 1 on every
-     * loaded row) sets __creghdfe_sample_prefilled: only the dropped rows are
-     * then written, one store per dropped row, where a separate sample
-     * variable takes one per kept row and a fill in Stata.
-     * __creghdfe_marked tells the wrapper that the marker was updated. */
-    ST_int sample_prefilled = 0;
-    if (SF_scal_use("__creghdfe_sample_prefilled", &val) == 0)
-        sample_prefilled = (val == 1.0);
-    if (sample_var_idx > 0 && sample_prefilled) {
-        /* the dropped rows, in parallel blocks (distinct observations) */
-        if (N < N_orig) {
-            const ST_int B = (ST_int)(((size_t)N_orig + CREGHDFE_ROW_BLOCK - 1) / CREGHDFE_ROW_BLOCK);
-            ST_int b;
-            #pragma omp parallel for schedule(static) if (B > 2)
-            for (b = 0; b < B; b++) {
-                const ST_int i0 = b * CREGHDFE_ROW_BLOCK;
-                const ST_int i1 = N_orig - i0 < CREGHDFE_ROW_BLOCK ? N_orig : i0 + CREGHDFE_ROW_BLOCK;
-                ST_retcode rc_b = 0;
-                for (ST_int r = i0; r < i1 && !rc_b; r++)
-                    if (!mask[r]) rc_b = SF_vstore(sample_var_idx, (ST_int)obs_map[r], 0.0);
-                if (rc_b) {
-                    #pragma omp critical(creghdfe_store_rc)
-                    if (!output_rc) output_rc = rc_b;
-                }
-            }
-        }
-        if (!output_rc) output_rc = ctools_scal_save("__creghdfe_marked", 1.0);
-    } else if (no_sample) {
-        output_rc = ctools_scal_save("__creghdfe_marked", 1.0);
-    } else if (sample_var_idx > 0) {
-        creghdfe_kept_blocks kb;
-        if (creghdfe_kept_blocks_init(&kb, mask, N_orig)) { output_rc = 920; goto cleanup; }
-        const creghdfe_kept_store one = {.var = sample_var_idx, .constant = 1.0};
-        output_rc = creghdfe_store_kept(&kb, obs_map, &one, 1);
-        creghdfe_kept_blocks_free(&kb);
-    }
-
+    if (!sample_marked)
+        output_rc = creghdfe_mark_sample(mask, obs_map, N, N_orig, no_sample);
     if (output_rc) goto cleanup;
 
     /* OLS of y on the kept regressors and the constant (creghdfe_core.c);

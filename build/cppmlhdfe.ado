@@ -1180,6 +1180,15 @@ program define _cppmlhdfe_impl, eclass
         scalar __cppmlhdfe_bs_strata_idx = `: word count `plugin_varlist''
     }
 
+    * With factor variables, the plugin picks the rows of the final sample
+    * on which e(b) is posted with buildfvinfo (_ctools_fvpost); their
+    * factor variables come before the marker
+    local __fvh_ok 0
+    if strpos("`indepvars'", ".") {
+        _ctools_fvpost_setup `indepvars', stub(__cppmlhdfe) names(`: word count `coef_names_all'') ///
+            varlist(`plugin_varlist')
+        if `__fvh_ok' local plugin_varlist `plugin_varlist' `__fvh_append'
+    }
     * The sample marker goes last, in place of if `touse': the plugin reads
     * it in parallel, where Stata answers an if one observation at a time
     local plugin_varlist `plugin_varlist' `touse'
@@ -1291,6 +1300,8 @@ program define _cppmlhdfe_impl, eclass
     }
     scalar __cppmlhdfe_num_singletons = `total_singletons'
     scalar __cppmlhdfe_num_separated = `total_separated'
+    * (the rows are the main fit's: no later plugin call picks any)
+    capture scalar drop __cppmlhdfe_hcap
     if !`reg_rc' & `num_cluster_terms' > 1 & ///
         __cppmlhdfe_cluster_terms_done != `num_cluster_terms' {
         di as error "cppmlhdfe: rebuild the ctools plugin to enable multiway clustering"
@@ -1623,7 +1634,8 @@ program define _cppmlhdfe_impl, eclass
     * Posting and publication of the automatic outputs are one transaction:
     * a Break cannot separate the new e() from the outputs it refers to
     nobreak {
-    ereturn post `b' `V', buildfvinfo esample(`final_sample') depname(`depvar_orig') obs(`N_final')
+    _ctools_fvpost `b' `V', touse(`final_sample') stub(__cppmlhdfe) terms(`indepvars') ///
+        depname(`depvar_orig') obs(`N_final')
 
     * Store e() results
     ereturn scalar N = `N_final'
@@ -2994,6 +3006,370 @@ program define _ctools_fvnative
     c_local __fvn_ok 1
 end
 
+* ctools: ereturn post with buildfvinfo, on a few rows when that gives the same results
+* _ctools_fvpost_setup <terms>, stub(name) names(#) varlist(string)
+* _ctools_fvpost <b> <V>, touse(varname) stub(name) [terms(string) depname() obs()]
+*
+* ereturn post's buildfvinfo computes the estimability matrix H (get(H),
+* which margins checks) and the factor-variable information (empty cells,
+* value labels) from the data: about 2 s at 10M rows with 50 levels. It
+* forces a zero row of H for every column the stripe marks base or omitted,
+* and fills the other rows from the data's values: row k of a kept column
+* holds the coefficients of each column on the kept columns. So rows that
+* hold every cell of every factor-variable term and keep the kept columns
+* independent give the whole sample's H and information, provided each
+* omitted column is an exact combination of the kept columns (a column that
+* is not, such as a regressor dropped as nearly collinear, gets coefficients
+* that depend on the rows).
+*
+* _ctools_fvpost_setup asks the plugin for such rows (ctools_fv_hrows in
+* src/ctools_fvinfo.c): terms is the independent-variable list as syntax
+* varlist(fv) leaves it, names() the number of its terms (fvexpand's names),
+* varlist() the plugin's variables before the sample marker. For each term
+* with factor variables the plugin finds the first two rows of every
+* combination of their values. It sets the caller's locals
+*     __fvh_ok      1 when the rows are asked for (otherwise 0, and nothing
+*                   else is set or made)
+*     __fvh_append  factor variables to add to the plugin's variables, after
+*                   varlist() and before the marker
+* and makes <stub>_hvar, <stub>_hterm, <stub>_hrows, <stub>_hcap and
+* <stub>_nhrows (0) for the plugin. Not before Stata 16 (frames), and not
+* with time-series operators (copied rows would lose the lags) or forms
+* other than i., ib#., ibn., ib(first|last|freq)., i#. and c. parts.
+*
+* _ctools_fvpost posts as ereturn post `b' `V', buildfvinfo esample(touse)
+* depname() obs() does. With <stub>_nhrows rows from the plugin, it posts
+* in a frame holding those rows (the variables of terms with their labels
+* and characteristics), reposts e(sample) from touse and keeps the post when
+* H has a zero row exactly for each base or omitted column, the identity on
+* the kept columns and integers elsewhere (exact combinations; with all
+* cells there, those are the whole sample's). Otherwise, or when the frame
+* post fails, it posts on the whole sample. b and V are consumed, as by
+* ereturn post.
+program define _ctools_fvpost_setup
+    version 14.1
+    syntax anything(name=terms), STUB(name) NAMES(integer) [VARLIST(string)]
+    c_local __fvh_ok 0
+    if c(stata_version) < 16 exit
+    local __fvh_ok 0
+    mata: _ctools_fvh_groups(`"`terms'"', "`varlist'", "`stub'")
+    if !`__fvh_ok' exit
+    * the rows: 2,000 spaced (CTOOLS_FVH_SPACED) and two of each cell, at
+    * most one cell for each of the terms' names (a square matrix: Stata
+    * names every row and column, and a 1 x 2000 matrix costs 7 ms to make,
+    * a 45 x 45 one 0.03 ms)
+    local hcap = 2000 + 2 * `names' + 16
+    local hc = ceil(sqrt(`hcap'))
+    local hr = ceil(`hcap' / `hc')
+    scalar `stub'_hcap = `hr' * `hc'
+    scalar `stub'_nhrows = 0
+    matrix `stub'_hrows = J(`hr', `hc', 0)
+    c_local __fvh_append `__fvh_append'
+    c_local __fvh_ok 1
+end
+
+program define _ctools_fvpost, eclass
+    version 14.1
+    syntax namelist(min=2 max=2), TOUSE(name) STUB(name) ///
+        [TERMS(string) DEPname(string) OBS(string)]
+    gettoken b V : namelist
+    local V : list retokenize V
+    local opts
+    if `"`depname'"' != "" local opts depname(`depname')
+    if `"`obs'"' != "" local opts `opts' obs(`obs')
+    local n 0
+    capture local n = scalar(`stub'_nhrows)
+    if !(`n' > 0 & `n' < .) {
+        ereturn post `b' `V', buildfvinfo esample(`touse') `opts'
+        exit
+    }
+    tempname b0 V0 fr H rhold
+    tempvar s
+    matrix `b0' = `b'
+    matrix `V0' = `V'
+    * (r() as the caller left it)
+    _return hold `rhold'
+    * the variables e(b) names
+    quietly fvrevar `terms', list
+    local hvars `r(varlist)'
+    local hvars : list uniq hvars
+    capture {
+        mata: _ctools_fvh_get(`n', "`stub'_hrows", "`hvars'")
+        frame create `fr'
+        frame `fr' {
+            mata: _ctools_fvh_put("`hvars'")
+            generate byte `s' = 1
+            ereturn post `b' `V', buildfvinfo esample(`s') `opts'
+        }
+    }
+    local rc = _rc
+    capture frame drop `fr'
+    foreach x in X lab vl val txt chr {
+        capture mata: rmexternal("_ctools_fvh_`x'")
+    }
+    if !`rc' {
+        capture ereturn repost, esample(`touse')
+        local rc = _rc
+    }
+    local ok 0
+    if !`rc' {
+        capture matrix `H' = get(H)
+        if !_rc {
+            quietly _ms_omit_info e(b)
+            mata: st_local("ok", strofreal(_ctools_fvh_check("`H'", st_matrix("r(omit)"))))
+        }
+        _return restore `rhold'
+        if `ok' exit
+        * on the whole sample, from e(sample)
+        tempvar again
+        quietly generate byte `again' = e(sample)
+        local touse `again'
+    }
+    else _return restore `rhold'
+    ereturn post `b0' `V0', buildfvinfo esample(`touse') `opts'
+end
+
+capture mata: mata drop _ctools_fvh_parse()
+capture mata: mata drop _ctools_fvh_fvars()
+capture mata: mata drop _ctools_fvh_groups()
+capture mata: mata drop _ctools_fvh_get()
+capture mata: mata drop _ctools_fvh_put()
+capture mata: mata drop _ctools_fvh_check()
+mata:
+/* The factor variables of each term of terms (as syntax varlist(fv) leaves
+ * them): one pointer per term with factor parts, to its variables. The
+ * parts of an interaction without an operator are factors, c. parts are
+ * not. fail is set to 1 on a form not read here (time-series operators,
+ * i(numlist)., a variable that is not there). */
+pointer(string rowvector) rowvector _ctools_fvh_parse(string scalar terms, real scalar fail)
+{
+    string rowvector tok, parts, grp
+    string scalar p, op, v
+    real scalar i, j, dot, isfac
+    pointer(string rowvector) rowvector groups
+
+    fail = 0
+    tok = tokens(terms)
+    groups = J(1, 0, NULL)
+    for (i = 1; i <= cols(tok); i++) {
+        if (ustrregexm(tok[i], "[()]") &
+            !ustrregexm(tok[i], "^ib\((first|last|freq)\)\.[A-Za-z_][A-Za-z0-9_]*$")) {
+            fail = 1
+            return(groups)
+        }
+        parts = tokens(subinstr(tok[i], "#", " "))
+        grp = J(1, 0, "")
+        for (j = 1; j <= cols(parts); j++) {
+            p = parts[j]
+            dot = strrpos(p, ".")
+            if (!dot) {
+                v = p
+                isfac = (cols(parts) > 1)
+            }
+            else {
+                op = strlower(substr(p, 1, dot - 1))
+                v = substr(p, dot + 1, .)
+                if (op == "c" | op == "co") isfac = 0
+                else if (ustrregexm(op, "^(i|i[0-9]+|ib[0-9]+|ibn|ib\((first|last|freq)\)|[0-9]+|[0-9]+b|b[0-9]+)$")) isfac = 1
+                else {
+                    fail = 1
+                    return(groups)
+                }
+            }
+            if (!ustrregexm(v, "^[A-Za-z_][A-Za-z0-9_]*$") | _st_varindex(v) >= .) {
+                fail = 1
+                return(groups)
+            }
+            if (isfac & !anyof(grp, v)) grp = grp, v
+        }
+        if (cols(grp)) groups = groups, &(grp[.])
+    }
+    return(groups)
+}
+
+/* The factor variables of terms, each once ("?" for a form not read) */
+string scalar _ctools_fvh_fvars(string scalar terms)
+{
+    pointer(string rowvector) rowvector groups
+    string rowvector vars
+    real scalar fail, i, k
+
+    groups = _ctools_fvh_parse(terms, fail)
+    if (fail) return("?")
+    vars = J(1, 0, "")
+    for (i = 1; i <= cols(groups); i++) {
+        for (k = 1; k <= cols(*groups[i]); k++) {
+            if (!anyof(vars, (*groups[i])[k])) vars = vars, (*groups[i])[k]
+        }
+    }
+    return(invtokens(vars))
+}
+
+/* The groups of factor variables of terms (one per term with factor parts;
+ * a group another holds is dropped) for ctools_fv_hrows: sets the caller's
+ * locals __fvh_ok and __fvh_append and makes <stub>_hvar (each variable's
+ * position among the plugin's variables: varlist, then __fvh_append) and
+ * <stub>_hterm (a row of 1-based positions in <stub>_hvar per group) */
+void _ctools_fvh_groups(string scalar terms, string scalar varlist, string scalar stub)
+{
+    string rowvector plug, vars, app
+    string scalar v
+    real rowvector keep, pos, at
+    real matrix term
+    real scalar i, j, k, g, P, G, sub, fail
+    pointer(string rowvector) rowvector groups
+
+    groups = _ctools_fvh_parse(terms, fail)
+    G = cols(groups)
+    if (fail | !G) return
+    /* the cells of the larger group show every cell of the smaller */
+    keep = J(1, G, 1)
+    for (i = 1; i <= G; i++) {
+        for (j = 1; j <= G; j++) {
+            if (i == j | !keep[j]) continue
+            sub = 1
+            for (k = 1; k <= cols(*groups[i]); k++) sub = sub & anyof(*groups[j], (*groups[i])[k])
+            if (sub & (cols(*groups[i]) < cols(*groups[j]) | i > j)) {
+                keep[i] = 0
+                break
+            }
+        }
+    }
+    plug = tokens(varlist)
+    vars = J(1, 0, "")
+    app = J(1, 0, "")
+    P = 0
+    for (i = 1; i <= G; i++) {
+        if (!keep[i]) continue
+        P = max((P, cols(*groups[i])))
+        for (k = 1; k <= cols(*groups[i]); k++) {
+            v = (*groups[i])[k]
+            if (!anyof(vars, v)) vars = vars, v
+        }
+    }
+    /* (FVH_MAXP in src/ctools_fvinfo.c) */
+    if (P > 32) return
+    pos = J(1, cols(vars), .)
+    for (k = 1; k <= cols(vars); k++) {
+        at = (cols(plug) ? selectindex(plug :== vars[k]) : J(1, 0, .))
+        if (cols(at)) pos[k] = at[1]
+        else {
+            app = app, vars[k]
+            pos[k] = cols(plug) + cols(app)
+        }
+    }
+    term = J(sum(keep), P, 0)
+    g = 0
+    for (i = 1; i <= G; i++) {
+        if (!keep[i]) continue
+        g++
+        for (k = 1; k <= cols(*groups[i]); k++) {
+            term[g, k] = selectindex(vars :== (*groups[i])[k])
+        }
+    }
+    st_matrix(stub + "_hvar", pos)
+    st_matrix(stub + "_hterm", term)
+    st_local("__fvh_append", invtokens(app))
+    st_local("__fvh_ok", "1")
+}
+
+/* The first n observations of matrix rows (read row by row) of vars, with
+ * their variable and value labels and characteristics, into externals
+ * (_ctools_fvh_*); _ctools_fvh_put stores them in the current frame */
+void _ctools_fvh_get(real scalar n, string scalar rows, string scalar vars)
+{
+    external real matrix _ctools_fvh_X
+    external string rowvector _ctools_fvh_lab, _ctools_fvh_vl
+    external pointer(real colvector) rowvector _ctools_fvh_val
+    external pointer(string colvector) rowvector _ctools_fvh_txt
+    external pointer(string matrix) rowvector _ctools_fvh_chr
+    string rowvector v
+    real rowvector r
+    real colvector values
+    string colvector text, ch
+    string matrix cm
+    real scalar j, k
+
+    v = tokens(vars)
+    r = vec(st_matrix(rows)')'
+    _ctools_fvh_X = st_data(r[|1 \ n|]', v)
+    _ctools_fvh_lab = _ctools_fvh_vl = J(1, cols(v), "")
+    _ctools_fvh_val = J(1, cols(v), NULL)
+    _ctools_fvh_txt = J(1, cols(v), NULL)
+    _ctools_fvh_chr = J(1, cols(v), NULL)
+    for (j = 1; j <= cols(v); j++) {
+        _ctools_fvh_lab[j] = st_varlabel(v[j])
+        ch = st_dir("char", v[j], "*")
+        cm = J(rows(ch), 2, "")
+        for (k = 1; k <= rows(ch); k++) {
+            cm[k, 1] = ch[k]
+            cm[k, 2] = st_global(v[j] + "[" + ch[k] + "]")
+        }
+        _ctools_fvh_chr[j] = &(cm[., .])
+        _ctools_fvh_vl[j] = st_varvaluelabel(v[j])
+        if (_ctools_fvh_vl[j] == "") continue
+        if (!st_vlexists(_ctools_fvh_vl[j])) {
+            _ctools_fvh_vl[j] = ""
+            continue
+        }
+        st_vlload(_ctools_fvh_vl[j], values, text)
+        _ctools_fvh_val[j] = &(values[.])
+        _ctools_fvh_txt[j] = &(text[.])
+    }
+}
+
+void _ctools_fvh_put(string scalar vars)
+{
+    external real matrix _ctools_fvh_X
+    external string rowvector _ctools_fvh_lab, _ctools_fvh_vl
+    external pointer(real colvector) rowvector _ctools_fvh_val
+    external pointer(string colvector) rowvector _ctools_fvh_txt
+    external pointer(string matrix) rowvector _ctools_fvh_chr
+    string rowvector v
+    string matrix cm
+    real scalar j, k
+
+    v = tokens(vars)
+    st_addobs(rows(_ctools_fvh_X))
+    for (j = 1; j <= cols(v); j++) {
+        (void) st_addvar("double", v[j])
+        st_varlabel(v[j], _ctools_fvh_lab[j])
+        cm = *_ctools_fvh_chr[j]
+        for (k = 1; k <= rows(cm); k++) st_global(v[j] + "[" + cm[k, 1] + "]", cm[k, 2])
+        if (_ctools_fvh_vl[j] == "") continue
+        if (!st_vlexists(_ctools_fvh_vl[j])) {
+            st_vlmodify(_ctools_fvh_vl[j], *_ctools_fvh_val[j], *_ctools_fvh_txt[j])
+        }
+        st_varvaluelabel(v[j], _ctools_fvh_vl[j])
+    }
+    st_store(., v, _ctools_fvh_X)
+}
+
+/* 1 when H (from buildfvinfo) is the whole sample's: a zero row exactly
+ * for each omitted or base column (omit, from _ms_omit_info), the identity
+ * on the kept columns, and integers (exact combinations) elsewhere */
+real scalar _ctools_fvh_check(string scalar Hname, real rowvector omit)
+{
+    real matrix H
+    real rowvector kix, dix
+    real scalar n
+
+    H = st_matrix(Hname)
+    n = cols(omit)
+    if (rows(H) != n | cols(H) != n | !n) return(0)
+    if (hasmissing(H)) return(0)
+    if (any(H :!= round(H))) return(0)
+    kix = selectindex(omit :== 0)
+    dix = selectindex(omit :!= 0)
+    if (!cols(kix)) return(0)
+    if (cols(dix)) {
+        if (any(H[dix, .] :!= 0)) return(0)
+    }
+    if (any(H[kix, kix] :!= I(cols(kix)))) return(0)
+    return(1)
+}
+end
+
 * ctools: estimated terms and base/omitted placeholders of an fvexpand-ed list
 * names() is an fvexpand result. A term is a placeholder, not estimated, only
 * when every #-component carries a base (b.) or omitted (o.) marker:
@@ -3236,6 +3612,737 @@ void _ctools_group_label(string scalar varlist, string scalar reps, string scala
         y = (j == 1 ? x : y :+ " " :+ x)
     }
     st_vlmodify(lname, 1::rows(y), y)
+}
+end
+
+* Bootstrap options and Stata-RNG draws of the HDFE estimators.
+* Design: docs/development/REGRESSION.md, "Bootstrap for the HDFE estimators".
+*
+* _ctools_hdfe_boot parse, spec(string) [fe]
+*     spec is the text of vce() or fevce(): bootstrap[, bootopts]. Returns
+*     r(kind) = bootstrap, or empty when spec is not a bootstrap, and
+*     r(reps) r(seed) r(cluster) r(strata) r(mse) r(level) r(dots)
+*     r(saving) r(draws) r(bsdraws) r(designopts) (1 when any of reps(),
+*     seed(), cluster(), strata() or draws() was given), r(given) (which of
+*     level, mse and dots, for dots() or nodots, were given). With fe, also the
+*     fixed-effect options r(sestub) r(ci) r(nreps) r(dse); without it they
+*     are errors. saving(filename [, replace double every(#)]) is checked as
+*     bootstrap checks it and returned split: r(save_file) r(save_double)
+*     r(save_every) r(save_replace). The hidden _bsdraws(varlist) takes one
+*     multiplicity variable per replicate in place of the draws; r(draws)
+*     is then supplied.
+*
+* _ctools_hdfe_boot run, cmd(name) reps(#) draws(fast|stata|supplied)
+*     dots(#) kb(#) [seed(string) threads(string) targets(string)
+*     bsdraws(varlist) savefile(string) every(#) strataobs]
+*     The replicates of the fit cmd's plugin retained, in chunks of about
+*     50 (dots and Break between chunks; a multiple of the replicates the
+*     plugin runs at once, scalar __cmd_bs_par, so that no thread idles at
+*     a chunk's end): plugin call "cmd threads boot_chunk ... targets".
+*     draws(stata) draws bsample's uniforms with Stata's generator for the
+*     scalar __cmd_bs_U units and the plugin maps them as bsample does;
+*     draws(fast) takes a master seed from Stata's generator;
+*     draws(supplied) passes the
+*     bsdraws() variables. With savefile(), the kb coefficients of each
+*     replicate are posted to that file (variables _r1 ... _rkb, double),
+*     for savefinish. Returns r(rngstate), the random-number state before
+*     the first draw.
+*
+* _ctools_hdfe_boot savefinish, tmp(file) file(filename) map(matrix)
+*     [double replace command() seed() n(#) cluster() nclust(#) strata()
+*     nstrata(#) cmdname(name)]
+*     After e(b) is posted: the replicates in tmp written to file as
+*     bootstrap's saving() writes them (one variable per e(b) term, named
+*     and labeled as bootstrap names and labels them, and its
+*     characteristics, so that bstat reads the file). map is 1 x colsof(e(b)):
+*     the replicate column of each term, or 0 for a term fixed at zero
+*     (omitted and base levels). Floats unless double.
+*
+* _ctools_hdfe_boot level, cmd(name) bslevel(#) bsgiven(0|1) [diopts(string)
+*     cmdlevel(string)]
+*     The level of vce(bootstrap)'s results when the command's own level()
+*     can also be given (in diopts(), the display options, or as
+*     cmdlevel()), as Stata's bootstrap treats them: the command's level()
+*     sets the bootstrap's unless vce(bootstrap, level()) gave another, an
+*     error (r(198)). Returns r(level) (bslevel when the command gave none)
+*     and r(diopts), diopts with level(r(level)), so that the table at
+*     estimation shows the bootstrap's intervals (a replay shows c(level)).
+*     cmdlevel() is checked as level() is checked.
+*
+* _ctools_hdfe_boot seed [, seed(string) fast]
+*     Runs set seed when seed() is given and returns r(rngstate), the
+*     random-number state before any draw (posted as e(rngstate)). With
+*     fast, also takes the draws(fast) master seed from Stata's generator
+*     as two exact 31-bit halves, r(seedhi) and r(seedlo), as cbsample does.
+*
+* _ctools_hdfe_boot uniforms, units(#) reps(#) generate(stub) [strataobs(cmd)]
+*     For draws(stata): the uniforms bsample takes, in its order, for reps
+*     successive replicates of a frame of units units: per replicate, units
+*     uniforms for the draws, then units for the tie-breaks. With
+*     strataobs (observations resampled within strata), bsample as the
+*     bootstrap prefix calls it (without weight()) then takes units more
+*     that do not change the sample when expand added rows, that is when a
+*     stratum drew one of its units twice: its by strata: check then fails
+*     on the expanded data, which expand left unsorted, and it redraws an
+*     order (StrSRSWR). They are taken and discarded. The strata that can
+*     draw a unit twice are those the plugin of cmd saved at retain
+*     (scalars __cmd_bs_dupK, __cmd_bs_dupo#, __cmd_bs_dupn#; dupK missing:
+*     so many that a replicate without a repeated draw has probability
+*     below 2^-64, and the extras are always taken). Packed in that
+*     order into double variables stub1, stub2, ... (value q, 0-based, in
+*     variable floor(q / _N) + 1, observation mod(q, _N) + 1), as few as hold
+*     the 2 * reps * units values; variables left by an earlier call are
+*     reused. Returns r(varlist), the variables of this call's values. The
+*     plugin applies bsample's mapping to them.
+*
+* _ctools_hdfe_boot wildparse, spec(string)
+*     spec is the text of wildbootstrap() (its options, or empty). Returns
+*     r(reps) (default 999) r(seed) r(weighttype) r(null) r(coefs) r(ptype)
+*     r(ptype_code) (0 symmetric, 1 equaltail, 2 lower, 3 upper)
+*     r(enumerate) r(fedgp) (full or partialled) r(ci) r(noci) r(level)
+*     r(bootcluster) r(dots) r(projected) (hidden _projected: the projected
+*     path even for nested effects, for validation).
+*
+* _ctools_hdfe_boot wilddraw, clusters(#) reps(#) type(name) [noenumerate]
+*     The wild bootstrap's weights for clusters bootstrap clusters (in
+*     sorted order) and reps replicates, drawn from Stata's generator
+*     exactly as boottest draws them: one clusters x (reps + 1) matrix (two
+*     for webb) whose first column is discarded, so that the same seed gives
+*     boottest's replicates. type is rademacher, mammen, webb, normal or
+*     gamma; the weights have mean 0 and variance 1. With rademacher and
+*     2^clusters <= reps (boottest's rule), all 2^clusters sign vectors are
+*     used instead and nothing is drawn (unless noenumerate); the plugin
+*     generates them. Returns r(enumerate) and r(reps) (2^clusters when
+*     enumerating). The draws are kept in Mata (_ctools_wild_v) until
+*     wildclear.
+*
+* _ctools_hdfe_boot wildweights, first(#) count(#) generate(stub)
+*     Replicates first .. first + count - 1 (1-based) of the last wilddraw,
+*     replicate after replicate (clusters values each), packed into double
+*     variables stub1, stub2, ... as uniforms packs its values, and returned
+*     in r(varlist).
+*
+* _ctools_hdfe_boot wildclear
+*     Drops the draws.
+
+program define _ctools_hdfe_boot, rclass
+    version 14.1
+    gettoken sub 0 : 0, parse(" ,")
+    if "`sub'" == "parse" Parse `0'
+    else if "`sub'" == "seed" Seed `0'
+    else if "`sub'" == "uniforms" Uniforms `0'
+    else if "`sub'" == "wildparse" WildParse `0'
+    else if "`sub'" == "wilddraw" WildDraw `0'
+    else if "`sub'" == "wildweights" WildWeights `0'
+    else if "`sub'" == "wildclear" WildClear `0'
+    else if "`sub'" == "run" Run `0'
+    else if "`sub'" == "savefinish" SaveFinish `0'
+    else if "`sub'" == "level" BootLevel `0'
+    else {
+        di as error "_ctools_hdfe_boot: unknown subcommand `sub'"
+        exit 198
+    }
+    return add
+end
+
+program define Parse, rclass
+    syntax, [SPEC(string) FE]
+    gettoken word rest : spec, parse(" ,")
+    _ctools_vce kind unused : `word'
+    if "`kind'" != "bootstrap" {
+        return local kind `kind'
+        exit
+    }
+    local rest = strtrim(`"`rest'"')
+    if `"`rest'"' != "" {
+        gettoken comma rest : rest, parse(",")
+        if "`comma'" != "," {
+            di as error `"bootstrap options must follow a comma: `spec'"'
+            exit 198
+        }
+    }
+    local 0 `", `rest'"'
+    local feopts
+    if "`fe'" != "" local feopts SEstub(name) CI NREPS DSE(name)
+    syntax [, Reps(integer -1) SEED(string) CLuster(string) STRata(varlist) MSE ///
+        Level(string) NODOTS DOTS(integer -1) SAVing(string asis) DRAWs(string) ///
+        _BSDRAWS(varlist numeric) `feopts']
+    * level() checked as cilevel checks it, and remembered as given
+    local given
+    if `"`level'"' != "" {
+        local given level
+        local 0 `", level(`level')"'
+        syntax [, Level(cilevel)]
+    }
+    else local level = c(level)
+    if "`mse'" != "" local given `given' mse
+    if "`nodots'" != "" | `dots' != -1 local given `given' dots
+
+    local designopts = (`reps' != -1 | `"`seed'"' != "" | `"`cluster'"' != "" | ///
+        "`strata'" != "" | "`draws'" != "")
+    if `reps' == -1 local reps 50
+    if `reps' < 2 {
+        di as error "bootstrap option reps() requires an integer greater than 1"
+        exit 198
+    }
+    if `"`seed'"' != "" {
+        * Validate as set seed would, without changing the state yet
+        capture confirm integer number `seed'
+        if _rc & substr(`"`seed'"', 1, 1) != "X" {
+            di as error `"bootstrap option seed(`seed') invalid"'
+            exit 198
+        }
+    }
+    if `: word count `cluster'' > 1 {
+        di as error "bootstrap option cluster() takes one term: one resampling dimension"
+        exit 198
+    }
+    local draws = lower(strtrim("`draws'"))
+    if "`_bsdraws'" != "" {
+        if "`draws'" != "" {
+            di as error "bootstrap options draws() and _bsdraws() may not be combined"
+            exit 198
+        }
+        if `: word count `_bsdraws'' != `reps' {
+            di as error "bootstrap option _bsdraws() takes one variable per replicate (reps(`reps'))"
+            exit 198
+        }
+        local draws supplied
+    }
+    * draws(stata), bsample's draws, by default (plan 14, question 2): the
+    * results reproduce bootstrap ...: cmd for the same seed
+    if "`draws'" == "" local draws stata
+    if !inlist("`draws'", "fast", "stata", "supplied") {
+        di as error "bootstrap option draws() must be fast or stata"
+        exit 198
+    }
+    if `"`saving'"' != "" {
+        _prefix_saving `saving'
+        return local save_file `"`s(filename)'"'
+        return local save_double `s(double)'
+        return local save_every = cond(`"`s(every)'"' != "", substr(`"`s(every)'"', 7, strlen(`"`s(every)'"') - 7), "")
+        return local save_replace `s(replace)'
+    }
+    if "`nodots'" != "" & `dots' != -1 {
+        di as error "bootstrap options nodots and dots() may not be combined"
+        exit 198
+    }
+    if `dots' == -1 local dots = cond("`nodots'" != "", 0, 1)
+    if `dots' < 0 {
+        di as error "bootstrap option dots() requires a nonnegative integer"
+        exit 198
+    }
+
+    return local kind bootstrap
+    return scalar reps = `reps'
+    return scalar designopts = `designopts'
+    return local seed `"`seed'"'
+    return local cluster `"`cluster'"'
+    return local strata `"`strata'"'
+    return scalar mse = ("`mse'" != "")
+    return scalar level = `level'
+    return scalar dots = `dots'
+    return local given `given'
+    return local saving `"`saving'"'
+    return local draws `draws'
+    return local bsdraws `_bsdraws'
+    if "`fe'" != "" {
+        return local sestub `sestub'
+        return scalar ci = ("`ci'" != "")
+        return scalar nreps = ("`nreps'" != "")
+        return local dse `dse'
+    }
+end
+
+program define Run, rclass
+    syntax, CMD(name) REPS(integer) DRAWS(name) DOTS(integer) KB(integer) ///
+        [SEED(string) THREADS(string) TARGETS(string) BSDRAWS(varlist numeric) ///
+        SAVEFILE(string) EVERY(string) STRATAOBS]
+    local fast = cond("`draws'" == "fast", "fast", "")
+    Seed, seed(`"`seed'"') `fast'
+    local rngstate `"`r(rngstate)'"'
+    local how
+    if "`draws'" == "fast" local how " seedhi=`r(seedhi)' seedlo=`r(seedlo)'"
+    else if "`draws'" == "stata" local how " stata"
+    else if "`draws'" == "supplied" {
+        local how " supplied"
+        if `: word count `bsdraws'' != `reps' {
+            di as error "`cmd': _bsdraws() takes one variable per replicate"
+            exit 198
+        }
+    }
+    local U = scalar(__`cmd'_bs_U)
+    local par = scalar(__`cmd'_bs_par)
+    if missing(`par') | `par' < 1 local par 1
+    local chunk = min(`par' * ceil(50 / `par'), 400)
+    if "`draws'" == "stata" {
+        * At most about 1000 variables of uniforms per chunk (2 U values per
+        * replicate; U exceeds _N when fweighted rows stand for more
+        * observations), and about 2^26 values (512 MB) unless one replicate
+        * needs more
+        local vmax = min(1000, c(maxvar) - c(k) - 10)
+        local nmax = floor(`vmax' * _N / (2 * `U'))
+        if `nmax' >= 1 local nmax = min(`nmax', max(1, floor(2^26 / (2 * `U'))))
+        if `nmax' < 1 {
+            di as error "`cmd': draws(stata) needs " ceil(2 * `U' / _N) " variables of uniforms " ///
+                "for one replicate (the frequency weights stand for `U' observations); use draws(fast)"
+            exit 900
+        }
+        local chunk = min(`chunk', `nmax')
+    }
+    local rows
+    if `"`savefile'"' != "" {
+        local chunk = min(`chunk', c(matsize))
+        local rows " rows"
+        tempname post
+        local vars
+        forvalues k = 1/`kb' {
+            local vars `vars' _r`k'
+        }
+        local everyopt
+        if "`every'" != "" local everyopt every(`every')
+        postfile `post' `vars' using `"`savefile'"', double `everyopt'
+    }
+    * The plugin, as this file sees it (a plugin program is local to the
+    * ado-file that defines it; the library and its retained fit are shared)
+    _ctools_load
+    capture program ctools_plugin, plugin using("`__ctools_plugin'")
+    if `dots' _dots 0, title(Bootstrap replications) reps(`reps')
+    * draws(stata): each chunk's uniforms, packed into variables reused
+    * across chunks
+    * Own every scratch variable individually; tempvars also clean up on Break.
+    local uniform_vars
+    local first 0
+    * Any failure or Break between chunks (the uniforms, post, _dots) leaves
+    * neither the uniform variables nor the rows matrix behind
+    capture noisily {
+        if "`draws'" == "stata" {
+            forvalues j = 1/`=ceil(2 * `chunk' * `U' / _N)' {
+                tempvar uniform
+                quietly generate double `uniform' = .
+                local uniform_vars `uniform_vars' `uniform'
+            }
+        }
+        while `first' < `reps' {
+            local n = min(`chunk', `reps' - `first')
+            matrix __`cmd'_bs_status = J(1, `n', .)
+            if "`rows'" != "" matrix __`cmd'_bs_rows = J(`n', `kb', .)
+            local vars
+            if "`draws'" == "stata" {
+                Uniforms, units(`U') reps(`n') variables(`uniform_vars') ///
+                    `=cond("`strataobs'" != "", "strataobs(`cmd')", "")'
+                local vars `r(varlist)'
+            }
+            else if "`draws'" == "supplied" {
+                forvalues r = `=`first' + 1'/`=`first' + `n'' {
+                    local vars `vars' `: word `r' of `bsdraws''
+                }
+            }
+            capture noisily plugin call ctools_plugin `vars', ///
+                "`cmd' `threads' boot_chunk first=`first' count=`n' total=`reps'`how'`targets'`rows'"
+            local rc = _rc
+            if !`rc' & "`rows'" != "" {
+                forvalues r = 1/`n' {
+                    local exp
+                    forvalues k = 1/`kb' {
+                        local exp `exp' (__`cmd'_bs_rows[`r', `k'])
+                    }
+                    post `post' `exp'
+                }
+            }
+            if `rc' {
+                if "`uniform_vars'" != "" capture drop `uniform_vars'
+                capture matrix drop __`cmd'_bs_rows
+                exit `rc'
+            }
+            if `dots' {
+                forvalues r = 1/`n' {
+                    _dots `=`first' + `r'' `=(__`cmd'_bs_status[1, `r'] != 0)'
+                }
+            }
+            local first = `first' + `n'
+        }
+    }
+    local rc = _rc
+    if `rc' {
+        capture drop `uniform_vars'
+        capture matrix drop __`cmd'_bs_rows
+        if "`rows'" != "" capture postclose `post'
+        exit `rc'
+    }
+    if "`uniform_vars'" != "" capture drop `uniform_vars'
+    if "`rows'" != "" {
+        postclose `post'
+        capture matrix drop __`cmd'_bs_rows
+    }
+    if `dots' di as text ""
+    return local rngstate `"`rngstate'"'
+end
+
+program define SaveFinish
+    syntax, TMP(string) FILE(string) MAP(name) [DOUBLE REPLACE COMMAND(string) ///
+        SEED(string) N(string) CLUSTER(string) NCLUST(string) STRATA(string) ///
+        NSTRATA(string) CMDNAME(name)]
+    tempname b
+    matrix `b' = e(b)
+    local K = colsof(`b')
+    if colsof(`map') != `K' {
+        di as error "_ctools_hdfe_boot savefinish: map() does not match e(b)"
+        exit 198
+    }
+    local colnames : colnames `b'
+    * Variable names as bootstrap gives them (_prefix_expand): _b_name, or
+    * _bs_# where that is not a valid name
+    local names
+    forvalues j = 1/`K' {
+        local na : word `j' of `colnames'
+        if bsubstr("`na'", 1, 1) != "_" local na _`na'
+        local id _b`na'
+        if `: list id in names' local id `id'`j'
+        capture confirm name `id'
+        if _rc local id _bs_`j'
+        local names `names' `id'
+    }
+    local type = cond("`double'" != "", "double", "float")
+    preserve
+    quietly use `"`tmp'"', clear
+    forvalues j = 1/`K' {
+        local id : word `j' of `names'
+        local src = `map'[1, `j']
+        * A replicate that failed is missing in every term; the others hold
+        * zero for the terms fixed at zero
+        if `src' > 0 quietly generate `type' `id' = _r`src'
+        else quietly generate `type' `id' = cond(missing(_r1), ., 0)
+    }
+    keep `names'
+    order `names'
+    label data `"bootstrap: `cmdname'"'
+    char _dta[command] `"`command'"'
+    char _dta[seed] `"`seed'"'
+    if "`nclust'" != "" char _dta[N_cluster] `nclust'
+    if "`cluster'" != "" char _dta[cluster] `cluster'
+    if "`strata'" != "" char _dta[strata] `strata'
+    if "`nstrata'" != "" char _dta[N_strata] `nstrata'
+    char _dta[N] `n'
+    char _dta[bs_version] 3
+    char _dta[k_eq] 1
+    char _dta[k_extra] 0
+    forvalues j = 1/`K' {
+        local id : word `j' of `names'
+        local na : word `j' of `colnames'
+        char `id'[observed] `=`b'[1, `j']'
+        label variable `id' `"`=usubstr("_b[`na']", 1, 80)'"'
+        char `id'[expression] `"_b[`na']"'
+        char `id'[coleq] _
+        char `id'[colname] `na'
+        char `id'[is_eexp] 1
+    }
+    if "`replace'" != "" quietly save `"`file'"', replace
+    else quietly save `"`file'"'
+    restore
+end
+
+program define BootLevel, rclass
+    syntax, CMD(name) BSLEVEL(real) BSGIVEN(integer) [DIOPTS(string) CMDLEVEL(string)]
+    local 0 `", `diopts'"'
+    syntax [, Level(string) *]
+    if `"`cmdlevel'"' == "" local cmdlevel `"`level'"'
+    local rest `"`options'"'
+    local lev `bslevel'
+    if `"`cmdlevel'"' != "" {
+        local 0 `", level(`cmdlevel')"'
+        syntax [, Level(cilevel)]
+        if `bsgiven' & `level' != `bslevel' {
+            di as error "option level() of vce(bootstrap) conflicts with option level() of `cmd'"
+            exit 198
+        }
+        local lev `level'
+    }
+    return scalar level = `lev'
+    return local diopts `"`rest' level(`lev')"'
+end
+
+program define Seed, rclass
+    syntax [, SEED(string) FAST]
+    if `"`seed'"' != "" set seed `seed'
+    return local rngstate `"`c(rngstate)'"'
+    if "`fast'" != "" {
+        return local seedhi = string(floor(runiform() * 2147483647), "%10.0f")
+        return local seedlo = string(floor(runiform() * 2147483647), "%10.0f")
+    }
+end
+
+program define Uniforms, rclass
+    syntax, UNITS(integer) REPS(integer) [GENerate(name) VARIABLES(varlist numeric) STRATAOBS(name)]
+    if `units' < 1 | `reps' < 1 {
+        di as error "_ctools_hdfe_boot uniforms: units() and reps() must be positive"
+        exit 198
+    }
+    Packed `generate' `=2 * `reps' * `units'', variables(`variables')
+    local vars `r(varlist)'
+    * Stata's sequence: per replicate the draws, then the tie-breaks, then
+    * within strata the uniforms bsample takes when a unit was drawn twice
+    mata: _ctools_boot_uniforms("`vars'", `units', `reps', "`strataobs'")
+    return local varlist `vars'
+end
+
+* Double variables stub1 ... stubV holding n packed values (V = ceil(n /
+* _N)): those that exist already are reused, the others created. Returns
+* r(varlist).
+program define Packed, rclass
+    syntax [anything], [VARIABLES(varlist numeric)]
+    if "`variables'" != "" {
+        local n `anything'
+        local V = ceil(`n' / _N)
+        if `: word count `variables'' < `V' exit 198
+        local vars
+        forvalues v = 1/`V' {
+            local vars `vars' `: word `v' of `variables''
+        }
+    }
+    else {
+        gettoken stub n : anything
+        if "`stub'" == "" | "`n'" == "" exit 198
+        local V = ceil(`n' / _N)
+        local vars
+        forvalues v = 1/`V' {
+            capture confirm variable `stub'`v', exact
+            if _rc quietly generate double `stub'`v' = .
+            local vars `vars' `stub'`v'
+        }
+    }
+    return local varlist `vars'
+end
+
+program define WildParse, rclass
+    syntax, [SPEC(string)]
+    * noci and ci are both options, which syntax cannot declare as a pair:
+    * noci is taken out of the options as a word, after coefs() and
+    * bootcluster(), whose variable names could include one called noci
+    local 0 `", `spec'"'
+    syntax [, COEFs(string) BOOTCLuster(string) *]
+    local noci : subinstr local options "noci" "", word count(local n_noci)
+    local 0 `", `noci'"'
+    local noci = cond(`n_noci', "noci", "")
+    syntax [, Reps(integer 999) SEED(string) WEIGHTtype(string) NONULL ///
+        Ptype(string) NOENUMerate FEDGP(string) CI Level(cilevel) ///
+        NODOTS DOTS(integer -1) _PROJected]
+    if `reps' < 1 {
+        di as error "wildbootstrap option reps() requires a positive integer"
+        exit 198
+    }
+    if `"`seed'"' != "" {
+        capture confirm integer number `seed'
+        if _rc & substr(`"`seed'"', 1, 1) != "X" {
+            di as error `"wildbootstrap option seed(`seed') invalid"'
+            exit 198
+        }
+    }
+    local type = lower(strtrim("`weighttype'"))
+    if "`type'" == "" local type rademacher
+    local found
+    foreach t in rademacher mammen webb normal gamma {
+        if strlen("`type'") >= 3 & "`type'" == substr("`t'", 1, strlen("`type'")) local found `t'
+    }
+    if "`found'" == "" {
+        di as error "wildbootstrap option weighttype() must be rademacher, mammen, webb, normal or gamma"
+        exit 198
+    }
+    local ptype = lower(strtrim("`ptype'"))
+    if "`ptype'" == "" local ptype symmetric
+    local code = cond("`ptype'" == "symmetric", 0, cond("`ptype'" == "equaltail", 1, ///
+        cond("`ptype'" == "lower", 2, cond("`ptype'" == "upper", 3, .))))
+    if `code' == . {
+        di as error "wildbootstrap option ptype() must be symmetric, equaltail, lower or upper"
+        exit 198
+    }
+    local fedgp = lower(strtrim("`fedgp'"))
+    if "`fedgp'" == "" local fedgp full
+    if "`fedgp'" == substr("partialled", 1, max(4, strlen("`fedgp'"))) local fedgp partialled
+    if !inlist("`fedgp'", "full", "partialled") {
+        di as error "wildbootstrap option fedgp() must be full or partialled"
+        exit 198
+    }
+    if "`ci'" != "" & "`noci'" != "" {
+        di as error "wildbootstrap options ci and noci may not be combined"
+        exit 198
+    }
+    if `: word count `bootcluster'' > 1 {
+        di as error "wildbootstrap option bootcluster() takes one term: one clustering dimension"
+        exit 198
+    }
+    if "`nodots'" != "" & `dots' != -1 {
+        di as error "wildbootstrap options nodots and dots() may not be combined"
+        exit 198
+    }
+    if `dots' == -1 local dots = cond("`nodots'" != "", 0, 1)
+    return scalar reps = `reps'
+    return local seed `"`seed'"'
+    return local weighttype `found'
+    return scalar null = ("`nonull'" == "")
+    return local coefs `"`coefs'"'
+    return local ptype `ptype'
+    return scalar ptype_code = `code'
+    return scalar enumerate = ("`noenumerate'" == "")
+    return local fedgp `fedgp'
+    return scalar ci = ("`ci'" != "")
+    return scalar noci = ("`noci'" != "")
+    return scalar level = `level'
+    return local bootcluster `"`bootcluster'"'
+    return scalar dots = `dots'
+    return scalar projected = ("`_projected'" != "")
+end
+
+program define WildDraw, rclass
+    syntax, CLusters(integer) REPS(integer) TYPE(name) [NOENUMerate]
+    local type = lower("`type'")
+    if !inlist("`type'", "rademacher", "mammen", "webb", "normal", "gamma") {
+        di as error "wild bootstrap weight type `type' not allowed: rademacher, mammen, webb, normal or gamma"
+        exit 198
+    }
+    if `clusters' < 1 | `reps' < 1 {
+        di as error "_ctools_hdfe_boot wilddraw: clusters() and reps() must be positive"
+        exit 198
+    }
+    capture mata: mata drop _ctools_wild_v
+    * boottest: enumerate when clusters * ln(2) < ln(reps) + 1e-6
+    * (at most 30 clusters: the plugin enumerates up to 2^30 vectors)
+    if "`type'" == "rademacher" & "`noenumerate'" == "" & `clusters' <= 30 & ///
+        `clusters' * ln(2) < ln(`reps') + 1e-6 {
+        return scalar enumerate = 1
+        return scalar reps = 2^`clusters'
+        exit
+    }
+    local C `clusters'
+    local B1 = `reps' + 1
+    * boottest's MakeWildWeights for its WRE (unit-variance) weights, m = 1
+    if "`type'" == "rademacher" {
+        mata: _ctools_wild_v = (runiform(`C', `B1') :< .5) * -2 :+ 1
+    }
+    else if "`type'" == "webb" {
+        mata: _ctools_wild_v = sqrt(2 * ceil(runiform(`C', `B1') * 3)) :* ((runiform(`C', `B1') :>= .5) :- .5)
+    }
+    else if "`type'" == "mammen" {
+        mata: _ctools_wild_v = (rdiscrete(`C', `B1', 1.727c9716ffb76X-001 \ 1.1b06d1d200914X-002) :- 1.5) * 1.1e3779b97f4a8X+001 :+ .5
+    }
+    else if "`type'" == "normal" {
+        mata: _ctools_wild_v = rnormal(`C', `B1', 0, 1)
+    }
+    else {
+        mata: _ctools_wild_v = rgamma(`C', `B1', 4, .5) :- 2
+    }
+    mata: _ctools_wild_v = _ctools_wild_v[|1, 2 \ ., .|]
+    return scalar enumerate = 0
+    return scalar reps = `reps'
+end
+
+program define WildWeights, rclass
+    syntax, FIRST(integer) COUNT(integer) [GENerate(name) VARIABLES(varlist numeric)]
+    capture mata: st_local("C", strofreal(rows(_ctools_wild_v)))
+    if _rc {
+        di as error "_ctools_hdfe_boot wildweights: no draws (wilddraw first)"
+        exit 198
+    }
+    mata: st_local("B", strofreal(cols(_ctools_wild_v)))
+    if `first' < 1 | `count' < 1 | `first' + `count' - 1 > `B' {
+        di as error "_ctools_hdfe_boot wildweights: replicates `first' to `=`first'+`count'-1' out of range 1 to `B'"
+        exit 198
+    }
+    if `C' > _N {
+        di as error "_ctools_hdfe_boot wildweights: more clusters than observations"
+        exit 198
+    }
+    Packed `generate' `=`count' * `C'', variables(`variables')
+    local vars `r(varlist)'
+    mata: _ctools_boot_wildweights("`vars'", `first', `count')
+    return local varlist `vars'
+end
+
+program define WildClear
+    syntax
+    capture mata: mata drop _ctools_wild_v
+end
+
+* All three estimators carry these same Mata functions. Loading another
+* estimator in this session must allow them to be defined again.
+capture mata: mata drop _ctools_boot_uniforms()
+capture mata: mata drop _ctools_boot_wildweights()
+capture mata: mata drop _ctools_boot_store()
+mata:
+/* Store x at the 0-based packed position q0 of the supplied variable list
+ * (value q in variable floor(q / N) + 1, observation mod(q, N) + 1) */
+void _ctools_boot_store(string scalar stub, real scalar q0, real colvector x)
+{
+    real scalar N, q, done, v, o, take
+    string rowvector names
+
+    names = tokens(stub)
+
+    N = st_nobs()
+    q = q0
+    done = 0
+    while (done < rows(x)) {
+        v = floor(q / N) + 1
+        o = mod(q, N) + 1
+        take = min((rows(x) - done, N - o + 1))
+        st_store((o, o + take - 1), names[v], x[|done + 1 \ done + take|])
+        done = done + take
+        q = q + take
+    }
+}
+
+/* bsample's uniforms for reps replicates of units units, in Stata's order.
+ * With cmd (observations resampled within strata), the units more the
+ * prefix's bsample takes when a stratum drew a unit twice are drawn and
+ * discarded: the strata are those the plugin of cmd saved (dupK of them;
+ * missing: always) */
+void _ctools_boot_uniforms(string scalar stub, real scalar units, real scalar reps,
+    string scalar cmd)
+{
+    real scalar r, K, j, o, n, dup
+    real colvector u, d, skip
+    real rowvector off, size
+
+    K = 0
+    if (cmd != "") {
+        K = st_numscalar("__" + cmd + "_bs_dupK")
+        if (rows(K) == 0) K = .
+        if (K < .) {
+            off = J(1, K, .)
+            size = J(1, K, .)
+            for (j = 1; j <= K; j++) {
+                off[j] = st_numscalar("__" + cmd + "_bs_dupo" + strofreal(j))
+                size[j] = st_numscalar("__" + cmd + "_bs_dupn" + strofreal(j))
+            }
+        }
+    }
+    for (r = 0; r < reps; r++) {
+        u = runiform(units, 1)
+        _ctools_boot_store(stub, 2 * r * units, u)
+        _ctools_boot_store(stub, (2 * r + 1) * units, runiform(units, 1))
+        if (cmd == "") continue
+        /* bsample's draw within a stratum of n: int(uniform() * _N + 1) */
+        dup = (K == .)
+        for (j = 1; j <= K & !dup; j++) {
+            o = off[j]
+            n = size[j]
+            d = sort(floor(u[|o + 1 \ o + n|] :* n :+ 1), 1)
+            dup = any(d[|2 \ n|] :== d[|1 \ n - 1|])
+        }
+        if (dup) skip = runiform(units, 1)
+    }
+}
+
+/* Columns first .. first + count - 1 of _ctools_wild_v, one after another */
+void _ctools_boot_wildweights(string scalar stub, real scalar first, real scalar count)
+{
+    external real matrix _ctools_wild_v
+    real scalar C, j
+
+    C = rows(_ctools_wild_v)
+    for (j = 0; j < count; j++) {
+        _ctools_boot_store(stub, j * C, _ctools_wild_v[., first + j])
+    }
 }
 end
 
@@ -3545,7 +4652,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "6"
+    local __ado_protocol "7"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

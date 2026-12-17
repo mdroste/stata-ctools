@@ -82,7 +82,7 @@ def documentation_errors():
     markers = {
         name: set(re.findall(r"\{marker ([^}]+)\}", text)) for name, text in helps.items()
     }
-    public = set(helps) - {"ctools", "ctools_licenses"}
+    public = set(helps) - {"ctools"}
     index = (ROOT / "docs/README.md").read_text(encoding="utf-8")
     for command in sorted(public):
         if f"(commands/{command}.md)" not in index:

@@ -25,6 +25,7 @@ ST_plugin *_stata_=&mock;
 #include "cppmlhdfe/cppmlhdfe_simplex.c"
 #include "cppmlhdfe/cppmlhdfe_relu.c"
 #include "cppmlhdfe/cppmlhdfe_moments.c"
+#include "ctools_fvinfo.c"
 /* vce(conley) */
 #include "ctools_conley.c"
 #include "cgeonear/cgeo_math.c"

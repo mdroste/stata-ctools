@@ -16,6 +16,11 @@
 stata_retcode ctools_sort_radix_lsd_order_only(stata_data *data, int *sort_vars, size_t nsort);
 #define CTOOLS_SORT_RECORD_STRING_MAX 16
 
+// The record sort behind the LSD entry, for key lists with strings of any
+// width: every key read as 64-bit words, most significant first, refining
+// only rows that tie. The dispatcher's auto choice for string keys.
+stata_retcode ctools_sort_radix_records_order_only(stata_data *data, int *sort_vars, size_t nsort);
+
 // MSD radix sort: optimized for variable-length strings, where it can
 // short-circuit on unique prefixes
 stata_retcode ctools_sort_radix_msd_order_only(stata_data *data, int *sort_vars, size_t nsort);

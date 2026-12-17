@@ -232,7 +232,7 @@ def package_packages():
 
 def public_commands():
     """The public commands: build/<name>.sthlp other than the package's own help files."""
-    public = {p.stem for p in (ROOT / "build").glob("*.sthlp")} - {"ctools", "ctools_licenses"}
+    public = {p.stem for p in (ROOT / "build").glob("*.sthlp")} - {"ctools"}
     # 34 help files in December 2026; an empty or truncated build/ must not pass every check
     assert len(public) >= 25, f"only {len(public)} public commands in build/"
     return public
@@ -250,6 +250,12 @@ def package_inventory():
         for suffix in (".ado", ".sthlp"):
             assert (ROOT / "build" / (name + suffix)).is_file(), name
             assert f"f {name}{suffix}" in manifest, name
+    # Saved estimates can call these programs before loading any estimator.
+    for cmd in ("creghdfe", "civreghdfe", "cppmlhdfe"):
+        assert f"f {cmd}_p.ado" in manifest
+        if cmd != "civreghdfe":
+            assert f"f _{cmd}_estat.ado" in manifest
+            assert f"f _{cmd}_footnote.ado" in manifest
     print(f"PASS {len(public)} public-command help/source/package/test inventory")
 
 
@@ -324,7 +330,7 @@ def package_stata_contract():
 
 def package_licenses():
     """Every bundled library's license is in the notices, and net install
-    installs both texts as ctools_licenses.sthlp."""
+    installs both texts in the Licenses section of the package help."""
 
     def norm(text):
         return " ".join(text.split())
@@ -336,12 +342,16 @@ def package_licenses():
     assert vendor
     missing = [str(p.relative_to(ROOT)) for p in vendor if norm(p.read_text()) not in notices]
     assert not missing, f"THIRD_PARTY_NOTICES lacks {missing}"
-    installed = norm((ROOT / "build/ctools_licenses.sthlp").read_text())
+    help_text = (ROOT / "build/ctools.sthlp").read_text()
+    assert help_text.count("{marker licenses}") == 1
+    installed = norm(help_text.split("{marker licenses}")[1])
     for name in ("LICENSE", "docs/licenses/THIRD_PARTY_NOTICES"):
         assert norm((ROOT / name).read_text()) in installed, name
     assert "{asis} " + notices[:200] in installed
     manifest = (ROOT / "build/ctools.pkg").read_text().splitlines()
-    assert "f ctools_licenses.sthlp" in manifest
+    assert "f ctools.sthlp" in manifest
+    for name in ("LICENSE", "THIRD_PARTY_NOTICES"):
+        assert f"f {name}" not in manifest
     print(f"PASS {len(vendor)} vendor licenses in the notices and the installed help file")
 
 

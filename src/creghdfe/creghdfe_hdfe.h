@@ -24,6 +24,11 @@ void cleanup_state_later(void);
 struct creghdfe_boot_source_s;
 extern ST_retcode (*creghdfe_boot_retain_hook)(const struct creghdfe_boot_source_s *);
 extern void (*creghdfe_boot_release_hook)(void);
+/* fitstart's fit on a thread of its own (ctools_async.h), linked by
+ * creghdfe_impl.c like the bootstrap: the fit's detach once the sample is
+ * final (NULL outside fitstart), and the drop of a fit left running */
+extern void (*creghdfe_async_detach_hook)(void);
+extern void (*creghdfe_async_drop_hook)(void);
 
 /* ========================================================================
  * Heterogeneous slopes (absorb(id##c.x) and the like)

@@ -35,6 +35,11 @@ void ctools_cancel_end(void)
     atomic_store_explicit(&cancelled, 0, memory_order_relaxed);
 }
 
+void ctools_cancel_request(void)
+{
+    atomic_store_explicit(&cancelled, 1, memory_order_relaxed);
+}
+
 int ctools_cancel_requested(void)
 {
     if (atomic_load_explicit(&cancelled, memory_order_relaxed))

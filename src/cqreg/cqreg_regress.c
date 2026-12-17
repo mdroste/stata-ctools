@@ -18,6 +18,7 @@
 #include "../ctools_spi.h"
 #include "../ctools_ols.h"    /* For detect_collinearity, fast_dot */
 #include "../ctools_hdfe_utils.h"  /* For ctools_dense_cluster_ids */
+#include "../ctools_fvinfo.h"     /* For ctools_fv_hrows */
 
 #include <stdlib.h>
 #include <string.h>
@@ -1878,6 +1879,9 @@ ST_retcode cqreg_full_regression(const char *args)
 
     main_debug_log("Step 6: Storing results to Stata...\n");
     rc = store_results(state);
+    if (rc) goto cleanup;
+    /* the rows for the estimability information (cqreg.ado's _ctools_fvpost) */
+    rc = ctools_fv_hrows("__cqreg", N, (const perm_idx_t *)state->obs_map);
     if (rc) goto cleanup;
     main_debug_log("Results stored\n");
 

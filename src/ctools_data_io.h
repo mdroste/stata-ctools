@@ -86,9 +86,10 @@ void ctools_filtered_data_release(ctools_filtered_data *fd);
 #define CTOOLS_LOAD_NO_SORT_ORDER 0x02 /* Omit the initial identity permutation */
 #define CTOOLS_LOAD_MARKER 0x04        /* Select by a sample marker, the last plugin variable */
 #define CTOOLS_LOAD_ROW_TILES 0x08     /* Read every variable of a tile of rows together (one pass over the
-                                          Stata observations) whenever the columns can be tiled. Loads of
-                                          numeric variables only do so without the flag (from 2 variables
-                                          and 200,000 selected rows); it matters for loads with strings */
+                                          Stata observations) whenever the columns can be tiled (string
+                                          widths known, no strL). Loads from 2 variables and 200,000
+                                          selected rows do so without the flag; it matters only in builds
+                                          with IO_AUTO_TILES 0 */
 #define CTOOLS_LOAD_FILL_MARKER 0x10   /* With SKIP_IF: write 1 to the last plugin variable, a numeric
                                           sample marker the wrapper did not fill, on every observation of
                                           the in-range (in the row tiles when the load takes them) */

@@ -108,6 +108,22 @@ the wrapper skips it when the new variables are already in place.
 call on 1.4 GB of data, as long as the sort itself. They hold Break with
 `nobreak` until the data, sort marker and `e(sample)` agree.
 
+`csample` and `cbsample` remove observations with `st_keepobsif()` on a flag
+or count column that the plugin writes for every observation, so the wrapper
+creates the column without filling it. On 1M observations of 20 variables,
+`st_keepobsif()` took 16–20 ms at every fraction kept, against 28–38 ms for
+`drop if` or `keep if`. Without `weight()`, `cbsample` then adds each drawn
+observation's extra copies with `set obs` and a parallel plugin pass instead
+of `expand`. The commands took 0.84–0.88 of the time they took with `expand`,
+at 1M and 5M observations. The pass writes only the new observations, so the
+wrapper undoes a failed pass by dropping them and runs `expand`. Data with a
+strL variable or `e(sample)` use `expand` from the start. `expand 2 in l`
+clears the sort marker first, as `expand` does when it adds observations.
+With `weight()`, the plugin stores the counts in the user's variable when all
+of them fit its storage type exactly and the variable is neither a sort key
+nor a frame alias. Otherwise the wrapper copies them with `replace`.
+`benchmarks/sampling.do` reproduces these timings.
+
 `cwinsor` can read the original variables and write separate floating-point
 outputs. This keeps double precision during computation and avoids repeated
 Stata `recast` copies. Changes to this path must keep trimming, integer outputs

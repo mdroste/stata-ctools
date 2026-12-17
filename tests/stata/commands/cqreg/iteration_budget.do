@@ -9,7 +9,8 @@ capture noisily {
     quietly regress price mpg weight
     capture cqreg price mpg weight, iterate(1)
     assert _rc == `reference'
-    assert e(cmd) == "regress" & mreldif(e(b), prior) == 0
+    * a fit that fails leaves no estimation results, as qreg's does
+    assert "`e(cmd)'" == ""
     capture cqreg price mpg weight, iterate(20) maxiter(200)
     assert _rc == 198
     capture cqreg price mpg weight, maxiter(1)

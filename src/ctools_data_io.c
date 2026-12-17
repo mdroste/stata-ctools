@@ -353,21 +353,17 @@ int ctools_io_load_row_parallel(stata_variable *var, int var_idx,
                     ? (char *)calloc(n_filtered + guard_slots, stride) : NULL;
                 if (flat_buf != NULL) {
                     atomic_int load_error = 0;
-                    #pragma omp parallel if(n_filtered >= MIN_OBS_PER_THREAD * 2)
-                    {
-                        size_t team = 1, tid = 0;
-                        #ifdef _OPENMP
-                        team = (size_t)omp_get_num_threads();
-                        tid = (size_t)omp_get_thread_num();
-                        #endif
-                        size_t share = n_filtered / team, extra = n_filtered % team;
-                        size_t start = tid * share + (tid < extra ? tid : extra);
-                        size_t count = share + (tid < extra);
-                        /* Workers own disjoint row ranges; only the final
-                         * range extends into the guard tail. */
-                        const char *region_end = flat_buf + (start + count) * stride
-                            + (start + count == n_filtered ? guard_slots * stride : 0);
-                        for (size_t i = start; i < start + count; i++) {
+                    const size_t chunk_rows = (size_t)IO_LOAD_TILE_ROWS * IO_LOAD_CHUNK_TILES;
+                    const size_t nchunks = 1 + (n_filtered - 1) / chunk_rows;
+                    #pragma omp parallel for schedule(dynamic, 1) if(n_filtered >= MIN_OBS_PER_THREAD * 2)
+                    for (size_t c = 0; c < nchunks; c++) {
+                        const size_t start = c * chunk_rows;
+                        const size_t stop = n_filtered - start < chunk_rows ? n_filtered : start + chunk_rows;
+                        /* Chunks go to any worker; only the final one extends
+                         * into the guard tail. */
+                        const char *region_end = flat_buf + stop * stride
+                            + (stop == n_filtered ? guard_slots * stride : 0);
+                        for (size_t i = start; i < stop; i++) {
                             if (atomic_load(&load_error)) break;
                             char *slot = flat_buf + i * stride;
                             int read_rc = ctools_io_read_string_slot_direct(read_fn, var_idx, (ST_int)obs_map[i], slot, (size_t)str_width, region_end);
@@ -507,7 +503,7 @@ int ctools_io_load_row_parallel(stata_variable *var, int var_idx,
         atomic_int load_error = 0;
         const double missing = SV_missval;
         int any_missing = 0;
-        #pragma omp parallel for schedule(static) reduction(| : any_missing) if(n_filtered >= MIN_OBS_PER_THREAD * 2)
+        #pragma omp parallel for schedule(dynamic, IO_LOAD_TILE_ROWS * IO_LOAD_CHUNK_TILES) reduction(| : any_missing) if(n_filtered >= MIN_OBS_PER_THREAD * 2)
         for (size_t i = 0; i < n_filtered; i++) {
             { int io_rc = vdata_fn((ST_int)var_idx, (ST_int)obs_map[i], &dbl_ptr[i]); if (io_rc) ctools_io_record_io_error(&load_error, ctools_spi_status(io_rc, STATA_ERR_STATA_READ)); }
             any_missing |= !(dbl_ptr[i] < missing);
@@ -750,7 +746,7 @@ void *ctools_io_load_filtered_variable_thread(void *arg)
 static int ctools_io_fill_marker(ST_int marker, const perm_idx_t *map, size_t n)
 {
     atomic_int error = 0;
-    #pragma omp parallel for schedule(static) if (n >= MIN_OBS_PER_THREAD * 2)
+    #pragma omp parallel for schedule(dynamic, IO_LOAD_TILE_ROWS * IO_LOAD_CHUNK_TILES) if (n >= MIN_OBS_PER_THREAD * 2)
     for (size_t i = 0; i < n; i++) {
         int rc = IO_VSTORE_FN(marker, (ST_int)map[i], 1.0);
         if (rc) ctools_io_record_io_error(&error, ctools_spi_status(rc, STATA_ERR_STATA_WRITE));
@@ -788,7 +784,7 @@ int ctools_io_load_tiled_variables(stata_data *data, int *indices,
     }
     atomic_int error = 0;
     const double missing = SV_missval;
-    #pragma omp parallel for schedule(static)
+    #pragma omp parallel for schedule(dynamic, IO_LOAD_CHUNK_TILES)
     for (size_t tile = 0; tile < n; tile += IO_LOAD_TILE_ROWS) {
         size_t end = tile + IO_LOAD_TILE_ROWS;
         if (end > n) end = n;
@@ -846,20 +842,24 @@ int ctools_io_load_tiled_variables(stata_data *data, int *indices,
 }
 
 #if defined(_OPENMP) && IO_AUTO_TILES
-/* A marker load of numeric columns in one pass over Stata's records: each row
- * tile reads the marker and then the selected rows' variables. A separate
- * marker pass streams the records once more and was about a third of the load
- * (28 of 83 ms at 10M rows, 2026-11-28). Each thread compacts the rows of its
- * tiles to the start of its row range; the ranges are then closed up in
- * order. The arrays are sized for the whole in-range, of which pages no row
- * reaches are never touched, and are cut to size when under half is selected.
+/* A marker load in one pass over Stata's records: each row tile reads the
+ * marker and then the selected rows' variables. A separate marker pass
+ * streams the records once more and was about a third of the load (28 of
+ * 83 ms at 10M rows, 2026-11-28); for one column it is the other half of the
+ * work (55 ms against 35 ms in tiles at 10M rows, 2026-12-15). Chunks of
+ * IO_LOAD_CHUNK_TILES tiles are handed out dynamically; each compacts its
+ * rows to its own start, and the chunks are then closed up in order. The
+ * arrays are sized for the whole in-range, of which pages no row reaches are
+ * never touched, and are cut to size when under half is selected. String
+ * columns need a width hint (no strL) and are read into flat slots, as in
+ * ctools_io_load_tiled_variables.
  * Returns 0 when the load is not of this kind or cannot be done this way
  * (nothing changed; the two-pass load follows). */
 static int ctools_io_try_marker_tiles(ctools_filtered_data *result, const int *var_indices,
                                       size_t nvars, size_t obs_start, size_t obs_end,
-                                      int flags, stata_retcode *rc_out)
+                                      int flags, const int *str_widths, stata_retcode *rc_out)
 {
-    if (!(flags & CTOOLS_LOAD_MARKER) || (flags & CTOOLS_LOAD_SKIP_IF) || !var_indices || nvars < 2)
+    if (!(flags & CTOOLS_LOAD_MARKER) || (flags & CTOOLS_LOAD_SKIP_IF) || !var_indices || nvars < 1)
         return 0;
     if (obs_start > INT_MAX || obs_end > INT_MAX) return 0;
     const ST_int first = obs_start && obs_end ? (ST_int)obs_start : SF_in1();
@@ -870,37 +870,59 @@ static int ctools_io_try_marker_tiles(ctools_filtered_data *result, const int *v
     if (ctools_io_validate_range((size_t)first, n_range)) return 0;
     const ST_int marker = SF_nvars();
     if (marker < 1 || SF_var_is_string(marker)) return 0;
-    for (size_t j = 0; j < nvars; j++)
-        if (ctools_io_validate_variable(var_indices[j], -1) || SF_var_is_string(var_indices[j])) return 0;
+    int strings = 0;
+    for (size_t j = 0; j < nvars; j++) {
+        if (ctools_io_validate_variable(var_indices[j], -1)) return 0;
+        if (SF_var_is_string(var_indices[j])) {
+            if (SF_var_is_strl(var_indices[j])) return 0;
+            strings = 1;
+        }
+    }
+    int *own_widths = NULL;
+    if (strings && !str_widths) {
+        own_widths = ctools_io_ctools_read_strw_from_stata((size_t)marker);
+        if (!own_widths) return 0;
+        str_widths = own_widths;
+    }
+    /* stride[j] > 0: a string column of that slot size */
+    size_t *stride = calloc(nvars, sizeof(*stride));
+    if (!stride) { free(own_widths); return 0; }
+    for (size_t j = 0; j < nvars; j++) {
+        if (!SF_var_is_string(var_indices[j])) continue;
+        const int width = str_widths[var_indices[j] - 1];
+        if (width < 1 || width >= STATA_STR_MAXLEN ||
+            n_range > (2048ULL * 1024 * 1024) / ((size_t)width + 1)) {
+            free(stride); free(own_widths);
+            return 0;
+        }
+        stride[j] = (size_t)width + 1;
+    }
+    free(own_widths);
 
-    const int max_team = omp_get_max_threads() > 0 ? omp_get_max_threads() : 1;
+    const size_t chunk_rows = (size_t)IO_LOAD_TILE_ROWS * IO_LOAD_CHUNK_TILES;
+    const size_t nchunks = 1 + (n_range - 1) / chunk_rows;
     perm_idx_t *obs_map = ctools_safe_cacheline_alloc2(n_range, sizeof(perm_idx_t));
-    double **cols = calloc(nvars, sizeof(*cols));
-    size_t *seg = calloc((size_t)max_team * 2, sizeof(*seg));
+    void **cols = calloc(nvars, sizeof(*cols));
+    size_t *seg = calloc(nchunks, sizeof(*seg));
     int *some = calloc(nvars, sizeof(*some));
     int ready = obs_map && cols && seg && some;
     for (size_t j = 0; ready && j < nvars; j++)
-        ready = (cols[j] = ctools_safe_cacheline_alloc2(n_range, sizeof(double))) != NULL;
+        ready = (cols[j] = stride[j]
+                     ? calloc(n_range + (IO_SLOT_GUARD + stride[j] - 1) / stride[j], stride[j])
+                     : ctools_safe_cacheline_alloc2(n_range, sizeof(double))) != NULL;
 
     atomic_int error = 0;
-    int team = 0;
     if (ready) {
-        const size_t ntiles = 1 + (n_range - 1) / IO_LOAD_TILE_ROWS;
         const ST_IIIDp read_fn = IO_VDATA_FN;
+        const ST_IIIS read_str = (_stata_)->sdata;
         const double missing = SV_missval;
-        #pragma omp parallel num_threads(max_team)
-        {
-            const size_t nt = (size_t)omp_get_num_threads(), tid = (size_t)omp_get_thread_num();
-            #pragma omp single
-            team = (int)nt;
-            const size_t share = ntiles / nt, extra = ntiles % nt;
-            const size_t tile0 = tid * share + (tid < extra ? tid : extra);
-            const size_t tile1 = tile0 + share + (tid < extra);
-            const size_t start = tile0 * IO_LOAD_TILE_ROWS;
+        #pragma omp parallel for schedule(dynamic, 1)
+        for (size_t c = 0; c < nchunks; c++) {
+            const size_t start = c * chunk_rows;
+            const size_t stop = n_range - start < chunk_rows ? n_range : start + chunk_rows;
             size_t pos = start;
-            for (size_t t = tile0; t < tile1 && !atomic_load(&error); t++) {
-                const size_t i0 = t * IO_LOAD_TILE_ROWS;
-                const size_t i1 = n_range - i0 < IO_LOAD_TILE_ROWS ? n_range : i0 + IO_LOAD_TILE_ROWS;
+            for (size_t i0 = start; i0 < stop && !atomic_load(&error); i0 += IO_LOAD_TILE_ROWS) {
+                const size_t i1 = stop - i0 < IO_LOAD_TILE_ROWS ? stop : i0 + IO_LOAD_TILE_ROWS;
                 perm_idx_t *sel = obs_map + pos;
                 size_t count = 0;
                 for (size_t i = i0; i < i1; i++) {
@@ -915,10 +937,28 @@ static int ctools_io_try_marker_tiles(ctools_filtered_data *result, const int *v
                     count += value != 0;
                 }
                 for (size_t j = 0; j < nvars && !atomic_load(&error); j++) {
-                    double *dst = cols[j] + pos;
+                    const ST_int var = var_indices[j];
+                    if (stride[j]) {
+                        /* the chunk owns its slots; only the last one's
+                         * direct reads may reach into the guard tail */
+                        const size_t w = stride[j];
+                        char *base = cols[j];
+                        const char *safe_end = base + stop * w +
+                            (stop == n_range ? ((IO_SLOT_GUARD + w - 1) / w) * w : 0);
+                        for (size_t i = 0; i < count; i++) {
+                            int rc = ctools_io_read_string_slot_direct(read_str, var, (ST_int)sel[i],
+                                                                       base + (pos + i) * w, w - 1, safe_end);
+                            if (rc) {
+                                ctools_io_record_io_error(&error, rc);
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                    double *dst = (double *)cols[j] + pos;
                     int any_missing = 0;
                     for (size_t i = 0; i < count; i++) {
-                        int rc = read_fn(var_indices[j], (ST_int)sel[i], dst + i);
+                        int rc = read_fn(var, (ST_int)sel[i], dst + i);
                         if (rc) {
                             ctools_io_record_io_error(&error, ctools_spi_status(rc, STATA_ERR_STATA_READ));
                             break;
@@ -929,64 +969,102 @@ static int ctools_io_try_marker_tiles(ctools_filtered_data *result, const int *v
                 }
                 pos += count;
             }
-            seg[2 * tid] = start;
-            seg[2 * tid + 1] = pos - start;
+            seg[c] = pos - start;
         }
     }
     stata_retcode rc = (stata_retcode)atomic_load(&error);
     size_t n = 0;
-    for (int t = 0; ready && t < team; t++) n += seg[2 * t + 1];
+    for (size_t c = 0; ready && c < nchunks; c++) n += seg[c];
     /* nothing selected: the two-pass load builds the empty result */
     if (!ready || (!rc && n == 0)) {
-        for (size_t j = 0; cols && j < nvars; j++) ctools_aligned_free(cols[j]);
+        for (size_t j = 0; cols && j < nvars; j++) {
+            if (stride[j]) free(cols[j]);
+            else ctools_aligned_free(cols[j]);
+        }
         ctools_aligned_free(obs_map);
-        free(cols); free(seg); free(some);
+        free(cols); free(seg); free(some); free(stride);
         return 0;
     }
 
+    /* string columns: pointer vectors and arena records, before anything
+     * is handed over */
+    char ***ptrs = NULL;
+    ctools_string_arena **arenas = NULL;
+    if (!rc && strings) {
+        ptrs = calloc(nvars, sizeof(*ptrs));
+        arenas = calloc(nvars, sizeof(*arenas));
+        if (!ptrs || !arenas) rc = STATA_ERR_MEMORY;
+        for (size_t j = 0; !rc && j < nvars; j++)
+            if (stride[j] && (!(ptrs[j] = ctools_safe_cacheline_alloc2(n, sizeof(char *))) ||
+                              !(arenas[j] = calloc(1, sizeof(ctools_string_arena)))))
+                rc = STATA_ERR_MEMORY;
+    }
     if (!rc) {
-        /* close up the segments, in order, one column per thread (the last
+        /* close up the chunks, in order, one column per thread (the last
          * task is the observation map); cut to size when mostly unused */
         const int shrink = n < n_range / 2;
-        #pragma omp parallel for schedule(static, 1)
+        #pragma omp parallel for schedule(dynamic, 1) if (n != n_range || strings)
         for (size_t j = 0; j <= nvars; j++) {
-            const size_t elem = j < nvars ? sizeof(double) : sizeof(perm_idx_t);
+            const size_t elem = j == nvars ? sizeof(perm_idx_t) : stride[j] ? stride[j] : sizeof(double);
             char *col = j < nvars ? (char *)cols[j] : (char *)obs_map;
             size_t out = 0;
-            for (int t = 0; t < team; t++) {
-                const size_t start = seg[2 * t], count = seg[2 * t + 1];
+            for (size_t c = 0; c < nchunks && n != n_range; c++) {
+                const size_t start = c * chunk_rows, count = seg[c];
                 if (count && start != out) memmove(col + out * elem, col + start * elem, count * elem);
                 out += count;
             }
             if (shrink) {
-                void *small = ctools_safe_cacheline_alloc2(n, elem);
+                const size_t guard = j < nvars && stride[j] ? (IO_SLOT_GUARD + elem - 1) / elem : 0;
+                void *small = j < nvars && stride[j] ? calloc(n + guard, elem)
+                                                     : ctools_safe_cacheline_alloc2(n, elem);
                 if (small) {
                     memcpy(small, col, n * elem);
-                    ctools_aligned_free(col);
+                    if (j < nvars && stride[j]) free(col);
+                    else ctools_aligned_free(col);
+                    col = small;
                     if (j < nvars) cols[j] = small;
                     else obs_map = small;
                 }
             }
+            if (j < nvars && stride[j])
+                for (size_t i = 0; i < n; i++) ptrs[j][i] = col + i * elem;
         }
         rc = ctools_io_init_data_structure(&result->data, nvars, n, flags);
     }
     if (rc) {
-        for (size_t j = 0; j < nvars; j++) ctools_aligned_free(cols[j]);
+        for (size_t j = 0; j < nvars; j++) {
+            if (stride[j]) free(cols[j]);
+            else ctools_aligned_free(cols[j]);
+            if (ptrs) ctools_aligned_free(ptrs[j]);
+            if (arenas) free(arenas[j]);
+        }
         ctools_aligned_free(obs_map);
     } else {
         for (size_t j = 0; j < nvars; j++) {
             stata_variable *v = result->data.vars + j;
-            v->type = STATA_TYPE_DOUBLE;
             v->nobs = n;
-            v->data.dbl = cols[j];
-            v->missing_state = some[j] ? CTOOLS_MISSING_SOME : CTOOLS_MISSING_NONE;
+            if (!stride[j]) {
+                v->type = STATA_TYPE_DOUBLE;
+                v->data.dbl = cols[j];
+                v->missing_state = some[j] ? CTOOLS_MISSING_SOME : CTOOLS_MISSING_NONE;
+                continue;
+            }
+            ctools_string_arena *arena = arenas[j];
+            arena->base = cols[j];
+            arena->capacity = arena->used = n * stride[j];
+            arena->mode = CTOOLS_STRING_ARENA_NO_FALLBACK;
+            v->type = STATA_TYPE_STRING;
+            v->str_maxlen = stride[j] - 1;
+            v->data.str = ptrs[j];
+            v->_arena = arena;
         }
         result->obs_map = obs_map;
         result->n_range = n_range;
         result->was_filtered = n != n_range;
         ctools_memory_barrier();
     }
-    free(cols); free(seg); free(some);
+    free(ptrs); free(arenas);
+    free(cols); free(seg); free(some); free(stride);
     *rc_out = rc ? ctools_io_load_status(rc) : STATA_OK;
     return 1;
 }
@@ -1007,7 +1085,7 @@ stata_retcode ctools_data_load_ex(ctools_filtered_data *result,
     }
     #if defined(_OPENMP) && IO_AUTO_TILES
     stata_retcode marker_rc;
-    if (ctools_io_try_marker_tiles(result, var_indices, nvars, obs_start, obs_end, flags, &marker_rc))
+    if (ctools_io_try_marker_tiles(result, var_indices, nvars, obs_start, obs_end, flags, str_widths, &marker_rc))
         return marker_rc;
     #endif
     ctools_load_plan plan;
@@ -1046,23 +1124,22 @@ stata_retcode ctools_data_load_ex(ctools_filtered_data *result,
         return ctools_io_load_status(rc);
     }
 
-    /* Numeric columns, from two on and with many rows, are read in row tiles
+    /* Loads from two columns on and with many rows are read in row tiles
      * whether or not the caller asked for them (CTOOLS_LOAD_ROW_TILES):
      * Stata keeps each observation's values together, so a column at a time
      * fetches every observation's memory once per column, a tile of rows
-     * once for all of them. Measured 2026-11-27 (300K-10M rows, 2-24 numeric
-     * columns of 2-64 in memory, all or half of the rows selected): row tiles
-     * took 0.40-0.98 of the column scheduler's time (0.76-1.03 with an if
-     * condition, whose evaluation dominates); the values are the same. Loads
-     * with a string column gained nothing either way (0.94-1.09) and keep the
-     * rule below (docs/development/DATA_TRANSFER_TILES.md). */
+     * once for all of them. Measured 2026-11-27 on Windows (300K-10M rows,
+     * 2-24 numeric columns of 2-64 in memory, all or half of the rows
+     * selected): row tiles took 0.40-0.98 of the column scheduler's time
+     * (0.76-1.03 with an if condition, whose evaluation dominates); loads
+     * with a string column 0.94-1.09. On an M4 Pro (2026-12-15, 2.5-5M rows,
+     * str8 to str80 with numeric columns) loads with strings took 0.49-0.87
+     * in tiles, so they take them too. String columns need a width hint and
+     * no strL, as below (docs/development/DATA_TRANSFER_TILES.md). */
     #ifdef _OPENMP
     if (IO_AUTO_TILES && !(flags & CTOOLS_LOAD_ROW_TILES) && nvars >= IO_AUTO_TILE_MIN_VARS &&
-        n_filtered >= IO_AUTO_TILE_MIN_ROWS && n_filtered >= MIN_OBS_PER_THREAD * 2) {
-        int numeric = 1;
-        for (size_t j = 0; j < nvars && numeric; j++) numeric = !SF_var_is_string(var_indices[j]);
-        if (numeric) flags |= CTOOLS_LOAD_ROW_TILES;
-    }
+        n_filtered >= IO_AUTO_TILE_MIN_ROWS && n_filtered >= MIN_OBS_PER_THREAD * 2)
+        flags |= CTOOLS_LOAD_ROW_TILES;
     #endif
 
     int tile_ok = 0;

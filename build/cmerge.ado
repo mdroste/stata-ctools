@@ -11,7 +11,73 @@ capture mata: mata drop _cmerge_any_alias()
 capture mata: mata drop _cmerge_notes_append()
 capture mata: mata drop _cmerge_dta_meta_save()
 capture mata: mata drop _cmerge_dta_meta_restore()
+capture mata: mata drop _cmerge_tpl_meta_save()
+capture mata: mata drop _cmerge_tpl_addvars()
+capture mata: mata drop _cmerge_tpl_meta_apply()
+capture mata: mata drop _cmerge_tpl_check()
 mata:
+/* The variables of the template _cmerge_template saves (the current data):
+   names, storage types, display formats, variable labels and value-label
+   names, kept in an external for _cmerge_tpl_addvars and
+   _cmerge_tpl_meta_apply */
+void _cmerge_tpl_meta_save()
+{
+    real scalar k, j
+    string matrix M
+    pointer(string matrix) scalar p
+
+    k = st_nvar()
+    M = J(k, 5, "")
+    for (j = 1; j <= k; j++) {
+        M[j, 1] = st_varname(j)
+        M[j, 2] = st_vartype(j)
+        M[j, 3] = st_varformat(j)
+        M[j, 4] = st_varlabel(j)
+        M[j, 5] = st_varvaluelabel(j)
+    }
+    if ((p = findexternal("_cmerge_tpl_meta")) == NULL) p = crexternal("_cmerge_tpl_meta")
+    *p = M
+}
+
+/* 1 in local __cm_nofill when the template's variables can be created in the
+   master without filling them: none is a strL */
+void _cmerge_tpl_check()
+{
+    pointer(string matrix) scalar p
+
+    p = findexternal("_cmerge_tpl_meta")
+    st_local("__cm_nofill", p == NULL ? "0" :
+        (rows(*p) == 0 ? "0" : (anyof((*p)[., 2], "strL") ? "0" : "1")))
+}
+
+/* Add the template's variables to the master, in its order, without filling
+   them (append would fill them, a pass over every observation; the plugin
+   writes every row of each). append then adds no variable but brings the
+   characteristics, notes, _dta characteristics and value-label definitions
+   it brings for new ones */
+void _cmerge_tpl_addvars()
+{
+    pointer(string matrix) scalar p
+
+    p = findexternal("_cmerge_tpl_meta")
+    (void) st_addvar((*p)[., 2]', (*p)[., 1]', 1)
+}
+
+/* What append does not bring for a variable the master already has: the
+   display format, variable label and value-label name */
+void _cmerge_tpl_meta_apply()
+{
+    pointer(string matrix) scalar p
+    real scalar j
+
+    p = findexternal("_cmerge_tpl_meta")
+    for (j = 1; j <= rows(*p); j++) {
+        st_varformat((*p)[j, 1], (*p)[j, 3])
+        st_varlabel((*p)[j, 1], (*p)[j, 4])
+        if ((*p)[j, 5] != "") st_varvaluelabel((*p)[j, 1], (*p)[j, 5])
+    }
+}
+
 void _cmerge_shared_flags(string rowvector keepusing, string rowvector master_vars)
 {
     real scalar i, j, n_ku, n_mv, is_shared
@@ -1414,14 +1480,23 @@ program define _cmerge_impl, rclass
         quietly recast `storage' `var'
     }
 
-    * Append empty template to add variable definitions (faster than st_addvar).
-    * append carries the new variables' formats, labels, notes and
-    * characteristics; like merge, a value-label name already defined in the
-    * master keeps the master's definition.
+    * Append empty template to add variable definitions. append carries the
+    * new variables' formats, labels, notes and characteristics; like merge,
+    * a value-label name already defined in the master keeps the master's
+    * definition. Adding a variable fills it on every observation (0.04 s at
+    * 10 million observations of 137 bytes), so where a failure is undone by
+    * dropping the added variables (not option fast) and the output is not a
+    * .dta, the variables are created unfilled first: the plugin writes
+    * every row of each, and append adds no variable then.
     if "`__new_labels'" != "" {
         mata: _cmerge_labels_read(st_local("__using_labels"))
     }
+    local __cm_nofill 0
+    if "`fast'" == "" & !`__dta' mata: _cmerge_tpl_check()
+    if `__cm_nofill' mata: _cmerge_tpl_addvars()
     qui append using `empty_vars_template', `nolabel' `nonotes'
+    if `__cm_nofill' mata: _cmerge_tpl_meta_apply()
+    capture mata: rmexternal("_cmerge_tpl_meta")
     if `n_new_vars' == 0 drop `__meta_var'
     forvalues i = 1/`__n_shared' {
         local v `__sv_`i''
@@ -2003,6 +2078,7 @@ program define _cmerge_template
         else drop _all
     }
     quietly save `"`file'"', emptyok replace
+    mata: _cmerge_tpl_meta_save()
 end
 
 * Private helper for cmerge.
@@ -2250,7 +2326,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "6"
+    local __ado_protocol "7"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

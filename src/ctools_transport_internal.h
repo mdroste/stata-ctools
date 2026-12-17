@@ -64,6 +64,14 @@ enum
 #define IO_MIN_TILED_VARS 4
 #define IO_MIN_TILED_STRING_BYTES 256
 #define IO_LOAD_TILE_ROWS 512
+/* Row-tile loads hand out their tiles in chunks of this many as workers
+ * finish, not in equal shares: with cores of different speeds (Apple's
+ * performance and efficiency cores) the fast ones would wait for the slow.
+ * On an M4 Pro (8+4 cores, 12 threads, 10M rows) loads of 1 to 21 numeric
+ * columns took 0.83-0.89 of the time of equal shares; 2 to 16 tiles per chunk
+ * and tiles of 128 to 1,024 rows measured the same. Compare with
+ * `python3 -m benchmarks.bench transport` (docs/development/DATA_TRANSFER_TILES.md). */
+#define IO_LOAD_CHUNK_TILES 8
 #define IO_STORE_TILE_ROWS 4096
 
 /* Numeric tiling needs both enough columns and enough selected rows. Compact

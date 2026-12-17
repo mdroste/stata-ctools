@@ -12,6 +12,7 @@
 #include "ctools_threads.h"
 #include "ctools_arena.h"
 #include "ctools_eisel_lemire.h"
+#include "ctools_sort_ordered.h"
 
 /* SIMD intrinsics for gather operations */
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
@@ -467,32 +468,41 @@ stata_retcode ctools_apply_permutation(stata_data *data)
     1. All keys numeric → counting sort with LSD radix fallback
        - Counting sort: O(n+k), optimal for small-range integers (dates, codes)
        - LSD radix fallback: O(n*d), still faster than comparison sorts
-    2. String keys no wider than CTOOLS_SORT_RECORD_STRING_MAX bytes, alone or
-       with numeric keys → LSD radix, which sorts every key as 64-bit words
-       (a short string as one or two) in one record sort
-    3. Any wider string key → MSD radix, which stops at the first byte that
-       distinguishes two strings instead of reading whole long values
+    2. Any string key, of any width, alone or with numeric keys → the radix
+       record sort, which reads every key as 64-bit words (a string eight
+       bytes at a time) and refines only the rows that tie on a word, so it
+       stops at the first word that distinguishes two strings
 
     This provides massive speedups for common Stata workloads:
     - Panel data with date/time keys: counting sort is often 100x+ faster
     - ID variables with moderate range: counting sort or LSD radix
-    - Codes, names and other short string keys: LSD radix on 64-bit words
+    - Codes, names, identifiers and other string keys: radix on 64-bit words
 */
-static sort_algorithm_t auto_select_algorithm(stata_data *data, int *sort_vars, size_t nsort)
+static int auto_any_string_key(const stata_data *data, const int *sort_vars, size_t nsort)
 {
-    int any_string = 0;
-
     for (size_t i = 0; i < nsort; i++) {
         int var_idx = sort_vars[i] - 1;  /* Convert to 0-based */
         if (var_idx >= 0 && (size_t)var_idx < data->nvars &&
             data->vars[var_idx].type == STATA_TYPE_STRING) {
-            if (data->vars[var_idx].str_maxlen > CTOOLS_SORT_RECORD_STRING_MAX) {
-                return SORT_ALG_MSD;
-            }
-            any_string = 1;
+            return 1;
         }
     }
-    return any_string ? SORT_ALG_LSD : SORT_ALG_COUNTING;
+    return 0;
+}
+
+/* Every key a valid, loaded column, so the ordered screen can read it; the
+   engines report anything else themselves. */
+static int auto_keys_loaded(const stata_data *data, const int *sort_vars, size_t nsort)
+{
+    if (data->vars == NULL) return 0;
+    for (size_t k = 0; k < nsort; k++) {
+        const int v = sort_vars[k] - 1;
+        if (v < 0 || (size_t)v >= data->nvars) return 0;
+        const stata_variable *var = &data->vars[v];
+        if (var->type == STATA_TYPE_DOUBLE ? var->data.dbl == NULL : var->data.str == NULL)
+            return 0;
+    }
+    return 1;
 }
 
 stata_retcode ctools_sort_dispatch(stata_data *data, int *sort_vars, size_t nsort,
@@ -500,9 +510,21 @@ stata_retcode ctools_sort_dispatch(stata_data *data, int *sort_vars, size_t nsor
 {
     stata_retcode rc;
 
-    /* Handle auto-selection */
+    /* Handle auto-selection. Rows already in key order, starting from the
+       identity order, are what every stable engine would return: skip the
+       sort. Shuffled keys fail the screen within its first 1,024 pairs. Empty
+       and one-row inputs go to the engines, which keep their own contract. */
     if (algorithm == SORT_ALG_AUTO) {
-        algorithm = auto_select_algorithm(data, sort_vars, nsort);
+        if (data != NULL && sort_vars != NULL && nsort > 0 && data->nobs >= 2 &&
+            data->sort_order != NULL && auto_keys_loaded(data, sort_vars, nsort) &&
+            ctools_sort_keys_are_ordered(data, sort_vars, nsort, data->sort_order)) {
+            return STATA_OK;
+        }
+        if (data != NULL && sort_vars != NULL && data->vars != NULL &&
+            auto_any_string_key(data, sort_vars, nsort)) {
+            return ctools_sort_radix_records_order_only(data, sort_vars, nsort);
+        }
+        algorithm = SORT_ALG_COUNTING;
     }
 
     switch (algorithm) {

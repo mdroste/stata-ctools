@@ -124,6 +124,17 @@ def test_sort_keys_native(omp):
 
 
 @PARALLEL
+def test_sort_records_wide_native(omp):
+    """The record sort on strings wider than 16 bytes, and the shared ordered-input screen."""
+    with tempfile.TemporaryDirectory(prefix="ctools-sort-records-wide-") as tmp:
+        flags = ["-std=c11", "-O1", "-g", "-fno-fast-math", "-fno-omit-frame-pointer", *sanitizer(),
+                 "-pthread", "-I", str(ROOT / "src"), *system(), *libm(), *openmp_flags(omp)]
+        build_and_run(tmp, "test-" + str(omp), harness("sort_records_wide.c"),
+                      ["ctools_sort_radix_lsd.c"], flags=flags, libs=(), env=ENV, timeout=300)
+        print(f"PASS sort_records_wide openmp={omp}", flush=True)
+
+
+@PARALLEL
 @pytest.mark.parametrize("engine", ["merge", "ips4o", "sample"])
 def test_sort_engine_work_native(engine, omp):
     """Merge-engine strlen work, IPS4o progress on equal keys, parallel scratch."""

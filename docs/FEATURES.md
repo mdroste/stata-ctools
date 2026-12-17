@@ -25,6 +25,7 @@ defaults and restrictions, and the [command index](README.md) for all commands.
 | [civreghdfe](commands/civreghdfe.md) | `ivreghdfe` | Spatial HAC covariance; integrated coefficient, fixed-effect, and wild bootstrap inference |
 | [cppmlhdfe](commands/cppmlhdfe.md) | `ppmlhdfe` | Spatial HAC covariance; integrated coefficient, fixed-effect, and score bootstrap inference |
 | [cqreg](commands/cqreg.md) | `qreg` | Clustered standard errors |
+| [cregress](commands/cregress.md) | `regress`, `areg` | One command for both; more than one absorbed effect runs `creghdfe` |
 | [cbinscatter](commands/cbinscatter.md) | `binscatter` | `method(binsreg)` for fixed-bin covariate adjustment; confidence bands and tests are not included |
 | [csql](commands/csql.md) | New command | DuckDB SQL on Stata data and files, with results saved in memory or on disk |
 

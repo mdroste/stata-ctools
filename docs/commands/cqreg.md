@@ -57,7 +57,7 @@ can read any options. Use `qreg` directly with those prefixes. `by:`,
 `statsby:`, `stepwise:`, `nestreg:`, `mi estimate:`, `collect:` and
 `rolling:` can run the compiled estimator where Stata supports the prefix.
 
-If the solver reaches its iteration limit before converging, encounters a numerical failure, or produces nonfinite results, `cqreg` leaves the previous estimates in place. Solver nonconvergence gives error 498 with `iterate()` and 430 otherwise. The limit applies separately to preprocessing solves, retries and auxiliary fits.
+If the solver reaches its iteration limit before converging, encounters a numerical failure, or produces nonfinite results, `cqreg` exits with an error and, as `qreg` does, leaves no estimation results (see [Previous results](#previous-results)). Solver nonconvergence gives error 498 with `iterate()` and 430 otherwise. The limit applies separately to preprocessing solves, retries and auxiliary fits.
 
 ### Reporting options
 
@@ -251,6 +251,35 @@ solver; a value of 0 does not establish uniqueness.
 
 ### Solver
 `cqreg` uses the Frisch–Newton interior-point solver.
+
+### Previous results
+`cqreg` releases the previous estimation results before it marks the estimation sample: posting a
+new `e(sample)` while the old one is held costs Stata a pass over the data, about 150 ms at 10
+million observations. Every refusal `qreg` makes before it estimates keeps them, as in `qreg`:
+invalid options; `if`, `in` or weight expressions that do not evaluate; noninteger frequency
+weights; negative weights; negative or noninteger factor-variable values; no observations or too
+few. So the release is skipped whenever one of these could still occur:
+- the expressions are tried on one observation;
+- three observations among the first 1,000 (or of an `in` range of up to 100,000) must pass
+  every rule of the sample;
+- with a weight or factor variables, one pass of the plugin over the data checks their values.
+
+It is also skipped under `by:`, with a weight expression other than a variable, and when the
+command line refers to `e()`, `_b[]`, `_se[]` or `_coef[]`. A fit that fails after the release
+(nonconvergence, a numerical failure) leaves no results, as in `qreg`. `cqreg`'s refusal of
+negative `iweight`s, which `qreg` fits, keeps them.
+
+### Factor-variable information
+With factor variables, `ereturn post`'s `buildfvinfo` computes from the data the matrix that
+`margins` checks estimability against (`get(H)`) and the empty cells. On the whole sample that
+takes about 2 seconds at 10 million observations with a 50-level factor. `cqreg` computes them on
+the observations the plugin picks instead: 2,000 evenly spaced ones and the first two of every
+cell of every factor-variable term. It posts in a temporary frame holding those observations,
+then posts `e(sample)` on the whole sample. The frame's results are kept only when H has a zero
+row exactly for each base or omitted coefficient, the identity on the others and integers
+elsewhere, which makes it the whole sample's H. Otherwise, for example when a regressor is
+omitted as a non-integer combination of others, `buildfvinfo` runs on the whole sample. Time-series
+operators and Stata 15 or earlier keep the whole-sample route.
 
 ## References
 

@@ -17,6 +17,8 @@ HDFE_State *g_state = NULL;
 
 ST_retcode (*creghdfe_boot_retain_hook)(const struct creghdfe_boot_source_s *) = NULL;
 void (*creghdfe_boot_release_hook)(void) = NULL;
+void (*creghdfe_async_detach_hook)(void) = NULL;
+void (*creghdfe_async_drop_hook)(void) = NULL;
 
 /*
  * Clean up global state
@@ -63,6 +65,8 @@ void cleanup_state_later(void)
 
 void creghdfe_cleanup_state(void)
 {
+    /* a fit that fitstart left running reads g_state: stop it first */
+    if (creghdfe_async_drop_hook) creghdfe_async_drop_hook();
     /* Reuse existing cleanup function */
     cleanup_state();
     /* and the model retained for vce(bootstrap) */

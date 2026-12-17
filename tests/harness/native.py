@@ -75,7 +75,9 @@ COMPANIONS = {
         "hdfe/hdfe_missing.c",
         "ctools_conley.c",
         "cgeonear/cgeo_math.c",
+        "ctools_fvinfo.c",
     ],
+    "cqreg/cqreg_regress.c": ["ctools_fvinfo.c"],
     "io/cio.c": [
         "io/cio_context.c",
         "io/cio_readstat.c",

@@ -280,6 +280,15 @@ creghdfe y x1 x2, absorb(firm year industry)
 
 ## Performance
 
+From 100,000 observations, a model whose results need nothing more than its fit
+posts `e(sample)` while the fit is still running. Stata's post reads every
+observation (about 6.5 ms per million), and it would otherwise come after the
+fit. The results are the same. This applies to models without factor-variable
+or time-series terms, `residuals()`, `groupvar()`, saved fixed effects,
+`fweight`s, bootstrap or wild bootstrap, and with unadjusted, robust or one-way
+clustered standard errors. At 1M to 10M observations such fits took 9-22% less
+time.
+
 With two to eight absorbed categorical effects and no slopes or `individual()`, `creghdfe` solves for the fixed-effect coefficients directly instead of using reghdfe's iteration; the residuals are those of the same projection, to the same `tolerance()`. Models with `individual()` use LSMR. Without `individual()`, heterogeneous slopes, more than eight effects, or explicit solver options select the method of alternating projections (MAP); `iterate()` below 1,000 also selects MAP.
 
 ## Prediction

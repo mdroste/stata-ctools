@@ -75,6 +75,8 @@ These commands are pinned to official Stata commands as shipped with StataNow/MP
 | [`cencode`](#cencode) | `encode` | Built in |  |  |
 | [`cdecode`](#cdecode) | `decode` | Built in |  |  |
 | [`cqreg`](#cqreg) | `qreg` | `qreg.ado` 4.4.2 | May 8, 2020 |  |
+| [`cregress`](#cregress) | `regress` | `regress.ado` 1.6.4 | December 1, 2025 |  |
+| [`cregress`](#cregress) | `areg` | `areg.ado` 2.6.5 | January 7, 2026 |  |
 
 ## New commands
 
@@ -796,6 +798,30 @@ References:
 | **Shipped with** | StataNow 19.5 (revision 14 Oct 2026) |
 | **SHA-256** | `37445109f025518d513ec900e6af53945214fddaaba7ace14de5cd51700a0174` (`qreg.ado`) |
 
+### `cregress`
+
+`cregress` (and its short name `creg`) replaces `regress`, an official Stata command, and follows its syntax and results; with one variable in `absorb()` it follows `areg`. The least-squares fit, the collinearity rules and the OLS, robust, HC2, HC3 and clustered covariances are implemented in ctools.
+
+|  |  |
+| --- | --- |
+| **Command** | `regress` (official Stata) |
+| **Authors** | StataCorp LLC |
+| **Version** | `regress.ado` 1.6.4 |
+| **Date** | December 1, 2025 |
+| **Header line** | `*! version 1.6.4  01dec2025` |
+| **Shipped with** | StataNow 19.5 (revision 14 Oct 2026) |
+| **SHA-256** | `ca72ba18e72f9af8a070e9ae592ee7ed8540251ae7e7ea2d3c70327dcf79e374` (`regress.ado`) |
+
+|  |  |
+| --- | --- |
+| **Command** | `areg` (official Stata) |
+| **Authors** | StataCorp LLC |
+| **Version** | `areg.ado` 2.6.5 |
+| **Date** | January 7, 2026 |
+| **Header line** | `*! version 2.6.5  07jan2026` |
+| **Shipped with** | StataNow 19.5 (revision 14 Oct 2026) |
+| **SHA-256** | `ebfe62f1243db6ce7912092e3625a7e270de0fc8390d6ca3ac74486edd2f4bb1` (`areg.ado`) |
+
 ### `csql`
 
 `csql` is a ctools command, not a reimplementation of a Stata command. Its queries run in [DuckDB](https://duckdb.org), developed by Mark Raasveldt, Hannes Mühleisen, and the DuckDB contributors, and released by the DuckDB Foundation under the MIT license.
@@ -808,7 +834,7 @@ References:
 | **Source** | [GitHub (duckdb/duckdb)](https://github.com/duckdb/duckdb/releases/tag/v2.0.1) |
 | **License** | MIT, Stichting DuckDB Foundation |
 
-ctools ships DuckDB's C API header (`duckdb.h`). The library itself is not part of ctools: `csql, install` downloads it from DuckDB's own releases, and `library()` loads another DuckDB release (1.1 or later). `help ctools_licenses` reproduces the DuckDB license.
+ctools ships DuckDB's C API header (`duckdb.h`). The library itself is not part of ctools: `csql, install` downloads it from DuckDB's own releases, and `library()` loads another DuckDB release (1.1 or later). `help ctools##licenses` reproduces the DuckDB license.
 
 [parqit](https://github.com/reisportela/parqit), by Miguel Portela, Rute Costa, Paulo Guimarães, and Marta Silva, also runs DuckDB inside Stata and does much of what `csql` does: it filters, joins, aggregates, and reshapes Parquet and other files larger than memory and loads the result into Stata. Its commands follow Stata's (`keep`, `generate`, `collapse`, `merge`) rather than SQL, and it keeps Stata labels and formats in the Parquet files it writes. `csql` is not a reimplementation of `parqit` and is not tested against it.
 
@@ -837,7 +863,7 @@ I also thank:
 - Sergio Correia for [ftools](https://github.com/sergiocorreia/ftools) and Mauricio Caceres Bravo for [gtools](https://github.com/mcaceresb/gtools).
 - Miguel Portela, Rute Costa, Paulo Guimarães, and Marta Silva for [parqit](https://github.com/reisportela/parqit), which also runs DuckDB inside Stata and does much of what `csql` does.
 - Lars Vilhuber for contributions to `ivreghdfe`.
-- The authors of the libraries compiled into the ctools plugins, listed in `help ctools_licenses`.
+- The authors of the libraries compiled into the ctools plugins, listed in `help ctools##licenses`.
 
 ## Checking versions
 

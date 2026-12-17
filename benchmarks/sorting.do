@@ -130,5 +130,69 @@ di "CSORT_PERFORMANCE_COMPLETE label=`label'"
 exit
 }
 
+if "`__workload'" == "csort_hold_breakeven" {
+/* What csort.ado's held-route rule weighs, in Stata alone (no plugin): the
+   pass sort makes to set the marker on data already in order, by key type
+   and observation count, against emptying the dataset, sorting it at zero
+   observations and growing it back with set obs, by observation width.
+   Prints HOLD_SORT and HOLD_REGROW lines (seconds, three repetitions). Run:
+   stata -b do benchmarks/sorting.do csort_hold_breakeven */
+clear all
+set more off
+set linesize 255
+capture program drop _hold_time
+program define _hold_time, rclass
+    timer off 1
+    quietly timer list 1
+    return scalar t = r(t1)
+    timer clear 1
+end
+foreach N in 100000 1000000 10000000 {
+    clear
+    quietly set obs `N'
+    quietly gen long id = _n
+    quietly gen double x1 = _n / 7
+    quietly gen double x2 = mod(_n, 1000)
+    quietly gen str8 s8 = string(_n, "%08.0f")
+    quietly gen str40 s40 = "the same thirty-byte prefix ..|" + string(_n, "%09.0f")
+    quietly gen int g = floor(_n / (`N' / 50))
+    foreach keys in "id" "x1" "x1 id" "g x2" "s8" "s40" "s8 id" {
+        forvalues r = 1/3 {
+            timer clear 1
+            timer on 1
+            sort `keys', stable
+            _hold_time
+            di "HOLD_SORT N=`N' keys=`keys' rep=`r' t=" %8.4f r(t)
+        }
+    }
+}
+foreach W in 64 128 256 512 1024 2048 {
+    foreach N in 100000 1000000 10000000 {
+        if `N' * `W' > 5.2e9 continue
+        clear
+        quietly set obs `N'
+        quietly gen long id = _n
+        local k = floor((`W' - 4) / 8)
+        forvalues j = 1/`k' {
+            quietly gen double d`j' = 0
+        }
+        local w = c(width)
+        forvalues r = 1/3 {
+            local nice = c(niceness)
+            set niceness 0
+            timer clear 1
+            timer on 1
+            quietly drop in 1/l
+            sort id, stable
+            quietly set obs `N'
+            _hold_time
+            set niceness `nice'
+            di "HOLD_REGROW N=`N' W=`w' rep=`r' t=" %8.4f r(t)
+        }
+    }
+}
+exit
+}
+
 di as error "Unknown workload: `__workload'"
 exit 198

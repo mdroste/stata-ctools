@@ -16,8 +16,12 @@ foreach invalid in negative empty exposure {
     cppmlhdfe y x, absorb(g)
     local qualifier ""
     local opts ""
-    local expected_rc=198
-    if "`invalid'"=="negative" replace y=-1 in 1
+    if "`invalid'"=="negative" {
+        * as ppmlhdfe: the dependent variable must be greater than or equal
+        * to zero, r(459)
+        replace y=-1 in 1
+        local expected_rc=459
+    }
     if "`invalid'"=="empty" {
         * as ppmlhdfe: an empty estimation sample is r(2001)
         local qualifier "if 0"

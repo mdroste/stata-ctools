@@ -173,9 +173,16 @@ same name, including a copy an older ctools left in PLUS. Edit the helper in
 `src/ado/` and run `scripts/sync_release.py`. In CI, `sync_release.py --check`
 rejects a stale copy and `scripts/package_contract.py` rejects a package of
 more than 100 files. A helper that only one ado file calls is written in that file.
-`_ctools_hdfe_boot.ado` stays a package file, so its Mata is compiled only when
-a bootstrap runs. Tests that call a helper directly find it in `src/ado`, which
+
+The three HDFE estimators each carry `_ctools_hdfe_boot`. Mata functions share
+a namespace across ado files, so the helper drops its functions before defining
+them. Tests that call a helper directly find it in `src/ado`, which
 `tests/stata/lib/validate_setup.do` puts on the adopath.
+
+Keep the HDFE programs named in `e(predict)`, `e(estat_cmd)` and `e(footnote)`
+in individual ado files. Stata saves their names with the estimates and can
+call them in a new session before the estimator has run. A local subprogram
+is visible only inside its own ado file.
 
 An ado wrapper prepares a Stata command's arguments, calls the plugin and
 returns its results. `_ctools_load` selects the platform's plugin and checks
@@ -210,6 +217,7 @@ The estimation wrappers (`creghdfe`, `civreghdfe`, `cppmlhdfe`, `cqreg`,
 | Helper | Purpose |
 |--------|---------|
 | `_ctools_fvsplit` | Splits an `fvexpand` list into the terms sent to the plugin and the base/omitted placeholders. A term is a placeholder only when every `#`-component carries a `b.` or `o.` marker (`1b.a#2.b` and `0b.foreign#c.weight` are estimated). |
+| `_ctools_fvpost` | `ereturn post ..., buildfvinfo` for `cqreg` and `cppmlhdfe` without the whole-sample pass `buildfvinfo` makes (about 2 s at 10M rows with a 50-level factor). `_ctools_fvpost_setup` asks the plugin (`ctools_fv_hrows` in `src/ctools_fvinfo.c`) for 2,000 spaced rows and the first two rows of every cell of every factor-variable term; `_ctools_fvpost` posts on those rows in a frame, reposts `e(sample)`, and keeps that post only when H has a zero row exactly for each base or omitted column, the identity on the kept columns and integers elsewhere, which makes it the whole sample's H. Otherwise it posts on the whole sample. |
 | `_ctools_ebv` | Builds `e(b)` and `e(V)` in Mata from the plugin's compact results: zeros for placeholders and dropped columns, `o.` names for dropped columns, optional `_cons`. The constant is read from its scalar, never through a local. |
 | `_ctools_cleanup` | Drops every scalar and matrix named `__<command>_*` or `_<command>_*`. Each wrapper calls it on entry, after a plugin error and on exit. |
 | `_ctools_home` | Sets a caller's local to a file name with a leading `~` read as the home directory (HOME, or USERPROFILE on Windows), as Stata's file commands read it. The import and export wrappers call it before the plugin opens the file. |

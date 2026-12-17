@@ -169,7 +169,7 @@ def cases():
         if kinds != {"checks"}:
             raise ValueError(f'{relative}: end with global CTOOLS_TEST_COMPLETE "checks", not {sorted(kinds)}')
         found[relative.with_suffix("").as_posix()] = (path, kinds == {"checks"})
-    public = {p.stem for p in (ROOT / "build").glob("*.sthlp")} - {"ctools", "ctools_licenses"}
+    public = {p.stem for p in (ROOT / "build").glob("*.sthlp")} - {"ctools"}
     missing = public - {name.split("/")[1] for name in found if name.startswith("commands/")}
     if missing:
         raise ValueError(f"Missing public-command tests: {sorted(missing)}")

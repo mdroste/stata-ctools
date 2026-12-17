@@ -256,6 +256,11 @@ static inline int ctools_get_openmp_threads(void)
  * Pass n > 0 to set a specific limit. */
 void ctools_set_max_threads(int n);
 
+/* On the calling thread only, n > 0 overrides the limit (0 removes the
+ * override): a thread that outlives its plugin call keeps that call's
+ * count while later calls reset theirs (ctools_async.c) */
+void ctools_set_thread_max_threads(int n);
+
 /* Reset thread limit to the resolved default.
  * Also restores the OpenMP runtime to that default. */
 void ctools_reset_max_threads(void);

@@ -252,11 +252,39 @@ program define csort, rclass
         local threads_code "threads(`threads')"
     }
 
-    * Keep the host observations allocated while setting the sort marker.
-    * The former held route emptied/re-grew the dataset and could lose the
-    * host copy when set obs failed. The ordinary marker path costs a key
-    * scan but needs no recovery copy and remains safe under allocation failure.
+    * The sort marker. Stata sets it only through sort, which passes over the
+    * keys of every observation even when they are already in order: about
+    * 7 ns an observation for one numeric key, 12 ns for string keys or ties
+    * on the first key (StataNow 19.5, 1 to 10 million observations). Instead
+    * the plugin can hold the sorted observations ("hold") while the dataset
+    * is emptied, sorted at zero observations (which sets the marker) and
+    * grown back with set obs (which keeps it), and then write them ("put").
+    * Growing back refills every byte of every observation: at 10 million
+    * observations about 1.2 ns each at 60 bytes, 2.6 at 250 and 4.8 at 500,
+    * and more per observation at 1 million. So hold from 100,000
+    * observations with a string key up to 1,024 bytes per observation, two
+    * or more numeric keys up to 256 bytes, and one numeric key from 1 million
+    * observations up to 128 bytes; with numeric keys up to 512 bytes from 5
+    * million. benchmarks/sorting.do csort_hold_breakeven measures both costs.
+    * Should set obs fail, the observations are lost: csort says so and
+    * frees the held copy.
     local __hold ""
+    if "`nosortedby'" == "" & _N >= 100000 {
+        local __strkey 0
+        foreach __v of local sortkeys {
+            capture confirm string variable `__v'
+            if !_rc local __strkey 1
+        }
+        local __nkeys : word count `sortkeys'
+        if `__strkey' local __hold = c(width) <= 1024
+        else if `__nkeys' > 1 local __hold = c(width) <= cond(_N >= 5000000, 512, 256)
+        else local __hold = _N >= 1000000 & c(width) <= cond(_N >= 5000000, 512, 128)
+        local __hold = cond(`__hold', "hold", "")
+    }
+    * Validation hook: replace the measured available memory (bytes) that
+    * decides automatic streaming
+    local __memavail ""
+    if "$CTOOLS_csort_memavail" != "" local __memavail "memavail=$CTOOLS_csort_memavail"
     * no r() value, timing or stream flag of an earlier call may survive one
     * that saves fewer (an empty dataset returns before any is saved)
     _ctools_cleanup csort
@@ -267,7 +295,7 @@ program define csort, rclass
     * its own store fails; Break waits until the sort marker and e(sample)
     * agree with the new order.
     nobreak {
-        capture noisily plugin call ctools_plugin `allvars' `if' `in', "csort `threads_code' `__hold' `var_indices' `alg_code' `stream_code' `nostream_code' `strw_code'"
+        capture noisily plugin call ctools_plugin `allvars' `if' `in', "csort `threads_code' `__hold' `var_indices' `alg_code' `stream_code' `nostream_code' `strw_code' `__memavail'"
         local __rc = _rc
         if `__rc' {
             if `__esample' _estimates unhold `__eshold'
@@ -296,12 +324,20 @@ program define csort, rclass
             set niceness 0
             quietly drop in 1/l
             sort `varlist', stable
-            capture quietly set obs `__N'
-            local __rc = _rc
+            * (validation hook: set obs failing as it would without memory)
+            if "$CTOOLS_csort_fault" == "setobs" local __rc 909
+            else {
+                capture quietly set obs `__N'
+                local __rc = _rc
+            }
             set niceness `__nice'
             if `__rc' {
-                di as error "csort: could not restore the `__N' observations"
-                if `__esample' _estimates unhold `__eshold'
+                * The sorted observations exist only in the plugin, and there
+                * is nowhere to write them: free them and say what happened
+                capture plugin call ctools_plugin, "csort release"
+                di as error "csort: after sorting, Stata could not make room for the `__N' observations again (error `__rc')."
+                di as error "{p 7 7 2}To set the sort marker without a pass over the keys, csort empties the dataset while the plugin holds the sorted observations. They could not be written back and are released; the dataset in memory now has no observations. Reload the data; option {bf:nosortedby} sorts without emptying the dataset.{p_end}"
+                if `__esample' capture _estimates unhold `__eshold'
                 exit `__rc'
             }
             if `__do_timing' quietly _ctools_clock __ct_marked
@@ -410,8 +446,20 @@ program define _csort_timing
     capture confirm scalar _csort_stream
     if !_rc local stream = scalar(_csort_stream)
     local info
+    if `stream' local info `""Mode" "streaming""'
+    * the automatic streaming decision: the standard mode's copy against the
+    * memory available
+    capture confirm scalar _csort_mem_need
+    if !_rc {
+        local __need : di %9.2f scalar(_csort_mem_need) / 2^30
+        local __avail = scalar(_csort_mem_avail)
+        if `__avail' < . {
+            local __avail : di %9.2f `__avail' / 2^30
+            local info `"`info' "Standard-mode copy" "`=trim("`__need'")' GB of `=trim("`__avail'")' GB available""'
+        }
+        else local info `"`info' "Standard-mode copy" "`=trim("`__need'")' GB (available memory unknown)""'
+    }
     if `stream' {
-        local info `""Mode" "streaming""'
         local c `""Load key vars" `t_load' "Sort (compute order)" `t_sort' "Permute keys in C" `t_permute' "Store sorted keys" `t_store' "Stream non-key vars" `t_stream'"'
         local detail 1
         foreach t in time_build_inv time_scatter time_writeback time_strings n_numeric n_string {
@@ -567,7 +615,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "6"
+    local __ado_protocol "7"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

@@ -269,7 +269,7 @@ coefficients (`vce(bootstrap)`) and of the saved fixed effects
 | `src/hdfe/hdfe_fe_recover.{h,c}` | Fixed-effect recovery without the SPI (creghdfe's `savefe` and the creghdfe and civreghdfe replicates) |
 | `src/<cmd>/<cmd>_boot.{h,c}` | Per command: the retained model, the replicate fit, the `boot_*` and `wild_*` subcommands |
 | `src/ctools_runtime.c` | Phase rules that keep the retained model between plugin calls |
-| `build/_ctools_hdfe_boot.ado` | Shared ado helper: `parse`, `seed`, `uniforms`, `run`, `savefinish`, `wildparse`, `wilddraw`, `wildweights`, `wildclear` |
+| `src/ado/_ctools_hdfe_boot.ado` | Shared ado helper: `parse`, `seed`, `uniforms`, `run`, `savefinish`, `wildparse`, `wilddraw`, `wildweights`, `wildclear` |
 | `src/ado/_ctools_wild_table.ado` | The wild table of cppmlhdfe and civreghdfe, inlined into both (creghdfe keeps `_creghdfe_wild_table`) |
 
 `hdfe_boot.c`, `hdfe_wild.c` and `civreghdfe_wre.c` take arrays and callbacks

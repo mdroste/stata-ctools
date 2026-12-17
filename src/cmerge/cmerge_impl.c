@@ -1512,7 +1512,16 @@ static stata_retcode cmerge_write_output(const cmerge_writer_t *w, size_t *n_upd
                         src->data.str[ku_row[i + 8]])
                         __builtin_prefetch(src->data.str[ku_row[i + 8]], 0, 0);
 #endif
-                    if (r < 0 || result == MERGE_RESULT_MASTER_ONLY) continue;
+                    if (r < 0 || result == MERGE_RESULT_MASTER_ONLY) {
+                        /* A new variable is created without filling it: its
+                         * rows without a using value get missing here. */
+                        if (!shared) {
+                            io_rc = src->type == STATA_TYPE_DOUBLE
+                                        ? (_stata_)->safestore(dest, obs, SV_missval)
+                                        : SF_sstore(dest, obs, "");
+                        }
+                        continue;
+                    }
                     int write = result == MERGE_RESULT_USING_ONLY || !shared;
                     if (!write && result == MERGE_RESULT_BOTH && checking) {
                         /* update fills missing master values; replace also

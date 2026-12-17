@@ -56,6 +56,12 @@ retained observations. `e(N)`, `e(num_singletons)`, and `e(num_separated)`
 record the sample and dropped observations; `e(converged)` and `e(ic)` report
 convergence and IRLS iterations. See `help cppmlhdfe` for all results.
 
+With factor variables, the factor-variable information `ereturn post`'s `buildfvinfo` computes
+(empty cells and the matrix `margins` checks estimability against) comes from a few thousand
+observations of the final sample that the plugin picks, posted in a temporary frame, as `cqreg`
+does (see its technical notes). It is kept only when it must equal the whole sample's; otherwise
+`buildfvinfo` runs on the whole sample.
+
 ## Separation and estimation
 
 The default, `separation(fe simplex relu)`, drops singleton chains and

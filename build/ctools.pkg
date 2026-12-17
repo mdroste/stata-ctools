@@ -13,6 +13,7 @@ d   cexport         - Delimited text, Excel, Parquet and binary statistical file
 d   creghdfe        - HDFE regression with CG solver
 d   civreghdfe      - IV/2SLS regression with HDFE
 d   cqreg           - Quantile regression with IPM solver
+d   cregress/creg   - Linear regression (regress), experimental
 d   cbinscatter     - Binned scatter plots
 d   cencode/cdecode - Convert value labels
 d   cdestring       - Convert strings to numeric data
@@ -45,7 +46,6 @@ d Distribution-Date: 20261212
 
 f ctools.ado
 f ctools.sthlp
-f ctools_licenses.sthlp
 f csort.ado
 f csort.sthlp
 f cmerge.ado
@@ -63,6 +63,10 @@ f civreghdfe.ado
 f civreghdfe.sthlp
 f cqreg.ado
 f cqreg.sthlp
+f cregress.ado
+f cregress.sthlp
+f cregress_p.ado
+f creg.ado
 f cbinscatter.ado
 f cbinscatter.sthlp
 f cbsample.ado
@@ -109,9 +113,6 @@ f ctools_mac_arm.plugin
 f ctools_mac_x86.plugin
 f ctools_windows.plugin
 f ctools_linux.plugin
-f LICENSE
-f THIRD_PARTY_NOTICES
-f _ctools_hdfe_boot.ado
 f _cppmlhdfe_estat.ado
 f _cppmlhdfe_footnote.ado
 f cdistinct.ado

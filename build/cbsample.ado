@@ -192,15 +192,18 @@ program define cbsample
         }
     }
 
-    * Create temporary frequency weight variable
+    * Create temporary frequency weight variable. The plugin writes every
+    * observation's count (fillall), so it needs no initial values.
     tempvar __cbsample_weight__
-    quietly gen double `__cbsample_weight__' = 0
+    mata: (void) st_addvar("double", st_local("__cbsample_weight__"), 1)
     * idcluster(): the draw also writes each sampled observation's sorted
-    * position and its cluster and stratum ordinals
+    * position and its cluster and stratum ordinals. It writes every
+    * observation of the sample, and the others are dropped before these
+    * are read, so they need no initial values either.
     if `"`idcluster'"' != "" {
         tempvar __cbsample_pos__ __cbsample_cl__ __cbsample_st__ __cbsample_key__
         foreach v in pos cl st {
-            quietly gen double `__cbsample_`v'__' = .
+            mata: (void) st_addvar("double", st_local("__cbsample_`v'__"), 1)
         }
     }
 
@@ -218,6 +221,7 @@ program define cbsample
             local freq_idx = `idx'
         }
         if "`n'" == "var" & "`v'" == "`nsampvar'" local size_idx = `idx'
+        if "`v'" == "`__wgtvar'" local wgt_idx = `idx'
         if `"`idcluster'"' != "" {
             if "`v'" == "`__cbsample_pos__'" local id_opts `id_opts' posidx=`idx'
             if "`v'" == "`__cbsample_cl__'" local id_opts `id_opts' clidx=`idx'
@@ -262,8 +266,30 @@ program define cbsample
     * Build options
     if "`n'" == "var" local n_s 0
     else local n_s = strtrim(string(`n', "%20.0f"))
-    local opts "n=`n_s' seedhi=`seed_hi' seedlo=`seed_lo' `id_opts'"
+    local opts "n=`n_s' seedhi=`seed_hi' seedlo=`seed_lo' `id_opts' fillall"
+    * Without weight(), the counts are stored less one (-1: not drawn), the
+    * form the expansion pass below reads
+    if "`__wgtvar'" == "" local opts "`opts' copies"
     if `size_idx' local opts "`opts' sizeidx=`size_idx'"
+    * weight(): the plugin stores the counts in the variable itself when they
+    * all fit its storage type exactly, without the promotion replace would
+    * make, which saves the replace below. Not for a sort key (replace
+    * forgets the sort order when it changes one) or a frame alias (stores
+    * into it have no effect).
+    if "`__wgtvar'" != "" {
+        local __wtype : type `__wgtvar'
+        local __wmax = cond("`__wtype'" == "double", 9007199254740992, ///
+            cond("`__wtype'" == "float", 16777216, cond("`__wtype'" == "long", 2147483620, ///
+            cond("`__wtype'" == "int", 32740, 100))))
+        local __wsorted : sortedby
+        local __walias 0
+        if c(stata_version) >= 18 {
+            mata: st_local("__walias", strofreal(st_isalias(st_local("__wgtvar"))))
+        }
+        if !`: list posof "`__wgtvar'" in __wsorted' & !`__walias' {
+            local opts "`opts' directidx=`wgt_idx' directmax=`__wmax'"
+        }
+    }
     if "`verbose'" != "" local opts "`opts' verbose"
     if `nobs_sample' == _N local opts "`opts' skipif"
     else local opts "`opts' touse"
@@ -281,8 +307,11 @@ program define cbsample
 
     * Handle output based on weight option (match bsample behavior exactly)
     if "`__wgtvar'" != "" {
-        * weight() specified: copy weights to user's variable, keep all obs
-        quietly replace `__wgtvar' = `__cbsample_weight__'
+        * weight() specified: copy weights to user's variable, keep all obs,
+        * unless the plugin stored them there itself
+        local __direct 0
+        capture local __direct = scalar(_cbsample_direct)
+        if !`__direct' quietly replace `__wgtvar' = `__cbsample_weight__'
     }
     else {
         * The draw already computed the exact expansion count. Check Stata's
@@ -312,10 +341,41 @@ program define cbsample
         * leaves the observations dropped or expanded so far. Break waits
         * until the sample is complete.
         nobreak {
-            * Drop observations with zero weight first
-            quietly drop if `__cbsample_weight__' == 0
-            * Expand based on weight (creates duplicates for weight > 1)
-            quietly expand `__cbsample_weight__'
+            * Drop observations with zero weight first (stored as -1).
+            * st_keepobsif() takes the flags without evaluating an expression
+            * for each observation: about half the time of drop if.
+            mata: st_keepobsif(st_data(., st_local("__cbsample_weight__")) :>= 0)
+            * Expand based on weight (creates duplicates for weight > 1):
+            * each observation's extra copies after the last observation, in
+            * order, as expand adds them. The plugin writes them in a
+            * parallel pass, except with a strL variable (which it cannot
+            * write) or e(sample) in memory (a hidden column it cannot copy).
+            * It writes only the new observations, so if it fails they are
+            * dropped and expand runs instead.
+            local __rows = _N
+            local __total = scalar(_cbsample_total_weight)
+            if `__total' > `__rows' {
+                local __esample : e(functions)
+                local __viaplugin = !scalar(_cbsample_strl) & !`: list posof "sample" in __esample'
+                if `__viaplugin' {
+                    unab __copyvars : *
+                    local __copyvars : list __copyvars - __cbsample_weight__
+                    _ctools_strw `__copyvars' `__cbsample_weight__'
+                    capture {
+                        * expand forgets the sort order when it adds
+                        * observations: so does this one-observation expand
+                        expand 2 in l
+                        set obs `__total'
+                        plugin call ctools_plugin `__copyvars' `__cbsample_weight__', ///
+                            "cbsample `threads_opt' expandpass rows=`__rows'"
+                    }
+                    if _rc {
+                        if _N > `__rows' quietly drop in `=`__rows' + 1'/l
+                        local __viaplugin 0
+                    }
+                }
+                if !`__viaplugin' quietly expand `__cbsample_weight__' + 1
+            }
             if `"`idcluster'"' != "" {
                 local id_pass "seedhi=`seed_hi' seedlo=`seed_lo'"
                 if _caller() > 13 local id_pass "`id_pass' iduniq"
@@ -582,7 +642,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "6"
+    local __ado_protocol "7"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold
@@ -733,6 +793,41 @@ program define _ctools_strlkey_rank, sortpreserve
     quietly by `v': generate long `id' = _n == 1
     quietly replace `id' = sum(`id')
     if "`missing'" != "" quietly replace `id' = . if `v' == ""
+end
+
+* _ctools_strw — set string width metadata for ctools flat buffer optimization
+* 
+* Usage:  _ctools_strw varlist
+* 
+* Sets local __ctools_strw in CALLER's scope containing comma-separated
+* string variable widths (0 = numeric, >0 = str width e.g. 17 for str17).
+* The ctools C plugin reads this local automatically via SF_macro_use
+* to enable flat buffer string I/O (eliminates per-string strlen, memcpy,
+* and arena atomic CAS overhead).
+* 
+* Example:
+* _ctools_strw `allvars'
+* plugin call ctools_plugin `allvars', "mycommand args"
+* * C plugin automatically detects __ctools_strw local
+
+program define _ctools_strw
+    syntax varlist
+
+    local __strw ""
+    local __sep ""
+    foreach v of local varlist {
+        local __type : type `v'
+        if substr("`__type'", 1, 3) == "str" {
+            local __w = real(substr("`__type'", 4, .))
+            if missing(`__w') local __w = 0
+        }
+        else {
+            local __w = 0
+        }
+        local __strw "`__strw'`__sep'`__w'"
+        local __sep ","
+    }
+    c_local __ctools_strw `__strw'
 end
 
 * ctools: the timing breakdown that verbose displays

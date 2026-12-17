@@ -1,4 +1,4 @@
-* The shared bootstrap helper (build/_ctools_hdfe_boot.ado): option parsing,
+* The shared bootstrap helper (src/ado/_ctools_hdfe_boot.ado): option parsing,
 * seeds, and the Stata-RNG uniforms behind draws(stata). The uniforms are
 * mapped to multiplicities with the reference mapping, which the plugin's
 * C mapping matches (tests/c/hdfe/boot_engine.c).

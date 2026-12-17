@@ -240,6 +240,153 @@ done:
 }
 
 /* ===========================================================================
+   expandpass: the copies that expand would append, written by the plugin
+   ===========================================================================
+
+   The draw stored each observation's extra copies (its count less one) in
+   the last plugin variable, and the ado has dropped the observations
+   drawn no times (count -1). expand appends, after the last observation,
+   count - 1 copies of each observation in turn. The ado has added those
+   observations (they hold missing values), so this pass reads each
+   observation with extra copies once and writes it to its run of new
+   observations: every variable but the counts, which the ado drops. Only
+   observations after rows= are written, so the ado undoes a failed pass
+   by dropping them and runs expand instead.
+
+   A copy through the plugin replaces Stata's expand, which copies each
+   new observation in a serial pass (17-24 ms for 370,000 copies of 20
+   variables, against a parallel load and store). */
+
+static ST_retcode cbsample_expand_pass(const char *args)
+{
+    uint64_t rows_value = 0;
+    const int nv = SF_nvars();
+    const size_t nall = SF_nobs() > 0 ? (size_t)SF_nobs() : 0;
+    if (ctools_parse_u64_option(args, "rows", &rows_value) != 1 || nv < 2 ||
+        rows_value < 1 || rows_value > nall) {
+        ctools_error(CBSAMPLE_MODULE, "invalid expansion pass input");
+        return 198;
+    }
+    const size_t rows = (size_t)rows_value;
+    /* The ado runs expand instead with a strL variable, which the plugin
+     * cannot write; refuse one quietly all the same. */
+    for (int v = 1; v <= nv; v++)
+        if (SF_var_is_strl(v)) return 459;
+
+    ctools_filtered_data src;
+    ctools_filtered_data_init(&src);
+    /* The observations with copies: the counts select them as a marker */
+    stata_retcode load_rc = ctools_data_load(&src, NULL, 0, 1, rows,
+                                             CTOOLS_LOAD_MARKER | CTOOLS_LOAD_NO_SORT_ORDER);
+    if (load_rc != STATA_OK) {
+        ctools_filtered_data_free(&src);
+        return ctools_stata_rc(load_rc);
+    }
+    const size_t m = src.data.nobs;
+    const perm_idx_t *map = src.obs_map;
+    ST_retcode rc = 0;
+    size_t *copies = (size_t *)malloc((m ? m : 1) * sizeof(size_t));
+    if (!copies) { rc = 920; goto done; }
+
+    int read_rc = 0;
+    #pragma omp parallel for schedule(static) num_threads(ctools_get_max_threads()) \
+        if (m >= MIN_OBS_PER_THREAD * 2)
+    for (size_t i = 0; i < m; i++) {
+        ST_double c = 0;
+        int bad = SF_vdata(nv, map ? (ST_int)map[i] : (ST_int)(i + 1), &c);
+        if (!bad && !(c >= 1 && c <= 2147483647.0 && c == floor(c))) bad = 198;
+        if (bad) {
+            #pragma omp atomic write
+            read_rc = bad;
+            continue;
+        }
+        copies[i] = (size_t)c;
+    }
+    if (read_rc) { rc = read_rc; goto done; }
+
+    size_t total = 0;
+    for (size_t i = 0; i < m; i++) total += copies[i];
+    if (total != nall - rows || total > (size_t)UINT32_MAX) { rc = 198; goto done; }
+    if (total == 0) goto done;
+
+    {
+        /* New observation j copies loaded row order[j]: the runs of the
+         * loaded rows, in their order. */
+        perm_idx_t *order = (perm_idx_t *)malloc(total * sizeof(perm_idx_t));
+        stata_variable *vars = (stata_variable *)malloc(src.data.nvars * sizeof(stata_variable));
+        if (!order || !vars) {
+            free(order);
+            free(vars);
+            rc = 920;
+            goto done;
+        }
+        for (size_t i = 0, k = 0; i < m; i++)
+            for (size_t r = 0; r < copies[i]; r++) order[k++] = (perm_idx_t)i;
+        /* A view of the loaded columns as total rows written through order:
+         * the store reads row order[j] < m of each column for new row j. */
+        memcpy(vars, src.data.vars, src.data.nvars * sizeof(stata_variable));
+        for (size_t j = 0; j < src.data.nvars; j++) vars[j].nobs = total;
+        stata_data view = src.data;
+        view.vars = vars;
+        view.nobs = total;
+        view.sort_order = order;
+        stata_retcode store_rc = ctools_data_store_sorted(&view, rows + 1);
+        free(vars);
+        free(order);
+        if (store_rc != STATA_OK) rc = ctools_stata_rc(store_rc);
+    }
+
+done:
+    free(copies);
+    ctools_filtered_data_free(&src);
+    if (rc == 920) ctools_error_alloc(CBSAMPLE_MODULE);
+    return rc;
+}
+
+/* ===========================================================================
+   Storing the draw counts
+   =========================================================================== */
+
+/* One destination observation per row: store in parallel. With fill_all,
+ * every observation of the dataset is written and those outside the sample
+ * get a count of zero, so the ado creates the variable without filling it.
+ * With copies, each count is stored less one (-1 for an observation not
+ * drawn), the form the expansion pass reads. Returns a Stata return code. */
+static ST_retcode cbsample_store_counts(int idx, const double *w, size_t nobs,
+                                        const perm_idx_t *obs_map, ST_int obs_start,
+                                        int fill_all, int copies)
+{
+    const double shift = copies ? 1.0 : 0.0;
+    const double *src = w;
+    double *full = NULL;
+    size_t n = nobs;
+    if (fill_all && !(obs_map == NULL && obs_start == 1 && nobs == (size_t)SF_nobs())) {
+        n = (size_t)SF_nobs();
+        full = (double *)calloc(n ? n : 1, sizeof(double));
+        if (!full) return 920;
+        for (size_t i = 0; i < nobs; i++) {
+            size_t obs = obs_map ? (size_t)obs_map[i] : (size_t)obs_start + i;
+            if (obs < 1 || obs > n) { free(full); return 198; }
+            full[obs - 1] = w[i];
+        }
+        src = full;
+    }
+    int store_rc = 0;
+#pragma omp parallel for schedule(static) num_threads(ctools_get_max_threads()) \
+    if (n >= MIN_OBS_PER_THREAD * 2)
+    for (size_t i = 0; i < n; i++) {
+        ST_int obs = full ? (ST_int)(i + 1) : obs_map ? (ST_int)obs_map[i] : (obs_start + (ST_int)i);
+        int bad = SF_vstore(idx, obs, src[i] - shift);
+        if (bad) {
+#pragma omp atomic write
+            store_rc = bad;
+        }
+    }
+    free(full);
+    return store_rc;
+}
+
+/* ===========================================================================
    Drawing observations
    =========================================================================== */
 
@@ -301,6 +448,7 @@ ST_retcode cbsample_main(const char *args) {
         return 198;
     }
     if (ctools_parse_bool_option(args, "idpass")) return cbsample_idcluster_pass(args);
+    if (ctools_parse_bool_option(args, "expandpass")) return cbsample_expand_pass(args);
 
     /* Parse options */
     cbsample_config config;
@@ -363,6 +511,14 @@ ST_retcode cbsample_main(const char *args) {
         (pos_idx || clid_idx || stid_idx) != (pos_idx && clid_idx && stid_idx) ||
         (pos_idx && ncluster == 0)) {
         ctools_error(CBSAMPLE_MODULE, "invalid sizeidx= or idcluster options");
+        return 198;
+    }
+    /* weight(): the user's variable, for counts stored there directly */
+    int direct_idx = 0;
+    const double direct_max = ctools_parse_double_option(args, "directmax", -1.0);
+    if (ctools_parse_int_option(args, "directidx", &direct_idx) < 0 || direct_idx < 0 ||
+        direct_idx > SF_nvars() || (direct_idx && ctools_parse_bool_option(args, "copies"))) {
+        ctools_error(CBSAMPLE_MODULE, "invalid directidx= option");
         return 198;
     }
     const int want_ids = pos_idx > 0;
@@ -728,19 +884,30 @@ ST_retcode cbsample_main(const char *args) {
     double store_start = ctools_timer_seconds();
 
     /* Write frequency weights to Stata using obs_map (or arithmetic if NULL) */
-    /* One destination observation per row: store in parallel. */
-    int store_rc = 0;
-#pragma omp parallel for schedule(static) num_threads(ctools_get_max_threads()) \
-    if (nobs >= MIN_OBS_PER_THREAD * 2)
-    for (size_t i = 0; i < nobs; i++) {
-        ST_int obs = obs_map ? (ST_int)obs_map[i] : (obs_start + (ST_int)i);
-        int bad = SF_vstore(freq_idx, obs, freq_weights[i]);
-        if (bad) {
-#pragma omp atomic write
-            store_rc = bad;
-        }
+    const int copies_form = ctools_parse_bool_option(args, "copies");
+    /* weight(): directidx= is the user's variable and directmax= the
+     * largest count its storage type holds exactly, without the promotion
+     * replace would make. When every count fits, they go straight there
+     * and the ado skips its replace (_cbsample_direct). */
+    int out_idx = freq_idx;
+    if (direct_idx && !SF_var_is_string(direct_idx)) {
+        double max_count = 0.0;
+        for (size_t i = 0; i < nobs; i++)
+            if (freq_weights[i] > max_count) max_count = freq_weights[i];
+        if (max_count <= direct_max) out_idx = direct_idx;
     }
+    int store_rc = cbsample_store_counts(out_idx, freq_weights, nobs, obs_map, obs_start,
+                                         ctools_parse_bool_option(args, "fillall"), copies_form);
     if (store_rc) { rc = store_rc; goto cleanup; }
+    if (direct_idx &&
+        (rc = SF_scal_save("_cbsample_direct", (double)(out_idx == direct_idx)))) goto cleanup;
+    /* copies: whether the expansion pass can write every variable (none is
+     * a strL); the ado runs expand otherwise */
+    if (copies_form) {
+        int any_strl = 0;
+        for (int v = 1; v <= SF_nvars() && !any_strl; v++) any_strl = SF_var_is_strl(v);
+        if ((rc = SF_scal_save("_cbsample_strl", (double)any_strl))) goto cleanup;
+    }
 
     /* idcluster(): each sampled observation's position in (strata, cluster,
      * observation) order and its cluster and stratum ordinals */

@@ -1,5 +1,8 @@
 /* Isolated REAL-SPI transport benchmark. Build separately from the dispatcher.
- * Arguments: label threads mode verify; mode=identity|sorted|scattered|filtered|read.
+ * Arguments: label threads mode verify;
+ * mode=identity|sorted|scattered|filtered|read|marker. In marker mode the last
+ * plugin variable is a sample marker (CTOOLS_LOAD_MARKER): the others are
+ * loaded where it is nonzero, and nothing is stored.
  * Timed regions exclude verification, permutation, and input restoration.
  * Verification rereads every cell; Stata also checks the restored datasignature.
  */
@@ -61,14 +64,22 @@ STDLL stata_call(int argc, char *argv[])
     int check_if = filtered || filtered_read || !strcmp(argv[2], "checked");
     int sorted = !strcmp(argv[2], "sorted");
     int scattered = !strcmp(argv[2], "scattered");
-    int read_only = filtered_read || !strcmp(argv[2], "read");
+    int marker = !strcmp(argv[2], "marker");
+    int read_only = filtered_read || marker || !strcmp(argv[2], "read");
     int verify = atoi(argv[3]);
     ctools_filtered_data fd;
     ctools_filtered_data_init(&fd);
+    int nload = SF_nvars() - marker, *indices = NULL;
+    if (marker) {
+        if (nload < 1 || !(indices = malloc(sizeof(int) * (size_t)nload))) return 198;
+        for (int j = 0; j < nload; j++) indices[j] = j + 1;
+    }
     double start = now();
-    int rc = ctools_data_load(&fd, NULL, 0, 0, 0,
-                             check_if ? CTOOLS_LOAD_CHECK_IF : CTOOLS_LOAD_SKIP_IF);
+    int rc = ctools_data_load(&fd, indices, marker ? (size_t)nload : 0, 0, 0,
+                             marker ? CTOOLS_LOAD_MARKER
+                                    : check_if ? CTOOLS_LOAD_CHECK_IF : CTOOLS_LOAD_SKIP_IF);
     double load = now() - start;
+    free(indices);
     if (rc) return rc;
     stata_data *data = &fd.data;
     size_t n = data->nobs, first = n ? fd.obs_map[0] : 1;
@@ -76,7 +87,9 @@ STDLL stata_call(int argc, char *argv[])
     if (verify) {
         size_t selected = 0;
         for (ST_int obs = SF_in1(); obs <= SF_in2(); obs++) {
-            if (!check_if || SF_ifobs(obs)) {
+            double flag = 1;
+            if (marker && (_stata_)->safevdata(SF_nvars(), obs, &flag)) { rc = 9; goto done; }
+            if (flag != 0 && (!check_if || SF_ifobs(obs))) {
                 if (selected >= n || fd.obs_map[selected++] != (perm_idx_t)obs) {
                     rc = 9; goto done;
                 }

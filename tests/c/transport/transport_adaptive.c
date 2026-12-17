@@ -262,6 +262,16 @@ static void marker_tiles(void)
                 ctools_filtered_data_free(&fd);
                 fail_aligned = 0;
             }
+            /* one column (the one with missing values) */
+            for (int fail = 0; fail <= 1; fail++) {
+                fail_aligned = fail;
+                ctools_filtered_data fd;
+                stata_retcode rc = ctools_data_load(&fd, vars + 1, 1, 3, nrows - 2, CTOOLS_LOAD_MARKER);
+                if (rc == STATA_OK) check_marked(&fd, 3, nrows - 2, vars + 1, 1);
+                else assert(fail && marker_pattern != 3 && rc == STATA_ERR_MEMORY);
+                ctools_filtered_data_free(&fd);
+                fail_aligned = 0;
+            }
             for (bad_var = 2; bad_var <= 4; bad_var += 2) {
                 bad_row = 1005;
                 if (bad_var == 2 && !marker_selects(bad_row)) continue;
@@ -279,6 +289,101 @@ static void marker_tiles(void)
     mock.safevdata = mock.vdata = read_number;
 }
 
+
+/* Marker loads with string columns (width hints, no strL) read the marker in
+ * the row tiles too: the same rows, values and map as `if marker' at every
+ * density, width and thread count; the two-pass load when a slot buffer
+ * cannot be allocated; and read errors in a string column. */
+static void check_marked_mixed(const ctools_filtered_data *fd, int first, int last,
+                               const int *vars, int k)
+{
+    size_t out = 0;
+    assert(fd->data.nvars == (size_t)k && fd->n_range == (size_t)(last - first + 1));
+    for (int row = first; row <= last; row++) if (marker_selects(row)) {
+        assert(fd->obs_map[out] == (perm_idx_t)row);
+        for (int j = 0; j < k; j++) {
+            const stata_variable *v = fd->data.vars + j;
+            if (string_column(vars[j])) {
+                char want[2046];
+                text_value(vars[j], row, want);
+                assert(v->type == STATA_TYPE_STRING && !strcmp(v->data.str[out], want));
+            } else {
+                double want;
+                read_marked(vars[j], row, &want);
+                assert(v->type == STATA_TYPE_DOUBLE && v->data.dbl[out] == want);
+            }
+        }
+        out++;
+    }
+    assert(fd->data.nobs == out && fd->was_filtered == (out != fd->n_range));
+}
+static void marker_string_tiles(void)
+{
+    mock.safevdata = mock.vdata = read_marked;
+    shape = 1; ncols = 5;    /* strings 2 and 4; the marker is 5 */
+    const int lists[3][4] = {{2}, {4, 1}, {1, 2, 3, 4}};
+    const int counts[3] = {1, 2, 4};
+    const int widths[] = {8, 40, 64};
+    const int teams[] = {1, 4, 12};
+    nrows = IO_AUTO_TILE_MIN_ROWS + 4517;
+    for (int t = 0; t < 3; t++) {
+        ctools_set_max_threads(teams[t]);
+        for (int w = 0; w < 3; w++) {
+            width = widths[w];
+            for (marker_pattern = 0; marker_pattern <= 4; marker_pattern++)
+            for (int l = 0; l < 3; l++) {
+                ctools_filtered_data fd;
+                /* width 64: the first slot buffer (stride 65) fails */
+                fail_flat = width == 64;
+                stata_retcode rc = ctools_data_load(&fd, (int *)lists[l], counts[l], 3, nrows - 2,
+                                                    CTOOLS_LOAD_MARKER | CTOOLS_LOAD_NO_SORT_ORDER);
+                assert(rc == STATA_OK);
+                check_marked_mixed(&fd, 3, nrows - 2, lists[l], counts[l]);
+                ctools_filtered_data_free(&fd);
+                fail_flat = 0;
+            }
+            marker_pattern = 1;
+            bad_var = 4; bad_row = 1005;
+            ctools_filtered_data fd;
+            assert(ctools_data_load(&fd, (int *)lists[2], 4, 3, nrows - 2, CTOOLS_LOAD_MARKER) ==
+                   STATA_ERR_STATA_READ);
+            assert(!fd.data.vars && !fd.data.sort_order && !fd.obs_map);
+            ctools_filtered_data_free(&fd);
+            bad_var = 0; bad_row = 0;
+        }
+        ctools_destroy_global_pool();
+    }
+    width = 2045; shape = 0; ncols = 4;
+    ctools_set_max_threads(4);
+    mock.safevdata = mock.vdata = read_number;
+}
+
+/* Loads with string columns of known width take row tiles from two columns
+ * and IO_AUTO_TILE_MIN_ROWS selected rows on, with or without an if
+ * condition; a slot buffer that cannot be allocated falls back to the
+ * column loads with the same values. */
+static void string_tiles(void)
+{
+    shape = 1; ncols = 4;
+    const int widths[] = {8, 40, 64};
+    nrows = IO_AUTO_TILE_MIN_ROWS + 1003;
+    for (int w = 0; w < 3; w++)
+    for (filter = 0; filter <= 1; filter++)
+    for (int no_order = 0; no_order <= 1; no_order++) {
+        width = widths[w];
+        fail_flat = width == 64;
+        ctools_filtered_data fd;
+        int flags = (no_order ? CTOOLS_LOAD_NO_SORT_ORDER : 0) |
+                    (filter ? CTOOLS_LOAD_CHECK_IF : CTOOLS_LOAD_SKIP_IF);
+        assert(ctools_data_load(&fd, NULL, 0, 3, nrows - 2, flags) == STATA_OK);
+        assert(!fail_flat);
+        check_values(&fd, 3, nrows - 2, no_order);
+        ctools_filtered_data_free(&fd);
+        fail_flat = 0;
+    }
+    filter = 0; width = 2045; shape = 0;
+    ctools_destroy_global_pool();
+}
 
 /* CTOOLS_LOAD_FILL_MARKER writes 1 to the last plugin variable on every
  * observation of the range, once, in row tiles or after a column load, and
@@ -568,6 +673,8 @@ int main(void)
     numeric_tiles();
     numeric_below_tile_gates();
     marker_tiles();
+    marker_string_tiles();
+    string_tiles();
     fill_markers();
     ctools_destroy_global_pool();
     packed_strings();

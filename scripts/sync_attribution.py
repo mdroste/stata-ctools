@@ -632,7 +632,7 @@ def read(path):
 
 def generated():
     d = json.loads((ROOT / "config/attribution.json").read_text(encoding="utf-8"))
-    public = {p.stem for p in (ROOT / "build").glob("*.sthlp")} - {"ctools", "ctools_licenses"}
+    public = {p.stem for p in (ROOT / "build").glob("*.sthlp")} - {"ctools"}
     named = {c["command"] for c in d["commands"] + new_commands(d)}
     if public != named or len(named) != len(d["commands"]) + len(new_commands(d)):
         raise SystemExit(

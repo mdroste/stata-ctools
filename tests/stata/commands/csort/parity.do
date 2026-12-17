@@ -1245,6 +1245,30 @@ foreach N in 1000 450000 {
     }
 }
 
+* Wider strings: automatic selection sorts them as words too, eight bytes at
+* a time, refining only rows that tie. Widths cross word boundaries; prefixes
+* shared by every value end inside a word, on a word boundary and one byte
+* short of the width, so most values tie on several words; long declared
+* widths hold mostly short values.
+foreach N in 1000 450000 {
+    local algs = cond(`N' < 10000, "auto msd lsd", "auto msd")
+    clear
+    set seed `=5113 + `N''
+    quietly set obs `N'
+    gen long id = _n
+    _csort_word_strings w17, width(17)
+    _csort_word_strings w24, width(24) prefix("ABCDEFGHIJKLMNOP")
+    _csort_word_strings w31, width(31) prefix("same prefix of twenty")
+    _csort_word_strings w40, width(40) prefix("a prefix shared by all thirty-nine b")
+    gen str80 w80 = "row " + string(runiformint(1, 200)) + " of a longer value" * runiformint(0, 3)
+    gen str244 w244 = cond(runiform() < .3, "", "x" + string(runiformint(1, 50)))
+    gen int n = runiformint(1, 4)
+    gen double d = cond(runiform() < .1, .a, cond(runiform() < .1, ., round(rnormal(), .5)))
+    foreach keys in "w17" "w24" "w31" "w40" "w80" "w244" "w40 d" "n w24" "w31 w17 n" "w80 id" {
+        _csort_plugin_order `keys', testname("wide word keys N=`N': `keys'") algs(`algs')
+    }
+}
+
 * e(sample) and stored estimation samples follow the observations, as with sort
 do "tests/stata/lib/esample_helpers.do"
 capture program drop _csort_esample_setup

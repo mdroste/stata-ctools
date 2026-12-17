@@ -453,6 +453,8 @@ def archive_main(argv=None):
         )
         with ZipFile(archive) as zipped:
             assert set(zipped.namelist()) == set(info["sha256"]) | {"BUILD_INFO.json"}
+            for name in ("LICENSE", "THIRD_PARTY_NOTICES"):
+                assert zipped.read(name) == (ROOT / "build" / name).read_bytes()
             assert all("/" not in name for name in zipped.namelist())
             assert zipped.testzip() is None
             zipped.extractall(root / "installed")

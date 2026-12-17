@@ -10,14 +10,44 @@
  */
 
 #include "creghdfe_impl.h"
+#include "../ctools_async.h"
 #include "creghdfe_hdfe.h"
 #include "creghdfe_regress.h"
 #include "creghdfe_boot.h"
 #include "../ctools_parse.h"
+#include "../ctools_spi.h"
 
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+
+static ST_retcode creghdfe_async_job(void *arg)
+{
+    (void)arg;
+    return creghdfe_full_regression(0);
+}
+
+/* "fitstart": the fit of full_regression, on a thread of its own once the
+ * sample is final (ctools_async.h): __creghdfe_started is 1 when the fit
+ * goes on after this call, for "fitfinish", and 0 when it is done. Any other
+ * plugin call first drops it (creghdfe_cleanup_state). */
+static ST_retcode creghdfe_fitstart(void)
+{
+    int started = 0;
+    creghdfe_async_detach_hook = ctools_async_detach;
+    ST_retcode rc = ctools_async_run(creghdfe_async_job, NULL, &started);
+    creghdfe_async_detach_hook = NULL;
+    if (!rc && !started) rc = ctools_scal_save("__creghdfe_started", 0.0);
+    return rc;
+}
+
+/* "fitfinish": the rest of fitstart's fit, and its results */
+static ST_retcode creghdfe_fitfinish(void)
+{
+    ST_retcode rc = ctools_async_finish();
+    ST_retcode stall_rc = ctools_scal_save("__creghdfe_async_stalls", (ST_double)ctools_async_stalls());
+    return rc ? rc : stall_rc;
+}
 
 /*
  * Main entry point for creghdfe command.
@@ -52,12 +82,24 @@ ST_retcode creghdfe_main(const char *args)
 
     /* vce(bootstrap) is linked here, not into the fit (creghdfe_hdfe.h) */
     creghdfe_boot_install();
+    creghdfe_async_drop_hook = ctools_async_drop;
 
     /* Dispatch to appropriate handler */
     if (strcmp(subcommand, "full_regression") == 0) {
         /* retain keeps the model for vce(bootstrap) (ctools_runtime.c
          * holds the command in phase 1 until boot_finish) */
         rc = creghdfe_full_regression(ctools_parse_bool_option(args, "retain"));
+    }
+    else if (strcmp(subcommand, "fitstart") == 0) {
+        /* the fit, finished by fitfinish while Stata posts e(sample) */
+        rc = creghdfe_fitstart();
+    }
+    else if (strcmp(subcommand, "fitfinish") == 0) {
+        rc = creghdfe_fitfinish();
+    }
+    else if (strcmp(subcommand, "fitdrop") == 0) {
+        /* the phase reset at the start of this call dropped the fit */
+        rc = 0;
     }
     else if (strcmp(subcommand, "boot_chunk") == 0) {
         rc = creghdfe_boot_chunk(args);

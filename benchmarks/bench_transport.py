@@ -31,7 +31,8 @@ def transport_main(argv=None):
     p.add_argument("--widths", nargs="+", type=int, default=[8, 32, 244])
     p.add_argument("--modes", nargs="+", default=["identity", "scattered", "sorted", "filtered"])
     p.add_argument("--hints", nargs="+", type=int, default=[1, 0])
-    p.add_argument("--predicate", default="mod(_n,3)!=0")
+    p.add_argument("--predicate", default="mod(_n,3)!=0",
+                   help="the rows that filtered (if) and marker loads select")
     p.add_argument("--prepare-only", action="store_true", help="reuse existing compiled variants")
     args = p.parse_args(argv)
     if min(args.rows, args.columns, args.repetitions, args.threads) < 1:
@@ -173,6 +174,9 @@ def transport_main(argv=None):
                 lines.append("_ctools_strw v*" if hints else 'local __ctools_strw ""')
                 for mode in ["read"] if shape == "long" else args.modes:
                     case = f"{shape}_w{width}_h{hints}"
+                    # marker: the selection is a byte variable passed last
+                    if mode == "marker":
+                        lines.append(f"quietly gen byte __marker = {args.predicate}")
                     # Warmup and the extra verification pass are excluded from
                     # reported medians: verification can change cache residency.
                     for rep in range(args.repetitions + 2):
@@ -182,9 +186,12 @@ def transport_main(argv=None):
                         for i in indices:
                             label = f"{variants[i][0]}_{case}_r{rep}"
                             select = " if " + args.predicate if mode == "filtered" else ""
+                            select = " __marker" if mode == "marker" else select
                             lines.append(
                                 f'plugin call io{i} v*{select}, "{label}" "{args.threads}" "{mode}" "{int(rep == args.repetitions+1)}"'
                             )
+                    if mode == "marker":
+                        lines.append("drop __marker")
                     lines += [
                         "quietly datasignature",
                         'assert "`r(datasignature)\'" == "`signature\'"',

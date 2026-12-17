@@ -3660,5 +3660,57 @@
       "target": "ivreg2",
       "invocation": "`residuals compat(ivreg2)`"
     }
+  },
+  "cregress_p": {
+    "dfbeta": {
+      "kind": "differential",
+      "reason": "Compared with predict after regress on the same data (the statistic needs an argument, which the option cases do not pass).",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cregress/postestimation.do",
+          "anchor": "\"dfbeta(mpg)\""
+        }
+      ]
+    },
+    "e": {
+      "kind": "differential",
+      "reason": "Compared with predict after regress on the same data (the statistic needs an argument, which the option cases do not pass).",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cregress/postestimation.do",
+          "anchor": "\"e(4000,6000)\""
+        }
+      ]
+    },
+    "pr": {
+      "kind": "differential",
+      "reason": "Compared with predict after regress on the same data (the statistic needs an argument, which the option cases do not pass).",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cregress/postestimation.do",
+          "anchor": "\"pr(4000,6000)\""
+        }
+      ]
+    },
+    "ystar": {
+      "kind": "differential",
+      "reason": "Compared with predict after regress on the same data (the statistic needs an argument, which the option cases do not pass).",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cregress/postestimation.do",
+          "anchor": "\"ystar(4000,.)\""
+        }
+      ]
+    },
+    "nooffset": {
+      "kind": "differential",
+      "reason": "xb with nooffset is compared with predict after regress (cregress has no offset, so the two are xb).",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cregress/postestimation.do",
+          "anchor": "\"xb nooffset\""
+        }
+      ]
+    }
   }
 }

@@ -6,7 +6,9 @@
     variable's storage type here, the way `generate type newvar = ...' rounds
     it. The store writes every observation of the dataset in one parallel
     pass (the result where the sample has one, the fill value elsewhere), so
-    the ado can create the variable without initial values.
+    the ado can create the variable without initial values. It keeps its own
+    loop rather than ctools_store_filtered_cols(): that one writes missing
+    codes as `.', and was slower here with a rounding pass in front.
 
     License: MIT
 */
@@ -17,6 +19,13 @@
 
 #include "ctools_config.h"
 #include "cegen_internal.h"
+
+/* Observations per unit of the store, handed to whichever worker is free:
+ * equal shares per thread leave the fast cores waiting for the slow ones
+ * where cores differ in speed. On an M4 Pro (12 threads, 10M rows) a
+ * one-column store took 15.0 against 16.0 ms; the shared
+ * ctools_store_filtered_cols() after rounding in place took 16.8 ms. */
+#define CEGEN_STORE_UNIT 4096
 
 /* Largest values of Stata's float and double storage types */
 #define CEGEN_FLOAT_MAX 0x1.fffffep+126
@@ -161,17 +170,17 @@ stata_retcode cegen_store_numeric(const double *values, size_t n, const perm_idx
     const int threads = cegen_threads_for(nobs_total);
     size_t missing = 0;
     int error = 0;
-#pragma omp parallel num_threads(threads) if (threads > 1) reduction(+ : missing)
+    const size_t units = (nobs_total + CEGEN_STORE_UNIT - 1) / CEGEN_STORE_UNIT;
+#pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if (threads > 1) reduction(+ : missing)
+    for (size_t u = 0; u < units; u++)
     {
-        size_t team = 1, tid = 0;
-#ifdef _OPENMP
-        team = (size_t)omp_get_num_threads();
-        tid = (size_t)omp_get_thread_num();
-#endif
-        /* Each worker owns a contiguous range of observations */
-        const size_t base = nobs_total / team, extra = nobs_total % team;
-        const size_t start = tid * base + (tid < extra ? tid : extra);
-        const size_t stop = start + base + (tid < extra);
+        int failed;
+#pragma omp atomic read
+        failed = error;
+        if (failed)
+            continue;
+        const size_t start = u * CEGEN_STORE_UNIT;
+        const size_t stop = nobs_total - start < CEGEN_STORE_UNIT ? nobs_total : start + CEGEN_STORE_UNIT;
         size_t row = cegen_map_lower_bound(obs_map, n, start + 1);
         for (size_t obs = start + 1; obs <= stop; obs++)
         {
@@ -207,16 +216,17 @@ stata_retcode cegen_store_strings(char *const *values, size_t n, const perm_idx_
     size_t missing = 0;
     int error = 0;
     static char empty[1] = "";
-#pragma omp parallel num_threads(threads) if (threads > 1) reduction(+ : missing)
+    const size_t units = (nobs_total + CEGEN_STORE_UNIT - 1) / CEGEN_STORE_UNIT;
+#pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if (threads > 1) reduction(+ : missing)
+    for (size_t u = 0; u < units; u++)
     {
-        size_t team = 1, tid = 0;
-#ifdef _OPENMP
-        team = (size_t)omp_get_num_threads();
-        tid = (size_t)omp_get_thread_num();
-#endif
-        const size_t base = nobs_total / team, extra = nobs_total % team;
-        const size_t start = tid * base + (tid < extra ? tid : extra);
-        const size_t stop = start + base + (tid < extra);
+        int failed;
+#pragma omp atomic read
+        failed = error;
+        if (failed)
+            continue;
+        const size_t start = u * CEGEN_STORE_UNIT;
+        const size_t stop = nobs_total - start < CEGEN_STORE_UNIT ? nobs_total : start + CEGEN_STORE_UNIT;
         size_t row = cegen_map_lower_bound(obs_map, n, start + 1);
         for (size_t obs = start + 1; obs <= stop; obs++)
         {

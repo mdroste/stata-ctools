@@ -827,7 +827,7 @@ contributors{p_end}
 ctools ships DuckDB's C API header ({cmd:duckdb.h}). The library itself is not
 part of ctools: {cmd:csql, install} downloads it from DuckDB's own releases,
 and {cmd:library()} loads another DuckDB release (1.1 or later).
-{help ctools_licenses:help ctools_licenses} reproduces the DuckDB license.
+{help ctools##licenses:help ctools##licenses} reproduces the DuckDB license.
 
 {pstd}
 {browse "https://github.com/reisportela/parqit":parqit}, by Miguel Portela,

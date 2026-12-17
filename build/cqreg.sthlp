@@ -223,8 +223,11 @@ variables and estimate again.
 {phang}
 {opt maxiter(#)} sets the maximum number of iterations of the interior-point
 algorithm. The default is 200. If the algorithm fails to converge or cannot
-calculate finite estimates, {cmd:cqreg} leaves previous estimates in place. Solver
-nonconvergence gives error 498 with {opt iterate()} and 430 otherwise.
+calculate finite estimates, {cmd:cqreg} exits with an error and, as {cmd:qreg}
+does, leaves no estimation results. Solver nonconvergence gives error 498 with
+{opt iterate()} and 430 otherwise. Refusals before the fit (invalid options,
+qualifiers, weights or factor-variable values, too few observations) keep the
+previous results, as in {cmd:qreg}.
 
 {phang}
 {opt nopreprocess(#)} with # > 0 turns off the preprocessing that {cmd:cqreg}

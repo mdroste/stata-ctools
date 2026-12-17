@@ -11,7 +11,7 @@ The implementation follows ICU's
 `CharsetDetector.java`, `CharsetRecog_UTF8.java`, `CharsetRecog_Unicode.java`,
 `CharsetRecog_2022.java`, `CharsetRecog_mbcs.java` and `CharsetRecog_sbcs.java`.
 The Unicode license is included in `LICENSE` and in the distribution's
-`THIRD_PARTY_NOTICES` and `ctools_licenses.sthlp`.
+`THIRD_PARTY_NOTICES` and the Licenses section of `ctools.sthlp`.
 
 The C implementation uses ICU's 8,000-byte input sample, zero padding for UTF-16
 detection, confidence calculations, detector order and rules for ties. It omits

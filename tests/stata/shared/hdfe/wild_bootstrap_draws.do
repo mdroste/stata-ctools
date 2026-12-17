@@ -1,4 +1,4 @@
-* The wild bootstrap's weights (build/_ctools_hdfe_boot.ado
+* The wild bootstrap's weights (src/ado/_ctools_hdfe_boot.ado
 * wilddraw): for the same seed they are
 * boottest's. Gate: a replicate-by-replicate WCR computed in Mata from the
 * drawn weights reproduces boottest's bootstrap statistics (svmat, in

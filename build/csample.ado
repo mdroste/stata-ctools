@@ -139,8 +139,14 @@ program define csample, byable(onecall)
     }
     else {
         marksample touse, novarlist
-        quietly count if `touse'
-        local nobs_sample = r(N)
+        * The plugin counts the sample (emptyok below), which saves a pass
+        * over the data; count here only where an empty sample must exit
+        * before the by()/in error
+        local nobs_sample = .
+        if "`by'" != "" & "`in'" != "" {
+            quietly count if `touse'
+            local nobs_sample = r(N)
+        }
     }
     if `nobs_sample' == 0 {
         foreach field in nobs kept dropped ngroups time_load time_sort time_sample time_store time_total {
@@ -164,7 +170,10 @@ program define csample, byable(onecall)
     capture confirm number 0
 
     * Generate seed from Stata's RNG (respects -set seed-). Pass two exact
-    * 31-bit halves: a single ~62-bit value loses digits in a macro.
+    * 31-bit halves: a single ~62-bit value loses digits in a macro. An
+    * empty selection, found by the plugin, puts the RNG state back: it
+    * draws nothing, as when the ado counted the sample first.
+    if !`whole' local rngstate = c(rngstate)
     local seed_hi = string(floor(runiform() * 2147483647), "%10.0f")
     local seed_lo = string(floor(runiform() * 2147483647), "%10.0f")
 
@@ -187,11 +196,10 @@ program define csample, byable(onecall)
     }
 
     * Create variable for keep flags (will be dropped at end). The plugin
-    * writes the flag of every observation of the sample, so for the whole
-    * dataset the variable needs no initial values.
+    * writes the flag of every observation, 1 outside the sample (fillall),
+    * so the variable needs no initial values.
     tempvar __keep
-    if `whole' mata: (void) st_addvar("byte", st_local("__keep"), 1)
-    else quietly gen double `__keep' = 0
+    mata: (void) st_addvar("byte", st_local("__keep"), 1)
 
     * Get ALL variables and find indices (cencode pattern). The sample
     * marker goes last, in place of an if: Stata answers an if one
@@ -238,11 +246,12 @@ program define csample, byable(onecall)
     local opts "`opts' seedhi=`seed_hi' seedlo=`seed_lo'"
     if "`verbose'" != "" local opts "`opts' verbose"
     if `whole' local opts "`opts' skipif"
-    else local opts "`opts' touse"
-    * compact: the plugin moves a small sample to the top of the dataset
-    * and the rest is dropped by range, where drop if evaluates every
-    * observation and rewrites what is left. Not with e(sample) in memory,
-    * whose hidden column the plugin cannot move with the observations.
+    else local opts "`opts' touse fillall emptyok"
+    * compact: the plugin moves a small sample (at most a quarter) to the
+    * top of the dataset and the rest is dropped by range, where
+    * st_keepobsif() reads every flag and rewrites what is left. Not with e(sample) in
+    * memory, whose hidden column the plugin cannot move with the
+    * observations.
     local esample : e(functions)
     if `whole' & !`: list posof "sample" in esample' {
         local opts "`opts' compact"
@@ -271,6 +280,16 @@ program define csample, byable(onecall)
     }
     if `__timing' quietly _ctools_clock __ct_post
 
+    * No eligible observation (emptyok): nothing is dropped or sorted
+    if scalar(_csample_nobs) == 0 {
+        if !`whole' set rngstate `rngstate'
+        foreach field in nobs kept dropped ngroups time_load time_sort time_sample time_store time_total {
+            scalar _csample_`field' = 0
+        }
+        scalar _csample_threads = 0
+        exit 0
+    }
+
     * Drop observations where __keep == 0
     local compacted = 0
     capture local compacted = scalar(_csample_compacted)
@@ -278,8 +297,9 @@ program define csample, byable(onecall)
         * the kept observations are the first ones
         if scalar(_csample_kept) < _N quietly drop in `=scalar(_csample_kept) + 1'/l
     }
-    else if `whole' quietly drop if `__keep' == 0
-    else quietly drop if `touse' & `__keep' == 0
+    * st_keepobsif() keeps the flagged observations without evaluating an
+    * expression for each one: about half the time of drop if
+    else mata: st_keepobsif(st_data(., st_local("__keep")))
 
     * Clean up the keep variable
     drop `__keep'
@@ -421,7 +441,7 @@ program define _ctools_load
     }
 
     * The ado/plugin argument protocol, stamped from config/release.json.
-    local __ado_protocol "6"
+    local __ado_protocol "7"
     local __reinstall `"net install ctools, from("https://raw.githubusercontent.com/mdroste/stata-ctools/main/build") replace"'
 
     tempname __rhold

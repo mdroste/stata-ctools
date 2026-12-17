@@ -171,6 +171,94 @@ static void sorted_gather_cancellation(void) {
     }
 }
 
+/* Stores with several IO_STORE_TILE_ROWS units per thread hand the units
+ * to whichever worker is free: every row is written once, from the right
+ * source, workers take part, and errors and cancellation still propagate. */
+static void large_stores(void) {
+    const size_t n = SPARSE_ROWS - 1;
+    double *a = malloc(n * sizeof(*a)), *b = malloc(n * sizeof(*b));
+    perm_idx_t *map = malloc(n * sizeof(*map)), *order = malloc(n * sizeof(*order));
+    assert(a && b && map && order);
+    nrows = SPARSE_ROWS; require_caller = 0;
+    for (size_t i = 0; i < n; i++) {
+        a[i] = i % 23 == 0 ? mock.missval : (double)i / 8.0 + 0.125;
+        b[i] = -(double)i;
+        map[i] = (perm_idx_t)(i + 2);
+        order[i] = (perm_idx_t)(n - i - 1);
+    }
+    /* one column, row-parallel */
+    memset(stored, 0, sizeof(stored));
+    writes = worker_used = 0;
+    assert(ctools_store_filtered_rowpar(a, n, 2, map) == STATA_OK);
+    assert((size_t)writes == n);
+    #ifdef _OPENMP
+    if (ctools_get_max_threads() > 1) assert(worker_used);
+    #endif
+    for (size_t i = 0; i < n; i++) assert(memcmp(&stored[1][i + 2], a + i, sizeof(double)) == 0);
+    bad_row = (int)(n / 3);
+    assert(ctools_store_filtered_rowpar(a, n, 2, map) == STATA_ERR_STATA_WRITE);
+    bad_row = 0; cancel_row = (int)(n - 5);
+    assert(ctools_store_filtered_rowpar(a, n, 2, map) == STATA_ERR_CANCELLED);
+    cancel_row = 0;
+    /* the bulk store: two columns in row tiles, in order and sorted, and one
+     * column row-parallel */
+    stata_variable vars[2] = {
+        {.type = STATA_TYPE_DOUBLE, .nobs = n, .data.dbl = a},
+        {.type = STATA_TYPE_DOUBLE, .nobs = n, .data.dbl = b}
+    };
+    for (int sorted = 0; sorted <= 1; sorted++)
+    for (size_t k = 1; k <= 2; k++) {
+        stata_data data = {.nobs = n, .nvars = k, .vars = vars, .sort_order = order};
+        memset(stored, 0, sizeof(stored));
+        writes = worker_used = 0;
+        assert((sorted ? ctools_data_store_sorted(&data, 2) : ctools_data_store(&data, 2)) == STATA_OK);
+        assert((size_t)writes == k * n);
+        #ifdef _OPENMP
+        if (ctools_get_max_threads() > 1) assert(worker_used);
+        #endif
+        for (size_t i = 0; i < n; i++) {
+            size_t row = sorted ? order[i] : i;
+            assert(memcmp(&stored[0][i + 2], a + row, sizeof(double)) == 0);
+            assert(k == 1 || stored[1][i + 2] == b[row]);
+        }
+        bad_row = (int)(n / 2);
+        assert((sorted ? ctools_data_store_sorted(&data, 2) : ctools_data_store(&data, 2)) == STATA_ERR_STATA_WRITE);
+        bad_row = 0;
+    }
+    /* several columns at filtered rows, the others filled */
+    size_t m = 0;
+    for (size_t i = 0; i < n; i++)
+        if (i % 3 == 1) map[m++] = (perm_idx_t)(i + 1);
+    const double *cols[2] = {a, b};
+    const double fill[2] = {-1, -2};
+    const int idx[2] = {1, 2};
+    for (int filled = 0; filled <= 1; filled++) {
+        memset(stored, 0, sizeof(stored));
+        writes = worker_used = 0;
+        int unstorable = 0;
+        assert(ctools_store_filtered_cols(cols, NULL, fill, idx, 2, m, map,
+                                          filled ? (size_t)nrows : 0, &unstorable) == STATA_OK);
+        /* a missing value is written as missing and reported */
+        assert((size_t)writes == 2 * (filled ? (size_t)nrows : m) && unstorable == 1);
+        #ifdef _OPENMP
+        if (ctools_get_max_threads() > 1) assert(worker_used);
+        #endif
+        size_t p = 0;
+        for (int row = 1; row <= nrows; row++) {
+            int hit = p < m && map[p] == (perm_idx_t)row;
+            double want0 = hit ? a[p] : filled ? -1 : 0, want1 = hit ? b[p] : filled ? -2 : 0;
+            assert(memcmp(&stored[0][row], &want0, sizeof(double)) == 0 && stored[1][row] == want1);
+            p += hit;
+        }
+        bad_row = (int)map[m / 2];
+        assert(ctools_store_filtered_cols(cols, NULL, fill, idx, 2, m, map,
+                                          filled ? (size_t)nrows : 0, NULL) == STATA_ERR_STATA_WRITE);
+        bad_row = 0;
+    }
+    free(a); free(b); free(map); free(order);
+    nrows = ROWS;
+}
+
 int main(void) {
     setup(); nrows = ROWS; string_var = 0; caller = pthread_self();
     mock.safestore = numeric_write; mock.store = unchecked_write;
@@ -187,6 +275,7 @@ int main(void) {
             for (size_t n = 0; n < sizeof(sizes)/sizeof(*sizes); n++) destinations(sizes[n]);
         sparse_destinations();
         sorted_gather_cancellation();
+        large_stores();
         ctools_destroy_global_pool();
     }
     return 0;

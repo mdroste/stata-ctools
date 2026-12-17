@@ -967,15 +967,19 @@ quietly cqreg y x*, vce(cluster c)
 if e(df_r) == `qdf_r' & e(rank) == `qrank' test_pass "rank-deficient cluster VCE: df_r and rank"
 else test_fail "rank-deficient cluster VCE: df_r and rank" "df_r `=e(df_r)' rank `=e(rank)' vs `qdf_r' `qrank'"
 
-* A non-converged main solve stops with r(430) and leaves e() untouched
+* A non-converged main solve stops with r(430), the data unchanged, and
+* leaves no estimates, as qreg leaves none after a fit fails
 sysuse auto, clear
 quietly cqreg price mpg weight
-matrix maxiter_b = e(b)
+quietly datasignature
+local maxiter_signature `"`r(datasignature)'"'
 capture cqreg price mpg weight length, maxiter(1)
 local maxiter_rc = _rc
-matrix maxiter_after = e(b)
-if `maxiter_rc' == 430 & mreldif(maxiter_after, maxiter_b) == 0 test_pass "maxiter(1): r(430), e() unchanged"
-else test_fail "maxiter(1): r(430), e() unchanged" "rc `maxiter_rc'"
+quietly datasignature
+if `maxiter_rc' == 430 & "`e(cmd)'" == "" & `"`r(datasignature)'"' == `"`maxiter_signature'"' {
+    test_pass "maxiter(1): r(430), no estimates, data unchanged"
+}
+else test_fail "maxiter(1): r(430), no estimates, data unchanged" "rc `maxiter_rc', e(cmd) `e(cmd)'"
 
 * An atom of y at the quantile: zero sparsity, so a zero covariance with
 * rank 0 and df_r = N, as qreg. At N=3000 qreg's sparsity is exactly zero;

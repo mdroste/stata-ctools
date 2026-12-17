@@ -90,9 +90,12 @@ treated as 16. Higher values of {it:#} use more memory but can be faster;
 
 {phang}
 {opt nostream} disables automatic streaming mode. By default, {cmd:csort}
-automatically enables streaming for datasets with many variables to reduce
-memory usage. With {opt nostream}, all variables are loaded at once, which
-uses more memory.
+holds a copy of every observation while it sorts, and streams instead when
+that copy would take more than half of the memory available: free memory and
+memory the operating system can reclaim at once, such as its file cache
+(within any container or job memory limit on Linux). With {opt nostream}, all
+variables are loaded at once, which uses more memory; streaming is slower.
+{cmd:verbose} reports the size of the copy and the memory available.
 
 {phang}
 {opt threads(#)} sets the maximum number of threads (1–256).
@@ -103,6 +106,14 @@ uses more memory.
 when no later command needs to know the sort order. Any previous sort order is
 cleared, so commands that rely on Stata's {it:sortedby} attribute (like
 {cmd:by:}) will not treat the data as sorted.
+
+{pmore}
+Stata marks data as sorted only through {cmd:sort}, which passes over the
+sort variables of every observation. To avoid that pass, {cmd:csort} may empty
+the dataset while it holds the sorted observations, mark the empty dataset
+and grow it back before writing them. Should Stata be unable to allocate the
+observations again, they are lost: {cmd:csort} reports the error and leaves
+the dataset with no observations. {opt nosortedby} never empties the dataset.
 
 {phang}
 {opt verbose} displays a timing breakdown after the sort.
@@ -123,11 +134,12 @@ Use {opt algorithm()} to select an algorithm. The default is {opt auto}.
 the value range is small (common for dates, years, categories). Automatically
 falls back to LSD radix sort for larger ranges.{p_end}
 
-{p 8 12 2}- {bf:String variables of up to 16 bytes} ({cmd:str1}-{cmd:str16}), alone
-or with numeric variables: Uses LSD radix sort.{p_end}
+{p 8 12 2}- {bf:String variables}, alone or with numeric variables: Uses radix
+sort on 8-byte words of every key, sorting each later word only among
+observations that tie on the earlier ones, so long strings cost little
+beyond the bytes they share.{p_end}
 
-{p 8 12 2}- {bf:Wider string variables}: Uses MSD radix sort, which compares
-string bytes from the beginning of each string.{p_end}
+{p 8 12 2}- {bf:Data already in order}: Writes nothing back.{p_end}
 
 {dlgtab:Manual Algorithm Selection}
 

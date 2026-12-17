@@ -470,8 +470,18 @@ void ctools_init_thread_count(void)
  * Returns the user-set limit if specified, otherwise the default
  * resolved at init (immune to external OpenMP pollution).
  */
+static _Thread_local int g_thread_max_threads;
+
+void ctools_set_thread_max_threads(int n)
+{
+    g_thread_max_threads = n > 0 ? n : 0;
+}
+
 int ctools_get_max_threads(void)
 {
+    if (g_thread_max_threads > 0) {
+        return g_thread_max_threads;
+    }
     if (g_ctools_max_threads > 0) {
         return g_ctools_max_threads;
     }

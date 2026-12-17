@@ -141,5 +141,102 @@ capture noisily {
 if _rc test_fail "REG-10 repaired covariance remains usable" "r(`=_rc')"
 else test_pass "REG-10 repaired covariance remains usable"
 
+* REG-11 to REG-15: the fit's overlap with Stata's e(sample) post (a plain
+* model large enough for it: fitstart, _creghdfe_async, ctools_async.h).
+* $CTOOLS_creghdfe_async off fits in one call; trace records whether the fit
+* overlapped and how many of its calls to Stata waited for the second call.
+clear
+set seed 2026
+set obs 120000
+generate double x1 = rnormal()
+generate double x2 = rnormal()
+generate double x3 = rnormal()
+generate long g = runiformint(1, 40)
+generate long h = runiformint(1, 300)
+replace h = -_n if mod(_n, 211) == 0
+generate long cl = runiformint(1, 500)
+generate double w = 0.5 + runiform()
+generate double y = 1 + x1 - x2 + g / 10 + rnormal()
+replace y = . if mod(_n, 997) == 0
+local k0 = c(k)
+tempfile before_async
+quietly save `before_async'
+local REG11_ok 1
+foreach spec in "y x1-x3, absorb(g h)" "y x1-x3 [aw=w], absorb(g h) vce(cluster cl)" ///
+    "y x1-x3 if x1 > -1, absorb(g) vce(robust)" "y x1 x2 x3, absorb(h) noconstant" {
+    global CTOOLS_creghdfe_async off
+    quietly creghdfe `spec'
+    tempname sb sV
+    matrix `sb' = e(b)
+    matrix `sV' = e(V)
+    local s_scalars
+    foreach s in N df_r df_a r2 r2_within rss tss F rmse ll N_clust {
+        local s_scalars `s_scalars' `: display %21x cond(missing(e(`s')), -1, e(`s'))'
+    }
+    quietly generate byte s_seq = e(sample)
+    global CTOOLS_creghdfe_async trace
+    global CTOOLS_creghdfe_async_last
+    quietly creghdfe `spec'
+    local a_scalars
+    foreach s in N df_r df_a r2 r2_within rss tss F rmse ll N_clust {
+        local a_scalars `a_scalars' `: display %21x cond(missing(e(`s')), -1, e(`s'))'
+    }
+    quietly count if s_seq != e(sample)
+    local esame = r(N) == 0
+    drop s_seq
+    if !(mreldif(e(b), `sb') == 0 & mreldif(e(V), `sV') == 0 & "`s_scalars'" == "`a_scalars'" & ///
+        `esame' & "`: colfullnames e(b)'" == "`: colfullnames `sb''" & "$CTOOLS_creghdfe_async_last" == "1 0") {
+        local REG11_ok 0
+        di as error "overlap differs: `spec' (trace $CTOOLS_creghdfe_async_last)"
+    }
+}
+global CTOOLS_creghdfe_async
+global CTOOLS_creghdfe_async_last
+if `REG11_ok' test_pass "REG-11 an overlapped fit equals the fit in one call"
+else test_fail "REG-11 an overlapped fit equals the fit in one call" "differs"
+
+quietly creghdfe y x1-x3, absorb(g h)
+matrix ref_b = e(b)
+matrix ref_V = e(V)
+foreach fault in between finish {
+    quietly regress y x1
+    global CTOOLS_creghdfe_fault `fault'
+    capture quietly creghdfe y x1-x3, absorb(g h)
+    local crc = _rc
+    global CTOOLS_creghdfe_fault
+    capture confirm matrix e(b)
+    local noresults = _rc != 0 & "`e(cmd)'" == ""
+    capture cf _all using `before_async'
+    local same = !_rc & c(k) == `k0'
+    if `crc' & `noresults' & `same' test_pass "REG-12 an overlap failure (`fault') leaves no results"
+    else test_fail "REG-12 an overlap failure (`fault') leaves no results" "rc `crc' results gone `noresults' data same `same'"
+    quietly creghdfe y x1-x3, absorb(g h)
+    if mreldif(e(b), ref_b) == 0 & mreldif(e(V), ref_V) == 0 test_pass "REG-13 the next fit after an overlap failure (`fault')"
+    else test_fail "REG-13 the next fit after an overlap failure (`fault')" "differs"
+}
+
+* a failure of the fit itself after the sample is posted: the same error as
+* in one call, and no results
+global CTOOLS_creghdfe_async off
+quietly regress y x1
+capture quietly creghdfe y x1-x3, absorb(g h cl) iterate(1)
+local rc_one = _rc
+global CTOOLS_creghdfe_async
+quietly regress y x1
+capture quietly creghdfe y x1-x3, absorb(g h cl) iterate(1)
+local rc_two = _rc
+capture confirm matrix e(b)
+if `rc_one' == 430 & `rc_two' == 430 & _rc != 0 & "`e(cmd)'" == "" test_pass "REG-14 a failure after the e(sample) post"
+else test_fail "REG-14 a failure after the e(sample) post" "rc `rc_one' and `rc_two'"
+
+* a small fit is finished in the first call: the fault hooks never run
+sysuse auto, clear
+global CTOOLS_creghdfe_fault between
+capture quietly creghdfe price weight length, absorb(rep78)
+local crc = _rc
+global CTOOLS_creghdfe_fault
+if !`crc' & "`e(cmd)'" == "creghdfe" test_pass "REG-15 a small fit posts as usual"
+else test_fail "REG-15 a small fit posts as usual" "rc `crc'"
+
 print_summary "creghdfe_outputs_and_refits"
 global CTOOLS_TEST_COMPLETE "checks"

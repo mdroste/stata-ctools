@@ -72,6 +72,10 @@ void *cmerge_write_keepusing_var_thread(void *arg)
                 /* Checked store: other workers write other variables and
                  * row ranges at the same time (see ctools_transport_internal.h). */
                 if ((a->error = (_stata_)->safestore(dest_idx, (ST_int)(i + 1), src->data.dbl[using_row]))) return a;
+            } else if (!is_shared) {
+                /* A new variable is created without filling it: rows without
+                 * a using value get missing here. */
+                if ((a->error = (_stata_)->safestore(dest_idx, (ST_int)(i + 1), SV_missval))) return a;
             }
         }
     } else {
@@ -120,6 +124,9 @@ void *cmerge_write_keepusing_var_thread(void *arg)
             if (should_write && using_row >= 0 && using_row < (int32_t)src->nobs) {
                 const char *val = src->data.str[using_row] ? src->data.str[using_row] : "";
                 if ((a->error = SF_sstore(dest_idx, (ST_int)(i + 1), (char *)val))) return a;
+            } else if (!is_shared) {
+                /* A new variable is created without filling it */
+                if ((a->error = SF_sstore(dest_idx, (ST_int)(i + 1), ""))) return a;
             }
         }
     }

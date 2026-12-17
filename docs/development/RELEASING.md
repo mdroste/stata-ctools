@@ -53,10 +53,12 @@ Set the release version, date, minimum Stata version and ado/plugin protocol in
 `config/release.json`. Run `python3 scripts/sync_release.py`, then run it with `--check`. Commit the
 updated package files together. The script also copies `LICENSE` and
 `docs/licenses/THIRD_PARTY_NOTICES` into `build/` and writes both texts into
-`build/ctools_licenses.sthlp`, which `net install` installs (the plain files are
-ancillary). Every `src/vendor/*/LICENSE` or `COPYING` must appear in the notices;
-`pytest tests/repo` enforces it. Rebuild the plugin to update
-its embedded version.
+the Licenses section of `build/ctools.sthlp`. After `net install`, use
+`help ctools##licenses` to read them. The release ZIP also includes both plain
+files with checksums. They take no entries in `ctools.pkg`.
+`pytest tests/repo` checks that the notices include every
+`src/vendor/*/LICENSE` or `COPYING`. Rebuild the plugin to update its
+embedded version.
 
 Keep tracked documentation about current behavior. Investigation reports go in
 ignored `reports/` subdirectories with dated filenames. Logs, temporary do-files

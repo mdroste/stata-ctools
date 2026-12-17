@@ -20,6 +20,7 @@
 #include "ctools_config.h"
 #include "ctools_runtime.h"
 #include "ctools_rowstage.h"
+#include "ctools_sort_ordered.h"
 #include "ctools_transport_internal.h"
 #include "csort_impl.h"
 #include "csort_stream.h"
@@ -189,6 +190,10 @@ static int parse_sort_vars(const char *args, int **sort_vars, size_t *nsort)
     const char *threads_start = strstr(args, "threads");
     const char *strw_start = strstr(args, "strw:");
     const char *fault_start = strstr(args, "fault=");
+    const char *mem_start = strstr(args, "memavail=");
+    if (mem_start != NULL && (fault_start == NULL || mem_start < fault_start)) {
+        fault_start = mem_start;
+    }
 
     /* Use the earliest option as the stopping point */
     if (stream_start != NULL && (opts_start == NULL || stream_start < opts_start)) {
@@ -274,6 +279,72 @@ static int *parse_string_widths(const char *args, size_t nvars)
 }
 
 /*
+    Auto streaming. The standard mode holds a copy of every observation (the
+    staged rows), the key columns and the sort's scratch records next to
+    Stata's own data; streaming holds the keys and a few variables at a time
+    and moves the rest in passes, which is slower (about 1.3x on 11 million
+    rows of 38 variables). Stream only when the standard mode's copy would
+    take more than half of the memory available now, which leaves room for
+    estimate error, other programs and Stata itself. Available memory counts
+    the OS file cache and other memory it frees at once
+    (ctools_available_memory). When the platform cannot say, keep the
+    fixed rule: more than 30 variables and 10 million observations.
+
+    memavail=<bytes> in the arguments replaces the measured amount (a
+    validation hook). Saves the estimate and the amount in _csort_mem_need
+    and _csort_mem_avail (bytes, missing when unknown).
+*/
+#define CSORT_STREAM_MEMORY_SHARE 2       /* stream above 1/2 of what is available */
+#define CSORT_SORT_SCRATCH_PER_ROW 32     /* order + two (key, row) record buffers */
+
+static uint64_t csort_standard_bytes(const char *args, const int *sort_vars, size_t nsort,
+                                     size_t nvars, size_t nobs)
+{
+    int *widths = parse_string_widths(args, nvars);
+    uint64_t row = 0, keys = 0;
+    for (size_t j = 0; j < nvars; j++) {
+        int is_string = SF_var_is_string((ST_int)(j + 1));
+        int width = widths ? widths[j] : 0;
+        /* A string of unknown width may hold the longest str# */
+        if (is_string && (width < 1 || width > STATA_STR_MAXLEN)) width = STATA_STR_MAXLEN;
+        row += is_string ? (uint64_t)width + 1 : sizeof(double);
+    }
+    row = (row + 7) & ~(uint64_t)7;
+    for (size_t k = 0; k < nsort; k++) {
+        size_t j = (size_t)sort_vars[k] - 1;
+        int width = widths ? widths[j] : 0;
+        if (SF_var_is_string((ST_int)(j + 1))) {
+            if (width < 1 || width > STATA_STR_MAXLEN) width = STATA_STR_MAXLEN;
+            keys += (uint64_t)width + 1 + sizeof(char *);
+        } else {
+            keys += sizeof(double);
+        }
+    }
+    free(widths);
+    uint64_t per_row = row + keys + CSORT_SORT_SCRATCH_PER_ROW;
+    return nobs <= UINT64_MAX / per_row ? (uint64_t)nobs * per_row : UINT64_MAX;
+}
+
+static int csort_auto_stream(const char *args, const int *sort_vars, size_t nsort,
+                             size_t nvars, size_t nobs)
+{
+    uint64_t need = csort_standard_bytes(args, sort_vars, nsort, nvars, nobs);
+    uint64_t available = 0;
+    int known;
+    const char *hook = strstr(args, "memavail=");
+    if (hook) {
+        available = (uint64_t)strtoull(hook + 9, NULL, 10);
+        known = 1;
+    } else {
+        known = ctools_available_memory(&available);
+    }
+    SF_scal_save("_csort_mem_need", (double)need);
+    SF_scal_save("_csort_mem_avail", known ? (double)available : SV_missval);
+    if (!known) return nvars > 30 && nobs > 10000000;
+    return need > available / CSORT_STREAM_MEMORY_SHARE;
+}
+
+/*
     Validation hook: fault=<var>:<row> makes a store fail after its first row
     output rows are written, as a failed SPI write would. In streaming mode
     only the store of plugin variable var fails (see csort_stream_set_fault);
@@ -310,72 +381,12 @@ static int csort_order_is_identity(const perm_idx_t *order, size_t nobs)
     return 1;
 }
 
-/* sort_vars holds one-based columns. Compare adjacent pairs whose right row
-   lies in [start, end); start must be at least one. Every numeric comparison
-   uses the engines' sortable keys, including signed zero and extended missings.
-   strcmp supplies unsigned byte ordering for strings. */
-static int csort_key_range_is_ordered(const stata_data *data, const int *sort_vars,
-                                       size_t nsort, size_t start, size_t end)
-{
-    for (size_t i = start; i < end; i++) {
-        for (size_t k = 0; k < nsort; k++) {
-            const stata_variable *var = &data->vars[sort_vars[k] - 1];
-            int cmp;
-            if (var->type == STATA_TYPE_DOUBLE) {
-                uint64_t left = ctools_double_to_sortable(var->data.dbl[i - 1]);
-                uint64_t right = ctools_double_to_sortable(var->data.dbl[i]);
-                cmp = (left > right) - (left < right);
-            } else {
-                const char *left = var->data.str[i - 1];
-                const char *right = var->data.str[i];
-                cmp = strcmp(left ? left : "", right ? right : "");
-            }
-            if (cmp > 0) return 0;
-            if (cmp < 0) break;
-        }
-    }
-    return 1;
-}
-
+/* sort_vars holds one-based columns; the screen and its comparisons are the
+   dispatcher's (ctools_sort_ordered.h). Both standard-mode loaders start
+   from the identity order, so only the keys need checking here. */
 static int csort_keys_are_ordered(const stata_data *data, const int *sort_vars, size_t nsort)
 {
-    /* Reject ordinary shuffled data before waking workers. Large ordered or
-       nearly ordered inputs share the remaining pairs across the configured
-       team, with at least the sort policy's minimum observations per worker. */
-    const size_t prefix_end = data->nobs < 1025 ? data->nobs : 1025;
-    if (!csort_key_range_is_ordered(data, sort_vars, nsort, 1, prefix_end)) return 0;
-    if (prefix_end == data->nobs) return 1;
-
-    /* Appended observations often contain the only inversion. Screen the last
-       64 pairs before a full scan, excluding pairs the prefix already checked.
-       The middle scan below excludes this tail, so every ordered pair is still
-       checked exactly once even when the prefix and tail meet. */
-    const size_t tail_start = data->nobs - prefix_end > 64 ? data->nobs - 64 : prefix_end;
-    if (!csort_key_range_is_ordered(data, sort_vars, nsort, tail_start, data->nobs)) return 0;
-    if (tail_start == prefix_end) return 1;
-
-#ifdef _OPENMP
-    const size_t remaining = tail_start - prefix_end;
-    int threads = ctools_get_max_threads();
-    if (remaining / MIN_OBS_PER_THREAD < (size_t)threads)
-        threads = (int)(remaining / MIN_OBS_PER_THREAD);
-    if (threads > 1) {
-        int ordered = 1;
-        #pragma omp parallel num_threads(threads) reduction(&:ordered)
-        {
-            const size_t team = (size_t)omp_get_num_threads();
-            const size_t tid = (size_t)omp_get_thread_num();
-            const size_t base = remaining / team, extra = remaining % team;
-            const size_t start = prefix_end + tid * base + (tid < extra ? tid : extra);
-            const size_t end = start + base + (tid < extra);
-            /* Partition pair indices, rather than row ranges: the first pair
-               of each worker still compares against its preceding row. */
-            ordered &= csort_key_range_is_ordered(data, sort_vars, nsort, start, end);
-        }
-        return ordered;
-    }
-#endif
-    return csort_key_range_is_ordered(data, sort_vars, nsort, prefix_end, tail_start);
+    return ctools_sort_keys_are_ordered(data, sort_vars, nsort, NULL);
 }
 
 /* Both standard-mode loaders initialize sort_order to identity. Only auto
@@ -604,6 +615,13 @@ ST_retcode csort_main(const char *args)
        dispatcher removes), as the command lifecycle reads them. */
     if (strncmp(args, "put", 3) == 0 && (args[3] == '\0' || args[3] == ' '))
         return csort_put(args + 3);
+    /* release frees what hold kept, when put cannot follow (the dataset
+       could not be grown back); the lifecycle has already freed it, and
+       freeing nothing is not an error. */
+    if (strncmp(args, "release", 7) == 0 && (args[7] == '\0' || args[7] == ' ')) {
+        csort_cleanup_state();
+        return 0;
+    }
     const int hold = strncmp(args, "hold", 4) == 0 && (args[4] == '\0' || args[4] == ' ');
     csort_cleanup_state();
     SF_scal_save("_csort_held", 0.0);
@@ -671,10 +689,9 @@ ST_retcode csort_main(const char *args)
     /* Check for streaming mode option (returns -1 if nostream, 0 if auto, 1-16 for batch size) */
     int stream_batch_size = parse_stream_option(args);
 
-    /* Auto-detect streaming mode: enable when K > 30 and N > 10M */
+    /* Auto-detect streaming mode from the memory the standard mode needs */
     if (stream_batch_size == 0) {
-        size_t nobs = obs2 - obs1 + 1;
-        if (nvars > 30 && nobs > 10000000) {
+        if (csort_auto_stream(args, sort_vars, nsort, nvars, obs2 - obs1 + 1)) {
             int nthreads = ctools_get_max_threads();
             stream_batch_size = nthreads > 16 ? 16 : nthreads;
             if (stream_batch_size < 1) stream_batch_size = 1;

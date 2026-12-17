@@ -67,6 +67,58 @@ typedef struct {
 
 
 /* ===========================================================================
+   Keep flags
+   =========================================================================== */
+
+/*
+    Write the keep flags, 1 to keep and 0 to drop. Each row has its own
+    destination observation, so large stores run in parallel (a serial loop
+    took 4.4 ms of a 17 ms 1% draw at 1M rows).
+
+    With fill_all, every observation of the dataset is written and those
+    outside the sample get 1: the ado then creates the variable without
+    filling it and keeps the observations whose flag is nonzero, with no
+    expression to evaluate. Returns a Stata return code.
+*/
+static ST_retcode csample_store_flags(int keep_idx, const uint8_t *flags, size_t nobs,
+                                      const perm_idx_t *obs_map, ST_int obs_start, int fill_all)
+{
+    const uint8_t *src = flags;
+    uint8_t *full = NULL;
+    size_t n = nobs;
+    if (fill_all) {
+        n = (size_t)SF_nobs();
+        full = (uint8_t *)malloc(n ? n : 1);
+        if (!full) return 920;
+        memset(full, 1, n);
+        for (size_t i = 0; i < nobs; i++) {
+            size_t obs = obs_map ? (size_t)obs_map[i] : (size_t)obs_start + i;
+            if (obs < 1 || obs > n) { free(full); return 198; }
+            full[obs - 1] = flags[i];
+        }
+        src = full;
+    }
+    int store_rc = 0;
+    #ifdef _OPENMP
+    #pragma omp parallel for schedule(static) num_threads(ctools_get_max_threads()) \
+        if (n >= MIN_OBS_PER_THREAD * 2)
+    #endif
+    for (size_t i = 0; i < n; i++) {
+        ST_int obs = fill_all ? (ST_int)(i + 1)
+                   : obs_map  ? (ST_int)obs_map[i] : obs_start + (ST_int)i;
+        int bad = SF_vstore(keep_idx, obs, src[i] ? 1.0 : 0.0);
+        if (bad) {
+            #ifdef _OPENMP
+            #pragma omp atomic write
+            #endif
+            store_rc = bad;
+        }
+    }
+    free(full);
+    return store_rc;
+}
+
+/* ===========================================================================
    Compaction
    =========================================================================== */
 
@@ -302,6 +354,10 @@ ST_retcode csample_main(const char *args) {
         ctools_filtered_data_free(&by_filtered);
         free(if_map);
         if (by_indices) free(by_indices);
+        /* emptyok: the ado counts the sample through this call instead of
+         * a count of its own; it sees the zero and leaves the data alone */
+        if (ctools_parse_bool_option(args, "emptyok"))
+            return SF_scal_save("_csample_nobs", 0.0);
         ctools_error(CSAMPLE_MODULE, "no observations");
         return 2000;
     }
@@ -486,12 +542,9 @@ ST_retcode csample_main(const char *args) {
     double store_start = ctools_timer_seconds();
 
     /* Write keep flags to Stata using obs_map (or arithmetic if NULL) */
-    for (size_t i = 0; i < nobs; i++) {
-        ST_int obs = obs_map ? (ST_int)obs_map[i] : (obs_start + (ST_int)i);
-        double val = keep_flags[i] ? 1.0 : 0.0;
-        rc = SF_vstore(keep_idx, obs, val);
-        if (rc) goto cleanup;
-    }
+    rc = csample_store_flags(keep_idx, keep_flags, nobs, obs_map, obs_start,
+                             ctools_parse_bool_option(args, "fillall"));
+    if (rc) goto cleanup;
 
     t_store = ctools_timer_seconds() - store_start;
     t_compact = ctools_timer_seconds();
@@ -510,7 +563,7 @@ ST_retcode csample_main(const char *args) {
      * the last plugin variable, move the kept observations to the top, in
      * their order, so that the ado only truncates the dataset. Only for a
      * small sample: every kept observation crosses the plugin interface
-     * twice, where Stata's drop if moves memory. */
+     * twice, where the ado's st_keepobsif() moves memory. */
     if (ctools_parse_bool_option(args, "compact") && skip_if && keep_idx == SF_nvars() &&
         kept > 0 && kept <= nobs / 4) {
         rc = csample_compact(kept, &compacted, &saved);

@@ -190,9 +190,13 @@ quietly {
     }
 }
 
-/* SORT-06: public csort retains the host observations when setting the
-   marker. Exercise the datasets formerly eligible for the held shortcut;
-   ordering, metadata, e(sample), and sort RNG remain identical. */
+/* The sort marker set on zero observations. Where csort.ado's rule takes
+   that route, the plugin holds the sorted observations ("hold"), the ado
+   drops them, sorts the empty dataset, grows it back with set obs and the
+   plugin writes them ("put"). The result must be what sort, stable gives:
+   data in the same order, the same marker, e(sample), labels, formats,
+   characteristics, notes and xtset settings; and c(sortrngstate) must be
+   left alone, as the final sort of ordered data leaves it. */
 capture program drop _csort_marker_data
 program define _csort_marker_data
     args n
@@ -279,16 +283,18 @@ program define _csort_marker_case
 end
 
 quietly {
-    * All public cases use the safe ordinary marker path: keys|N|held|options.
-    foreach spec in "s x|120000|0|" "t|120000|0|esample xtset" "i x|120000|0|" ///
-        "x x b|120000|0|esample" "f|1000000|0|xtset" "f|120000|0|" "id|1000000|0|" {
+    * string key, two numeric keys, a repeated key, one numeric key from 1
+    * million observations: held; one numeric key below 1 million, keys
+    * already in order: sort, stable. Each case: keys|N|held|options
+    foreach spec in "s x|120000|1|" "t|120000|1|esample xtset" "i x|120000|1|" ///
+        "x x b|120000|1|esample" "f|1000000|1|xtset" "f|120000|0|" "id|1000000|0|" {
         tokenize "`spec'", parse("|")
         local keys "`1'"
         local n "`3'"
         local expect "`5'"
         local opts "`7'"
         capture noisily _csort_marker_case, n(`n') keys(`keys') expect(`expect') `opts'
-        local label "sort marker retains host observations: `keys' N=`n' `opts'"
+        local label "sort marker on zero observations: `keys' N=`n' `opts'"
         if _rc test_fail "`label'" "r(`=_rc')"
         else test_pass "`label'"
     }
@@ -322,6 +328,17 @@ program define _csort_put_case
     plugin call ctools_plugin `allvars', "csort threads(`threads') hold 2 strw:`strw'"
     assert scalar(_csort_held) == 1
     cf _all using `before'
+    if "`what'" == "released" {
+        * release frees what hold kept, with nothing to write (the ado's
+        * path when set obs fails)
+        plugin call ctools_plugin, "csort release"
+        capture plugin call ctools_plugin `allvars', "csort put"
+        assert _rc == 198
+        cf _all using `before'
+        * and freeing nothing is no error
+        plugin call ctools_plugin, "csort release"
+        exit
+    }
     if "`what'" == "freed by another call" {
         plugin call ctools_plugin `allvars', "csort threads(`threads') 5 strw:`strw'"
         capture plugin call ctools_plugin `allvars', "csort put"
@@ -356,7 +373,7 @@ program define _csort_put_case
 end
 
 quietly {
-    foreach what in "nothing held" "freed by another call" "count changed" "write fails" "writes" {
+    foreach what in "nothing held" "released" "freed by another call" "count changed" "write fails" "writes" {
         foreach threads in 1 4 {
             capture noisily _csort_put_case, what(`what') threads(`threads')
             local label "csort put: `what' threads(`threads')"
@@ -365,6 +382,87 @@ quietly {
         }
     }
 }
+* When set obs cannot grow the emptied dataset back, the sorted observations
+* are lost: csort says so (with set obs's error) and frees the plugin's copy,
+* so that nothing is held after it
+capture noisily {
+    _csort_marker_data 150000
+    global CTOOLS_csort_fault setobs
+    capture noisily csort s x
+    local rc = _rc
+    global CTOOLS_csort_fault
+    assert `rc' == 909
+    assert _N == 0 & c(k) == 9
+    unab allvars : *
+    _ctools_load
+    capture program ctools_plugin, plugin using("`__ctools_plugin'")
+    if _rc != 0 & _rc != 110 exit 601
+    capture plugin call ctools_plugin `allvars', "csort put"
+    assert _rc == 198
+    * nosortedby never empties the dataset
+    _csort_marker_data 150000
+    tempfile before
+    quietly save `before'
+    global CTOOLS_csort_fault setobs
+    csort s x, nosortedby
+    global CTOOLS_csort_fault
+    assert _N == 150000
+    sort s x, stable
+    tempfile ref
+    quietly save `ref'
+    use `before', clear
+    csort s x, nosortedby
+    cf _all using `ref'
+}
+global CTOOLS_csort_fault
+if _rc test_fail "held observations released when set obs fails" "r(`=_rc')"
+else test_pass "held observations released when set obs fails"
+
+* Automatic streaming follows the memory available: with little, csort
+* streams; with plenty, it does not, however many variables. Either way the
+* data are those of sort, stable.
+capture program drop _csort_memory_case
+program define _csort_memory_case
+    syntax, MEMory(string) STREAM(integer) [WIDE]
+    clear
+    set seed 4242
+    quietly set obs 250000
+    generate double x = floor(runiform() * 1000)
+    generate str20 s = "k" + string(floor(runiform() * 5000))
+    generate long id = _n
+    if "`wide'" != "" {
+        forvalues j = 1/31 {
+            generate float v`j' = runiform()
+        }
+    }
+    tempfile before ref
+    quietly save `before'
+    sort s x, stable
+    quietly save `ref'
+    use `before', clear
+    global CTOOLS_csort_memavail `memory'
+    capture noisily csort s x, nosortedby
+    local rc = _rc
+    global CTOOLS_csort_memavail
+    assert `rc' == 0
+    assert r(stream) == `stream'
+    cf _all using `ref'
+end
+
+quietly {
+    foreach spec in "0|1|" "1000000|1|" "1000000000000|0|" "1000000000000|0|wide" "1000000|1|wide" {
+        tokenize "`spec'", parse("|")
+        local memory "`1'"
+        local stream "`3'"
+        local wide "`5'"
+        capture noisily _csort_memory_case, memory(`memory') stream(`stream') `wide'
+        global CTOOLS_csort_memavail
+        local label "automatic streaming by available memory: `memory' bytes `wide'"
+        if _rc test_fail "`label'" "r(`=_rc')"
+        else test_pass "`label'"
+    }
+}
+
 * csort on an empty dataset posts its own r() and leaves no plugin scalars
 capture noisily {
     clear

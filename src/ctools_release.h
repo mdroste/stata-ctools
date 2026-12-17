@@ -64,6 +64,12 @@ int ctools_release_active(void);
  * close when the call is done: a helper releases the queue and then runs
  * then(), or then() runs at once when nothing was queued */
 void ctools_release_wait(void);
+/* For ctools_async.c: on a job's thread, queue its releases in a queue of
+ * its own (begin returns it; end stops queueing there); on Stata's thread,
+ * hand that queue to the current session, or release it now (adopt) */
+void *ctools_release_job_begin(void);
+void ctools_release_job_end(void);
+void ctools_release_job_adopt(void *job);
 void ctools_release_open(void);
 void ctools_release_end(void);
 void ctools_release_close(void (*then)(void));

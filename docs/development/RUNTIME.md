@@ -42,6 +42,37 @@ keeps its dataset between calls and passes a pointer to the functions that read
 it. Each regression command keeps its own fixed-effects estimation state; the
 shared solver receives that state as an argument.
 
+### Finishing a fit while Stata posts e(sample)
+
+Stata's `ereturn post, esample()` reads every observation in turn: about 6.5 ms
+per million observations. `ctools_async.h` lets an estimation command finish its
+computation meanwhile. `creghdfe` uses it (subcommands `fitstart` and
+`fitfinish`); `cregress` has its own split of the same kind.
+
+- `ctools_async_run()`, in the first plugin call, runs the fit on a thread of
+  its own. Until the fit calls `ctools_async_detach()`, Stata's thread answers
+  the fit's calls to Stata (scalars, macros, output, variable information) and
+  the fit's reads and writes of the data run as they do from OpenMP workers.
+- The fit detaches once its sample is final and the marker written. The plugin
+  call then returns, and the ado posts `e(sample)` with placeholder `e(b)` and
+  `e(V)` of the final size.
+- From then on the fit must not touch the data. Its output, scalars, matrices
+  and macros are kept, and `ctools_async_finish()`, in the second call, writes
+  them in the order they were made. Any other call to Stata waits for the second
+  call (`ctools_async_stalls()` counts them; a stall forgoes the overlap). The
+  ado then reposts `e(b)` and `e(V)`.
+- Any plugin call other than the second drops the fit first, through the
+  command's cleanup (`ctools_async_drop()` asks it to stop with
+  `ctools_cancel_request()` and waits). An error after the detach leaves no
+  results, as an error after the sample is marked always does.
+- The fit's thread keeps the plugin call's thread count
+  (`ctools_set_thread_max_threads()`), queues its releases for the second call
+  (`ctools_release.h`), and the global pool outlives the first call while the
+  fit runs.
+
+`test_async_job_native` (`tests/c/host/async_job.c`) checks the routing, the
+order of the kept writes, a stall, and a drop.
+
 ### Memory Model
 
 - **Column-major storage**: Each variable is a contiguous array
@@ -69,6 +100,7 @@ shared solver receives that state as an argument.
 | `src/ctools_parse.h/c` | Argument parsing utilities |
 | `src/ctools_threads.h/c` | Persistent thread pool |
 | `src/ctools_release.h/c` | Returns a command's working memory on a helper thread after the plugin call |
+| `src/ctools_async.h/c` | Finishes an estimation on its own thread while Stata posts `e(sample)` |
 | `src/ctools_arena.h/c` | Arena allocators (growing + string) |
 | `src/ctools_hash.h/c` | Hash tables and label utilities |
 | `src/ctools_ols.h/c` | Cholesky, precision arithmetic, dot products, collinearity |
@@ -206,7 +238,7 @@ Parameters:
 | `CTOOLS_LOAD_SKIP_IF` | `0x01` | Load every observation in the range; use only when the caller knows filtering is unnecessary. |
 | `CTOOLS_LOAD_NO_SORT_ORDER` | `0x02` | Omit the identity permutation and leave `fd.data.sort_order == NULL`. |
 | `CTOOLS_LOAD_MARKER` | `0x04` | Select the rows where the last plugin variable, a numeric sample marker, is nonzero or missing, as with `if`. Load-all mode leaves the marker out. |
-| `CTOOLS_LOAD_ROW_TILES` | `0x08` | Read all loaded variables one tile of rows at a time when loading two or more variables and at least 200,000 selected rows, including string variables. |
+| `CTOOLS_LOAD_ROW_TILES` | `0x08` | Read all loaded variables one tile of rows at a time when loading two or more variables and at least 200,000 selected rows, including string variables. Loads do so without the flag unless the build sets `IO_AUTO_TILES` to 0. |
 
 The function records selected observations in `obs_map`, using their original
 one-based Stata observation numbers, then reads their values. Memory use is
@@ -214,12 +246,15 @@ O(N_selected x K).
 
 Stata stores an observation's values together, so reading one variable at a
 time touches every observation once per variable. A load of two or more
-numeric variables with at least 200,000 selected rows (`IO_AUTO_TILE_MIN_VARS`,
-`IO_AUTO_TILE_MIN_ROWS`) therefore reads row tiles without the flag; a load
-that includes a string variable reads by column unless the flag is given.
-`ctools_data_store()` and its variants write row tiles whenever the columns can
-be tiled: at least four columns, 200,000 rows and no strL. A command that loads
-and stores through these functions gets both without a flag of its own.
+variables with at least 200,000 selected rows (`IO_AUTO_TILE_MIN_VARS`,
+`IO_AUTO_TILE_MIN_ROWS`) therefore reads row tiles without the flag, string
+variables included when their widths are known (`_ctools_strw`) and none is a
+strL. A load selected by a marker reads the marker in the same tiles, from one
+variable on, so the records are read once. Tiles go to whichever worker is
+free, in chunks of 4,096 rows. `ctools_data_store()` and its variants write
+row tiles whenever the columns can be tiled: at least four columns, 200,000
+rows and no strL. A command that loads and stores through these functions gets
+both without a flag of its own.
 [DATA_TRANSFER_TILES.md](DATA_TRANSFER_TILES.md) has the measurements, the
 `IO_AUTO_TILES` switch and how to compare the two rules on another machine.
 
@@ -383,6 +418,17 @@ are too wide for row storage, it keeps full columns instead. The steps are:
 3. `execute` copies the master before overwriting values. It restores the copy if a write fails and keeps it after a successful write.
 4. `rollback` restores the master after a Break or later ado error; `commit` completes the merge.
 
+Before `execute`, the ado adds the new variables (kept using variables and
+`_merge`) by appending an empty template file, which brings their formats,
+labels, characteristics and notes as `merge` does. Adding a variable fills it
+on every observation, so unless `fast` (no undo) is given, the output is a
+`.dta` or a new variable is a strL, `_cmerge_tpl_addvars` first creates them
+unfilled with `st_addvar(..., 1)` and the append adds none; the template's
+display formats, variable labels and value-label names are then set from it.
+`execute` writes every row of each new variable, missing where no using value
+applies. `tests/stata/commands/cmerge/new_columns.do` compares the result with
+`merge`.
+
 The ado code records changes to variables with `_cmerge_record` and undoes them
 under `nobreak` with `_cmerge_rollback`. Cases it cannot undo this way, including
 strL and some empty-data merges, keep a copy in another frame. `snapshot` uses
@@ -469,6 +515,7 @@ loaded columns in place.
 | Algorithm | Best For | Order-only function |
 |-----------|----------|---------------------|
 | LSD Radix | Fixed-width keys | `ctools_sort_radix_lsd_order_only()` |
+| Radix records | Any keys, strings of any width (auto for string keys) | `ctools_sort_radix_records_order_only()` |
 | MSD Radix | Variable-length strings | `ctools_sort_radix_msd_order_only()` |
 | Timsort | Partially sorted data | `ctools_sort_timsort_order_only()` |
 | Sample Sort | Large datasets, many cores | `ctools_sort_sample_order_only()` |
@@ -508,7 +555,7 @@ typedef enum {
 
 ### Choosing an Algorithm
 
-`SORT_ALG_AUTO` uses MSD when a string key is wider than 16 bytes, LSD when all string keys fit within 16 bytes, and counting sort for all-numeric keys. Counting sort falls back to LSD when the numeric data are unsuitable. An explicit `SORT_ALG_COUNTING` also falls back to LSD:
+`SORT_ALG_AUTO` first returns without sorting when the keys are already in order and `sort_order` is the identity (`ctools_sort_ordered.h`, the screen csort uses too: 1,024 leading pairs, the last 64, then the middle in parallel). Otherwise it uses the radix record sort (`ctools_sort_radix_records_order_only`) for any key list with a string key, whatever its width, and counting sort for all-numeric keys. Counting sort falls back to LSD when the numeric data are unsuitable. An explicit `SORT_ALG_LSD` keeps strings wider than 16 bytes on its byte-by-byte path. An explicit `SORT_ALG_COUNTING` also falls back to LSD:
 
 ```c
 ctools_sort_dispatch(&data, sort_vars, nsort, SORT_ALG_COUNTING);

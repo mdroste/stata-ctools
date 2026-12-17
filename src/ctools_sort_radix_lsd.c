@@ -27,7 +27,10 @@
     String Sorting:
     - Eight bytes per word, big-endian, zero padded: Stata strings hold no
       zero bytes, so shorter strings sort before longer ones they start
-    - Key lists with a longer string: one key at a time, last key first, with
+    - The record sort itself takes strings of any width
+      (ctools_sort_radix_records_order_only, which the dispatcher's auto
+      choice uses); this module's LSD entry keeps key lists with a longer
+      string on the older path: one key at a time, last key first, with
       byte-by-byte LSD passes from the rightmost character and pre-cached
       string lengths
 
@@ -1306,6 +1309,41 @@ static stata_retcode sort_by_string_var(stata_data *data, int var_idx)
 }
 
 /*
+    ctools_sort_radix_records_order_only - the record sort for any key list
+
+    Sorts data->sort_order, stably, by every key at once: numbers as one
+    64-bit word each and strings of any width eight bytes at a time, refining
+    only the rows tied on a word (sort_key_columns). Ties end as soon as a
+    string does, so a long declared width costs nothing beyond the bytes
+    that tied rows share.
+
+    @param data       Dataset to sort
+    @param sort_vars  Array of 1-based variable indices to sort by
+    @param nsort      Number of sort variables
+
+    @return STATA_OK on success, or error code
+*/
+stata_retcode ctools_sort_radix_records_order_only(stata_data *data, int *sort_vars, size_t nsort)
+{
+    if (data == NULL || sort_vars == NULL || data->nobs == 0 || nsort == 0) {
+        return STATA_ERR_INVALID_INPUT;
+    }
+    int *cols = (int *)malloc(nsort * sizeof(int));
+    if (cols == NULL) return STATA_ERR_MEMORY;
+    for (size_t k = 0; k < nsort; k++) {
+        const int var_idx = sort_vars[k] - 1;
+        if (var_idx < 0 || var_idx >= (int)data->nvars) {
+            free(cols);
+            return STATA_ERR_INVALID_INPUT;
+        }
+        cols[k] = var_idx;
+    }
+    stata_retcode rc = sort_key_columns(data, cols, nsort);
+    free(cols);
+    return rc;
+}
+
+/*
     ctools_sort_radix_lsd_order_only - LSD radix sort without applying permutation
 
     Computes sort_order but does NOT apply the permutation to data.
@@ -1332,23 +1370,15 @@ stata_retcode ctools_sort_radix_lsd_order_only(stata_data *data, int *sort_vars,
        share one record sort that stops once every tie is broken. */
     {
         int records = 1;
-        int *cols = (int *)malloc(nsort * sizeof(int));
-        if (cols == NULL) return STATA_ERR_MEMORY;
         for (k = 0; k < (int)nsort; k++) {
             var_idx = sort_vars[k] - 1;
-            if (var_idx < 0 || var_idx >= (int)data->nvars) {
-                free(cols);
-                return STATA_ERR_INVALID_INPUT;
-            }
-            cols[k] = var_idx;
+            if (var_idx < 0 || var_idx >= (int)data->nvars) return STATA_ERR_INVALID_INPUT;
             if (data->vars[var_idx].type == STATA_TYPE_STRING &&
                 data->vars[var_idx].str_maxlen > CTOOLS_SORT_RECORD_STRING_MAX) {
                 records = 0;
             }
         }
-        rc = records ? sort_key_columns(data, cols, nsort) : STATA_OK;
-        free(cols);
-        if (records) return rc;
+        if (records) return ctools_sort_radix_records_order_only(data, sort_vars, nsort);
     }
 
     /*

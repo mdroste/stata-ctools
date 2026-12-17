@@ -1,0 +1,85 @@
+*! version 1.6.0 20261212 github.com/mdroste/stata-ctools
+*! predict and estat after cregress
+
+* predict after cregress (e(predict)): xb, stdp, residuals and scores from
+* the posted results. regress's other statistics (hat, cooksd, rstudent,
+* rstandard, stdf, stdr, dfbeta, dfits, welsch, covratio, pr, e, ystar)
+* come from Stata's regres_p on a refit with regress of the same model on
+* e(sample); cregress's results are put back afterwards.
+*
+* estat after cregress (e(estat_cmd) is "cregress_p @estat", a first word
+* no variable can have): regress's subcommands (hettest, imtest, ovtest,
+* szroeter, vif, esize) on the same refit, the others as estat_default.
+*
+* default_xb: margins reads it by the name in e(predict) and then treats the
+* default prediction as linear in the coefficients, as for regress.
+program define cregress_p, rclass properties(default_xb)
+    version 14.1
+    if "`e(cmd)'" != "cregress" error 301
+    gettoken first rest : 0, parse(" ,")
+    if `"`first'"' == "@estat" {
+        Estat `rest'
+        return add
+        exit
+    }
+    local zero : copy local 0
+    local myopts Residuals SCores Cooksd Hat Leverage RSTAndard RSTUdent STDF STDR ///
+        COVratio DFBeta(string) DFIts Welsch E(string) Pr(string) YStar(string)
+    _pred_se "`myopts'" `0'
+    if `s(done)' exit
+    local vtyp `s(typ)'
+    local varn `s(varn)'
+    local 0 `"`s(rest)'"'
+    syntax [if] [in] [, Residuals SCores Cooksd Hat Leverage RSTAndard RSTUdent STDF STDR ///
+        COVratio DFBeta(string) DFIts Welsch E(string) Pr(string) YStar(string) noOFFset]
+    local other `cooksd'`hat'`leverage'`rstandard'`rstudent'`stdf'`stdr'`covratio'
+    local other `other'`dfits'`welsch'`dfbeta'`e'`pr'`ystar'
+    if "`other'" == "" & "`residuals'`scores'" != "" {
+        opts_exclusive "`residuals' `scores'"
+        tempvar xb
+        quietly _predict double `xb' `if' `in', xb
+        generate `vtyp' `varn' = `e(depvar)' - `xb' `if' `in'
+        if "`scores'" != "" label variable `varn' "equation-level score from cregress"
+        else label variable `varn' "Residuals"
+        exit
+    }
+    Refit, call(regres_p `zero')
+end
+
+program define Estat, rclass
+    gettoken key : 0, parse(" ,")
+    local l = length(`"`key'"')
+    local regsub 0
+    foreach s in ovtest:3 hettest:4 szroeter:3 vif:3 imtest:3 esize:3 {
+        gettoken name min : s, parse(":")
+        local min = substr("`min'", 2, .)
+        if `"`key'"' == bsubstr("`name'", 1, max(`min', `l')) local regsub 1
+    }
+    if `regsub' {
+        Refit, call(regress_estat `0')
+        return add
+        exit
+    }
+    estat_default `0'
+    return add
+end
+
+* Runs call() with regress's results for the same model and sample in e(),
+* then puts cregress's back (also after an error or Break)
+program define Refit, rclass
+    syntax, call(string asis)
+    if `"`e(cregress_vars)'"' == "" {
+        di as error "cregress_p: these statistics need the results of a cregress fit without absorb()"
+        exit 301
+    }
+    tempname hold
+    tempvar touse
+    quietly generate byte `touse' = e(sample)
+    local vars `"`e(cregress_vars)'"'
+    local wgt `"`e(cregress_wgt)'"'
+    local opts `"`e(cregress_opts)'"'
+    _estimates hold `hold', restore
+    quietly regress `vars' if `touse' `wgt', `opts'
+    `call'
+    return add
+end

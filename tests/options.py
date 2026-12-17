@@ -176,6 +176,88 @@ estimate(
     predict="xb stdp",
 )
 
+# cregress against regress; absorb() against areg. dfci, dfpvalues and
+# clustertable run regress itself (the same call on both sides).
+cregress_opts = [
+    "",
+    "vce(robust)",
+    "robust",
+    "cluster(g)",
+    "hc2",
+    "hc3",
+    "noconstant",
+    "noconstant tsscons",
+    "hascons",
+    "level(90) beta",
+    "eform(exp) depname(yy)",
+    "mse1",
+    "noheader notable plus",
+    "threads(2) verbose",
+    "compat(regress)",
+    "vce(hc2 g, dfadjust) dfci",
+    "vce(hc2 g, dfadjust) dfpvalues",
+    "vce(cluster g h) clustertable",
+]
+estimate(
+    "cregress",
+    "regress",
+    "y x z",
+    cregress_opts,
+    [o.replace("threads(2) verbose", "").replace("compat(regress)", "") for o in cregress_opts],
+    [
+        "",
+        "vce",
+        "robust",
+        "cluster",
+        "hc2",
+        "hc3",
+        "noconstant",
+        "noconstant tsscons",
+        "hascons",
+        "level beta",
+        "eform depname",
+        "mse1",
+        "noheader notable plus",
+        "threads verbose",
+        "compat",
+        "vce dfci",
+        "vce dfpvalues",
+        "vce clustertable",
+    ],
+    predict="xb stdp",
+    scalars="df_m df_r F r2 r2_a rmse mss rss ll ll_0 rank",
+)
+# regress's influence statistics are defined after an OLS fit only
+estimate(
+    "cregress",
+    "regress",
+    "y x z",
+    ["", "noconstant"],
+    names=["", "noconstant"],
+    predict="xb residuals stdp hat leverage cooksd rstandard rstudent stdf stdr dfits welsch "
+    "covratio scores",
+)
+for weight in ["aw=w", "fw=fw", "pw=w", "iw=w"]:
+    estimate(
+        "cregress",
+        "regress",
+        f"y x z i.g [{weight}]",
+        ["vce(robust)", "vce(cluster h)"],
+        names=["vce", "vce"],
+        scalars="df_m df_r F r2 rmse rss rank",
+    )
+for vce in ["", "vce(robust)", "vce(cluster g) noabsorbtest", "vce(cluster h)"]:
+    case(
+        "cregress",
+        f"areg absorb {vce}",
+        "absorb " + " ".join(w.split("(")[0] for w in vce.split()),
+        f"areg y x z, absorb(g) {vce}",
+        f"cregress y x z, absorb(g) {vce}",
+        "estimate",
+        predict="xb d xbd residuals",
+        scalars="df_m df_r F r2 r2_a rmse rss tss df_a rank",
+    )
+
 olsopts = [
     "absorb(g)",
     "absorb(g h)",
@@ -1328,6 +1410,9 @@ def inventory(root=ROOT):
                 opts[token.lower()] = token
         if path.stem == "cbsample":
             opts["weight"] = "weight"
+        # creg is cregress's short name: it passes its arguments on
+        if path.stem == "creg":
+            continue
         if not opts:
             raise ValueError("public command has no audited syntax: " + str(path))
         found[path.stem] = opts

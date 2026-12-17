@@ -176,17 +176,15 @@ else test_fail "truly constant response remains rejected" "cqreg r(`=_rc'), expe
 * A covariance that underflows to subnormal values or zero, or overflows
 * Stata's largest double, in the units of y is refused with r(498) before
 * anything is posted (it would otherwise post a zero matrix, or stop with
-* r(504) after posting); the previous e() is kept, as for other plugin errors
+* r(504) after posting); e() is left empty, as qreg leaves it after a fit fails
 foreach vce in iid robust {
     foreach factor in 1e-160 1e-165 1e155 {
         replace scaled_y = y * `factor'
         quietly cqreg y x
-        matrix unrepresentable_prior = e(b)
         capture cqreg scaled_y x, vce(`vce')
         local scale_rc = _rc
-        matrix unrepresentable_after = e(b)
-        if `scale_rc' == 498 & mreldif(unrepresentable_after, unrepresentable_prior) == 0 ///
-            & "`e(depvar)'" == "y" test_pass "reject unrepresentable covariance `vce' `factor'"
+        if `scale_rc' == 498 & "`e(cmd)'" == "" ///
+            test_pass "reject unrepresentable covariance `vce' `factor'"
         else test_fail "reject unrepresentable covariance `vce' `factor'" "rc `scale_rc'"
     }
 }
@@ -273,14 +271,18 @@ replace w=1e307
 capture cqreg y x [iw=w]
 assert _rc==498
 test_pass "cqreg rejects unrepresentable weight sums"
-* Unrepresentable covariance must fail without replacing prior estimates.
+* Unrepresentable covariance must fail with the data unchanged, leaving no
+* estimates, as qreg leaves none after a fit fails.
 quietly cqreg y x0
-matrix audit_prior=e(b)
 foreach scale in 1e-200 1e200 {
     replace x=x0*`scale'
+    quietly datasignature
+    local audit_signature `"`r(datasignature)'"'
     capture cqreg y x
     assert _rc==498
-    assert mreldif(e(b), audit_prior)==0
+    assert "`e(cmd)'"==""
+    quietly datasignature
+    assert `"`r(datasignature)'"'==`"`audit_signature'"'
     test_pass "cqreg rejects unrepresentable regressor units `scale'"
 }
 print_summary "cqreg sample and response scales"

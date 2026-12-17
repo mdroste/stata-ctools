@@ -44,6 +44,7 @@
 #include "../ctools_ols.h"
 #include "../ctools_release.h"
 #include "../ctools_conley.h"
+#include "../ctools_fvinfo.h"
 
 /* Forward declarations for helpers defined at bottom of file */
 
@@ -3097,6 +3098,9 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
         .factors = factors,
     };
     if (!output_rc) output_rc = cppmlhdfe_post_results(&result);
+    /* the rows for the estimability information (cppmlhdfe.ado's
+     * _ctools_fvpost), from the final sample */
+    if (!output_rc) output_rc = ctools_fv_hrows("__cppmlhdfe", N, obs_map);
     if (output_rc) goto ppml_cleanup;
 
     /* Timing */

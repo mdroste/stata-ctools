@@ -17,6 +17,13 @@ Break takes effect after sorting finishes. If a read, write, or allocation
 fails during reordering, `csort` restores the original row order. Reload the
 data if the command reports that recovery also failed.
 
+Stata marks data as sorted only through `sort`, which passes over the sort
+variables of every observation. To avoid that pass, `csort` may empty the
+dataset while it holds the sorted observations, mark the empty dataset and
+grow it back before writing them. If Stata cannot allocate the observations
+again, they are lost: `csort` reports the error and leaves the dataset with
+no observations. `nosortedby` never empties the dataset.
+
 ## Syntax
 
 ```stata
@@ -29,7 +36,7 @@ csort varlist [in] [, compat(sort) unstable options]
 |--------|-------------|
 | `algorithm(string)` | Sort algorithm: `auto` (default), `lsd`, `msd`, `timsort`, `sample`, `counting`, `merge`, or `ips4o` |
 | `stream(#)` | Stream 1–16 variables at a time |
-| `nostream` | Disable automatic streaming |
+| `nostream` | Disable automatic streaming, which `csort` uses when its copy of the data would take more than half of the available memory |
 | `nosortedby` | Skip the final step that records the data as sorted (the sort marker) |
 | `compat(sort)` | Keep the caller's `r()` results. The default posts sorting diagnostics. |
 | `unstable` | With `compat(sort)`, call native `sort` for its seed-dependent tie order. Use only native sort options. |
@@ -92,6 +99,15 @@ Native `sort` leaves the caller's `r()` results alone. By default, `csort` repla
 ## Technical notes
 
 By default, `csort` is stable and places numeric missing values after nonmissing values.
+
+By default `csort` holds a copy of every observation while it sorts. It
+streams instead (as with `stream()`) when that copy would take more than half
+of the memory available now: free memory plus memory the operating system can
+reclaim at once, such as its file cache and standby pages, within any cgroup
+memory limit on Linux (containers and job schedulers). `verbose` reports the
+size of the copy and the memory available. When the platform cannot report
+available memory, `csort` streams datasets with more than 30 variables and 10
+million observations.
 `nosortedby` skips recording the sort order; later commands may then sort
 again even though the observations are already ordered.
 

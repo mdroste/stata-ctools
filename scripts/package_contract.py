@@ -6,6 +6,8 @@ import json
 import re
 
 NET_INSTALL_MAX_FILES = 100
+# The release ZIP also carries these plain texts. net install gets both via ctools.sthlp.
+ARCHIVE_FILES = ("LICENSE", "THIRD_PARTY_NOTICES")
 
 
 def check_package(directory, metadata_only=False, integrity=False):
@@ -32,9 +34,8 @@ def check_package(directory, metadata_only=False, integrity=False):
         errors.append(f"binary outside declared platform scope: {name}")
     for name in sorted(required_plugins - set(entries)):
         errors.append(f"platform binary not in manifest: {name}")
-    for name in ("LICENSE", "THIRD_PARTY_NOTICES"):
-        if name not in entries:
-            errors.append(f"license file not in manifest: {name}")
+    if "ctools.sthlp" not in entries:
+        errors.append("package help with licenses missing from manifest")
     if len(entries) != len(set(entries)):
         errors.append("duplicate manifest entries")
     # net install stops with r(640) "package file too long" above this
@@ -45,7 +46,7 @@ def check_package(directory, metadata_only=False, integrity=False):
     inventory = {p.name for p in directory.iterdir() if p.suffix in {".ado", ".sthlp"}}
     for name in sorted(inventory - set(entries)):
         errors.append(f"not in manifest: {name}")
-    for name in entries + ["stata.toc"]:
+    for name in [*entries, "stata.toc", *ARCHIVE_FILES]:
         if metadata_only and name.endswith(".plugin"):
             continue
         if not (directory / name).is_file():
@@ -56,7 +57,7 @@ def check_package(directory, metadata_only=False, integrity=False):
         try:
             info = json.loads((directory / 'BUILD_INFO.json').read_text())
             hashes = info['sha256']
-            expected = set(entries) | {'ctools.pkg', 'stata.toc'}
+            expected = set(entries) | {'ctools.pkg', 'stata.toc', *ARCHIVE_FILES}
             if not isinstance(hashes, dict) or set(hashes) != expected:
                 errors.append('checksum inventory does not match package manifest')
             if set(info['platforms']) != platforms or len(info['platforms']) != len(platforms):

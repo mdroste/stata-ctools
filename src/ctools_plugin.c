@@ -61,6 +61,7 @@
 #include "ctools_runtime.h"
 #include "ctools_cancel.h"
 #include "ctools_release.h"
+#include "ctools_async.h"
 #include "cdistinct/cdistinct_impl.h"
 #include "chdfe/chdfe_impl.h"
 #include "ctools_version.h"
@@ -262,6 +263,7 @@ static ST_retcode thread_settings_call(const char *args)
 #include "cexport/cexport_xlsx.h"
 #include "cmerge/cmerge_impl.h"
 #include "cqreg/cqreg_impl.h"
+#include "cregress/cregress_impl.h"
 #include "cbinscatter/cbinscatter_impl.h"
 #include "cencode/cencode_impl.h"
 #include "cwinsor/cwinsor_impl.h"
@@ -319,6 +321,10 @@ STDLL stata_call(int argc, char *argv[])
     char *space_pos;
     ST_retcode rc;
     int thread_count;
+
+    /* A job left running by the last call keeps its call table, also where
+     * Stata reset the plugin's (ctools_async.h) */
+    ctools_async_reinstall();
 
     /* Identity queries do not start threads or alter command state. */
     if (argc > 0 && argv[0] && strcmp(argv[0], "version") == 0) {
@@ -434,7 +440,7 @@ STDLL stata_call(int argc, char *argv[])
     /* Clean up thread pool at end of each plugin call: after the queued
      * memory, on the helper thread when the command queued any (no pool
      * work is pending here; every submit waits for its tasks) */
-    ctools_release_close(ctools_destroy_global_pool);
+    ctools_release_close(ctools_async_active() ? NULL : ctools_destroy_global_pool);
 
     return rc;
 }

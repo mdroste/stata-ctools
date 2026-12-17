@@ -26,7 +26,7 @@ static stata_retcode ctools_io_marker_obs_map(ST_int obs1, size_t n_range,
 
     atomic_int error = 0;
     const ST_IIIDp read_fn = IO_VDATA_FN;
-    #pragma omp parallel for schedule(static) if (n_range >= MIN_OBS_PER_THREAD * 2)
+    #pragma omp parallel for schedule(dynamic, 1) if (n_range >= MIN_OBS_PER_THREAD * 2)
     for (size_t b = 0; b < nblocks; b++)
     {
         const size_t i0 = b * IO_MARKER_BLOCK_ROWS;

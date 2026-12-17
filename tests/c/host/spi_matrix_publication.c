@@ -16,6 +16,7 @@ static void *map_malloc(size_t size) { return failed_alloc ? NULL : malloc(size)
 #include "civreghdfe/civreghdfe_input.c"
 #undef malloc
 #include "cqreg/cqreg_regress.c"
+#include "ctools_fvinfo.c"
 static ST_retcode message(char *s) { (void)s; return 0; }
 static ST_retcode scalar_save(char *s, double v) { (void)s; (void)v; return 0; }
 static ST_retcode unsafe_matrix(char *s, ST_int row, ST_int col, double v) {

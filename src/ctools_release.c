@@ -30,26 +30,35 @@ static release_queue handed;    /* owned by the helper while it runs */
 static pthread_t helper;
 static int helper_running;
 
+/* a job's own queue on its thread (ctools_release_job_begin) */
+static _Thread_local release_queue *job_queue;
+
 int ctools_release_active(void)
 {
-    return session_open;
+    return session_open || job_queue != NULL;
+}
+
+static int queue_add(release_queue *q, void *p, int kind, ctools_release_fn fn)
+{
+    if (q->n == q->cap) {
+        size_t cap = q->cap ? 2 * q->cap : 64;
+        release_entry *grown = (release_entry *)realloc(q->items, cap * sizeof(*grown));
+        if (!grown) return 0;
+        q->items = grown;
+        q->cap = cap;
+    }
+    q->items[q->n].p = p;
+    q->items[q->n].fn = fn;
+    q->items[q->n].kind = kind;
+    q->n++;
+    return 1;
 }
 
 int ctools_release_queue(void *p, int kind, ctools_release_fn fn)
 {
+    if (job_queue) return queue_add(job_queue, p, kind, fn);
     if (!session_open) return 0;
-    if (pending.n == pending.cap) {
-        size_t cap = pending.cap ? 2 * pending.cap : 64;
-        release_entry *grown = (release_entry *)realloc(pending.items, cap * sizeof(*grown));
-        if (!grown) return 0;
-        pending.items = grown;
-        pending.cap = cap;
-    }
-    pending.items[pending.n].p = p;
-    pending.items[pending.n].fn = fn;
-    pending.items[pending.n].kind = kind;
-    pending.n++;
-    return 1;
+    return queue_add(&pending, p, kind, fn);
 }
 
 static void release_run(release_queue *q)
@@ -108,4 +117,34 @@ void ctools_release_close(void (*then)(void))
     }
     release_run(&handed);
     if (then) then();
+}
+
+void *ctools_release_job_begin(void)
+{
+    job_queue = (release_queue *)calloc(1, sizeof(release_queue));
+    return job_queue;
+}
+
+void ctools_release_job_end(void)
+{
+    job_queue = NULL;
+}
+
+void ctools_release_job_adopt(void *job)
+{
+    release_queue *q = (release_queue *)job;
+    if (!q) return;
+    size_t i = 0;
+    for (; session_open && i < q->n; i++)
+        if (!queue_add(&pending, q->items[i].p, q->items[i].kind, q->items[i].fn)) break;
+    /* what the session could not take goes now */
+    release_queue rest = {q->items + i, q->n - i, 0};
+    for (size_t k = 0; k < rest.n; k++) {
+        release_entry *e = &rest.items[k];
+        if (e->kind == CTOOLS_RELEASE_CALL) e->fn(e->p);
+        else if (e->kind == CTOOLS_RELEASE_ALIGNED) ctools_aligned_free(e->p);
+        else free(e->p);
+    }
+    free(q->items);
+    free(q);
 }

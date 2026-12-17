@@ -335,3 +335,24 @@ def test_thread_pool_create_failure_native():
     """A failed thread creation leaves the pool clean."""
     with tempfile.TemporaryDirectory(prefix="ctools-failure-cleanup-") as directory:
         run_cleanup(Path(directory), "pool_create_failure", harness("thread_pool_create_failure.c"))
+
+
+def test_async_job_native():
+    """A job left running after its plugin call (ctools_async.h): its calls to Stata before
+    the detach answered on Stata's thread, its writes after it kept until the finish and
+    written in order, a read after it waiting for the finish, and a dropped job stopped."""
+    with tempfile.TemporaryDirectory(prefix="ctools-async-") as directory:
+        run_cleanup(Path(directory), "async_job", harness("async_job.c"),
+                    extra=[ROOT / "src" / name for name in
+                           ("ctools_async.c", "ctools_release.c", "ctools_cancel.c", "ctools_threads.c")])
+
+
+def test_available_memory_native():
+    """Available memory: the Linux /proc and cgroup reader on fixture trees, and the host's answer."""
+    with tempfile.TemporaryDirectory(prefix="ctools-available-memory-") as tmp:
+        flags = ["-std=c11", "-O1", "-g", "-fno-omit-frame-pointer", *sanitizer(), "-I", str(ROOT / "src"),
+                 *system()]
+        build_and_run(tmp, "available_memory", harness("available_memory.c"), ["ctools_platform.c"],
+                      flags=flags, libs=(), env={"ASAN_OPTIONS": "detect_leaks=0:abort_on_error=1"},
+                      timeout=120)
+        print("available memory: passed", flush=True)
