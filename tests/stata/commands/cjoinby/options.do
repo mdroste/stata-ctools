@@ -788,8 +788,11 @@ foreach f in "`dotdir'/using data" "`dotdir'/using data.dta" "`dotdir'/it's usin
     _cjoinby_parity, master(`m') using(`"`f'"') keys(id) opts(unmatched(both)) rc(`r') ///
         testname("using file `short' in a directory with dots and spaces")
 }
+* Stata takes a backslash for a directory separator on Windows only: elsewhere
+* it is part of the file name, and joinby (like use) does not find the file
 local back = subinstr("`dotdir'/using data", "/", "\", .)
-_cjoinby_parity, master(`m') using(`"`back'"') keys(id) opts(unmatched(both)) ///
+local r = cond("`c(os)'" == "Windows", -1, 601)
+_cjoinby_parity, master(`m') using(`"`back'"') keys(id) opts(unmatched(both)) rc(`r') ///
     testname("using file with backslashes")
 * a file that is not a Stata dataset
 tempname fh

@@ -250,6 +250,14 @@ program define coverage_estimate
         coverage_failure "`name'" "candidate rc=`cr'"
         exit
     }
+    foreach m in b V {
+        capture confirm matrix e(`m')
+        if _rc {
+            restore
+            coverage_failure "`name'" "candidate posted no e(`m')"
+            exit
+        }
+    }
     matrix `cb'=e(b)
     matrix `cV'=e(V)
     local cnames : colnames `cb'

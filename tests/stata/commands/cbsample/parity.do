@@ -1105,7 +1105,10 @@ else test_pass "AUDIT-05 bootstrap diagnostic and id scalars cannot be shadowed"
 * cbsample keeps no copy of the data, as bsample does not. A failure
 * before the sample is drawn must still leave every row in place and no
 * idcluster() variable behind: here maxvar has no room for it.
+* set maxvar needs an empty Mata, and bootstrap_reference.do defined functions
+* there; nothing after this test uses them.
 clear
+clear mata
 local oldmax = c(maxvar)
 set maxvar 2048
 set obs 12

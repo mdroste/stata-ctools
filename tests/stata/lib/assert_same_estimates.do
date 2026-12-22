@@ -4,9 +4,10 @@
 * The comparators below share four building blocks, which a case may also use
 * for a one-off comparison:
 *   _ase_fit tag "names" "testname" : command
-*       runs the command quietly; on an error records a failure for testname
-*       and sets the caller's local failed to 1. Otherwise copies e(b) and
-*       e(V) to the matrices tag_b and tag_V, and each e(name) to the global
+*       clears e() and runs the command quietly; on an error, or when the
+*       command posts no e(b) or e(V), records a failure for testname and
+*       sets the caller's local failed to 1. Otherwise copies e(b) and e(V)
+*       to the matrices tag_b and tag_V, and each e(name) to the global
 *       ASE_tag_name.
 *   _ase_scalars ref cand, minsf(#) [exact(names) sigfigs(names) cancel(names) strict both]
 *       compares the stored results of two fits, exactly or to minsf
@@ -39,12 +40,23 @@ program define _ase_fit
     gettoken testname 0 : 0
     gettoken colon 0 : 0
     c_local failed 0
+    * A command that posts nothing must not be compared with what the
+    * previous one left in e().
+    ereturn clear
     capture quietly `0'
     if _rc {
         local rc = _rc
         test_fail `"`testname'"' "`tag' returned error `rc'"
         c_local failed 1
         exit
+    }
+    foreach m in b V {
+        capture confirm matrix e(`m')
+        if _rc {
+            test_fail `"`testname'"' "`tag' posted no e(`m')"
+            c_local failed 1
+            exit
+        }
     }
     matrix `tag'_b = e(b)
     matrix `tag'_V = e(V)
