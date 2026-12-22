@@ -482,5 +482,22 @@ capture noisily {
 if _rc test_fail "csort on an empty dataset posts its own r() and leaves no plugin scalars" "r(`=_rc')"
 else test_pass "csort on an empty dataset posts its own r() and leaves no plugin scalars"
 
+* the held route passes threads() to the store (csort put) as well as the
+* sort: threads(1) gives the same rows and marker as sort, stable
+capture noisily {
+    tempfile ref
+    _csort_marker_data 120000
+    sort s x, stable
+    quietly save `ref'
+    _csort_marker_data 120000
+    capture scalar drop _csort_held
+    csort s x, threads(1)
+    assert scalar(_csort_held) == 1
+    assert "`: sortedby'" == "s x"
+    cf _all using `ref'
+}
+if _rc test_fail "held route with threads(1) stores the sorted rows" "r(`=_rc')"
+else test_pass "held route with threads(1) stores the sorted rows"
+
 print_summary "csort_identity"
     global CTOOLS_TEST_COMPLETE "checks"

@@ -66,6 +66,9 @@ program define cfuzzyjoin, rclass byable(onecall)
     }
     if `rc' {
         capture _ctools_cleanup cfuzzyjoin
+        * an error between plugin calls can leave staged data in the plugin
+        capture plugin call ctools_plugin, "cfuzzyjoin clear"
+        capture mata: mata drop _cfj_strl_values
         exit `rc'
     }
     return add
@@ -204,7 +207,10 @@ program define _cfuzzyjoin_match, rclass
         gettoken method rest : similmethod, parse(",")
         gettoken comma rest : rest, parse(",")
         local wrapped = strtrim(`"`rest'"')
-        if !inlist("`wrapped'", "soundex", "soundex_nara", "soundex_fk", "soundex_ext", "nysiis_fk") local custom 1
+        * the documented form quotes the function: tokenwrap, "soundex"
+        gettoken wrapfunc wrapextra : wrapped
+        if `"`wrapextra'"' == "" local wrapped `"`wrapfunc'"'
+        if !inlist(`"`wrapped'"', "soundex", "soundex_nara", "soundex_fk", "soundex_ext", "nysiis_fk") local custom 1
     }
     if !inlist("`compat'", "", "matchit") error 198
     if "`strictweights'" != "" & (`custom' | "`compat'" != "" | `"`using'"' == "" | ///
@@ -635,6 +641,10 @@ program define _cfuzzyjoin_link, rclass
         exit 198
     }
     local nvars : word count `varlist'
+    if `nvars' > 64 {
+        di as error "link compares at most 64 matching variables"
+        exit 103
+    }
     if "`wmatch'" == "" local wmatch : di _dup(`nvars') " 1 "
     if "`wnomatch'" == "" local wnomatch "`wmatch'"
     if "`uprefix'" == "" local uprefix "U"

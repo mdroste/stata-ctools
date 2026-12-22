@@ -605,6 +605,15 @@ static void cdestring_stat_init(cdestring_stat *st, int nvars)
  * to float here, as storing into a float variable would round them, so that
  * the type chosen from them is exact. Returns -1 on allocation failure.
  */
+/* Round to float as Stata stores it: float subnormals become signed zero. */
+static inline double cdestring_float_round(double x)
+{
+    float f = (float)x;
+    if (f != 0.0f && fabsf(f) < 0x1p-126f)
+        f = copysignf(0.0f, f);
+    return (double)f;
+}
+
 static int cdestring_describe(double **results, size_t nobs, int nvars,
                               const unsigned char *publish, int float_out,
                               double missval, cdestring_stat *stats)
@@ -632,7 +641,7 @@ static int cdestring_describe(double **results, size_t nobs, int nvars,
                     continue;
                 }
                 if (float_out) {
-                    x = (double)(float)x;
+                    x = cdestring_float_round(x);
                     results[v][i] = x;
                 }
                 /* Every double of magnitude 2^52 or more is an integer */
@@ -1054,7 +1063,7 @@ static ST_retcode cdestring_convert(const char *args, int staged)
                 if (!var_percent[v]) continue;
                 double x = results[v][i];
                 if (x >= missval) results[v][i] = missval;
-                else results[v][i] = (opts.float_out ? (double)(float)x : x) / 100.0;
+                else results[v][i] = (opts.float_out ? cdestring_float_round(x) : x) / 100.0;
             }
         }
     }

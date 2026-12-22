@@ -347,7 +347,10 @@ int ctools_io_load_row_parallel(stata_variable *var, int var_idx,
         if (str_width > 0 && str_width < STATA_STR_MAXLEN) {
             size_t stride = (size_t)str_width + 1;
             size_t flat_size;
-            if (ctools_safe_mul_size(n_filtered, stride, &flat_size) == 0) {
+            /* Same 2 GB cap as the single-variable and tile paths: larger
+               columns take the packed arena below. */
+            if (ctools_safe_mul_size(n_filtered, stride, &flat_size) == 0 &&
+                flat_size <= (2048ULL * 1024 * 1024)) {
                 size_t guard_slots = (IO_SLOT_GUARD + stride - 1) / stride;
                 char *flat_buf = n_filtered <= SIZE_MAX / stride - guard_slots
                     ? (char *)calloc(n_filtered + guard_slots, stride) : NULL;

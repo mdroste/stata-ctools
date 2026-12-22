@@ -59,7 +59,7 @@ COMPANIONS = {
     "ctools_types.c": ["ctools_platform.c"],
     "csort/csort_stream.c": ["ctools_platform.c"],
     "csample/csample_impl.c": ["ctools_group.c"],
-    "creplace/creplace_impl.c": ["ctools_expr.c"],
+    "creplace/creplace_impl.c": ["ctools_expr.c", "ctools_stata_math.c", "ctools_fastmath.c"],
     "cbsample/cbsample_impl.c": ["ctools_group.c"],
     "cexport/cexport_parse.c": ["formats/ctools_output.c"],
     "formats/ctools_dta.c": ["formats/ctools_output.c"],
@@ -343,20 +343,20 @@ def build_and_run(directory, name, source, modules=(), *, flags, cc=None, libs=N
     return binary
 
 
-def run_test(directory, name, source, modules=(), openmp=False):
+def run_test(directory, name, source, modules=(), openmp=False, timeout=60):
     """The common recipe: -O2, UBSan (CTOOLS_SANITIZERS), src and src/cimport on the path."""
     flags = ["-std=c11", "-O2", "-DSD_FASTMODE", "-fno-fast-math", "-ffp-contract=off",
              *sanitizer(), "-fno-omit-frame-pointer", "-pthread",
              "-I", str(SRC), "-I", str(SRC / "cimport"), *system(), *openmp_flags(openmp)]
-    build_and_run(directory, name, source, modules, flags=flags)
+    build_and_run(directory, name, source, modules, flags=flags, timeout=timeout)
     print(f"PASS {name}", flush=True)
 
 
-def run_program(prefix, program, parallel, source=None, modules=()):
+def run_program(prefix, program, parallel, source=None, modules=(), timeout=60):
     """run_test() of a program in its own folder, serial or with OpenMP, as <program>_<parallel>."""
     with tempfile.TemporaryDirectory(prefix=prefix) as tmp:
         run_test(Path(tmp), program + "_" + str(parallel), source or harness(program), modules,
-                 openmp=parallel)
+                 openmp=parallel, timeout=timeout)
 
 
 def release_system(sanitizers):

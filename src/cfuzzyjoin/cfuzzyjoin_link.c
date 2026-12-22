@@ -822,6 +822,9 @@ ST_retcode cfj_link_using(const char *args)
     if (lk.have_exclude)
     {
         idset xs_m, xs_u;
+        /* the second build is skipped when the first fails: free zeroed sets */
+        memset(&xs_m, 0, sizeof(xs_m));
+        memset(&xs_u, 0, sizeof(xs_u));
         if (idset_build(&xs_m, &lk.xfd, 0) || idset_build(&xs_u, &lk.xfd, 1))
         {
             idset_free(&xs_m);
@@ -1519,8 +1522,10 @@ ST_retcode cfj_link_store(const char *args)
         }
         ent[r] = e;
     }
-    /* output order: matched entries by idusing (then master row), then the
-     * unmatched master rows in master order */
+    /* output order: reclink's sort by idusing, so matched entries by idusing
+     * (then master row), and the unmatched master rows in master order: last
+     * with a numeric idusing (missing sorts last), first with a string one
+     * (empty sorts first) */
     if (!rc)
     {
         uint32_t *order = (uint32_t *)malloc((nrow ? nrow : 1) * sizeof(uint32_t));
@@ -1546,9 +1551,10 @@ ST_retcode cfj_link_store(const char *args)
                 cmp_ctx_numeric = !is_str(&lk.ufd.data.vars[0]);
                 cmp_ctx_id = &lk.ufd.data.vars[0];
                 qsort(tmp, nmat, sizeof(entry), cmp_entries);
+                const size_t unmatched_first = cmp_ctx_numeric ? 0 : nrow - nmat;
                 for (size_t q = 0; q < nmat; q++)
-                    pos[tmp[q].m] = (uint32_t)q + 1;
-                size_t at = nmat;
+                    pos[tmp[q].m] = (uint32_t)(unmatched_first + q + 1);
+                size_t at = unmatched_first ? 0 : nmat;
                 for (size_t e = 0; e < nrow; e++)
                     if (lk.out[e].u == UINT32_MAX)
                         pos[e] = (uint32_t)++at;

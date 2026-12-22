@@ -180,7 +180,9 @@ program define cexport, rclass
             * its mapping; a labeled date, a label that does not fit and a
             * label never defined are decoded below.
             local __cx_ok 0
-            if "`vallbl'" != "" & `__cx_cells' {
+            * Under datafmt, unlabeled values take the display format, which
+            * the writer's label cells do not apply: decode below instead.
+            if "`vallbl'" != "" & `__cx_cells' & "`datafmt'" == "" {
                 local labfmt : format `var'
                 if !(substr("`labfmt'",1,2) == "%t" | substr("`labfmt'",1,3) == "%-t" | regexm("`labfmt'", "^%-?d")) {
                     mata: _cexport_pack_label(st_local("vallbl"), `__cx_i')
@@ -202,15 +204,42 @@ program define cexport, rclass
                 mata: st_local("__lblexists", strofreal(st_vlexists(st_local("vallbl"))))
                 if `__lblexists' qui decode `var', gen(`dname')
                 else qui gen str1 `dname' = ""
+                * Which values have a label: empty label text is a labeled
+                * (empty) cell, not the number.
+                tempvar haslab`ndec'
+                local hname `haslab`ndec''
+                qui gen byte `hname' = 0
+                if `__lblexists' mata: _cexport_label_present(st_local("var"), st_local("vallbl"), st_local("hname"))
                 local labfmt : format `var'
                 * Unlabeled values are written as in an unlabeled column: 16
-                * significant digits for doubles (%18.0g) and 8 for floats
-                * (%14.0g of the value rounded to float precision), whatever
-                * the display format; dates in their own format.
+                * significant digits for doubles (%18.0g); for floats, every
+                * digit of an integer value and otherwise 8 significant digits
+                * (%14.0g of the value rounded to float precision); or under
+                * datafmt in the display format, normalized as for unlabeled
+                * columns below; dates in their own format, or in datestring().
                 local labfloat 0
-                if !(substr("`labfmt'",1,2) == "%t" | substr("`labfmt'",1,3) == "%-t" | regexm("`labfmt'", "^%-?d")) {
-                    local labfmt "%18.0g"
-                    if "`: type `var''" == "float" local labfloat 1
+                local labtrim strtrim
+                if (substr("`labfmt'",1,2) == "%t" | substr("`labfmt'",1,3) == "%-t" | regexm("`labfmt'", "^%-?d")) {
+                    if `"`datestring'"' != "" local labfmt `"`datestring'"'
+                }
+                else {
+                    if "`datafmt'" != "" {
+                        if strpos("`labfmt'", ",") {
+                            local labfmt = subinstr("`labfmt'", ",", ".", 1)
+                            local labtrim strltrim
+                        }
+                        else {
+                            if substr("`labfmt'", 1, 3) == "%-0" local labfmt = "%-" + substr("`labfmt'", 4, .)
+                            if substr("`labfmt'", -1, 1) == "c" {
+                                local labfmt = substr("`labfmt'", 1, length("`labfmt'") - 1)
+                                if substr("`labfmt'", 1, 2) == "%0" local labfmt = "%" + substr("`labfmt'", 3, .)
+                            }
+                        }
+                    }
+                    else {
+                        local labfmt "%18.0g"
+                        if "`: type `var''" == "float" local labfloat 1
+                    }
                 }
                 * Under quote, native export quotes only the label text; a value
                 * without a label is still written as an unquoted number (and
@@ -218,11 +247,11 @@ program define cexport, rclass
                 * cells here and mark the column preformatted so the writer
                 * leaves the numeric fallbacks bare.
                 if "`quote'" != "" {
-                    qui replace `dname' = char(34) + subinstr(`dname', char(34), char(34)+char(34), .) + char(34) if `dname'!=""
+                    qui replace `dname' = char(34) + subinstr(`dname', char(34), char(34)+char(34), .) + char(34) if `hname'
                     local formatted_vars `formatted_vars' `dname'
                 }
-                if `labfloat' qui replace `dname' = strtrim(string(real(string(`var',"%15.7e")),"%14.0g")) if `dname'=="" & `var' != .
-                else qui replace `dname' = strtrim(string(`var',"`labfmt'")) if `dname'=="" & `var' != .
+                if `labfloat' qui replace `dname' = cond(`var' == floor(`var') & abs(`var') < 1e16, strtrim(string(`var', "%20.0f")), strtrim(string(real(string(`var',"%15.7e")),"%14.0g"))) if !`hname' & `var' != .
+                else qui replace `dname' = `labtrim'(string(`var',`"`labfmt'"')) if !`hname' & `var' != .
                 local export_varlist `export_varlist' `dname'
                 local decoded_vars `decoded_vars' `dname'
                 local original_names `original_names' `var'
@@ -1390,7 +1419,13 @@ program define _cio_export, rclass
             local ++j
             local fmt : format `v'
             if !strpos("`: type `v''","str") & substr("`fmt'",1,2)!="%t" & "`fmt'"!="%d" {
-                if !regexm("`fmt'","^%-?[0-9]+[.][0-9]+[fge]$") exit 120
+                * As natively, only %w.d formats (not left-justified) are
+                * dBase formats.
+                if !regexm("`fmt'","^%[0-9]+[.][0-9]+[fge]$") {
+                    di as error "invalid %format"
+                    di as error "`fmt' is not a valid dBase format."
+                    exit 120
+                }
                 tempvar dbffmt`j'
                 quietly gen str2045 `dbffmt`j'' = strtrim(string(`v',"`fmt'"))
                 local formatted `formatted' `dbffmt`j''
@@ -1683,13 +1718,27 @@ version 14.1
 mata:
 void _cexport_label_present(string scalar var, string scalar label, string scalar dest)
 {
-    real colvector codes, x, present
+    real colvector codes, x, present, p
     string colvector text
-    real scalar i
+    real scalar i, j, n, v
     st_vlload(label, codes, text)
     x = st_data(., var)
     present = J(rows(x), 1, 0)
-    for (i=1; i<=rows(codes); i++) present = present :| (x :== codes[i])
+    if (rows(codes)) {
+        /* one merge pass over the sorted values and codes */
+        codes = sort(codes, 1)
+        p = order(x, 1)
+        n = rows(codes)
+        j = 1
+        for (i=1; i<=rows(p); i++) {
+            v = x[p[i]]
+            while (codes[j] < v) {
+                if (++j > n) break
+            }
+            if (j > n) break
+            if (codes[j] == v) present[p[i]] = 1
+        }
+    }
     st_store(., dest, present)
 }
 /* Length-prefixed bytes: label data are never interpreted as Stata source. */

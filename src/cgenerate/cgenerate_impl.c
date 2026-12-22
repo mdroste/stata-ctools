@@ -8,12 +8,17 @@
  * their share together). sum() needs its terms added in observation order:
  * with by-groups the segments start at group boundaries and one pass adds
  * them as it goes; without, a first parallel pass reads the terms, a serial
- * pass adds them up and the main pass uses the sums. */
+ * pass adds them up and the main pass uses the sums. Random-number calls
+ * continue Stata's mt64 stream (ctools_stata_rng.h) in a serial pass before
+ * the others, observation by observation in Stata's order; the main pass
+ * reads the draws. */
 #include "cgenerate_impl.h"
 #include "ctools_config.h"
 #include "ctools_expr.h"
 #include "ctools_parse.h"
+#include "ctools_fastmath.h"
 #include "ctools_runtime.h"
+#include "ctools_stata_rng.h"
 #include "ctools_transport_internal.h"
 #include <ctype.h>
 #include <stdint.h>
@@ -73,7 +78,14 @@ typedef struct
     char *expr, *cond; /* the parsed text: string literals point into it */
     int workers, strings;
     int store_width; /* str#: bytes kept per value; 0 for automatic width */
-    double t_groups, t_sums, t_main;
+    /* Random-number calls, of the expression or (rand_filter) of the if
+     * condition, never both: the value each drew by row, the generator, and
+     * the nodes their arguments need. */
+    double *draws[CE_MAX_RANDS];
+    unsigned char rneed[CE_MAX_NODES];
+    ctools_mt64 rng;
+    int rand_filter;
+    double t_groups, t_rand, t_sums, t_main;
 } cg_plan;
 
 static void cg_plan_free(cg_plan *g)
@@ -83,6 +95,8 @@ static void cg_plan_free(cg_plan *g)
     free(g->gfirst);
     for (int k = 0; k < CE_MAX_SUMS; k++)
         free(g->sums[k]);
+    for (int k = 0; k < CE_MAX_RANDS; k++)
+        free(g->draws[k]);
     free(g->active);
     free(g->segments);
     free(g->strw);
@@ -463,9 +477,11 @@ static void cg_workers_free(cg_plan *g, cg_worker *w)
 static ST_retcode cg_sum_prepass(cg_plan *g, cg_worker *workers)
 {
     const int nobs = g->nobs, nsum = g->p.nsum;
-    unsigned char *active = (unsigned char *)calloc((size_t)(nobs ? nobs : 1), 1);
-    if (!active)
+    /* (the draw pass may have marked the selection already) */
+    unsigned char *active = g->active;
+    if (!active && !(active = (unsigned char *)calloc((size_t)(nobs ? nobs : 1), 1)))
         return 920;
+    g->active = NULL;
     for (int k = 0; k < nsum; k++)
         if (!(g->sums[k] = (double *)malloc((size_t)(nobs ? nobs : 1) * sizeof(double))))
         {
@@ -476,7 +492,7 @@ static ST_retcode cg_sum_prepass(cg_plan *g, cg_worker *workers)
 #pragma omp parallel num_threads(g->workers) reduction(max : error)
     {
         cg_worker *w = &workers[cg_thread()];
-        ce_rows r = {w->rows, 0, nobs, NULL, NULL, w->sump};
+        ce_rows r = {w->rows, 0, nobs, NULL, NULL, w->sump, g->draws};
 #pragma omp for schedule(dynamic, 1)
         for (int s = 0; s < g->nsegments; s++)
         {
@@ -519,6 +535,84 @@ static ST_retcode cg_sum_prepass(cg_plan *g, cg_worker *workers)
     return 0;
 }
 
+/* Random draws in Stata's order: observation by observation, the calls of
+ * one observation in turn, and only where Stata evaluates them: the rows
+ * the expression is evaluated for (in and if), or, for calls in the if
+ * condition, every row of in, the condition being evaluated before the
+ * expression. Serial, as each draw continues the stream; the arguments are
+ * evaluated a tile at a time first (they hold no draws). With an if
+ * condition the selection is kept for the later passes. */
+static ST_retcode cg_draws(cg_plan *g, cg_worker *w)
+{
+    const ce_parser *rp = g->rand_filter ? &g->q : &g->p;
+    ce_parser exact = *rp; /* the arguments, in exact mode */
+    exact.fast = 0;
+    const double missing = SV_missval;
+    unsigned char *active = NULL;
+    int has_args = 0, rc = 0;
+    for (int k = 0; k < rp->nrand; k++)
+        has_args |= rp->nodes[rp->rands[k]].d > 0;
+    /* One call with constant arguments draws a tile at once. */
+    const ce_node *one = rp->nrand == 1 ? &rp->nodes[rp->rands[0]] : NULL;
+    if (one && ((one->d > 0 && rp->nodes[one->a].op != CE_CONST) ||
+                (one->d > 1 && rp->nodes[one->b].op != CE_CONST)))
+        one = NULL;
+    const double one_a = one && one->d > 0 ? rp->nodes[one->a].value : 0;
+    const double one_b = one && one->d > 1 ? rp->nodes[one->b].value : 0;
+    if (!g->rand_filter && g->filter >= 0 &&
+        !(active = (unsigned char *)calloc((size_t)(g->nobs ? g->nobs : 1), 1)))
+        return 920;
+    ce_rows r = {w->rows,
+                 0,
+                 g->nobs,
+                 g->grouped ? w->gstart : NULL,
+                 g->grouped ? w->gsize : NULL,
+                 w->sump,
+                 g->draws};
+    for (int start = g->in1; start <= g->in2 && !rc; start += CE_TILE)
+    {
+        int count = g->in2 - start + 1 < CE_TILE ? g->in2 - start + 1 : CE_TILE, n = 0;
+        ce_arena_rewind(&w->scr);
+        if (g->rand_filter)
+        {
+            for (int row = start; row < start + count; row++)
+                w->rows[n++] = row;
+            cg_tile_groups(g, w, n);
+        }
+        else if ((rc = cg_select(g, w, &r, start, count, &n)))
+            break;
+        if (!n)
+            continue;
+        if (active)
+            for (int i = 0; i < n; i++)
+                active[w->rows[i] - 1] = 1;
+        if (one)
+        {
+            double value[CE_TILE];
+            ctools_srng_fill(&g->rng, one->c, one_a, one_b, missing, value, n);
+            for (int i = 0; i < n; i++)
+                g->draws[0][w->rows[i] - 1] = value[i];
+            continue;
+        }
+        r.count = n;
+        if (has_args && (rc = ce_eval_tile(&exact, g->rneed, &r, &w->scr)))
+            break;
+        for (int i = 0; i < n; i++)
+            for (int k = 0; k < rp->nrand; k++)
+            {
+                const ce_node *call = &rp->nodes[rp->rands[k]];
+                double a = call->d > 0 ? ce_slot(&w->scr, call->a)[i] : 0;
+                double b = call->d > 1 ? ce_slot(&w->scr, call->b)[i] : 0;
+                g->draws[k][w->rows[i] - 1] = ctools_srng_draw(&g->rng, call->c, a, b, missing);
+            }
+    }
+    if (rc)
+        free(active);
+    else
+        g->active = active;
+    return rc;
+}
+
 /* Output of the main pass: the new variable (fill), or kept numbers or
  * strings (eval). */
 enum
@@ -528,12 +622,14 @@ enum
     CG_KEEP_STR
 };
 
+/* Append a string and its terminator, so that store can hand Stata the
+ * kept bytes without copying them again. */
 static int cg_append(char **data, size_t *used, size_t *cap, const char *s, size_t len)
 {
-    if (*used + len > *cap)
+    if (*used + len + 1 > *cap)
     {
         size_t want = *cap ? *cap * 2 : 65536;
-        while (want < *used + len)
+        while (want < *used + len + 1)
             want *= 2;
         char *grown = (char *)realloc(*data, want);
         if (!grown)
@@ -541,9 +637,14 @@ static int cg_append(char **data, size_t *used, size_t *cap, const char *s, size
         *data = grown;
         *cap = want;
     }
-    if (len)
-        memcpy(*data + *used, s, len);
-    *used += len;
+    char *to = *data + *used;
+    if (len > 16)
+        memcpy(to, s, len);
+    else
+        for (size_t i = 0; i < len; i++)
+            to[i] = s[i];
+    to[len] = 0;
+    *used += len + 1;
     return 0;
 }
 
@@ -575,7 +676,8 @@ static ST_retcode cg_main(cg_plan *g, cg_worker *workers, int mode, long long *n
                      nobs,
                      g->grouped ? w->gstart : NULL,
                      g->grouped ? w->gsize : NULL,
-                     w->sump};
+                     w->sump,
+                     g->draws};
 #pragma omp for schedule(dynamic, 1)
         for (int s = 0; s < g->nsegments; s++)
         {
@@ -683,7 +785,9 @@ static ST_retcode cg_main(cg_plan *g, cg_worker *workers, int mode, long long *n
 
 /* ---- plan --------------------------------------------------------------- */
 
-static ST_retcode cg_plan_build(cg_plan **out, int keep)
+/* keep: values kept for store (eval); probe: parse only (the caller
+ * reports the result's kind), so no random state, groups or buffers. */
+static ST_retcode cg_plan_build(cg_plan **out, int keep, int probe)
 {
     *out = NULL;
     cg_plan *g = (cg_plan *)calloc(1, sizeof(cg_plan));
@@ -716,6 +820,8 @@ static ST_retcode cg_plan_build(cg_plan **out, int keep)
         ce_parser_init(&g->q, g->qnodes, CE_MAX_NODES, CE_GRAMMAR_GENERATE, vars, scalars,
                        g->strw);
         g->p.literals = g->q.literals = literals;
+        /* __cg_exact 1: the C library functions as Stata calls them */
+        g->p.fast = g->q.fast = !cg_local_int("___cg_exact", 0);
         g->root = ce_parse(&g->p, g->expr);
         g->filter = -1;
         const char *c = g->cond;
@@ -733,6 +839,24 @@ static ST_retcode cg_plan_build(cg_plan **out, int keep)
             rc = -1; /* type mismatch: Stata reports it */
         else if (is_str_type && strcmp(type, "str"))
             g->store_width = atoi(type + 3);
+        /* With random draws the if condition is exact, as are the calls'
+         * arguments (cg_draws): which rows draw, and how, follow Stata. */
+        if (g->p.nrand || g->q.nrand)
+            g->q.fast = 0;
+        if (!rc && !probe && (g->p.nrand || g->q.nrand))
+        {
+            /* Draws in both the condition and the expression interleave
+             * by row: Stata's. So does a state that is not mt64's. */
+            char *state = (char *)malloc(CTOOLS_RNGSTATE_LEN + 64);
+            if (!state)
+                rc = 920;
+            else if ((g->p.nrand && g->q.nrand) ||
+                     cg_local("___cg_rngstate", state, CTOOLS_RNGSTATE_LEN + 64) ||
+                     ctools_mt64_parse(&g->rng, state))
+                rc = -1;
+            free(state);
+            g->rand_filter = g->q.nrand > 0;
+        }
         for (const char *s = bypos; !rc && *s;)
         {
             while (*s == ' ')
@@ -757,12 +881,31 @@ static ST_retcode cg_plan_build(cg_plan **out, int keep)
     }
     /* parsing is over */
     g->p.vars = g->q.vars = g->p.scalars = g->q.scalars = g->p.literals = g->q.literals = NULL;
+    if (probe)
+    {
+        *out = g;
+        return 0;
+    }
     g->strings = g->p.has_strings || g->q.has_strings;
     ce_mark_needed(&g->p, g->root, g->pneed, 1);
     if (g->filter >= 0)
         ce_mark_needed(&g->q, g->filter, g->qneed, 1);
     for (int k = 0; k < g->p.nsum; k++)
         ce_mark_needed(&g->p, g->p.nodes[g->p.sums[k]].a, g->sneed, 0);
+    const ce_parser *rp = g->rand_filter ? &g->q : &g->p;
+    for (int k = 0; k < rp->nrand; k++)
+    {
+        const ce_node *call = &rp->nodes[rp->rands[k]];
+        if (call->d > 0)
+            ce_mark_needed(rp, call->a, g->rneed, 0);
+        if (call->d > 1)
+            ce_mark_needed(rp, call->b, g->rneed, 0);
+        if (!(g->draws[k] = (double *)malloc((size_t)(g->nobs ? g->nobs : 1) * sizeof(double))))
+        {
+            cg_plan_free(g);
+            return -1; /* nothing written yet: generate needs no buffer */
+        }
+    }
     int workers = ctools_get_openmp_threads();
     int useful = g->nobs / CG_MIN_ROWS;
     if (workers > useful)
@@ -800,7 +943,7 @@ static ST_retcode cg_run(int keep, int fault)
 {
     cg_plan *g = NULL;
     cg_worker *workers = NULL;
-    int rc = cg_plan_build(&g, keep);
+    int rc = cg_plan_build(&g, keep, 0);
     if (rc < 0)
         return 0; /* refused before any write: __cg_done stays 0 */
     if (rc)
@@ -810,7 +953,12 @@ static ST_retcode cg_run(int keep, int fault)
         cg_plan_free(g);
         return rc;
     }
+    const int nrand = g->rand_filter ? g->q.nrand : g->p.nrand;
     double t0 = ctools_timer_seconds();
+    if (nrand && (rc = cg_draws(g, &workers[0])))
+        goto done;
+    g->t_rand = ctools_timer_seconds() - t0;
+    t0 = ctools_timer_seconds();
     if (g->p.nsum && !g->fused && (rc = cg_sum_prepass(g, workers)))
         goto done;
     g->t_sums = ctools_timer_seconds() - t0;
@@ -842,10 +990,21 @@ static ST_retcode cg_run(int keep, int fault)
     snprintf(text, sizeof(text), "%lld", nmiss);
     if ((rc = SF_macro_save("___cg_nmiss", text)) ||
         (rc = cg_save_number("___cg_t_groups", g->t_groups)) ||
+        (rc = cg_save_number("___cg_t_rand", g->t_rand)) ||
         (rc = cg_save_number("___cg_t_sums", g->t_sums)) ||
         (rc = cg_save_number("___cg_t_main", g->t_main)) ||
-        (rc = cg_save_number("___cg_threads", g->workers)))
+        (rc = cg_save_number("___cg_threads", g->workers)) ||
+        (rc = cg_save_number("___cg_lanes", ctools_fm_lanes())))
         goto done;
+    if (nrand)
+    {
+        /* the state after the last draw, for set rngstate once the new
+         * variable is in place */
+        char state[CTOOLS_RNGSTATE_LEN + 1];
+        ctools_mt64_format(&g->rng, state);
+        if ((rc = SF_macro_save("___cg_rngstate", state)))
+            goto done;
+    }
     if (keep)
     {
         snprintf(text, sizeof(text), "%d", width);
@@ -901,23 +1060,20 @@ static ST_retcode cg_store(int fault)
             return 198;
 #pragma omp parallel num_threads(workers) reduction(max : error)
         {
-            char buffer[CE_STR_MAX + 1];
 #pragma omp for schedule(dynamic, 1)
             for (int s = 0; s < cg_kept.nsegments; s++)
             {
                 const int first = cg_kept.segments[s].first, last = cg_kept.segments[s].last;
-                const char *data = cg_kept.sdata[s];
+                char *data = cg_kept.sdata[s];
                 const uint32_t *off = cg_kept.soff[s];
                 for (int row = first; row <= last; row++)
                 {
-                    uint32_t lo = off[row - first], hi = off[row - first + 1];
-                    size_t len = hi - lo;
-                    if (len > (size_t)width)
-                        len = (size_t)width;
-                    if (len)
-                        memcpy(buffer, data + lo, len);
-                    buffer[len] = 0;
-                    int rc = SF_sstore(1, row, buffer);
+                    /* each value ends in its terminator; cut a longer one
+                     * in place (it is stored once) */
+                    char *value = data + off[row - first];
+                    if (off[row - first + 1] - off[row - first] - 1 > (uint32_t)width)
+                        value[width] = 0;
+                    int rc = SF_sstore(1, row, value);
                     if (rc)
                     {
                         error = rc;
@@ -950,6 +1106,18 @@ ST_retcode cgenerate_main(const char *args)
         return cg_run(1, 0);
     if (!strcmp(op, "store"))
         return cg_store(fault);
+    if (!strcmp(op, "probe"))
+    {
+        /* __cg_kind: num or str, or nothing when the statement is not for
+         * the plugin; nothing is drawn, kept or written */
+        cg_plan *g = NULL;
+        int rc = cg_plan_build(&g, 1, 1);
+        if (rc > 0)
+            return rc;
+        rc = g ? SF_macro_save("___cg_kind", g->p.nodes[g->root].is_str ? "str" : "num") : 0;
+        cg_plan_free(g);
+        return rc;
+    }
     if (!strcmp(op, "discard"))
     {
         cgenerate_cleanup_state();

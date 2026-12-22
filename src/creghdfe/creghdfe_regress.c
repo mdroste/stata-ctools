@@ -870,20 +870,39 @@ ST_retcode creghdfe_full_regression(int retain)
      * names are the same) is not loaded again: its column is the effect's */
     ST_int cl_fe[10] = {0};
     ST_int n_cl_fe = 0;
+    /* The loaded variable whose column variable i shares (such a cluster, or
+     * a regressor on the factor variable of an earlier one:
+     * __creghdfe_fvsrc), or -1; n_cl_fe counts them */
+    ST_int *shares = (ST_int *)malloc((size_t)total_vars * sizeof(ST_int));
+    if (!shares) {
+        free(var_indices);
+        SF_error("creghdfe: memory allocation failed\n");
+        return 920;
+    }
+    for (i = 0; i < total_vars; i++) shares[i] = -1;
+    ST_double has_fv = 0;
+    const int fv_sources = K > 1 && SF_scal_use("__creghdfe_fvspec", &has_fv) == 0 && has_fv == 1 &&
+                           SF_col("__creghdfe_fvsrc") == K - 1;
+    for (k = 1; k < K && fv_sources; k++) {
+        ST_double src = 0;
+        if (SF_mat_el("__creghdfe_fvsrc", 1, k, &src) == 0 && src >= 1 && src < k && src == floor(src)) {
+            shares[k] = (ST_int)src;
+            n_cl_fe++;
+        }
+    }
     for (ST_int d = 0; d < ncl; d++) {
         ST_double pos = 0;
         snprintf(scalar_name, sizeof(scalar_name), "__creghdfe_cl_fe_%d", d + 1);
         if (SF_scal_use(scalar_name, &pos) == 0 && pos >= 1 && pos <= G && pos == floor(pos)) {
             cl_fe[d] = (ST_int)pos;
+            shares[K + G + d] = K + cl_fe[d] - 1;
             n_cl_fe++;
         }
     }
     if (n_cl_fe) {
         ST_int out = 0;
-        for (i = 0; i < total_vars; i++) {
-            const int dup = i >= K + G && i < K + G + ncl && cl_fe[i - K - G];
-            if (!dup) var_indices[out++] = var_indices[i];
-        }
+        for (i = 0; i < total_vars; i++)
+            if (shares[i] < 0) var_indices[out++] = var_indices[i];
     }
 
     /* Load all variables in parallel with if/in filtering */
@@ -900,19 +919,27 @@ ST_retcode creghdfe_full_regression(int retain)
         ST_double use_fv = 0;
         if (SF_scal_use("__creghdfe_fvspec", &use_fv) == 0 && use_fv == 1 && K > 1) {
             fv_level = (ST_double *)malloc((size_t)K * sizeof(ST_double));
-            if (!fv_level) { ctools_filtered_data_free(&filtered); return 920; }
+            if (!fv_level) { free(shares); free(var_indices); ctools_filtered_data_free(&filtered); return 920; }
             fv_level[0] = -1;
             for (k = 1; k < K; k++) {
                 if (SF_mat_el("__creghdfe_fvlev", 1, k, &fv_level[k]) != 0 ||
                     !(fv_level[k] >= -1 && fv_level[k] == floor(fv_level[k]))) {
                     SF_error("creghdfe: invalid factor-variable specification\n");
                     free(fv_level);
+                    free(shares);
+                    free(var_indices);
                     ctools_filtered_data_free(&filtered);
                     return 198;
                 }
             }
             ST_retcode fv_rc = ctools_scal_save("__creghdfe_fvdone", 1.0);
-            if (fv_rc) { free(fv_level); ctools_filtered_data_free(&filtered); return fv_rc; }
+            if (fv_rc) {
+                free(fv_level);
+                free(shares);
+                free(var_indices);
+                ctools_filtered_data_free(&filtered);
+                return fv_rc;
+            }
         }
     }
 
@@ -929,13 +956,14 @@ ST_retcode creghdfe_full_regression(int retain)
     free(var_indices);
 
     if (load_rc != STATA_OK) {
+        free(shares);
         ctools_filtered_data_free(&filtered);
         SF_error("creghdfe: parallel data load failed\n");
         return ctools_stata_rc(load_rc);
     }
     if (marker_all == 2) {
         ST_retcode filled_rc = ctools_scal_save("__creghdfe_marker_filled", 1.0);
-        if (filled_rc) { ctools_filtered_data_free(&filtered); return filled_rc; }
+        if (filled_rc) { free(shares); ctools_filtered_data_free(&filtered); return filled_rc; }
     }
 
     ST_double screen_requested = 0;
@@ -946,24 +974,24 @@ ST_retcode creghdfe_full_regression(int retain)
         double start = get_time_sec();
         ST_retcode screen_rc = hdfe_screen_missing(&filtered, no_sample ? 0 : SF_nvars());
         t_screen = get_time_sec() - start;
-        if (screen_rc) { ctools_filtered_data_free(&filtered); return screen_rc; }
+        if (screen_rc) { free(shares); ctools_filtered_data_free(&filtered); return screen_rc; }
     }
 
     /* The loaded columns in the wrapper's layout again (after the screen,
-     * which compacts each loaded column once): a cluster dimension that is
-     * an effect borrows the effect's column */
+     * which compacts each loaded column once): a variable that shares a
+     * column borrows it */
     if (n_cl_fe && filtered.data.vars) {
         stata_variable *full = (stata_variable *)ctools_safe_cacheline_alloc2((size_t)total_vars, sizeof(stata_variable));
         if (!full) {
+            free(shares);
             ctools_filtered_data_free(&filtered);
             SF_error("creghdfe: memory allocation failed\n");
             return 920;
         }
         ST_int from = 0;
         for (i = 0; i < total_vars; i++) {
-            const int dup = i >= K + G && i < K + G + ncl && cl_fe[i - K - G];
-            if (dup) {
-                full[i] = filtered.data.vars[K + cl_fe[i - K - G] - 1];
+            if (shares[i] >= 0) {
+                full[i] = full[shares[i]]; /* an earlier variable */
                 full[i].buffer_storage = CTOOLS_BUFFER_BORROWED;
                 full[i]._arena = NULL;
             } else {
@@ -974,6 +1002,7 @@ ST_retcode creghdfe_full_regression(int retain)
         filtered.data.vars = full;
         filtered.data.nvars = (size_t)total_vars;
     }
+    free(shares);
 
     /* Get filtered observation count and obs_map */
     N_orig = (ST_int)filtered.data.nobs;

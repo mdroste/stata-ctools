@@ -128,20 +128,38 @@ static int xe_globals(FILE *f, const unsigned char *old, size_t oldlen,
       *strings = xe32(b + 4);
       put32(b, xe32(b) + xe32(sst.data));
       put32(b + 4, *strings + xe32(sst.data + 4));
-      if ((rc = record(f, r.id, b, r.len)))
-        return rc;
-      /* Preserve original SST continuations; the new strings start at a
-         string boundary, so their first continuation needs no flag byte. */
       size_t next = p;
       xe_record continuation;
-      while (xe_next(old, oldlen, &next, &continuation) &&
-             continuation.id == 0x3c) {
-        if ((rc = xe_copy(f, &continuation)))
+      /* An old SST without string data (empty CONTINUEs, written by earlier
+         versions, carry nothing) takes the new strings in the SST record
+         itself: readers expect the first string there. */
+      int old_strings = r.len > 8;
+      while (!old_strings && xe_next(old, oldlen, &next, &continuation) &&
+             continuation.id == 0x3c)
+        old_strings = continuation.len > 0;
+      next = p;
+      if (!old_strings) {
+        memcpy(b + 8, sst.data + 8, sst.len - 8);
+        if ((rc = record(f, r.id, b, sst.len)))
           return rc;
-        p = next;
+        while (xe_next(old, oldlen, &next, &continuation) &&
+               continuation.id == 0x3c)
+          p = next;
+      } else {
+        if ((rc = record(f, r.id, b, r.len)))
+          return rc;
+        /* Preserve original SST continuations; the new strings start at a
+           string boundary, so their first continuation needs no flag byte. */
+        while (xe_next(old, oldlen, &next, &continuation) &&
+               continuation.id == 0x3c) {
+          if (continuation.len && (rc = xe_copy(f, &continuation)))
+            return rc;
+          p = next;
+        }
+        /* No new strings: no CONTINUE, as Excel never writes an empty one. */
+        if (sst.len > 8 && (rc = record(f, 0x3c, sst.data + 8, sst.len - 8)))
+          return rc;
       }
-      if ((rc = record(f, 0x3c, sst.data + 8, sst.len - 8)))
-        return rc;
       next = sst.end;
       while (xe_next(fresh, freshlen, &next, &continuation) &&
              continuation.id == 0x3c)

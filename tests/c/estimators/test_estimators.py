@@ -124,6 +124,18 @@ def test_cluster_ids_ppml_selection_native():
     )
 
 
+@PARALLEL
+def test_iv_moments_native(parallel):
+    """Intersection cluster ids and civreghdfe's moment covariances against plain references.
+
+    Rows sorted by either cluster variable or in no order, few and many clusters, weights and
+    centring: the ids are the reference's integers and the covariances the direct sums to
+    rounding, with the same bits on one thread and four and with every allocation refused.
+    """
+    with tempfile.TemporaryDirectory(prefix="ctools-iv-moments-") as tmp:
+        run_test(Path(tmp), "iv_moments_" + str(parallel), harness("iv_moments"), openmp=parallel)
+
+
 def test_compensated_sum_native():
     """Compensated summation (the sort allocation programs' -O3 recipe)."""
     with tempfile.TemporaryDirectory(prefix="ctools-sort-oom-") as tmp:

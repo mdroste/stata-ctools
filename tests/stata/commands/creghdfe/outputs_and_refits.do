@@ -238,5 +238,38 @@ global CTOOLS_creghdfe_fault
 if !`crc' & "`e(cmd)'" == "creghdfe" test_pass "REG-15 a small fit posts as usual"
 else test_fail "REG-15 a small fit posts as usual" "rc `crc'"
 
+* RGA-01: an omitted interaction with a base part (1b.rep78#1o.foreign, an
+* empty cell) still posts buildfvinfo, so margins finds it not estimable
+sysuse auto, clear
+capture noisily {
+    quietly reghdfe price i.rep78#i.foreign if rep78 != 2, noabsorb
+    quietly margins rep78#foreign
+    matrix m_ref = r(table)
+    quietly creghdfe price i.rep78#i.foreign if rep78 != 2
+    quietly margins rep78#foreign
+    matrix m_c = r(table)
+    assert colsof(m_c) == colsof(m_ref) & colsof(m_c) == 8
+    assert missing(m_c[1,2]) & missing(m_ref[1,2])
+    forvalues j = 1/8 {
+        if `j' != 2 assert reldif(m_c[1,`j'], m_ref[1,`j']) < 1e-8 & reldif(m_c[2,`j'], m_ref[2,`j']) < 1e-7
+    }
+}
+if _rc test_fail "RGA-01 margins after an omitted base-level interaction" "r(`=_rc')"
+else test_pass "RGA-01 margins after an omitted base-level interaction"
+
+* RGA-02: a weight expression naming r() is evaluated before helpers
+* replace r(); e(wexp) keeps it as typed
+sysuse auto, clear
+capture noisily {
+    quietly creghdfe price mpg [aw=weight], absorb(rep78)
+    matrix b_ref = e(b)
+    quietly summarize weight
+    quietly creghdfe price mpg [aw=weight/r(mean)], absorb(rep78)
+    assert mreldif(e(b), b_ref) < 1e-10
+    assert `"`e(wexp)'"' == "= weight/r(mean)"
+}
+if _rc test_fail "RGA-02 r() in a weight expression" "r(`=_rc')"
+else test_pass "RGA-02 r() in a weight expression"
+
 print_summary "creghdfe_outputs_and_refits"
 global CTOOLS_TEST_COMPLETE "checks"

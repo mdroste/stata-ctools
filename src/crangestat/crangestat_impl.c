@@ -1579,7 +1579,8 @@ standard_obs_loop:;
         if (feature_rc) return feature_rc;
     }
 
-    /* Store timing scalars */
+    /* Timing scalars are published only for verbose (the ado reports them) */
+    if (!config.verbose) return 0;
     double total = ctools_timer_seconds() - t_start;
     const char *names[] = {"_crangestat_time_load", "_crangestat_time_sort",
         "_crangestat_time_groups", "_crangestat_time_compute", "_crangestat_time_store",

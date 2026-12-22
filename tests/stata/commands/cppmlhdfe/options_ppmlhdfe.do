@@ -199,6 +199,55 @@ capture cppmlhdfe price length, absorb(rep78##(mpg c.weight))
 if _rc == 198 test_pass "PPML-04 a non-continuous term in id##( ) is r(198)"
 else test_fail "PPML-04 a non-continuous term in id##( ) is r(198)" "r(`=_rc')"
 
+* PPC-01: with fe left out of separation(), the first pass still counts
+* singletons in rows (ppmlhdfe's screen), not in fweights
+clear
+set seed 1
+set obs 400
+gen id = ceil(_n/4)
+replace id = 1000 + _n in 1/3
+gen fw = 1 + mod(_n, 3)
+gen double x = rnormal()
+gen y = rpoisson(exp(.3*x))
+foreach sep in "simplex relu" "none" {
+    capture noisily {
+        ppmlhdfe y x [fw=fw], absorb(id) separation(`sep')
+        local N = e(N)
+        local sing = e(num_singletons)
+        local ll = e(ll)
+        local se = _se[x]
+        cppmlhdfe y x [fw=fw], absorb(id) separation(`sep')
+        assert e(N) == `N' & e(num_singletons) == `sing'
+        assert reldif(_se[x], `se') < 1e-6
+        if !missing(`ll') assert reldif(e(ll), `ll') < 1e-7
+    }
+    if _rc test_fail "PPC-01 fweight singletons with separation(`sep')" "r(`=_rc')"
+    else test_pass "PPC-01 fweight singletons with separation(`sep')"
+}
+
+* PPA-01, PPA-02, PPA-04: refusals with ppmlhdfe's return codes
+sysuse auto, clear
+gen y = round(price/1000)
+gen double w = 1 + mod(_n,3)/3
+foreach o in "d(dd) d2" "guess(variable nosuchvar)" "guess(variable make)" "guess(variable)" ///
+    "separation(foo)" {
+    capture cppmlhdfe y mpg, absorb(rep78) `o'
+    local rc = _rc
+    capture confirm variable dd
+    if `rc' == 9 & _rc test_pass "PPA-01 `o' is r(9)"
+    else test_fail "PPA-01 `o' is r(9)" "r(`rc')"
+}
+foreach v in unadjusted ols conventional {
+    capture cppmlhdfe y mpg [pw=w], absorb(rep78) vce(`v')
+    if _rc == 9 test_pass "PPA-02 pweights with vce(`v') is r(9)"
+    else test_fail "PPA-02 pweights with vce(`v') is r(9)" "r(`=_rc')"
+}
+foreach m in "price make" "make price" {
+    capture cppmlhdfe `m', absorb(rep78)
+    if _rc == 109 test_pass "PPA-04 string variable in `m' is r(109)"
+    else test_fail "PPA-04 string variable in `m' is r(109)" "r(`=_rc')"
+}
+
 }
 
 print_summary "cppmlhdfe_options_ppmlhdfe"

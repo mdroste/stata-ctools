@@ -1,15 +1,17 @@
 *! version 1.7.0 20261216 github.com/mdroste/stata-ctools
 *! predict and estat after cregress
 
-* predict after cregress (e(predict)): xb, stdp, residuals and scores from
-* the posted results. regress's other statistics (hat, cooksd, rstudent,
+* predict after cregress (e(predict)): xb (the default), stdp, residuals
+* and scores from the posted results. regress's other statistics (hat, cooksd, rstudent,
 * rstandard, stdf, stdr, dfbeta, dfits, welsch, covratio, pr, e, ystar)
 * come from Stata's regres_p on a refit with regress of the same model on
 * e(sample); cregress's results are put back afterwards.
 *
 * estat after cregress (e(estat_cmd) is "cregress_p @estat", a first word
 * no variable can have): regress's subcommands (hettest, imtest, ovtest,
-* szroeter, vif, esize) on the same refit, the others as estat_default.
+* szroeter, vif, esize, and the time-series and spatial dwatson, durbinalt,
+* bgodfrey, archlm, sbknown, sbsingle, sbcusum, moran) on the same refit,
+* the others as estat_default.
 *
 * default_xb: margins reads it by the name in e(predict) and then treats the
 * default prediction as linear in the coefficients, as for regress.
@@ -18,7 +20,8 @@ program define cregress_p, rclass properties(default_xb)
     if "`e(cmd)'" != "cregress" error 301
     gettoken first rest : 0, parse(" ,")
     if `"`first'"' == "@estat" {
-        Estat `rest'
+        local vv : di "version " string(_caller()) ":"
+        `vv' Estat `rest'
         return add
         exit
     }
@@ -34,6 +37,13 @@ program define cregress_p, rclass properties(default_xb)
         COVratio DFBeta(string) DFIts Welsch E(string) Pr(string) YStar(string) noOFFset]
     local other `cooksd'`hat'`leverage'`rstandard'`rstudent'`stdf'`stdr'`covratio'
     local other `other'`dfits'`welsch'`dfbeta'`e'`pr'`ystar'
+    if "`other'`residuals'`scores'" == "" {
+        * the default, as regres_p: x*e(b) on the current data
+        di in smcl as text "(option {bf:xb} assumed; fitted values)"
+        _predict `vtyp' `varn' `if' `in', `offset'
+        label variable `varn' "Fitted values"
+        exit
+    }
     if "`other'" == "" & "`residuals'`scores'" != "" {
         opts_exclusive "`residuals' `scores'"
         tempvar xb
@@ -50,13 +60,15 @@ program define Estat, rclass
     gettoken key : 0, parse(" ,")
     local l = length(`"`key'"')
     local regsub 0
-    foreach s in ovtest:3 hettest:4 szroeter:3 vif:3 imtest:3 esize:3 {
+    foreach s in ovtest:3 hettest:4 szroeter:3 vif:3 imtest:3 esize:3 ///
+        dwatson:3 durbinalt:3 bgodfrey:3 archlm:6 moran:3 sbknown:7 sbsingle:8 sbcusum:7 {
         gettoken name min : s, parse(":")
         local min = substr("`min'", 2, .)
         if `"`key'"' == bsubstr("`name'", 1, max(`min', `l')) local regsub 1
     }
     if `regsub' {
-        Refit, call(regress_estat `0')
+        local vv : di "version " string(_caller()) ":"
+        Refit, call(`vv' regress_estat `0')
         return add
         exit
     }

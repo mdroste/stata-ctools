@@ -35,6 +35,11 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
 
     if replay() {
         if _by() error 190
+        * results cregress routed to regress or areg replay as theirs
+        if inlist("`e(cmd)'", "regress", "areg") & "`e(cregress_route)'" == "1" {
+            `e(cmd)' `0'
+            exit
+        }
         if "`e(cmd)'" != "cregress" error 301
         _cregress_replay `0'
         exit
@@ -44,6 +49,32 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
     _ctools_cleanup cregress
     local cmdline `"cregress `0'"'
     local zero : copy local 0
+
+    * Under by:, the by-group exists only in mark/marksample here: every
+    * route below (regress, areg, creghdfe, the plugin) gets it as an
+    * explicit marker. regress refuses by: with vce(bootstrap|jackknife).
+    if _by() {
+        syntax [anything(equalok)] [if] [in] [aw fw iw pw] [, VCE(string) *]
+        local by_opts : copy local options
+        local by_k = strlower(word(`"`vce'"', 1))
+        local by_k : subinstr local by_k "," ""
+        if "`by_k'" != "" {
+            local 0 , `by_k'
+            capture syntax [, BOOTstrap BStrap JACKknife JACKNife JKnife *]
+            if "`bootstrap'`bstrap'`jackknife'`jacknife'`jknife'" != "" {
+                local by_t = cond("`bootstrap'`bstrap'" != "", "bootstrap", "jackknife")
+                di as error "the by prefix may not be used with vce(`by_t') option"
+                exit 190
+            }
+        }
+        tempvar bytouse
+        mark `bytouse' `if' `in'
+        local zero `"`anything' if `bytouse'"'
+        if "`weight'" != "" local zero `"`zero' [`weight'`exp']"'
+        if `"`vce'"' != "" local by_opts `"vce(`vce') `by_opts'"'
+        if `"`by_opts'"' != "" local zero `"`zero', `by_opts'"'
+        local 0 : copy local zero
+    }
 
     * The plugin addresses at most 2^31 - 1 observations: larger datasets
     * are regress's
@@ -109,6 +140,17 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
         if `simple' & `nabs' == 1 {
             confirm variable `abs'
             unab absvar : `abs', max(1)
+            * as areg: no iweights, hc2/hc3 options or depname()
+            if "`weight'" == "iweight" {
+                di as error "iweights not allowed"
+                exit 101
+            }
+            if "`hc2'`hc3'`depname'" != "" {
+                local bad = cond("`depname'" != "", "depname()", "`hc2'`hc3'")
+                if "`hc2'" != "" & "`hc3'" != "" local bad hc2
+                di as error "option {bf:`bad'} not allowed"
+                exit 198
+            }
             if "`constant'`hascons'`tsscons'`mse1'`beta'" != "" {
                 local bad : word 1 of `constant' `hascons' `tsscons' `mse1' `beta'
                 if "`bad'" == "noconstant" local bad noconstant
@@ -139,12 +181,24 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
     local vce_l = strlower(strtrim(`"`vce'"'))
     gettoken vce_k vce_rest : vce_l, parse(" ,")
     if "`vce_k'" == "hac" local fallback 1
-    if inlist("`vce_k'", "hc2", "hc3") & strtrim(`"`vce_rest'"') != "" local fallback 1
+    if inlist("`vce_k'", "hc2", "hc3") & strtrim(`"`vce_rest'"') != "" {
+        local fallback 1
+        if _by() {
+            di as error `"vce(`vce') may not be combined with by"'
+            exit 190
+        }
+    }
     * multiway clustering: vce(cluster a b ...)
     local vce_len = strlen("`vce_k'")
     if `vce_len' >= 2 & "`vce_k'" == substr("cluster", 1, `vce_len') {
         gettoken vce_cl : vce_rest, parse(",")
-        if `: word count `vce_cl'' > 1 local fallback 1
+        if `: word count `vce_cl'' > 1 {
+            local fallback 1
+            if _by() {
+                di as error "multiway cluster may not be combined with by"
+                exit 190
+            }
+        }
     }
     if !`fallback' {
         _vce_parse, argopt(CLuster) opt(OLS Robust HC2 HC3) old pwallowed(hc2) ///
@@ -156,7 +210,13 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
             if "`robust'" != "" | "`weight'" == "pweight" local vcekind robust
             else local vcekind ols
         }
-        if `: word count `clustvar'' > 1 local fallback 1
+        if `: word count `clustvar'' > 1 {
+            local fallback 1
+            if _by() {
+                di as error "multiway cluster may not be combined with by"
+                exit 190
+            }
+        }
         * The hc2 and hc3 options, as regress reads them: vce() conflicts
         * with them, and cluster(), robust and pweights take precedence
         * (both: HC2, as regress computes them, which posts e(vce) "hc2 hc3")
@@ -181,10 +241,12 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
         if "`absvar'" != "" {
             di as text "(cregress: estimated by Stata's areg)"
             `vv' areg `varlist' `if' `in' `wgt', absorb(`absvar') `fopts' `noabsorbtest'
+            ereturn hidden local cregress_route 1
         }
         else {
             di as text "(cregress: estimated by Stata's regress)"
             `vv' regress `varlist' `if' `in' `wgt', `fopts'
+            ereturn hidden local cregress_route 1
         }
         exit
     }
@@ -193,6 +255,7 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
         if "`weight'" != "" local wgt [`weight'`exp']
         di as text "(cregress: estimated by Stata's areg)"
         `vv' areg `varlist' `if' `in' `wgt', absorb(`absvar') `fopts'
+        ereturn hidden local cregress_route 1
         exit
     }
     local vcecode = cond("`vcekind'" == "ols", 0, cond("`vcekind'" == "robust", 1, ///
@@ -206,7 +269,11 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
         * nothing to estimate: regress's answer
         di as text "(cregress: estimated by Stata's regress)"
         if "`weight'" != "" local wgt [`weight'`exp']
-        `vv' regress `varlist' `if' `in' `wgt', `constant' `displayopts'
+        local fopts `constant' `hascons' `tsscons' `robust' `cluster' `hc2' `hc3' `mse1' ///
+            `displayopts'
+        if `"`vce'"' != "" local fopts vce(`vce') `fopts'
+        `vv' regress `varlist' `if' `in' `wgt', `fopts'
+        ereturn hidden local cregress_route 1
         exit
     }
 

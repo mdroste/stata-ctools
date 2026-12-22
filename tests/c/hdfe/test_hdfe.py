@@ -59,7 +59,20 @@ def test_hdfe_coef_native(parallel):
     allocation failure, and, with OpenMP, that 300,000-row designs give the same bits on one
     thread and on four.
     """
-    run_program('ctools-hdfe-coef-', 'hdfe_coef', parallel)
+    # about a minute on the four cores of a hosted Linux runner
+    run_program('ctools-hdfe-coef-', 'hdfe_coef', parallel, timeout=240)
+
+
+@PARALLEL
+def test_hdfe_slopes_native(parallel):
+    """The projection on effects with heterogeneous slopes, against its definition.
+
+    The residuals are orthogonal to every effect and do not change when a combination of the
+    effects is added to the column: weights, rows grouped or not, slopes with and without
+    their intercept or variation, the same bits on one thread and four, every allocation
+    refused, and the iteration limit.
+    """
+    run_program('ctools-hdfe-slopes-', 'hdfe_slopes', parallel)
 
 
 @PARALLEL

@@ -73,7 +73,10 @@ program define crangejoin
                 while "`types'" != "" {
                     gettoken v types : types
                     gettoken t types : types
+                    gettoken f types : types
                     quietly recast `t' `v'
+                    * recast rewrites string display formats
+                    format `v' `f'
                 }
                 _ctools_undo rollback CTOOLS_u_crangejoin_
             }
@@ -137,7 +140,6 @@ program define _crangejoin_impl
         exit 198
     }
     if _N > 2147483647 exit 920
-    if _N == 0 error 2000
     local interval : subinstr local interval "," " ", all
     if `: word count `interval'' != 3 {
         di as error "the interval must be a key variable and two bounds: keyvar low high"
@@ -149,12 +151,16 @@ program define _crangejoin_impl
     local high `3'
     confirm name `key'
     capture confirm numeric variable `key', exact
-    if _rc == 7 exit 7
+    if _rc == 7 {
+        di as error "keyvar in the data in memory is not numeric"
+        exit 7
+    }
     local haskey = _rc == 0
     if `: list key in by' {
         di as error "key variable cannot appear in by()"
         exit 198
     }
+    if _N == 0 error 2000
     if "`prefix'`suffix'" == "" local suffix _U
     unab mastervars : *
     local nmaster : word count `mastervars'
@@ -304,7 +310,10 @@ program define _crangejoin_using
         local usingbytypes `usingbytypes' `ut'
     }
     quietly drop if missing(`key')
-    if _N == 0 error 2000
+    if _N == 0 {
+        di as error "no observation in using with non-missing values for key variable -`key'-"
+        exit 2000
+    }
     unab uvars : *
     local uvars : list uvars - by
     local renamed
@@ -487,7 +496,7 @@ program define _crangejoin_master
             if (`mr' == 3 & `ur' == 4) | (`mr' == 4 & `ur' == 3) local target double
         }
         if "`target'" != "`mt'" {
-            global CTOOLS_crangejoin_types "$CTOOLS_crangejoin_types `v' `mt'"
+            global CTOOLS_crangejoin_types "$CTOOLS_crangejoin_types `v' `mt' `: format `v''"
             quietly recast `target' `v'
         }
     }

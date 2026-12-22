@@ -2226,6 +2226,16 @@ ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+fdlibm (algorithms and coefficients adapted in src/ctools_fastmath.c and
+src/ctools_fastmath_kernels.inc: e_log.c, s_atan.c, e_atan2.c)
+
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+
 DuckDB 2.0.1 C API header (src/vendor/duckdb/duckdb.h), used by csql
 https://github.com/duckdb/duckdb/tree/v2.0.1
 

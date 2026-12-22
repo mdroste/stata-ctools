@@ -402,7 +402,8 @@ order.
 
 {pstd}
 {bf:Order of observations.} {cmd:link} sorts the result by {opt idusing()}, as
-{cmd:reclink} leaves it, with the master observations without a match last.
+{cmd:reclink} leaves it: the master observations without a match come last
+with a numeric {opt idusing()} and first with a string one.
 {cmd:match} lists the pairs by master observation and, within one, in the
 order of the using observations; {cmd:matchit} leaves pairs within a master
 observation in an arbitrary order. The variable types of {cmd:match}'s result
@@ -418,8 +419,8 @@ such record; {cmd:reclink}'s many-to-many merge pairs them off in an arbitrary
 order. Master strings that contain double quotes are allowed ({cmd:reclink}
 exits with error 132), and equal numbers that are not integers agree
 ({cmd:reclink} scores equal {cmd:float} values such as 0.1 as disagreeing). As
-in {cmd:reclink}, master strings are trimmed and runs of blanks and tabs are
-reduced to one blank before the bigram comparison. When all or-blocking
+in {cmd:reclink}, master strings are trimmed and runs of blanks are reduced
+to one blank (tabs are kept) before the bigram comparison. When all or-blocking
 strings are empty, {cmd:cfuzzyjoin link} finds no candidates; {cmd:reclink}
 exits with a syntax error. {opt wnomatch()} weights must be numbers.
 

@@ -339,6 +339,12 @@ label values r cf_rl
 capture csql, query("SELECT _n, CAST(CASE WHEN _n = 1 THEN 'x' ELSE 'z' END AS ENUM('z','y','x')) AS r FROM stata_n") replace
 _csql_ok "csql replace refuses an ENUM column into an existing numeric variable" `=!(_rc == 109)' "rc `=_rc'"
 
+* SQL-01: a .dta replaced earlier in the call is read afresh
+sysuse auto, clear
+quietly save `"`D'/cf_stale.dta"', replace
+csql, query(`"SELECT count(*) AS n FROM '`D'/cf_stale.dta'; COPY (SELECT * FROM '`D'/cf_stale.dta' WHERE price > 6000) TO '`D'/cf_stale.dta'; SELECT count(*) AS n FROM '`D'/cf_stale.dta'"') local(n)
+_csql_ok "csql reads a .dta rewritten earlier in the same call as it is now" `=!("`n'" == "23")' "n `n'"
+
 quietly csql, close
 print_summary "csql_features"
 global CTOOLS_TEST_COMPLETE "checks"

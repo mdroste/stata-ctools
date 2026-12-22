@@ -850,6 +850,49 @@ local qrank = e(rank)
 quietly cqreg y treat, vce(robust)
 if e(rank) == `qrank' test_pass "robust fitted: e(rank) matches qreg"
 else test_fail "robust fitted: e(rank) matches qreg" "cqreg `=e(rank)' vs qreg `qrank'"
+* The same with a continuous control: the generalized inverse is basis
+* dependent, so it must be taken in qreg's (unshifted) design, not the one
+* shifted by the first row's x. vce(robust): e(V) and e(rank) as qreg's;
+* vce(cluster): e(rank) and the zero _cons row as qreg's. Both unchanged
+* when the rows are reordered.
+clear
+set seed 1
+set obs 400
+gen treat = _n > 200
+gen x = rnormal()
+gen y = cond(treat, 5 + rnormal(), 0)
+gen c = mod(_n, 20)
+gen long order = _n
+capture noisily {
+    quietly qreg y treat x, vce(robust)
+    matrix expected = e(V)
+    scalar expected_rank = e(rank)
+    quietly cqreg y treat x, vce(robust)
+    matrix actual = e(V)
+    assert mreldif(actual, expected) < 1e-7 & e(rank) == expected_rank
+    sort x
+    quietly cqreg y treat x, vce(robust)
+    matrix actual = e(V)
+    assert mreldif(actual, expected) < 1e-7 & e(rank) == expected_rank
+}
+if _rc test_fail "zero-density group with a control, vce(robust): e(V) and rank as qreg, row-order invariant" "r(`=_rc')"
+else test_pass "zero-density group with a control, vce(robust): e(V) and rank as qreg, row-order invariant"
+capture noisily {
+    sort order
+    quietly qreg y treat x, vce(excluster c)
+    matrix expected = e(V)
+    scalar expected_rank = e(rank)
+    quietly cqreg y treat x, vce(cluster c)
+    matrix first = e(V)
+    assert e(rank) == expected_rank & expected[3,3] == 0 & first[3,3] == 0
+    assert first[1,3] == 0 & first[2,3] == 0
+    sort x
+    quietly cqreg y treat x, vce(cluster c)
+    matrix actual = e(V)
+    assert mreldif(actual, first) < 1e-10 & e(rank) == expected_rank
+}
+if _rc test_fail "zero-density group with a control, vce(cluster): rank and zero _cons row as qreg, row-order invariant" "r(`=_rc')"
+else test_pass "zero-density group with a control, vce(cluster): rank and zero _cons row as qreg, row-order invariant"
 * Discrete outcome with N > 1000 and factor levels
 clear
 set seed 2026

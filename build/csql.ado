@@ -7,7 +7,7 @@ program define csql, rclass
     syntax [varlist(default=none)] [if] [in] [using/] [, Query(string) File(string) CLEAR ///
         SAVing(string asis) ROWs(integer 20) DATAbase(string) READonly MEMory(string) ///
         TEMPdir(string) noLABel noDATEtime STRL(integer 2045) LIBrary(string) ///
-        THReads(integer 0) VERbose INSTall REPLACE FROM(string) VERsion CLOSE GENerate ///
+        THReads(integer 0) VERBose INSTall REPLACE FROM(string) VERSion CLOSE GENerate ///
         FRAME(string) SCAlar(namelist) LOCal(namelist) MATrix(name) ARGs(string asis) ///
         EXPLain noPROGress]
     * verbose: the timing breakdown of a query (_csql_timing)

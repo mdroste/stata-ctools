@@ -128,11 +128,14 @@ estimating the propensity score.
 instead of the probability.
 
 {phang}
-{opt odds} matches on the log odds ln(p/(1-p)) of the score, stored in
-{cmd:_pscore}. Common support ({opt common}, {opt trim()}) uses the score
-itself. Observations with a score of 0 or 1 have no log odds and are not
-matched, but as in {cmd:psmatch2} the common-support range still includes
-their scores.
+{opt odds} stores the log odds ln(p/(1-p)) of the score in {cmd:_pscore}
+and matches on it with nearest-neighbor matching, {opt llr} with the
+Epanechnikov kernel and {opt spline}. As in {cmd:psmatch2}, kernel, radius
+and other {opt llr} matching still match on the score itself, and common
+support ({opt common}, {opt trim()}) always uses the score. With the
+methods that match on the log odds, observations with a score of 0 or 1
+have no log odds and are not matched, but as in {cmd:psmatch2} the
+common-support range still includes their scores.
 
 {phang}
 {opt quietly} does not display the output of the score model.
@@ -227,10 +230,12 @@ default is the fourth root of the number of supported controls.
 {opth mahalanobis(varlist)} matches on the Mahalanobis distance of
 {it:varlist} (factor variables allowed; collinear terms are dropped) instead
 of on the propensity score, with the inverse of the pooled within-group
-covariance matrix of the treated and controls. A propensity score, if
-estimated or given, is stored but not used for matching unless it is in
-{it:varlist}. {opt ties} is ignored, with a note, and {opt noreplacement}
-is not allowed.
+covariance matrix of the treated and controls. An estimated propensity
+score is stored in {cmd:_pscore} but not used for matching unless it is in
+{it:varlist}. A score given with {opt pscore()} serves only {opt common} and
+{opt trim()}: as in {cmd:psmatch2}, {cmd:_pscore} is not created and
+observations with a missing score stay in the sample. {opt ties} is
+ignored, with a note, and {opt noreplacement} is not allowed.
 
 {phang}
 {opt w(matrix)} specifies the weighting matrix W of the quadratic metric
@@ -522,7 +527,9 @@ leaves no eligible matches.{p_end}
 {title:Stored results}
 
 {pstd}
-{cmd:cpsmatch} stores the following in {cmd:r()}:
+{cmd:cpsmatch} clears {cmd:e()}, as {cmd:psmatch2} does (no results of the
+score model or of an earlier estimation remain), and stores the following in
+{cmd:r()}:
 
 {synoptset 24 tabbed}{...}
 {p2col 5 24 28 2: Scalars}{p_end}

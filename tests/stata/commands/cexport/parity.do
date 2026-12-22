@@ -777,6 +777,96 @@ label define cat_lbl 1 "Type A" 2 "Type B"
 label values category cat_lbl
 assert_same_export, testname("datafmt with value labels") exportopts(datafmt)
 
+* Test 11b: under datafmt, the unlabeled values of a labeled variable take its
+* display format, as in an unlabeled column (123.46, not 123.456), byte for byte
+clear
+set obs 4
+gen double x = cond(_n == 1, 1, 123.456 * _n)
+replace x = . in 4
+format x %6.2f
+gen float f = cond(_n == 1, 1, 1234.5678 * _n)
+gen double c = cond(_n == 1, 1, 1234567.891)
+format c %12,2f
+gen double g = cond(_n == 1, 1, 1234567.891)
+format g %012.0gc
+gen double l = cond(_n == 1, 1, 2.5)
+format l %-08.2f
+label define xl 1 "one"
+label values x f c g l xl
+local __exd03_bad ""
+foreach opts in "datafmt" "datafmt quote" "datafmt delimiter(;)" "" {
+    capture erase "temp/exd03_native.csv"
+    capture erase "temp/exd03.csv"
+    quietly export delimited using "temp/exd03_native.csv", `opts' replace
+    capture quietly cexport delimited using "temp/exd03.csv", `opts' replace
+    if _rc local __exd03_bad `"`__exd03_bad' [`opts': rc=`=_rc']"'
+    else {
+        mata: st_local("same", strofreal(cio_same_file("temp/exd03_native.csv", "temp/exd03.csv")))
+        if !`same' local __exd03_bad `"`__exd03_bad' [`opts']"'
+    }
+}
+if `"`__exd03_bad'"' == "" test_pass "datafmt formats unlabeled values of labeled variables"
+else test_fail "datafmt formats unlabeled values of labeled variables" `"differs from export delimited:`__exd03_bad'"'
+capture erase "temp/exd03_native.csv"
+capture erase "temp/exd03.csv"
+
+* Test 11c: labels written by decoding (a labeled date; a label attached but
+* not defined) give an empty label text an empty cell (quoted under quote),
+* and float integers of 1e8 or more all their digits, byte for byte
+local __exd02_bad ""
+forvalues __case = 1/2 {
+    clear
+    set obs 4
+    if `__case' == 1 {
+        gen long d = 20000 + _n
+        replace d = . in 4
+        format d %td
+        label define dl 20001 "" 20002 "two"
+        label values d dl
+        gen double y = cond(_n == 1, 1, _n + .25)
+        label define yl 1 "" 3 "three"
+        label values y yl
+    }
+    else {
+        gen x = 123456789
+        replace x = 1e13 in 2
+        replace x = -987654321 in 3
+        replace x = 1.5 in 4
+        label values x undefl
+    }
+    foreach opts in "quote" "datafmt" "datafmt quote" "" {
+        capture erase "temp/exd02_native.csv"
+        capture erase "temp/exd02.csv"
+        quietly export delimited using "temp/exd02_native.csv", `opts' replace
+        capture quietly cexport delimited using "temp/exd02.csv", `opts' replace
+        if _rc local __exd02_bad `"`__exd02_bad' [`__case' `opts': rc=`=_rc']"'
+        else {
+            mata: st_local("same", strofreal(cio_same_file("temp/exd02_native.csv", "temp/exd02.csv")))
+            if !`same' local __exd02_bad `"`__exd02_bad' [`__case' `opts']"'
+        }
+    }
+}
+if `"`__exd02_bad'"' == "" test_pass "decoded labels: empty label text and large float integers"
+else test_fail "decoded labels: empty label text and large float integers" `"differs from export delimited:`__exd02_bad'"'
+* datestring() also applies to the unlabeled values of a labeled date
+clear
+set obs 2
+gen long d = 20000 + _n
+format d %td
+label define dl2 20001 "one"
+label values d dl2
+capture erase "temp/exd02.csv"
+capture quietly cexport delimited using "temp/exd02.csv", datestring("%tdCCYY-NN-DD") replace
+local __exd02_rc = _rc
+local __exd02_ok 0
+if !`__exd02_rc' {
+    mata: st_local("__exd02_ok", strofreal(cio_read_file("temp/exd02.csv") == "d" + char(10) + "one" + char(10) + "2014-10-06" + char(10)))
+}
+if `__exd02_ok' test_pass "datestring formats unlabeled values of a labeled date"
+else test_fail "datestring formats unlabeled values of a labeled date" "rc=`__exd02_rc'"
+capture erase "temp/exd02_native.csv"
+capture erase "temp/exd02.csv"
+
 * Test 12: datafmt combined with if condition
 use `date_testdata', clear
 assert_same_export, testname("datafmt with if condition") exportopts(datafmt) ifcond(id <= 5)
@@ -2373,6 +2463,72 @@ else test_fail "repeated excel edits keep the data" "sheet S3 N=`=_N' rc=`=_rc'"
 capture erase "temp/audit_styles.xlsx"
 clear
 
+* A shared-formula anchor overwritten by the export moves to its first
+* surviving dependent with its whole formula: """" escapes to four &quot;
+* (6 bytes per character), and none may be dropped.
+clear
+set obs 1
+gen x = 1
+capture erase "temp/exx02_base.xlsx"
+capture erase "temp/exx02.xlsx"
+quietly export excel using "temp/exx02_base.xlsx", replace
+local here `"`c(pwd)'"'
+capture mkdir "temp/exx02_zip"
+quietly cd "temp/exx02_zip"
+local exx02_rc 0
+capture noisily {
+    unzipfile "../exx02_base.xlsx", replace
+    local sd `"<sheetData><row r="2"><c r="B2"><f t="shared" ref="B2:B4" si="0">""""</f><v></v></c></row><row r="3"><c r="B3"><f t="shared" si="0"/><v></v></c></row><row r="4"><c r="B4"><f t="shared" si="0"/><v></v></c></row></sheetData>"'
+    mata: __s = cio_read_file("xl/worksheets/sheet1.xml")
+    mata: __s = substr(__s, 1, strpos(__s, "<sheetData") - 1) + st_local("sd") + substr(__s, strpos(__s, "</sheetData>") + 12, .)
+    mata: cio_write_file("xl/worksheets/sheet1.xml", __s)
+    zipfile "[Content_Types].xml" _rels xl, saving("../exx02.xlsx")
+    quietly cd `"`here'"'
+    cexport excel x using "temp/exx02.xlsx", sheet("Sheet1", modify) cell(B2)
+    quietly cd "temp/exx02_zip"
+    erase "xl/worksheets/sheet1.xml"
+    unzipfile "../exx02.xlsx", replace
+    mata: __s = cio_read_file("xl/worksheets/sheet1.xml")
+    mata: st_local("exx02_ok", strofreal(strpos(__s, `"<c r="B3"><f t="shared" ref="B2:B4" si="0">&quot;&quot;&quot;&quot;</f>"') > 0))
+    mata: mata drop __s
+}
+local exx02_rc = _rc
+quietly cd `"`here'"'
+if !`exx02_rc' & "`exx02_ok'" == "1" test_pass "excel shared-formula anchor keeps its whole formula"
+else test_fail "excel shared-formula anchor keeps its whole formula" "rc=`exx02_rc', anchor intact=`exx02_ok'"
+capture erase "temp/exx02_base.xlsx"
+capture erase "temp/exx02.xlsx"
+* An empty old row that the export writes into keeps its attributes (height)
+clear
+set obs 1
+gen x = 1
+quietly export excel using "temp/exx02_base.xlsx", replace
+quietly cd "temp/exx02_zip"
+local exx05_ok 0
+capture noisily {
+    unzipfile "../exx02_base.xlsx", replace
+    local sd `"<sheetData><row r="2" ht="40" customHeight="1"/></sheetData>"'
+    mata: __s = cio_read_file("xl/worksheets/sheet1.xml")
+    mata: __s = substr(__s, 1, strpos(__s, "<sheetData") - 1) + st_local("sd") + substr(__s, strpos(__s, "</sheetData>") + 12, .)
+    mata: cio_write_file("xl/worksheets/sheet1.xml", __s)
+    zipfile "[Content_Types].xml" _rels xl, saving("../exx02.xlsx")
+    quietly cd `"`here'"'
+    cexport excel x using "temp/exx02.xlsx", sheet("Sheet1", modify) cell(A2)
+    quietly cd "temp/exx02_zip"
+    erase "xl/worksheets/sheet1.xml"
+    unzipfile "../exx02.xlsx", replace
+    mata: __s = cio_read_file("xl/worksheets/sheet1.xml")
+    mata: st_local("exx05_ok", strofreal(strpos(__s, `"<row r="2" ht="40" customHeight="1"><c r="A2""') > 0))
+    mata: mata drop __s
+}
+local exx05_rc = _rc
+quietly cd `"`here'"'
+if !`exx05_rc' & "`exx05_ok'" == "1" test_pass "excel edit keeps the attributes of an empty row"
+else test_fail "excel edit keeps the attributes of an empty row" "rc=`exx05_rc', row kept=`exx05_ok'"
+capture erase "temp/exx02_base.xlsx"
+capture erase "temp/exx02.xlsx"
+clear
+
 * Audit batch E. missing(): at most 16 bytes, and a number only when it is a
 * decimal number (hex such as 0x1A is text), as export excel writes it
 clear
@@ -2823,6 +2979,21 @@ do "tests/stata/lib/message_helpers.do"
 sysuse auto, clear
 _ct_says "version() must be 3" 198 : cexport dbase price mpg using "temp/msg_version.dbf", version(5) replace
 _ct_says "vallabfile() must be xpf, sascode, both or none" 198 : cexport sasxport5 using "temp/msg_vallab.xpt", vallabfile(foo) replace
+* dBase datafmt refuses formats that are not %w.d (left-justified, comma) as
+* native does, with its message
+format price %-9.2f
+_ct_says "%-9.2f is not a valid dBase format." 120 : cexport dbase price using "temp/msg_dbffmt.dbf", datafmt replace
+format price %9.0gc
+_ct_says "%9.0gc is not a valid dBase format." 120 : cexport dbase price using "temp/msg_dbffmt.dbf", datafmt replace
+capture erase "temp/msg_dbffmt.dbf"
+* .xls refusals: a cell() past the BIFF8 range (an int-wrapping row number
+* included) and more rows than a sheet holds
+sysuse auto, clear
+_ct_says "invalid cell(A4294967297)" 198 : cexport excel make using "temp/msg_cell.xls", replace cell(A4294967297)
+_ct_says "invalid cell(IW1)" 198 : cexport excel make using "temp/msg_cell.xls", replace cell(IW1)
+quietly expand 1000
+_ct_says "too many or no observations specified" 198 : cexport excel make using "temp/msg_cell.xls", replace
+capture erase "temp/msg_cell.xls"
 noi print_summary "cexport"
 }
 

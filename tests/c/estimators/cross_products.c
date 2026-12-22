@@ -425,7 +425,11 @@ static void variance(int N, int K, int G, int weight_type, int layout)
             obs[i] = ew * ew;
         }
         else
-            obs[i] = w[i] * e[i] * e[i];
+        {
+            /* raw weights: the square of the score w e, as with clusters */
+            const double ew = e[i] * w[i];
+            obs[i] = ew * ew;
+        }
     }
     for (int j = 0; j < K; j++)
         for (int k = j; k < K; k++)

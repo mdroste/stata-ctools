@@ -1,6 +1,8 @@
 do "tests/stata/lib/validate_setup.do"
 do "tests/stata/lib/logged_output.do"
 do "tests/stata/lib/cgenerate_compare.do"
+* Exact mode: generate's bits (fastmath.do covers the default, fast mode).
+global CTOOLS_EXACT on
 set seed 40417
 
 * Arithmetic, comparisons, functions, if/in and storage types, in C on small
@@ -54,6 +56,16 @@ foreach n in 0 1 31 2000 200000 {
     foreach type in str str1 str3 str20 str2045 {
         _cg_compare `"`type' v = s + "-" + s"' "" "" `route'
     }
+    * Numeric results of strings fill in one pass: with a numeric storage
+    * type, or found numeric by the plugin's parse; a string result under a
+    * numeric type is generate's error.
+    foreach type in byte int long float double {
+        _cg_compare `"`type' v = s == "row5" | strlen(s) > 4"' "" "" `route'
+    }
+    _cg_compare `"v = strpos(s, "1") * y"' "" "" `route'
+    _cg_compare `"double v = cond(z, strlen(s), -1) if s != "row7""' "" "" `route'
+    _cg_compare "double v = s" "" "error" `route'
+    _cg_compare `"long v = "a" + s"' "" "error" `route'
     * Errors, unchanged, with generate's messages and return codes.
     _cg_compare "x = 1" "" "error" `route'
     _cg_compare "1x = 1" "" "error" `route'
@@ -195,5 +207,6 @@ capture noisily {
 if _rc test_fail "threads() and verbose" "r(`=_rc')"
 else test_pass "threads() and verbose"
 
+global CTOOLS_EXACT
 print_summary "cgenerate parity"
 global CTOOLS_TEST_COMPLETE "checks"

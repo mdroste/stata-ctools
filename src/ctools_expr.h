@@ -16,6 +16,12 @@
     Every function below reproduces Stata's result bit for bit, including the
     sign of zero, extended missing values and finite values at or above
     missing (Stata keeps the raw result of +, -, * and / when it is finite).
+    That is exact mode. In fast mode (ce_parser.fast) the evaluator computes
+    exp(), ln(), log10(), logit(), invlogit(), sin(), cos(), atan(),
+    atan2(), sinh(), cosh(), ln1p(), ln1m() and expm1() with
+    ctools_fastmath.h instead of the C library: the same semantics and
+    missing values, within 2 ulp. Powers, invcloglog() and the random-number
+    functions (with their arguments) stay exact.
     tests/c/commands/cgenerate_kernels.c pins these definitions without Stata;
     tests/stata/commands/cgenerate/ and creplace/ compare them with Stata.
 
@@ -24,7 +30,13 @@
       variables, _n, _N, ( ), unary - and !, + - * / and comparisons, & |,
       abs sqrt floor ceil int sign missing min max inrange cond.
     CE_GRAMMAR_GENERATE adds ^, _pi, x[exp] subscripts, sum(), round(), mod(),
-      exp(), ln()/log(), log10(), logit(), invlogit(), inlist(), and string
+      exp(), ln()/log(), log10(), logit(), invlogit(), sin(), cos(), atan(),
+      atan2(), sinh(), cosh(), ln1p()/log1p(), ln1m()/log1m(), expm1(),
+      invcloglog(), inlist(), the
+      random-number functions runiform(), runiform(a,b), runiformint(a,b),
+      rnormal() with 0-2 arguments, rexponential(b) and rlogistic() with 0-2
+      arguments (arguments without random draws or sum(); the caller draws,
+      ctools_stata_rng.h), and string
       values: "literals", str# variables, +, comparisons, substr(), strlen()/
       length(), upper()/strupper(), lower()/strlower(), trim()/strtrim(),
       ltrim()/strltrim(), rtrim()/strrtrim(), strpos(), and string arguments
@@ -46,10 +58,12 @@
 #include <stdint.h>
 #include "stplugin.h"
 #include "ctools_config.h"
+#include "ctools_stata_math.h"
 
 #define CE_TILE 256
 #define CE_MAX_NODES 512
 #define CE_MAX_SUMS 8
+#define CE_MAX_RANDS 16
 #define CE_STR_MAX 2045 /* longest str#; longer results need a strL */
 
 /* Node operations. Leaves first; keep the ranges creplace's fused kernels
@@ -95,8 +109,20 @@ enum
     CE_MOD,
     CE_LOGIT,
     CE_INVLOGIT,
+    CE_SIN,
+    CE_COS,
+    CE_ATAN,
+    CE_ATAN2,
+    CE_SINH,
+    CE_COSH,
+    CE_LN1P,
+    CE_LN1M,
+    CE_EXPM1,
+    CE_INVCLOGLOG,
     CE_LAG,  /* a: variable, b: index node */
     CE_SUM,  /* a: argument node, value: slot of the running-sum buffer */
+    CE_RAND, /* a, b: arguments (d of them), c: CTOOLS_SRNG_* kind, value: slot
+                of the draw buffer */
     /* string-valued */
     CE_SCONST, /* text, len */
     CE_SVAR,   /* a: variable */
@@ -132,7 +158,8 @@ typedef struct
 {
     int op, a, b, c, d;
     int is_str;
-    int has_sum; /* the subtree contains sum() */
+    int has_sum;  /* the subtree contains sum() */
+    int has_rand; /* the subtree contains a random-number function */
     double value;
     const char *text; /* CE_SCONST: points into the parsed text */
     int len;
@@ -160,7 +187,16 @@ typedef struct
     int uses_rows; /* _n, _N, subscripts or sum(): by-groups matter */
     int nsum;
     int sums[CE_MAX_SUMS]; /* node index of each sum() */
+    int nrand;
+    int rands[CE_MAX_RANDS]; /* node index of each random-number call, in
+                                the order Stata draws them in one observation:
+                                operands left to right, a function's
+                                arguments last to first */
     int has_strings;
+    /* Math mode, set by the caller before ce_parse: 0 for exact (the C
+     * library functions Stata itself calls, ctools_stata_math.h), 1 for fast
+     * (ctools_fastmath.h; no check of Stata's imports is needed). */
+    int fast;
 } ce_parser;
 
 /* Parse one expression. nodes has room for capacity entries; returns the root
@@ -179,13 +215,16 @@ int ce_parse(ce_parser *p, const char *text);
 /* Observation context of one tile. rows holds count one-based observations
  * in increasing order. nobs is _N. With by-groups, gstart[i] is the
  * zero-based first row of row i's group and gsize[i] its size; without, both
- * are NULL. sums[k][i] is the running sum of sum() k at row i. */
+ * are NULL. sums[k][i] is the running sum of sum() k at row i. draws[k][row
+ * - 1] is the value random-number call k drew for observation row (the
+ * caller draws them in Stata's order before evaluating). */
 typedef struct
 {
     const int *rows;
     int count, nobs;
     const int *gstart, *gsize;
     double *const *sums;
+    double *const *draws;
 } ce_rows;
 
 /* Per-worker scratch: one tile of every node, and an arena of blocks for
@@ -220,7 +259,9 @@ static inline ce_str *ce_sslot(const ce_scratch *s, int node) { return s->str + 
 int ce_eval_tile(const ce_parser *p, const unsigned char *need, const ce_rows *r, ce_scratch *s);
 
 /* need[k] = 1 for every node reachable from root; descent stops below
- * sum() nodes when stop_at_sum is set (their values come from a buffer). */
+ * sum() nodes when stop_at_sum is set (their values come from a buffer) and
+ * always below random-number calls (their values come from draws; mark
+ * their arguments for the pass that draws). */
 void ce_mark_needed(const ce_parser *p, int root, unsigned char *need, int stop_at_sum);
 
 /* ---------------------------------------------------------------------------
@@ -278,16 +319,59 @@ static CTOOLS_INLINE double ce_inrange(double z, double a, double b, double m)
 {
     return z < m && (a >= m || a <= z) && (b >= m || z <= b);
 }
-/* exp() is 0 below -709 and missing above 709. */
+/* The C library calls are Stata's own (ctools_stata_math.h): CTOOLS_EXP and
+ * friends. exp() is 0 below -709 and missing above 709. */
 static CTOOLS_INLINE double ce_exp_raw(double a, double m)
 {
-    return a < -709 ? 0 : a > 709 ? m : exp(a);
+    return a < -709 ? 0 : a > 709 ? m : CTOOLS_EXP(a);
 }
 static CTOOLS_INLINE double ce_exp(double a, double m) { return a >= m ? m : ce_exp_raw(a, m); }
-static CTOOLS_INLINE double ce_ln(double a, double m) { return a <= 0 || a >= m ? m : log(a); }
+static CTOOLS_INLINE double ce_ln(double a, double m) { return a <= 0 || a >= m ? m : CTOOLS_LOG(a); }
 static CTOOLS_INLINE double ce_log10(double a, double m)
 {
-    return a <= 0 || a >= m ? m : log(a) / CE_LN10;
+    return a <= 0 || a >= m ? m : CTOOLS_LOG(a) / CE_LN10;
+}
+/* Library results at or above missing (overflow) are missing. */
+static CTOOLS_INLINE double ce_below(double r, double m) { return r < m && r > -m ? r : m; }
+/* sin() and cos() take |x| <= 1e18; sinh() and cosh() are missing below
+ * -709 (not above 709: there only for an overflowing result). */
+static CTOOLS_INLINE double ce_sin(double a, double m)
+{
+    return a >= m || a > 1e18 || a < -1e18 ? m : CTOOLS_SIN(a);
+}
+static CTOOLS_INLINE double ce_cos(double a, double m)
+{
+    return a >= m || a > 1e18 || a < -1e18 ? m : CTOOLS_COS(a);
+}
+static CTOOLS_INLINE double ce_atan(double a, double m) { return a >= m ? m : CTOOLS_ATAN(a); }
+static CTOOLS_INLINE double ce_atan2(double y, double x, double m)
+{
+    return y >= m || x >= m ? m : CTOOLS_ATAN2(y, x);
+}
+static CTOOLS_INLINE double ce_sinh(double a, double m)
+{
+    return a >= m || a < -709 ? m : ce_below(CTOOLS_SINH(a), m);
+}
+static CTOOLS_INLINE double ce_cosh(double a, double m)
+{
+    return a >= m || a < -709 ? m : ce_below(CTOOLS_COSH(a), m);
+}
+static CTOOLS_INLINE double ce_expm1(double a, double m)
+{
+    return a >= m ? m : ce_below(CTOOLS_EXPM1(a), m);
+}
+static CTOOLS_INLINE double ce_ln1p(double a, double m)
+{
+    return a <= -1 || a >= m ? m : CTOOLS_LOG1P(a);
+}
+static CTOOLS_INLINE double ce_ln1m(double a, double m)
+{
+    return a >= 1 ? m : CTOOLS_LOG1P(-a);
+}
+/* invcloglog(x) = 1 - exp(-exp(x)), each exp() Stata's. */
+static CTOOLS_INLINE double ce_invcloglog(double a, double m)
+{
+    return a >= m || a > 709 ? m : 1 - ce_exp_raw(-ce_exp_raw(a, m), m);
 }
 static CTOOLS_INLINE double ce_round1(double a, double m) { return a >= m ? a : floor(a + .5); }
 static CTOOLS_INLINE double ce_round2(double x, double y, double m)
@@ -305,7 +389,7 @@ static CTOOLS_INLINE double ce_mod(double x, double y, double m)
 }
 static CTOOLS_INLINE double ce_logit(double p, double m)
 {
-    return p <= 0 || p >= 1 || p >= m ? m : log(p / (1 - p));
+    return p <= 0 || p >= 1 || p >= m ? m : CTOOLS_LOG(p / (1 - p));
 }
 static CTOOLS_INLINE double ce_invlogit(double x, double m)
 {
@@ -345,13 +429,13 @@ static inline double ce_pow(double x, double y, double m)
     {
         if (y != floor(y))
             return m;
-        double a = ce_exp_raw(y * log(-x), m);
+        double a = ce_exp_raw(y * CTOOLS_LOG(-x), m);
         if (a >= m)
             return m;
         r = fmod(y, 2) != 0 ? -a : a;
     }
     else
-        r = ce_exp_raw(y * log(x), m);
+        r = ce_exp_raw(y * CTOOLS_LOG(x), m);
     return isfinite(r) && r < m ? r : m;
 }
 

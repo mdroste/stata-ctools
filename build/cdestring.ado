@@ -49,7 +49,9 @@ program define cdestring
         if !`s(aschars)' local ignore_flags "asbytes"
         * destring adds U+FFFD, which is also how Stata's Unicode functions
         * read each byte of an invalid sequence; the plugin removes those.
+        * destring's order is the user's characters, "%" (percent), U+FFFD.
         if `s(illegal)' {
+            if "`percent'" != "" & !ustrpos(`"`ignore'"', "%") local ignore `"`ignore'%"'
             local ignore `"`ignore'`=uchar(65533)'"'
             local ignore_flags "`ignore_flags' illegal"
         }

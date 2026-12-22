@@ -1113,6 +1113,14 @@ case(
     "generate v = ln(abs(y))",
     "cgenerate v = ln(abs(y)), compat(generate)",
 )
+case(
+    "cgenerate",
+    "generate exact",
+    "exact",
+    "generate double v = exp(x / 10) + sin(y) * atan(x)",
+    "cgenerate double v = exp(x / 10) + sin(y) * atan(x), exact",
+    setup=cgenerate_setup,
+)
 
 for cmd, ref in [("creghdfe", "reghdfe"), ("civreghdfe", "ivreghdfe")]:
     lhs = "y x z" if cmd == "creghdfe" else "y x (endog=z z2)"

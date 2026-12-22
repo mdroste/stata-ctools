@@ -111,5 +111,37 @@ foreach strings in 0 1 {
         }
     }
 }
+* keys that are not unique: r(459) with merge's message, which names the
+* keys and the dataset
+capture noisily {
+    tempfile u459 log459
+    sysuse auto, clear
+    quietly save `u459'
+    capture log close _cm459
+    quietly log using `log459', text replace name(_cm459)
+    capture noisily cmerge 1:1 rep78 using `u459', noreport
+    local rc_m = _rc
+    capture noisily cmerge m:1 rep78 using `u459', noreport
+    local rc_u = _rc
+    quietly log close _cm459
+    assert `rc_m' == 459 & `rc_u' == 459
+    local found_m 0
+    local found_u 0
+    tempname fh
+    file open `fh' using `log459', read text
+    file read `fh' line
+    while r(eof) == 0 {
+        if strpos(`"`macval(line)'"', "variable rep78 does not uniquely identify observations in the master data") local found_m 1
+        if strpos(`"`macval(line)'"', "variable rep78 does not uniquely identify observations in the using data") local found_u 1
+        file read `fh' line
+    }
+    file close `fh'
+    assert `found_m' & `found_u'
+}
+if _rc {
+    capture log close _cm459
+    test_fail "non-unique keys print merge's message" "r(`=_rc')"
+}
+else test_pass "non-unique keys print merge's message"
 print_summary "cmerge duplicate keys and using-only rows"
 global CTOOLS_TEST_COMPLETE "checks"

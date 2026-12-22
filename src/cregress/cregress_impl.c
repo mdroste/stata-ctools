@@ -1831,11 +1831,13 @@ cross:
     const int centered_tss = cons || hascons || in.tsscons || in.absorb;
     const ST_double tss = centered_tss ? ss[0] : S[0];
     /* regress: a residual sum of squares at most 1e-14 of the total is a
-     * perfect fit (rss 0, rmse 0, F and ll missing) */
+     * perfect fit (rss 0, rmse 0, F and ll missing). areg applies the same
+     * floor to rss but its robust and cluster meat still uses the actual
+     * residuals, so they are kept with an absorbed variable. */
     if (rss <= CREG_RSS_FLOOR * tss)
     {
         rss = 0.0;
-        if (e)
+        if (e && !in.absorb)
             memset(e, 0, (size_t)N * sizeof(ST_double));
     }
     ST_double mss = tss - rss;
@@ -2036,7 +2038,9 @@ cross:
                 for (i = 0; i < N; i++)
                 {
                     const ST_double one_h = 1.0 - h[i];
-                    if (e[i] == 0.0)
+                    /* a row with leverage one (a singleton factor level) is
+                     * fitted exactly: regress gives it no contribution */
+                    if (e[i] == 0.0 || !(one_h > 1e-8))
                         scaled_e[i] = 0.0;
                     else
                         scaled_e[i] = hc2 ? e[i] / sqrt(one_h) : e[i] / one_h;

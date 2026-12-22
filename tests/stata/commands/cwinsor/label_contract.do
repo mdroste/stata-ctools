@@ -51,5 +51,15 @@ capture noisily {
 if _rc test_fail "existing integer targets and new double outputs use gstats storage rules" "r(`=_rc')"
 else test_pass "existing integer targets and new double outputs use gstats storage rules"
 
+* An upper cut below 1 gets gstats' leading 0, as the lower cut does
+capture noisily {
+    sysuse auto, clear
+    gstats winsor price, cuts(0.1 0.9) label gen(a)
+    cwinsor price, cuts(0.1 0.9) label gen(b) compat(gstats)
+    assert "`: variable label a'" == "`: variable label b'"
+}
+if _rc test_fail "SMP-04 upper cut below 1 labelled as gstats" "r(`=_rc')"
+else test_pass "SMP-04 upper cut below 1 labelled as gstats"
+
 print_summary "cwinsor gstats label spacing and generated targets"
 global CTOOLS_TEST_COMPLETE "checks"

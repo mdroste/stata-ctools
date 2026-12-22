@@ -311,6 +311,11 @@ declared in that syntax.
 {p2colreset}{...}
 
 {pstd}
+When the data are already in the requested form, or when {cmd:creshape}
+leaves the reshape to {cmd:reshape} (for example, data with {cmd:strL}
+variables), it stores nothing in {cmd:r()}, as {cmd:reshape} does.
+
+{pstd}
 Like {cmd:reshape}, {cmd:creshape} stores the following characteristics with
 the data (see {manhelp char P}):
 

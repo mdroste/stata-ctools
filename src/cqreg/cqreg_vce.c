@@ -301,6 +301,10 @@ static ST_int cqreg_vce_iid(ST_double *V,
  * the result. With all pivots swept this is the ordinary inverse.
  * A and inv are K x K; they may not overlap.
  */
+/* Set when cqreg_invsym skips a pivot; cqreg_compute_vce resets and reads it
+ * (one fit at a time per plugin call). */
+static int cqreg_invsym_skipped = 0;
+
 static ST_int cqreg_invsym(const ST_double *A, ST_int K, ST_double *inv)
 {
     ST_int i, j, p;
@@ -310,7 +314,7 @@ static ST_int cqreg_invsym(const ST_double *A, ST_int K, ST_double *inv)
     memcpy(inv, A, (size_t)K * K * sizeof(ST_double));
     for (p = 0; p < K; p++) {
         ST_double d = inv[p * K + p];
-        if (!(d > 0.0) || !(d > 1e-13 * A[p * K + p])) continue;
+        if (!(d > 0.0) || !(d > 1e-13 * A[p * K + p])) { cqreg_invsym_skipped = 1; continue; }
         /* Rank-one update of the other rows and columns */
         for (i = 0; i < K; i++) {
             if (i == p) continue;
@@ -834,12 +838,8 @@ cleanup:
  * Main Dispatcher
  * ============================================================================ */
 
-ST_int cqreg_compute_vce(cqreg_state *state, const ST_double *X)
+static ST_int cqreg_compute_vce_in(cqreg_state *state, const ST_double *X)
 {
-    if (state == NULL || X == NULL) {
-        return -1;
-    }
-
     ST_int rc;
 
     /*
@@ -930,5 +930,55 @@ ST_int cqreg_compute_vce(cqreg_state *state, const ST_double *X)
 
     free(jw);
     free(hd);
+    return rc;
+}
+
+/*
+ * The sandwich in the normalized design X, whose columns are shifted by an
+ * observed origin and scaled by powers of two. Where the Hessian is
+ * nonsingular its inverse, and so V, does not depend on the basis. Where
+ * invsym() skips a pivot (a direction without density, e.g. a factor level
+ * whose outcomes all sit at the fitted quantile), the generalized inverse
+ * does depend on it: qreg takes it in the original design, so the sandwich
+ * is redone in the scaled but unshifted design, which differs from qreg's
+ * only by the power-of-two column scaling a sweep g-inverse is invariant
+ * to. That keeps the result equal to qreg's and independent of the row
+ * order (the origin is the first row's value).
+ */
+ST_int cqreg_compute_vce(cqreg_state *state, const ST_double *X)
+{
+    if (state == NULL || X == NULL) {
+        return -1;
+    }
+
+    state->vce_unshifted = 0;
+    cqreg_invsym_skipped = 0;
+    ST_int rc = cqreg_compute_vce_in(state, X);
+    if (rc != 0 || !cqreg_invsym_skipped || state->vce_type == CQREG_VCE_IID) {
+        return rc;
+    }
+
+    ST_int N = state->N, K = state->K, last = K - 1, shifted = 0;
+    for (ST_int j = 0; j < last; j++) {
+        if (state->x_shift[j] != 0) shifted = 1;
+    }
+    if (!shifted) return 0;
+
+    size_t nk_size;
+    if (ctools_safe_alloc_size((size_t)N, (size_t)K, sizeof(ST_double), &nk_size) != 0) {
+        return 920;
+    }
+    ST_double *Xu = (ST_double *)malloc(nk_size);
+    if (Xu == NULL) return 920;
+    memcpy(Xu, X, nk_size);
+    for (ST_int j = 0; j < last; j++) {
+        ST_double c = scalbn(state->x_shift[j], -state->x_exponent[j]);
+        if (c == 0) continue;
+        ST_double *col = Xu + (size_t)j * N;
+        for (ST_int i = 0; i < N; i++) col[i] += c;
+    }
+    rc = cqreg_compute_vce_in(state, Xu);
+    free(Xu);
+    if (rc == 0) state->vce_unshifted = 1;
     return rc;
 }

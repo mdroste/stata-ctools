@@ -78,7 +78,8 @@
 allowed; see {help prefix}.{p_end}
 {p 4 6 2}
 {opt aweight}s, {opt fweight}s, {opt iweight}s, and {opt pweight}s are
-allowed; see {help weight}.{p_end}
+allowed; see {help weight}. With {opt absorb()}, {opt iweight}s are not
+allowed, as with {cmd:areg}.{p_end}
 
 
 {marker description}{...}
@@ -180,8 +181,9 @@ add up to the wall clock.
 statistics ({cmd:hat}, {cmd:cooksd}, {cmd:rstandard}, {cmd:rstudent},
 {cmd:stdf}, {cmd:stdr}, {cmd:dfbeta()}, {cmd:dfits}, {cmd:welsch},
 {cmd:covratio}, {cmd:pr()}, {cmd:e()}, {cmd:ystar()}), and {cmd:estat}
-{cmd:hettest}, {cmd:imtest}, {cmd:ovtest}, {cmd:szroeter}, {cmd:vif} and
-{cmd:esize}, refit the model with {cmd:regress} on {cmd:e(sample)}, use
+{cmd:hettest}, {cmd:imtest}, {cmd:ovtest}, {cmd:szroeter}, {cmd:vif},
+{cmd:esize}, {cmd:dwatson}, {cmd:durbinalt}, {cmd:bgodfrey}, {cmd:archlm},
+{cmd:sbknown}, {cmd:sbsingle}, {cmd:sbcusum} and {cmd:moran}, refit the model with {cmd:regress} on {cmd:e(sample)}, use
 {cmd:regress}'s programs and then restore {cmd:cregress}'s results. After
 {opt absorb()}, {cmd:predict} is {cmd:areg}'s. {cmd:margins}, {cmd:test},
 {cmd:lincom}, {cmd:nlcom}, {cmd:estimates} and {cmd:estat ic},

@@ -171,7 +171,9 @@ static void compare(const char *path, int mode, int empty, bool header, int skip
             assert(b->chunks[c].capacity == 1);
             allocated += b->chunks[c].arena.total_allocated;
         }
-        assert(allocated == (b->has_header ? cimport_row_size(b->num_columns) : 0));
+        /* The header row, or line 1 without a header (for the mean-width
+         * rule), is the only row kept. */
+        assert(allocated == (b->has_header || b->chunks[0].num_rows ? cimport_row_size(b->num_columns) : 0));
     }
     Cell *left = load(a, 0), *right = load(b, 0);
     int selected = cimport_col_stop(a) - a->col_first;
@@ -355,7 +357,9 @@ int main(void)
         "xxxxxxxxxxxxxxxxxxxx\n",
         "id,value\n",
         "1,2\n3,4\n",
-        "id,value\n1,\"00012.500\"\n2,\"-00000\"\n3,\"late text\"\n"};
+        "id,value\n1,\"00012.500\"\n2,\"-00000\"\n3,\"late text\"\n",
+        /* Headerless with a text column: line 1 enters the mean width. */
+        "1,alpha\n2,b\n3,c\n"};
     for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++)
     {
         FILE *f = fopen(path, "wb");
@@ -369,9 +373,28 @@ int main(void)
                 bool stream = i != 5 && i != 6 && !(mode == 2 && (i == 0 || i == 4));
                 /* The compact cache supports strL columns. Header-only
                  * streaming falls back to retained rows for that fixture. */
-                compare(path, mode, empty, i != 8, 0, stream, stream || i == 6, 1);
+                compare(path, mode, empty, i != 8 && i != 10, 0, stream, stream || i == 6, 1);
             }
         }
+    }
+    /* The load re-checks the scan's mapped file: a rewrite is detected. */
+    {
+        FILE *g = fopen(path, "wb");
+        assert(g);
+        fputs("id,text\n1,a\n2,b\n", g);
+        fclose(g);
+        stream_threshold = SIZE_MAX;
+        CImportContext *scan = cimport_parse_csv(path, ',', true, 0, false, 0, CIMPORT_NUMTYPE_AUTO,
+                                                 '.', 0, 0, 0, CIMPORT_ENC_UNKNOWN, NULL, 0, NULL, 0);
+        assert(scan && scan->mmap_data && cimport_source_unchanged(scan));
+        g = fopen(path, "wb");
+        assert(g);
+        fputs("id\n", g);
+        fclose(g);
+#ifndef _WIN32
+        assert(!cimport_source_unchanged(scan));
+#endif
+        cimport_free_context(scan);
     }
     /* Multiple chunks, blanks at boundaries, CRLF, absent final newline. */
     FILE *f = fopen(path, "wb");

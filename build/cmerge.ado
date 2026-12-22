@@ -622,6 +622,14 @@ program define _cmerge_impl, rclass
         }
     }
 
+    * merge rejects generate() with nogenerate. Its rc is 111: merge.ado's
+    * own message line (di as smcl err "{p}") fails on the undefined name
+    * err, so match that rc and print the message merge meant to print.
+    if "`generate'" != "" & "`nogenerate'" != "" {
+        di as error "options generate() and nogenerate may not be specified together"
+        exit 111
+    }
+
     * The native command handles exceptionally wide key tuples and empty
     * masters, including sorted/assert metadata semantics.
     if `nkeys' > 32 | _N == 0 {
@@ -866,7 +874,7 @@ program define _cmerge_impl, rclass
         if inlist(`merge_code', 0, 1) & _N > 0 & `master_nobs' == 0 {
             capture isid `keyvars', missok
             if _rc {
-                di as error "cmerge: key variables do not uniquely identify observations in using"
+                di as error plural(`: word count `keyvars'', "variable") " `keyvars' " cond(`: word count `keyvars'' == 1, "does", "do") " not uniquely identify observations in the using data"
                 if `__use_frames' {
                     frame change `__master_frame'
                     frame drop `__using_frame'
@@ -889,8 +897,12 @@ program define _cmerge_impl, rclass
             }
 
             if "`master_type'" != "`using_type'" {
-                di as error "cmerge: key variable `var' is `master_type' in master but `using_type' in using"
-                di as error "key types must match even with force"
+                * merge's message, with both storage types
+                local __kpos : list posof "`var'" in master_varlist
+                local __kmt : word `__kpos' of `master_storage_types'
+                local __kut : type `var'
+                di as error "key variable `var' is `__kmt' in master but `__kut' in using data"
+                di as error "{p 4 4 2}Each key variable (on which observations are matched) must be of the same generic type in the master and using datasets.  Same generic type means both numeric or both string.{p_end}"
                 if `__use_frames' {
                     frame change `__master_frame'
                     frame drop `__using_frame'
@@ -1002,7 +1014,10 @@ program define _cmerge_impl, rclass
                 * whose representation cannot be stored in the master type.
                 local is_key : list var in keyvars
                 if "`force'" == "" | `is_key' {
-                    di as error "cmerge: incompatible types for shared variable `var'"
+                    di as error "variable `var' is `mt' in master but `ut' in using data"
+                    if !`is_key' {
+                        di as error "{p 4 4 2}You could specify merge's force option to ignore this numeric/string mismatch.  The using variable would then be treated as if it contained numeric missing value.{p_end}"
+                    }
                     if `__use_frames' {
                         frame change `__master_frame'
                         frame drop `__using_frame'
@@ -1038,6 +1053,11 @@ program define _cmerge_impl, rclass
                 local __cm_promote_notes `__cm_promote_notes' `var' `mt' `target'
             }
         }
+    }
+    * An empty using file goes to merge below, which prints these notes itself
+    if _N == 0 {
+        local __cm_force_notes
+        local __cm_promote_notes
     }
     while "`__cm_force_notes'" != "" {
         gettoken __v __cm_force_notes : __cm_force_notes
@@ -1135,7 +1155,7 @@ program define _cmerge_impl, rclass
         if inlist(`merge_code', 0, 2) & _N > 1 {
             capture isid `keyvars', missok
             if _rc {
-                di as error "cmerge: key variables do not uniquely identify observations in master"
+                di as error plural(`: word count `keyvars'', "variable") " `keyvars' " cond(`: word count `keyvars'' == 1, "does", "do") " not uniquely identify observations in the master data"
                 exit 459
             }
         }
@@ -1229,7 +1249,7 @@ program define _cmerge_impl, rclass
             & `master_sorted' & _N > 1 {
             capture isid `keyvars', missok
             if _rc {
-                di as error "cmerge: key variables do not uniquely identify observations in master"
+                di as error plural(`: word count `keyvars'', "variable") " `keyvars' " cond(`: word count `keyvars'' == 1, "does", "do") " not uniquely identify observations in the master data"
                 exit 459
             }
         }
@@ -1453,9 +1473,22 @@ program define _cmerge_impl, rclass
         di as txt _n "command is"
         di `"plugin call ctools_plugin `master_varlist', "cmerge `threads_code' `plan_args'""' _n
     }
+    capture scalar drop _cmerge_nonunique
     capture noisily plugin call ctools_plugin `master_varlist', "cmerge `threads_code' `plan_args'"
     local plugin_rc = _rc
     if `plugin_rc' {
+        * keys that are not unique (_cmerge_nonunique: 1 master, 2 using):
+        * merge's message, naming the keys
+        local __nu 0
+        capture local __nu = scalar(_cmerge_nonunique)
+        capture scalar drop _cmerge_nonunique
+        if `plugin_rc' == 459 & inlist(`__nu', 1, 2) {
+            local __nk : word count `keyvars'
+            di as error plural(`__nk', "variable") " `keyvars' " ///
+                cond(`__nk' == 1, "does", "do") " not uniquely identify observations in the " ///
+                cond(`__nu' == 1, "master", "using") " data"
+            exit 459
+        }
         di as error "cmerge: C plugin merge failed (error `plugin_rc')"
         exit `plugin_rc'
     }
@@ -1510,7 +1543,8 @@ program define _cmerge_impl, rclass
         local __ch 0
         foreach c of local __sv_chars_`i' {
             local ++__ch
-            if substr("`c'",1,4)=="note" continue
+            * only the note slots (note0, note1, ...): notes are appended below
+            if regexm("`c'", "^note[0-9]+$") continue
             mata: _cmerge_char_add(st_local("v"), st_local("c"), st_local("__sv_char_`i'_`__ch'"))
         }
         if `__sv_nn_`i'' > 0 {

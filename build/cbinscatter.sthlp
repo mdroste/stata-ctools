@@ -215,6 +215,8 @@ with error 134. With {opt method(classic)} and {opt controls()} or
 {opt absorb()}, this applies to the residualized x, stored as a float as in
 {cmd:binscatter}. The bins of all by-groups together must fit in a Stata matrix
 ({cmd:c(max_matdim)} rows); otherwise, the command exits with error 503.
+As in {cmd:binscatter}, {opt discrete} may not be combined with
+{opt nquantiles()} (error 198).
 
 {phang}
 {opt xq(varname)} takes the bins from {it:varname}, which must hold positive

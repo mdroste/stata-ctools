@@ -1590,6 +1590,29 @@ capture noisily {
 if _rc test_fail "converted variables keep destring's display format" "r(`=_rc')"
 else test_pass "converted variables keep destring's display format"
 
+* float: Stata stores float subnormals as 0, so they do not make the variable float
+_cds_values str8 s "1" "2" "1e-40"
+capture cdestring s, generate(n) float
+_cds_vs_destring "float subnormal stored as 0 keeps destring's type" `=_rc' "n" "s", float
+_cds_values str8 s "100%" "200%" "1e-37%"
+capture cdestring s, generate(n) float percent
+_cds_vs_destring "float percent result below FLT_MIN keeps destring's type" `=_rc' "n" "s", float percent
+
+* percent with ignore(, illegal): "%" is listed before illegal Unicode, as destring lists it
+clear
+set obs 2
+gen str8 s = "5%"
+replace s = "6" + char(255) in 2
+gen str8 s2 = s
+capture noisily {
+    cdestring s, replace percent ignore("$", illegal)
+    destring s2, replace percent ignore("$", illegal)
+    assert `"`: char s[destring]'"' == `"`: char s2[destring]'"'
+    assert s == s2
+}
+if _rc test_fail "percent and illegal removed-character order matches destring" "r(`=_rc')"
+else test_pass "percent and illegal removed-character order matches destring"
+
 noi print_summary "cdestring"
 }
 

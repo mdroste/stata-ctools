@@ -217,7 +217,8 @@ The estimation wrappers (`creghdfe`, `civreghdfe`, `cppmlhdfe`, `cqreg`,
 | Helper | Purpose |
 |--------|---------|
 | `_ctools_fvsplit` | Splits an `fvexpand` list into the terms sent to the plugin and the base/omitted placeholders. A term is a placeholder only when every `#`-component carries a `b.` or `o.` marker (`1b.a#2.b` and `0b.foreign#c.weight` are estimated). |
-| `_ctools_fvpost` | `ereturn post ..., buildfvinfo` for `cqreg` and `cppmlhdfe` without the whole-sample pass `buildfvinfo` makes (about 2 s at 10M rows with a 50-level factor). `_ctools_fvpost_setup` asks the plugin (`ctools_fv_hrows` in `src/ctools_fvinfo.c`) for 2,000 spaced rows and the first two rows of every cell of every factor-variable term; `_ctools_fvpost` posts on those rows in a frame, reposts `e(sample)`, and keeps that post only when H has a zero row exactly for each base or omitted column, the identity on the kept columns and integers elsewhere, which makes it the whole sample's H. Otherwise it posts on the whole sample. |
+| `_ctools_fvpost` | `ereturn post ..., buildfvinfo` for `cqreg`, `cppmlhdfe` and `creghdfe` without the whole-sample pass `buildfvinfo` makes (about 2 s at 10M rows with a 50-level factor). `_ctools_fvpost_setup` asks the plugin (`ctools_fv_hrows` in `src/ctools_fvinfo.c`) for 2,000 spaced rows and the first two rows of every cell of every factor-variable term; `_ctools_fvpost` posts on those rows in a frame, reposts `e(sample)`, and keeps that post only when H has a zero row exactly for each base or omitted column, the identity on the kept columns and integers elsewhere, which makes it the whole sample's H. Otherwise it posts on the whole sample. |
+| `_ctools_fvcross` | The names and columns of terms with interactions for `creghdfe` and `civreghdfe`, without `fvexpand` and `fvrevar` on the data (about 2 s at 5M rows for `i.g##c.x` with six levels). The names depend only on which combinations of the factor variables' values the sample has, so Stata's own `fvexpand` runs in a frame of the rows that `ctools_fv_hrows` picks, and the plugin (`fvlevels make`) fills the products into temporary variables of the caller's. Forms it does not take (`ib(freq).`, time-series operators, an `fvset` base, more than about 5,000 combinations, Stata before 16) and every error leave the caller on Stata's path. |
 | `_ctools_ebv` | Builds `e(b)` and `e(V)` in Mata from the plugin's compact results: zeros for placeholders and dropped columns, `o.` names for dropped columns, optional `_cons`. The constant is read from its scalar, never through a local. |
 | `_ctools_cleanup` | Drops every scalar and matrix named `__<command>_*` or `_<command>_*`. Each wrapper calls it on entry, after a plugin error and on exit. |
 | `_ctools_home` | Sets a caller's local to a file name with a leading `~` read as the home directory (HOME, or USERPROFILE on Windows), as Stata's file commands read it. The import and export wrappers call it before the plugin opens the file. |
@@ -233,7 +234,7 @@ A wrapper that keeps a statistic between plugin calls holds it in a `tempname`
 scalar, not a global name.
 
 `partial_out_columns()` returns an error status, convergence status and iteration
-count. It has two solvers behind it:
+count. It has three solvers behind it:
 
 - **Coefficient space** (`src/hdfe/hdfe_coef*.c`, interface in `hdfe_coef.h`):
   two to eight categorical effects without slopes, when `S->maxiter` is at
@@ -280,9 +281,17 @@ count. It has two solvers behind it:
   however many levels there are. A column that reaches the rounding of its
   own size before the tolerance is solved
   again from its residuals (at most three rounds).
+- **Coefficient space with slopes** (`hdfe_coef_slope.inc`, included by
+  `hdfe_coef.c`): at least one heterogeneous slope and one categorical effect
+  on 50,000 rows or more, under the same iteration-limit and weight rules. The
+  categorical effect with the most levels is eliminated, together with a
+  centred slope on its own levels; conjugate gradients with the diagonal of
+  `S` solve for the other intercepts and slopes, up to 16 columns at once.
+  Each chunk of rows has its own level sums; when those would pass 256 MB with
+  fewer than six chunks, the row iteration takes over.
 - **Row space** (`hdfe_solver.c`): conjugate gradients on the symmetric
-  Kaczmarz sweep, reghdfe's default. It handles slopes, more than eight
-  effects, small iteration limits, every call of
+  Kaczmarz sweep, reghdfe's default. It handles slopes on fewer rows or
+  through a kept plan (`cppmlhdfe`), more than eight effects, small iteration limits, every call of
   `partial_out_columns_options()`, and weights whose positive values span more
   than `HDFE_COEF_WEIGHT_SPAN` (1e8). Small limits stay on the rows because
   reghdfe's `iterate()` counts its sweeps; tests pin `iterate(1)` as r(430)
@@ -380,7 +389,7 @@ Both solvers are deterministic across thread counts: sums run over fixed
 blocks that are combined in a fixed order. The coefficient-space module keeps
 no static data and allocates with `malloc`/`calloc`/`free` only, so bootstrap
 replicates may call it concurrently and the native harnesses can fail each of
-its allocations (`tests/c/hdfe/hdfe_coef.c`).
+its allocations (`tests/c/hdfe/hdfe_coef.c`, `tests/c/hdfe/hdfe_slopes.c`).
 `benchmarks/benchmark_hdfe_coef.c` times every method on
 synthetic designs without Stata and backs the thresholds in the source.
 
@@ -400,6 +409,14 @@ columns, the weights and N:
   `CTOOLS_KAHAN_BLOCK` rows an element is exactly `kahan_dot()` of its
   columns; beyond that the blocks are summed that way and added in
   double-double.
+
+The moment covariances of `civreghdfe` (`civreghdfe_omega.c`) follow the rule
+as well; two-way clusters are summed over the rows once, into the intersection
+clusters, whose sums give those of either variable. The robust first-stage F
+and the sandwich reuse the covariances that the Kleibergen-Paap and J
+statistics need, and fall back to a pass over the rows when a block is rank
+deficient or the sandwich would cancel more than four digits
+(`tests/c/estimators/iv_moments.c`).
 
 These functions return nothing: when their scratch allocation fails they
 compute the same sums column by column instead, without it. Kernels of

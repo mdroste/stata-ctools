@@ -525,6 +525,8 @@ program define _cegen_impl
     else if `: list fcn in f_row' {
         if inlist(trim(`"`args'"'), "_all", "*") local args "_all"
         unab src : `args', min(1)
+        * egen fallbacks get the user's variables, not the tempvars made later
+        local args "`src'"
         local nsrcvars : word count `src'
         local 0 `", `fopts'"'
         if "`fcn'" == "rowtotal" {
@@ -801,6 +803,8 @@ program define _cegen_impl
     else if "`fcn'" == "concat" {
         if inlist(trim(`"`args'"'), "_all", "*") local args "_all"
         unab src : `args', min(1)
+        * egen fallbacks get the user's variables, not the tempvars made later
+        local args "`src'"
         local 0 `", `fopts'"'
         syntax [, Punct(string) Decode MAXLength(string) Format(string)]
         if "`maxlength'" != "" {
@@ -1135,11 +1139,11 @@ program define _cegen_impl
     if `setlabel' label variable `dummy' `"`varlabel'"'
     if `"`varnote'"' != "" note `dummy' : `varnote'
 
-    if "`fcn'" == "group" & "`lname'" != "" {
-        if "`cegen_reps'" != "" {
-            mata: _cegen_group_label(st_local("src"), st_local("cegen_reps"), st_local("lname"), ///
-                `truncate', `unicode', `subnull')
-        }
+    * Like egen, attach no value label when no group was labeled (an empty
+    * sample or no variables)
+    if "`fcn'" == "group" & "`lname'" != "" & "`cegen_reps'" != "" & "`src'" != "" {
+        mata: _cegen_group_label(st_local("src"), st_local("cegen_reps"), st_local("lname"), ///
+            `truncate', `unicode', `subnull')
         capture label values `dummy' `lname'
     }
     if "`fcn'" == "cut" & "`label'" != "" {

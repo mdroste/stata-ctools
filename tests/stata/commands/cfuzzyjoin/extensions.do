@@ -75,5 +75,30 @@ foreach opts in "" "sim(cttest) score(cttest) weights(cttest)" {
     cf _all using `expected', all
 }
 test_pass "long strings and custom callbacks in joins retain complete result text"
+* the documented quoted tokenwrap form runs compiled, never through matchit
+capture program drop matchit
+program matchit
+    global CFJ_TEST_DELEGATED 1
+    exit 199
+end
+global CFJ_TEST_DELEGATED
+capture noisily {
+    clear
+    input str12 a str12 b
+    "john smith" "jon smyth"
+    "mary jones" "marie jonas"
+    end
+    foreach f in soundex nysiis_fk {
+        quietly cfuzzyjoin match a b, gen(q_`f') sim(tokenwrap, "`f'")
+        quietly cfuzzyjoin match a b, gen(u_`f') sim(tokenwrap, `f')
+        assert q_`f' == u_`f' & !missing(q_`f')
+    }
+    assert "$CFJ_TEST_DELEGATED" == ""
+}
+local rc = _rc
+capture program drop matchit
+global CFJ_TEST_DELEGATED
+if `rc' test_fail "quoted tokenwrap form uses the compiled method" "r(`rc')"
+else test_pass "quoted tokenwrap form uses the compiled method"
 print_summary "cfuzzyjoin extensions"
 global CTOOLS_TEST_COMPLETE "checks"

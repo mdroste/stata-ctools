@@ -40,5 +40,47 @@ capture noisily {
 }
 if _rc test_fail "A01/A08 merge promotion and type safety" "r(`=_rc')"
 else test_pass "A01/A08 merge promotion and type safety"
+* the r(106) messages name both storage types, as merge's do
+capture noisily {
+    tempfile u_x u_id log106
+    clear
+    set obs 2
+    gen float id = _n
+    gen str1 x = "a"
+    quietly save `u_x'
+    clear
+    set obs 2
+    gen str1 id = string(_n)
+    quietly save `u_id'
+    clear
+    set obs 2
+    gen float id = _n
+    gen float x = 1
+    capture log close _cm106
+    quietly log using `log106', text replace name(_cm106)
+    capture noisily cmerge 1:1 id using `u_x', noreport
+    local rc_x = _rc
+    capture noisily cmerge 1:1 id using `u_id', noreport
+    local rc_id = _rc
+    quietly log close _cm106
+    assert `rc_x' == 106 & `rc_id' == 106
+    local found_x 0
+    local found_id 0
+    tempname fh
+    file open `fh' using `log106', read text
+    file read `fh' line
+    while r(eof) == 0 {
+        if strpos(`"`macval(line)'"', "variable x is float in master but str1 in using data") local found_x 1
+        if strpos(`"`macval(line)'"', "key variable id is float in master but str1 in using data") local found_id 1
+        file read `fh' line
+    }
+    file close `fh'
+    assert `found_x' & `found_id'
+}
+if _rc {
+    capture log close _cm106
+    test_fail "r(106) messages name the storage types" "r(`=_rc')"
+}
+else test_pass "r(106) messages name the storage types"
 print_summary "types"
     global CTOOLS_TEST_COMPLETE "checks"

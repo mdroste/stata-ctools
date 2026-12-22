@@ -545,7 +545,15 @@ ST_retcode chdfe_main(const char *args)
         rc = result.status;
         if (rc)
         {
-            if (rc != 1) ctools_error("chdfe", "fixed effects did not converge");
+            if (rc == 430)
+                ctools_error("chdfe",
+                             "convergence not achieved in %d iterations; try increasing "
+                             "maxiter() or decreasing tol()",
+                             maxiter);
+            else if (rc == 920)
+                ctools_error_alloc("chdfe");
+            else if (rc != 1)
+                ctools_error("chdfe", "fixed-effect projection failed (error %d)", (int)rc);
             goto cleanup;
         }
         if (result.iterations > iterations)

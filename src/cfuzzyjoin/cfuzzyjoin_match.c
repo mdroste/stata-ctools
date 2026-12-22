@@ -526,6 +526,9 @@ typedef struct
     size_t n, cap;
 } block;
 
+/* scoring stop: more kept pairs than the plugin can return */
+#define CFJ_OVER_LIMIT (-1)
+
 static int block_push(block *b, uint32_t m, uint32_t u, double s)
 {
     if (b->n == b->cap)
@@ -726,9 +729,13 @@ ST_retcode cfj_match_using(const char *args)
     }
     if (!rc && nm && nu)
     {
+        /* per thread: acc, kscore, mark, touched and kept */
         int team = ctools_workspace_threads(threads, nblocks,
-                                            nu * (sizeof(double) + 2 * sizeof(uint32_t)));
+                                            nu * (2 * sizeof(double) + 2 * sizeof(uint32_t) +
+                                                  sizeof(uint64_t)));
         atomic_int failed = 0;
+        /* pairs kept so far: stop as soon as the output cannot fit */
+        atomic_uint_fast64_t pushed = 0;
         const cfj_profile *pm = &prof[0];
 #pragma omp parallel num_threads(team) if (team > 1) reduction(+ : space)
         {
@@ -795,6 +802,13 @@ ST_retcode cfj_match_using(const char *args)
                             nk++;
                         }
                     }
+                    if (nk && !cfj_rows_fit(atomic_fetch_add_explicit(&pushed, (uint64_t)nk,
+                                                                      memory_order_relaxed) +
+                                            (uint64_t)nk))
+                    {
+                        atomic_store(&failed, CFJ_OVER_LIMIT);
+                        break;
+                    }
                     sort_u64(kept, nk);
                     for (size_t q = 0; q < nk; q++)
                     {
@@ -813,7 +827,14 @@ ST_retcode cfj_match_using(const char *args)
             free(kept);
             free(kscore);
         }
-        rc = atomic_load(&failed);
+        const int f = atomic_load(&failed);
+        if (f == CFJ_OVER_LIMIT)
+        {
+            SF_error("cfuzzyjoin match: output exceeds the plugin observation limit\n");
+            rc = STATA_ERR_MEMORY;
+        }
+        else
+            rc = (stata_retcode)f;
     }
     const double t3 = ctools_timer_seconds();
 

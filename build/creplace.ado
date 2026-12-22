@@ -190,7 +190,19 @@ program define creplace, byable(onecall)
     if _rc | "`ctools_plugin_protocol'" != "`__ado_protocol'" {
         _ctools_load
     }
-    nobreak plugin call ctools_plugin `__cr_vars' `in', "creplace"
+    local __cr_partial 0
+    * SPI stores do not set c(changed); mark it as replace does, also after a
+    * write-phase error that may have left some rows updated.
+    nobreak {
+        capture noisily plugin call ctools_plugin `__cr_vars' `in', "creplace"
+        local __cr_rc = _rc
+        if `__cr_changes' > 0 | "`__cr_partial'" == "1" {
+            mata: st_updata(1)
+        }
+    }
+    if `__cr_rc' {
+        exit `__cr_rc'
+    }
     if !`__cr_done' {
         version `caller': replace `original'
         exit

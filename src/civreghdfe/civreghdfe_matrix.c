@@ -100,68 +100,80 @@ ST_double civreghdfe_kernel_weight(ST_int kernel_type, ST_int j, ST_double bw)
 }
 
 /*
-    Jacobi eigenvalue algorithm for symmetric matrices.
+    Cyclic Jacobi on the symmetric K x K matrix D (column-major, overwritten
+    with its eigenvalues on the diagonal); eigenvectors accumulate in the
+    columns of V when V is not NULL. Each rotation zeroes its pair exactly and
+    negligible pairs are set to zero, so a sweep without a rotation means
+    convergence. Returns 0, or 1 if 60 sweeps did not converge (or the matrix
+    is not finite). A cap on the total number of rotations, as in the former
+    classical Jacobi, stops early for K >= 8 and gives wrong LIML lambdas.
 */
-ST_double civreghdfe_jacobi_eigenvalues(const ST_double *A, ST_int K, ST_double *eigenvalues)
+static int civ_cyclic_jacobi(ST_double *D, ST_int K, ST_double *V)
 {
-    const ST_int max_iter = 100;
-    const ST_double tol = 1e-12;
-    ST_int iter, p, q, i;
-
-    /* Work with a copy */
-    ST_double *D = (ST_double *)malloc((size_t)K * K * sizeof(ST_double));
-    if (!D) {
-        /* NaN on allocation failure: 1 would pass as LIML's lambda (2SLS) */
-        if (eigenvalues) {
-            for (i = 0; i < K; i++) eigenvalues[i] = NAN;
-        }
-        return NAN;
+    if (V) {
+        memset(V, 0, (size_t)K * K * sizeof(ST_double));
+        for (ST_int i = 0; i < K; i++) V[(size_t)i * K + i] = 1.0;
     }
-    memcpy(D, A, (size_t)K * K * sizeof(ST_double));
-
-    for (iter = 0; iter < max_iter; iter++) {
-        /* Find largest off-diagonal element */
-        ST_double max_off = 0.0;
-        p = 0; q = 1;
-        for (i = 0; i < K; i++) {
-            for (ST_int j = i + 1; j < K; j++) {
-                ST_double val = fabs(D[j * K + i]);
-                if (val > max_off) {
-                    max_off = val;
-                    p = i;
-                    q = j;
+    for (ST_int i = 0; i < K * K; i++) {
+        if (!isfinite(D[i])) return 1;
+    }
+    for (ST_int sweep = 0; sweep < 60; sweep++) {
+        int rotated = 0;
+        for (ST_int p = 0; p < K - 1; p++) {
+            for (ST_int q = p + 1; q < K; q++) {
+                ST_double apq = D[(size_t)q * K + p];
+                if (apq == 0.0) continue;
+                ST_double app = D[(size_t)p * K + p], aqq = D[(size_t)q * K + q];
+                ST_double g = 100.0 * fabs(apq);
+                if (fabs(app) + g == fabs(app) && fabs(aqq) + g == fabs(aqq)) {
+                    D[(size_t)q * K + p] = D[(size_t)p * K + q] = 0.0;
+                    continue;
+                }
+                rotated = 1;
+                ST_double theta = (aqq - app) / (2.0 * apq);
+                ST_double t = (theta >= 0.0 ? 1.0 : -1.0) /
+                              (fabs(theta) + sqrt(theta * theta + 1.0));
+                ST_double c = 1.0 / sqrt(t * t + 1.0), s = t * c;
+                for (ST_int k = 0; k < K; k++) {
+                    if (k == p || k == q) continue;
+                    ST_double dkp = D[(size_t)p * K + k], dkq = D[(size_t)q * K + k];
+                    ST_double np = c * dkp - s * dkq, nq = s * dkp + c * dkq;
+                    D[(size_t)p * K + k] = D[(size_t)k * K + p] = np;
+                    D[(size_t)q * K + k] = D[(size_t)k * K + q] = nq;
+                }
+                D[(size_t)p * K + p] = app - t * apq;
+                D[(size_t)q * K + q] = aqq + t * apq;
+                D[(size_t)q * K + p] = D[(size_t)p * K + q] = 0.0;
+                if (V) {
+                    for (ST_int k = 0; k < K; k++) {
+                        ST_double vkp = V[(size_t)p * K + k], vkq = V[(size_t)q * K + k];
+                        V[(size_t)p * K + k] = c * vkp - s * vkq;
+                        V[(size_t)q * K + k] = s * vkp + c * vkq;
+                    }
                 }
             }
         }
+        if (!rotated) return 0;
+    }
+    return 1;
+}
 
-        /* Check convergence */
-        if (max_off < tol) break;
-
-        /* Compute rotation */
-        ST_double app = D[p * K + p];
-        ST_double aqq = D[q * K + q];
-        ST_double apq = D[q * K + p];
-
-        ST_double theta = 0.5 * atan2(2.0 * apq, aqq - app);
-        ST_double c = cos(theta);
-        ST_double s = sin(theta);
-
-        /* Apply rotation */
-        for (i = 0; i < K; i++) {
-            if (i != p && i != q) {
-                ST_double dip = D[p * K + i];
-                ST_double diq = D[q * K + i];
-                D[p * K + i] = c * dip - s * diq;
-                D[i * K + p] = D[p * K + i];
-                D[q * K + i] = s * dip + c * diq;
-                D[i * K + q] = D[q * K + i];
-            }
+/*
+    Eigenvalues of a symmetric matrix (ascending in eigenvalues when given);
+    returns the minimum, or NaN on allocation failure or non-convergence.
+*/
+ST_double civreghdfe_jacobi_eigenvalues(const ST_double *A, ST_int K, ST_double *eigenvalues)
+{
+    ST_int i;
+    ST_double *D = (K > 0) ? (ST_double *)malloc((size_t)K * K * sizeof(ST_double)) : NULL;
+    if (D) memcpy(D, A, (size_t)K * K * sizeof(ST_double));
+    if (!D || civ_cyclic_jacobi(D, K, NULL) != 0) {
+        /* NaN, never 1, which would pass as LIML's lambda (2SLS) */
+        if (eigenvalues) {
+            for (i = 0; i < K; i++) eigenvalues[i] = NAN;
         }
-
-        D[p * K + p] = c * c * app - 2 * s * c * apq + s * s * aqq;
-        D[q * K + q] = s * s * app + 2 * s * c * apq + c * c * aqq;
-        D[q * K + p] = 0.0;
-        D[p * K + q] = 0.0;
+        free(D);
+        return NAN;
     }
 
     /* Extract eigenvalues (diagonal elements) */
@@ -170,7 +182,7 @@ ST_double civreghdfe_jacobi_eigenvalues(const ST_double *A, ST_int K, ST_double 
         for (i = 0; i < K; i++) {
             eigenvalues[i] = D[i * K + i];
         }
-        /* Sort eigenvalues in ascending order (simple bubble sort for small K) */
+        /* Sort eigenvalues in ascending order (simple exchange sort for small K) */
         for (i = 0; i < K - 1; i++) {
             for (ST_int j = i + 1; j < K; j++) {
                 if (eigenvalues[j] < eigenvalues[i]) {
@@ -203,12 +215,12 @@ static ST_double civreghdfe_jacobi_min_eigenvalue(const ST_double *A, ST_int K)
 
 /*
     Compute matrix square root inverse: M^(-1/2)
+    Returns 0, -1 if M is not positive definite, -2 on allocation failure or
+    non-convergence of the eigen-decomposition.
 */
 ST_int civreghdfe_matpowersym_neg_half(const ST_double *M, ST_int K, ST_double *Minv_sqrt)
 {
-    const ST_int max_iter = 100;
-    const ST_double tol = 1e-12;
-    ST_int iter, p, q, i, j;
+    ST_int i, j;
 
     /* Work matrices */
     ST_double *D = (ST_double *)malloc((size_t)K * K * sizeof(ST_double));
@@ -221,62 +233,14 @@ ST_int civreghdfe_matpowersym_neg_half(const ST_double *M, ST_int K, ST_double *
 
     memcpy(D, M, (size_t)K * K * sizeof(ST_double));
 
-    /* Initialize V as identity */
-    memset(V, 0, (size_t)K * K * sizeof(ST_double));
-    for (i = 0; i < K; i++) V[i * K + i] = 1.0;
-
-    /* Jacobi iteration to diagonalize D, accumulate eigenvectors in V */
-    for (iter = 0; iter < max_iter; iter++) {
-        ST_double max_off = 0.0;
-        p = 0; q = 1;
-        for (i = 0; i < K; i++) {
-            for (j = i + 1; j < K; j++) {
-                ST_double val = fabs(D[j * K + i]);
-                if (val > max_off) {
-                    max_off = val;
-                    p = i;
-                    q = j;
-                }
-            }
-        }
-
-        if (max_off < tol) break;
-
-        ST_double app = D[p * K + p];
-        ST_double aqq = D[q * K + q];
-        ST_double apq = D[q * K + p];
-
-        ST_double theta = 0.5 * atan2(2.0 * apq, aqq - app);
-        ST_double c = cos(theta);
-        ST_double s = sin(theta);
-
-        /* Apply rotation to D */
-        for (i = 0; i < K; i++) {
-            if (i != p && i != q) {
-                ST_double dip = D[p * K + i];
-                ST_double diq = D[q * K + i];
-                D[p * K + i] = c * dip - s * diq;
-                D[i * K + p] = D[p * K + i];
-                D[q * K + i] = s * dip + c * diq;
-                D[i * K + q] = D[q * K + i];
-            }
-        }
-        D[p * K + p] = c * c * app - 2 * s * c * apq + s * s * aqq;
-        D[q * K + q] = s * s * app + 2 * s * c * apq + c * c * aqq;
-        D[q * K + p] = 0.0;
-        D[p * K + q] = 0.0;
-
-        /* Apply rotation to V */
-        for (i = 0; i < K; i++) {
-            ST_double vip = V[p * K + i];
-            ST_double viq = V[q * K + i];
-            V[p * K + i] = c * vip - s * viq;
-            V[q * K + i] = s * vip + c * viq;
-        }
+    /* Diagonalize D, accumulate eigenvectors in V */
+    if (civ_cyclic_jacobi(D, K, V) != 0) {
+        free(D); free(V);
+        return -2;  /* Not converged */
     }
 
     /* Compute V * diag(1/sqrt(eigenvalues)) * V' */
-    ST_double *VD = (ST_double *)malloc(K * K * sizeof(ST_double));
+    ST_double *VD = (ST_double *)malloc((size_t)K * K * sizeof(ST_double));
     if (!VD) {
         free(D); free(V);
         return -2;  /* Allocation failure */

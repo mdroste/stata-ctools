@@ -1279,6 +1279,18 @@ static void *cimport_parse_chunk_parallel(void *arg) {
                     (uint64_t)(ptr - ctx->file_data), (uint64_t)(next_row - ctx->file_data));
                 if (builder.rows == builder.capacity) caching = cimport_flush_cache(ctx, chunk, &builder);
             }
+            /* Without a header, keep line 1's fields as rows[0]: the
+             * mean-width rule in cimport_infer_column_types reads them. */
+            if (!ctx->has_header && task->chunk_id == 0 && chunk->num_rows == 0) {
+                CImportParsedRow *row = ctools_arena_alloc(&chunk->arena, cimport_row_size(num_fields));
+                if (!row || !cimport_fill_row(row, field_buf, num_fields)) {
+                    atomic_store(&ctx->error_code, 920);
+                    break;
+                }
+                uint64_t *values = cimport_row_values(row);
+                for (int f = 0; f < num_fields; f++) values[f] = CIMPORT_NO_VALUE;
+                chunk->rows[0] = row;
+            }
         } else {
             CImportParsedRow *row = ctools_arena_alloc(&chunk->arena, cimport_row_size(num_fields));
             if (!row || !cimport_fill_row(row, field_buf, num_fields)) {
@@ -1405,7 +1417,12 @@ static CImportContext *cimport_parse_csv(const char *filename, char delimiter, b
     SF_macro_use("___cimport_decimalseparator",locale_decimal,sizeof(locale_decimal)-1);
     SF_macro_use("___cimport_groupseparator",locale_group,sizeof(locale_group)-1);
     int locale_rc=cimport_configure_locale(locale,locale_decimal,locale_group);
-    if(locale_rc) {g_cimport_parse_status=locale_rc;free(ctx);free(force_numeric_cols);free(force_string_cols);return NULL;}
+    if(locale_rc) {
+        /* native's message for a parselocale() it does not know */
+        char msg[200];
+        snprintf(msg, sizeof(msg), "unsupported locale %s\n", locale);
+        cimport_display_error(msg);
+        g_cimport_parse_status=locale_rc;free(ctx);free(force_numeric_cols);free(force_string_cols);return NULL;}
 
     ctx->delimiter = delimiter;
     ctx->quote_char = '"';
@@ -2888,6 +2905,14 @@ static ST_retcode cimport_do_load(const char *filename, char delimiter, bool has
         cimport_release_cached_source(ctx);
     }
     /* else: used_cache — force lists already set during scan, reuse them */
+    else if (!cimport_source_unchanged(ctx)) {
+        /* The scan's mapping would read a rewritten (or, if truncated,
+         * faulting) file. */
+        snprintf(msg, sizeof(msg), "file %s changed while it was being imported\n", filename);
+        cimport_display_error(msg);
+        cimport_clear_cached_context();
+        return 692;
+    }
 
     if (!ctx->cache_ready) {
         /* Switch from MADV_SEQUENTIAL to MADV_NORMAL before multi-threaded

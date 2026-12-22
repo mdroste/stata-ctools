@@ -329,5 +329,48 @@ foreach kind in global local {
     erase `"`expanded'"'
 }
 macro drop CTOOLS_AUDIT_PATH
+
+* A rollback after widening a string by() key restores its type and format
+clear
+set obs 3
+generate str5 g = "a"
+generate double t = _n
+tempfile jn_using
+save `jn_using'
+clear
+set obs 3
+generate str2 g = "a"
+format g %-2s
+generate double t = _n
+global CTOOLS_crangejoin_fault widen
+capture crangejoin t 0 0 using `jn_using', by(g)
+local rc = _rc
+global CTOOLS_crangejoin_fault
+if `rc' == 1 & "`: type g'" == "str2" & "`: format g'" == "%-2s" & _N == 3 ///
+    test_pass "[rollback] widened string by() keeps its format"
+else test_fail "[rollback] widened string by() keeps its format" ///
+    "rc=`rc', type `: type g', format `: format g', N=`=_N'"
+
+* Error codes follow rangejoin: string master key, empty master with a
+* malformed interval, all-missing using key
+sysuse auto, clear
+tempfile jn_auto
+save `jn_auto'
+test_error_match, stata_cmd(rangejoin make 0 1 using `jn_auto') ///
+    ctools_cmd(crangejoin make 0 1 using `jn_auto') testname("crangejoin string master key")
+clear
+set obs 0
+generate double t = .
+test_error_match, stata_cmd(rangejoin t a b c using `jn_auto') ///
+    ctools_cmd(crangejoin t a b c using `jn_auto') testname("crangejoin empty master, malformed interval")
+clear
+set obs 3
+generate double k = .
+tempfile jn_miss
+save `jn_miss'
+replace k = _n
+test_error_match, stata_cmd(rangejoin k 0 1 using `jn_miss') ///
+    ctools_cmd(crangejoin k 0 1 using `jn_miss') testname("crangejoin all-missing using key")
+
 print_summary "crangejoin"
 global CTOOLS_TEST_COMPLETE "checks"

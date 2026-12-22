@@ -257,6 +257,55 @@ generate double yfit = 2 + 3 * x1 - x2
 _cr_same yfit x1 x2, testname("perfect fit")
 
 * -------------------------------------------------------------------------
+* hc2/hc3 with a leverage-one row (a singleton factor level): regress gives
+* the row no contribution instead of dividing by 1 - h = 0
+* -------------------------------------------------------------------------
+sysuse auto, clear
+generate g = rep78
+replace g = 9 in 1
+_cr_same price mpg weight i.g, opts(vce(hc2)) testname("hc2, singleton factor level")
+* hc3: regress's own variance of the singleton level (and with it e(rank),
+* which counts that noise as a full-rank V) is rounding noise from that row,
+* so compare the coefficients and the variance of the terms the other rows
+* identify
+quietly regress price mpg weight i.g, vce(hc3)
+matrix ref_b = e(b)
+local ref_rank = e(rank)
+local terms mpg weight 3.g
+forvalues j = 1/3 {
+    local ref_se`j' = _se[`: word `j' of `terms'']
+}
+quietly cregress price mpg weight i.g, vce(hc3)
+* written as two-sided bounds so a NaN fails each comparison
+local ok = mreldif(e(b), ref_b) < 1e-7 & e(rank) > 0 & _se[9.g] > 0 & _se[9.g] < .
+forvalues j = 1/3 {
+    local se = _se[`: word `j' of `terms'']
+    local ok = `ok' & `se' > (1 - 1e-7) * `ref_se`j'' & `se' < (1 + 1e-7) * `ref_se`j''
+}
+if `ok' test_pass "hc3, singleton factor level"
+else test_fail "hc3, singleton factor level" "rank `=e(rank)' against `ref_rank', se(mpg) `=_se[mpg]' against `ref_se1'"
+
+* -------------------------------------------------------------------------
+* absorb() with between-group variation far above the residual: areg floors
+* rss at 0 but its robust and cluster covariances use the actual residuals
+* -------------------------------------------------------------------------
+clear
+set obs 1000
+set seed 1
+generate g = ceil(_n / 10)
+generate x = rnormal()
+generate double y = 1e8 * g + x + rnormal()
+foreach v in "" "vce(robust)" "vce(cluster g)" {
+    quietly areg y x, absorb(g) `v'
+    local ref_se = _se[x]
+    local ref_rss = e(rss)
+    quietly cregress y x, absorb(g) `v'
+    if reldif(_se[x], `ref_se') < 1e-7 & reldif(e(rss), `ref_rss') < 1e-7 ///
+        test_pass "absorb() perfect-fit floor `v'"
+    else test_fail "absorb() perfect-fit floor `v'" "se `=_se[x]' against `ref_se', rss `=e(rss)' against `ref_rss'"
+}
+
+* -------------------------------------------------------------------------
 * depname() and level()
 * -------------------------------------------------------------------------
 sysuse auto, clear

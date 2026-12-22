@@ -229,15 +229,16 @@ program define _cbinscatter_impl, eclass
         exit 198
     }
     if "`genxq'" != "" confirm new variable `genxq'
+    * As binscatter: nquantiles() cannot be combined with xq() or discrete
+    if `nquantiles' != 20 & "`xq'`discrete'" != "" {
+        di as error "Cannot specify nquantiles in combination with discrete or an xq variable."
+        exit 198
+    }
     if "`xq'" != "" {
         * As binscatter checks it, over every observation
         capture assert `xq' == int(`xq') & `xq' > 0
         if _rc {
             di as error "xq() must contain only positive integers."
-            exit 198
-        }
-        if `nquantiles' != 20 {
-            di as error "Cannot specify nquantiles in combination with discrete or an xq variable."
             exit 198
         }
         * (once for several y: _cbinscatter_multi sets the global after the first)
@@ -1562,6 +1563,16 @@ program define _cbinscatter_multi, eclass
         }
     }
 
+    * As for one y: with nograph the twoway options are still checked
+    if "`nograph'" != "" {
+        local check_gropts `"`options'"'
+        if `"`title'"' != "" local check_gropts `"`check_gropts' title(`title')"'
+        if `"`ytitle'"' != "" local check_gropts `"`check_gropts' ytitle(`ytitle')"'
+        if `"`xtitle'"' != "" local check_gropts `"`check_gropts' xtitle(`xtitle')"'
+        if `"`legend'"' != "" local check_gropts `"`check_gropts' legend(`legend')"'
+        _cbinscatter_check_gropts, `check_gropts'
+    }
+
     local copts nquantiles(`nquantiles') `discrete' `reportreg' `verbose' `method' `threads'
     if "`linetype'" != "" local copts `copts' linetype(`linetype')
     local copts `copts' `medians' `addmean' `fastxtile'
@@ -1640,7 +1651,8 @@ program define _cbinscatter_multi, eclass
         local N = e(N)
         local ngroups = e(num_groups)
         local nq = e(nquantiles)
-        local ltype `e(linetype)'
+        * Classified case-insensitively, as the single-y path does
+        local ltype = lower("`e(linetype)'")
         local lt_num = cond(inlist("`ltype'", "none", "n", "connect"), 0, ///
             cond(inlist("`ltype'", "quadratic", "qfit"), 2, cond("`ltype'" == "cubic", 3, 1)))
         if "`rd'" != "" {
@@ -1695,17 +1707,23 @@ program define _cbinscatter_multi, eclass
                 local coords
                 local xmin = .
                 local xmax = .
+                * mlabels(): the ith word labels every marker of the ith series
+                local marker_label
+                if `"`mlabels'"' != "" {
+                    local marker_label : word `c' of `mlabels'
+                    if `"`marker_label'"' != "" local marker_label `""`marker_label'""'
+                }
                 forval r = 1/`=rowsof(`bins`j'')' {
                     if `bins`j''[`r', 1] != `g' continue
                     local yv = `bins`j''[`r', 4]
                     local xv = `bins`j''[`r', 3]
                     if missing(`yv', `xv') continue
-                    local coords `coords' `yv' `xv'
+                    local coords `"`coords' `yv' `xv' `marker_label'"'
                     * The line runs from the first bin's x to the last's
                     if missing(`xmin') local xmin = `xv'
                     local xmax = `xv'
                 }
-                if "`coords'" == "" continue
+                if `"`coords'"' == "" continue
                 local ++series
                 local mc : word `c' of `mcolors'
                 local lc : word `c' of `lcolors'

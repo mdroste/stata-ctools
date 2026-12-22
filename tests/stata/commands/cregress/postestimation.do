@@ -145,5 +145,70 @@ capture quietly suest a b
 if _rc test_pass "suest refuses cregress results"
 else test_fail "suest refuses cregress results" "accepted"
 
+* predict with no statistic: x*e(b) on the current data, as regress, also
+* after a regressor changed and out of sample
+sysuse auto, clear
+quietly regress price mpg weight
+quietly replace mpg = mpg + 10
+quietly predict double ref_d
+quietly replace mpg = mpg - 10
+quietly cregress price mpg weight
+quietly replace mpg = mpg + 10
+quietly predict double cand_d
+quietly predict double cand_xb, xb
+local lbl : variable label cand_d
+quietly count if reldif(ref_d, cand_d) > 1e-9 | reldif(cand_d, cand_xb) > 1e-12
+if r(N) == 0 & "`lbl'" == "Fitted values" test_pass "predict default: xb on changed data"
+else test_fail "predict default: xb on changed data" "`r(N)' rows differ, label `lbl'"
+sysuse auto, clear
+quietly cregress price mpg weight
+sysuse auto, clear
+capture quietly predict double cand_o
+local crc = _rc
+if !`crc' {
+    quietly predict double cand_ox, xb
+    quietly count if reldif(cand_ox, cand_o) > 1e-12
+    if r(N) == 0 test_pass "predict default: out of sample"
+    else test_fail "predict default: out of sample" "`r(N)' rows differ"
+}
+else test_fail "predict default: out of sample" "rc `crc'"
+
+* replay of results routed to regress and areg
+sysuse auto, clear
+foreach spec in "price mpg, compat(regress)" "price mpg, absorb(rep78) vce(hc2)" {
+    quietly cregress `spec'
+    capture quietly cregress
+    if !_rc test_pass "replay after cregress `spec'"
+    else test_fail "replay after cregress `spec'" "rc `=_rc'"
+}
+quietly regress price mpg
+capture quietly cregress
+if _rc == 301 test_pass "replay after regress itself: r(301)"
+else test_fail "replay after regress itself: r(301)" "rc `=_rc'"
+
+* estat's time-series subcommands, as after regress
+clear
+set obs 60
+generate t = _n
+tsset t
+generate x = rnormal()
+generate y = x + rnormal()
+quietly replace y = y + 0.5 * L.y if t > 1
+foreach sub in dwatson durbinalt bgodfrey archlm {
+    quietly regress y x
+    capture quietly estat `sub'
+    local rrc = _rc
+    local ref_v = cond("`sub'" == "dwatson", r(dw), .)
+    if "`sub'" == "bgodfrey" matrix ref_m = r(chi2)
+    quietly cregress y x
+    capture quietly estat `sub'
+    local crc = _rc
+    local cand_v = cond("`sub'" == "dwatson", r(dw), .)
+    local ok = (`crc' == `rrc') & reldif(`ref_v', `cand_v') < 1e-9
+    if "`sub'" == "bgodfrey" & !`crc' local ok = `ok' & mreldif(r(chi2), ref_m) < 1e-9
+    if `ok' & !`crc' test_pass "estat `sub'"
+    else test_fail "estat `sub'" "rc `crc' against `rrc'"
+}
+
 print_summary "cregress postestimation"
 global CTOOLS_TEST_COMPLETE "checks"

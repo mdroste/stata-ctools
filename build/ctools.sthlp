@@ -21,7 +21,7 @@
 {p 8 17 2}
 {cmdab:ctools}
 [{cmd:,} {opt version} {opt env:ironment_check}
-{opt thr:eads(#|default)} [{opt perm:anently}] {opt verbose}]
+{opt thr:eads(#|default)} [{opt perm:anently}] {opt ex:act(on|off)} {opt verbose}]
 
 {p 8 17 2}
 {cmdab:ctools}{cmd:,}
@@ -76,6 +76,16 @@ Plugins are included for macOS (ARM and Intel), Windows, and Linux.
 future Stata sessions, or with {opt threads(default)} removes the saved
 setting. The per-user settings file survives updates and reinstalls of
 ctools. Use {cmd:ctools, environment_check} to see its location.
+
+{phang}
+{opt exact(on|off)} sets how {help cgenerate} computes {cmd:exp()}, {cmd:ln()},
+{cmd:sin()} and the other C-library functions for the session, in the global
+macro {cmd:CTOOLS_EXACT}. {cmd:exact(on)} uses the functions Stata itself
+calls, for {cmd:generate}'s results bit for bit, as {cmd:cgenerate}'s
+{opt exact} option does; {cmd:exact(off)}, the default, uses ctools' faster
+routines, within 2 units in the last place. To keep {cmd:exact(on)} in every
+session, add {cmd:global CTOOLS_EXACT on} to your {help profile}.
+{opt environment_check} reports the setting, also in {cmd:r(math)}.
 
 {phang}
 {opt update} checks GitHub for the latest release, excluding drafts and
@@ -162,6 +172,7 @@ following results, as does {cmd:ctools, environment_check}.
 {synopt:{cmd:r(threads_session)}}session setting{p_end}
 {synopt:{cmd:r(threads_saved)}}saved per-user setting{p_end}
 {synopt:{cmd:r(threads_file)}}path to the settings file{p_end}
+{synopt:{cmd:r(math)}}{help cgenerate} math mode: {cmd:fast} or {cmd:exact}{p_end}
 {synoptline}
 {p2colreset}{...}
 
@@ -2740,6 +2751,16 @@ BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
 ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+fdlibm (algorithms and coefficients adapted in src/ctools_fastmath.c and
+src/ctools_fastmath_kernels.inc: e_log.c, s_atan.c, e_atan2.c)
+
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
 
 DuckDB 2.0.1 C API header (src/vendor/duckdb/duckdb.h), used by csql
 https://github.com/duckdb/duckdb/tree/v2.0.1

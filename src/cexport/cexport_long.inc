@@ -28,22 +28,33 @@ static ST_retcode export_long_stream(size_t nobs, char *header, size_t header_le
     bool opened = false;
     ST_retcode rc = 920;
     size_t offset = 0;
-    if (!tasks || !writes || !buffers || !sizes || !row_bytes || !g_ctx.long_values) goto done;
+    char msg[512];
+    if (!tasks || !writes || !buffers || !sizes || !row_bytes || !g_ctx.long_values) goto no_memory;
     for (size_t j = 0; j < g_ctx.nvars; j++) {
         if (g_ctx.is_string[j] != 2) continue;
         g_ctx.long_values[j] = ctools_safe_malloc2(capacity, sizeof(cexport_text_span));
-        if (!g_ctx.long_values[j]) goto done;
+        if (!g_ctx.long_values[j]) goto no_memory;
     }
     for (size_t w = 0; w < workers; w++) {
         sizes[w] = (size_t)1 << 20;
         if (sizes[w] < row_reserve_bytes()) sizes[w] = row_reserve_bytes();
         buffers[w] = malloc(sizes[w]);
-        if (!buffers[w]) goto done;
+        if (!buffers[w]) goto no_memory;
     }
     rc = 603;
-    if (cexport_io_open(&file, g_ctx.filename, CEXPORT_IO_PWRITE, g_ctx.io_flags)) goto done;
+    if (cexport_io_open(&file, g_ctx.filename, CEXPORT_IO_PWRITE, g_ctx.io_flags)) {
+        snprintf(msg, sizeof(msg), "cexport: cannot open file '%s': %s\n",
+                 g_ctx.filename, file.error_message);
+        SF_error(msg);
+        goto done;
+    }
     opened = true;
-    if (header_len && cexport_io_write_at(&file, header, header_len, 0) != (ssize_t)header_len) goto done;
+    if (header_len && cexport_io_write_at(&file, header, header_len, 0) != (ssize_t)header_len) {
+        snprintf(msg, sizeof(msg), "cexport: failed to write header: %s\n", file.error_message);
+        SF_error(msg);
+        rc = 693;
+        goto done;
+    }
     offset = header_len;
     rc = 0;
     for (size_t tile = 0; tile < nobs && !rc; ) {
@@ -110,11 +121,20 @@ static ST_retcode export_long_stream(size_t nobs, char *header, size_t header_le
                 offset += len;
                 wave_bytes += len;
             }
-            if (!rc && cexport_io_write_batch(&file, writes, count) != (ssize_t)wave_bytes) rc = 693;
+            if (!rc && cexport_io_write_batch(&file, writes, count) != (ssize_t)wave_bytes) {
+                snprintf(msg, sizeof(msg), "cexport: write error during parallel I/O: %s\n",
+                         file.error_message);
+                SF_error(msg);
+                rc = 693;
+            }
             first += rows;
         }
         tile += prepared;
     }
+    goto done;
+no_memory:
+    SF_error("cexport: insufficient memory\n");
+    rc = 920;
     goto done;
 read_error:
     if (rc != 1) {

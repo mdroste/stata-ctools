@@ -188,6 +188,10 @@ typedef struct {
     ST_double *X;             /* Regressors (N x K), constant is last column - contiguous copy */
     ST_double *x_shift;       /* Original origins of normalized design columns */
     int *x_exponent;          /* X_original = x_shift + 2^x_exponent X */
+    int vce_unshifted;        /* 1: V is in the scaled but unshifted basis
+                                 (cqreg_compute_vce redid a singular sandwich
+                                 there, as qreg's g-inverse), so restoring
+                                 units applies only the scaling to V */
     ST_double *weights;       /* Observation weights (N), NULL if unweighted */
     void *obs_map;            /* The loader's 1-based Stata observation of
                                  row i (perm_idx_t, N), NULL for rows 1..N;

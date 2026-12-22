@@ -663,6 +663,13 @@ ST_retcode ctools_async_run(ctools_async_fn fn, void *arg, int *started)
      * job has returned meanwhile */
     if (atomic_load(&phase) == ASYNC_DETACHED)
     {
+        /* a Break latched before the detach would be lost with this call's
+         * latch: stop the job now and report the Break */
+        if (ctools_cancel_requested())
+        {
+            ctools_async_drop();
+            return 1;
+        }
         *started = 1;
         return 0;
     }

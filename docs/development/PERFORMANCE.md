@@ -88,12 +88,92 @@ below -709 and missing above 709, `log10(x)` is `ln(x)/ln(10)`, and `x^y`
 multiplies term by term for integer exponents up to 64 in magnitude (by
 `1/x` for negative ones) and is `exp(y*ln|x|)` otherwise. `sum()` adds its
 terms in observation order. Arithmetic keeps finite results beyond missing,
-as Stata does; powers turn them into missing. Functions whose results
-differed from the C library in the last bit (`normal()`, trigonometric
-functions) are not in the grammar. `tests/c/commands/cgenerate_kernels.c`
+as Stata does; powers turn them into missing. `sin()`/`cos()` are the
+library's for |x| <= 1e18, `sinh()`/`cosh()` are missing below -709 and
+for results at or beyond missing, `ln1p(x)` is `log1p(x)`, `ln1m(x)` is
+`log1p(-x)`, `invcloglog(x)` is `1 - exp(-exp(x))` with Stata's `exp()`;
+these matched the C library on 400,000 random arguments. Functions whose
+results differed from the C library in the last bit (`normal()`, `tan()`,
+`asin()`, `acos()`, `tanh()`, the inverse hyperbolic functions, `lngamma()`,
+`cloglog()`) are not in the grammar. Library calls go through
+`src/ctools_stata_math.h`: Stata's macOS binary imports `exp`, `log`,
+`expm1`, `log1p`, `sin`, `cos`, `atan`, `atan2`, `sinh` and `cosh` from the
+system library, so on Linux the plugin accepts a function only when Stata's
+executable imports it from libm (its undefined dynamic symbols), and on
+Windows calls the address in Stata's import table for the Microsoft C
+runtime. `tests/c/commands/cgenerate_kernels.c`
 pins these values without Stata; `tests/stata/commands/cgenerate/numerics.do`
 compares each function with `generate` bit for bit, including the sign of
-zero.
+zero. This is exact mode (`cgenerate ..., exact`, or `ctools, exact(on)`,
+which sets the global `CTOOLS_EXACT`).
+
+In the default fast mode, `exp()`, `ln()`, `log10()`, `logit()`, `invlogit()`,
+`sin()`, `cos()`, `atan()`, `atan2()`, `sinh()`, `cosh()`, `ln1p()`, `ln1m()` and
+`expm1()` run through `src/ctools_fastmath.c` instead, on whole tiles. The C
+library branches on the argument's sign and range. On mixed-sign data those
+branches mispredict: Apple's `exp` costs 4.8 ns on N(0,1) arguments but 1.5 ns on
+U(0,1), and `atan` costs 10 ns. The kernels have no data-dependent branches and
+work on 2 doubles (NEON, SSE2) or 4 (AVX2, chosen at run time on x86). They do
+not use fused multiply-add, because the x86 builds target baseline x86-64.
+Every platform and lane width therefore gives the same bits:
+`tests/c/commands/cgenerate_kernels.c` pins a hash of their outputs, and
+arm64, x86 SSE2 and x86 AVX2 builds reproduce it.
+
+The kernels are written once in `ctools_fastmath_kernels.inc` with GCC/clang
+vector extensions. GCC, which builds the Linux and Windows plugins,
+auto-vectorized none of them as plain scalar code.
+
+The algorithms:
+
+- `exp` uses a 128-entry table of 2^(i/128) with tails and a degree-5
+  polynomial (ARM's optimized-routines design; the table comes from
+  `tools/generation/generate_fastmath_tables.py`).
+- `ln` is fdlibm's formula with its branches turned into selects. A
+  table-driven `ln` matched the C library more often, but cost more than the
+  library because it computes two paths.
+- `sin` and `cos` use a TwoSum Cody-Waite reduction by pi to about 100 bits
+  and one degree-21 series. fdlibm's two kernels with a quadrant select cost
+  half again as much.
+- `atan` and `atan2` follow fdlibm, with selects for its intervals.
+- `expm1` uses a degree-14 series after reduction by ln 2.
+- `sinh` and `cosh` use their series below 1 and the table `exp` above.
+
+Each kernel is within 2 ulp of the correctly rounded value (mpmath references)
+and within 3.2e-16 relative of exact mode over 170M arguments. Missing values,
+domains, signed zeros and the C library's results outside the fast ranges are
+those of the matching `ce_*` function. The fast ranges exclude subnormal `exp`
+results, |x| > 1.5e6 for `sin` and `cos`, |x| > 708 for `expm1`, `sinh` and
+`cosh`, and `atan2(0, 0)`. The C library also keeps three cases in both modes:
+
+- non-integer powers, `exp(y*ln(x))` in Stata, where a last-bit difference in
+  `ln` grows by `|y ln x|` (1e-13 for `x^30.5`);
+- `invcloglog()`, where `1 - exp(-exp(x))` cancels (about 2e-12 at x = -10);
+- random-number functions, their arguments, and the `if` condition of a
+  statement that draws. Any difference there would change which draws are
+  made.
+
+`tests/stata/commands/cgenerate/fastmath.do` compares fast mode with `generate`
+within 1e-15 relative, and the other suites run under `exact`. With
+`benchmarks/cgenerate.do` (1M observations, route `c`, 12 threads), fast mode
+saved 8% for `exp()`, 18% for `atan()`, 32% for `atan2()` and 20% for the
+five-function case `math5`. On 3-variable data, where reads and stores cost
+less, it saved 23%, 37%, 31% and 32%.
+
+Random-number functions (`src/ctools_stata_rng.c`) continue Stata's default
+generator, mt64: the reference MT19937-64 with the `genrand64_real3`
+conversion, read from and written back to `c(rngstate)` (312 words, the next
+word's index and a check, documented in `ctools_stata_rng.h`). `rnormal()` is
+Stata's rectangle-wedge-tail method with a 64-slot alias table; its tables,
+`runiformint()`'s rejection rule and each function's argument rules were
+measured from Stata's results with the state set to chosen uniforms. Stata
+evaluates a function's arguments last to first and operators left to right,
+so the parser numbers draws in that order (`ce_reverse_draws`); the draws in
+the `if` condition come before the expression's, at every observation of `in`.
+A serial pass draws before the parallel passes, a tile at a time when one call
+has constant arguments (`ctools_srng_fill`); word generation, about 0.6 ns per
+word on Apple silicon, bounds it, so `rnormal()` (three words and a table) costs
+about 6 ns serially, `runiform()` about 1 ns. `tests/stata/commands/cgenerate/random.do`
+compares values and the final state with `generate`.
 
 `cgenerate` creates the new variable without filling it (`st_addvar` with
 nofill costs microseconds) and writes every observation, missing outside the
@@ -103,9 +183,15 @@ with `sum()` the segments start at group boundaries so that one worker adds
 each group in order; without by-groups a parallel pass reads the terms, a
 serial pass adds them and the main pass reads the sums. String results are
 evaluated into per-segment buffers first, so the variable is created with
-its final `str#` width, then written. The ado file scans the expression once
-in Mata (names, literals, functions), not with regular expressions, which
-cost more than the C work at 100,000 observations.
+its final `str#` width, then written; each kept value ends in its
+terminator, so the store hands Stata the kept bytes. Numeric results of
+strings fill in one pass: a numeric storage type, or a parse-only plugin
+call (`probe`), tells the ado file. String reads find their length a word
+at a time and short copies are inlined: library `strlen` and `memcpy` calls
+took a third of a string concatenation's time. The ado file checks the
+statement and scans the expression once in Mata (names, literals,
+functions), not with regular expressions; a Mata call costs about 6
+microseconds, `regexm` 2.5, an ado line about 0.5.
 
 Every SPI read and store costs a few nanoseconds more than `generate`'s own
 access (a lone read of one variable per observation took 8-10 ns single
@@ -113,12 +199,20 @@ threaded at 1M observations of 20 variables, a store 5 ns), and each call
 costs about 0.13 milliseconds in the ado file and plugin. Small datasets
 therefore run `generate` without parsing. The crossover depends on the
 statement (`benchmarks/cgenerate.do` with route `c`, StataNow/MP 4
-processors, 12 ctools threads): plain arithmetic broke even near 200,000
-observations (0.82 times `generate`'s speed at 100,000, 1.1 at 200,000),
+processors, 12 ctools threads): plain arithmetic broke even near 120,000
+observations (0.96 times `generate`'s speed at 100,000, 1.22 at 150,000),
 by-groups near 300,000 (0.8 at 100,000, 0.93-1.27 at 200,000); an `if`
-condition, a subscript or `sum()` were 1.5-2.6 times faster at 50,000, a
-string expression 2-4 times, and functions 1.35 at 100,000. A worker takes at
-least 8,192 rows (`CG_MIN_ROWS`).
+condition, a subscript or `sum()` near 35,000 (0.69 at 20,000, 1.43 at
+50,000), functions near 50,000 (0.87 at 40,000, 1.16-1.35 at 50,000, in
+either math mode), and anything with
+strings was 2-3 times faster at 20,000-30,000 and 5-10 times at 1M (string
+variables are found by a short Mata scan, `_cgenerate_strvar`, for
+statements between 20,000 observations and their minimum). A worker takes at
+least 8,192 rows (`CG_MIN_ROWS`). Random draws (`benchmarks/cgenerate.do`
+cases `runiform`, `rnormal`; StataNow/MP, 12 ctools threads): `runiform()`
+broke even near 30,000 observations (1.02-1.08 times `generate`'s speed),
+`rnormal()` and `runiformint()` near 15,000-20,000 (1.24 at 20,000), reaching
+5 and 3.5 times at 1M.
 
 ### Measuring changes
 

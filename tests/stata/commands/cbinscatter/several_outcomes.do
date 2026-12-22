@@ -64,5 +64,33 @@ capture noisily {
 if _rc local fails `"`fails' [graph/savedata r(`=_rc')]"'
 if `"`fails'"' != "" test_fail "BIN-01 cbinscatter several y" `"`fails'"'
 else test_pass "BIN-01 cbinscatter several y"
+* BIN-01 (bughunt): linetype() names are case-insensitive with several y,
+* as with one y: QFIT draws the quadratic, CONNECT connects the bins
+capture noisily {
+    sysuse auto, clear
+    foreach lt in qfit cubic connect {
+        quietly cbinscatter price weight mpg, linetype(`lt') nquantiles(10)
+        local g_lower `"`e(graphcmd)'"'
+        quietly cbinscatter price weight mpg, linetype(`=upper("`lt'")') nquantiles(10)
+        assert `"`e(graphcmd)'"' == `"`g_lower'"'
+    }
+    assert strpos(`"`e(graphcmd)'"', "connect(l)")
+}
+if _rc test_fail "BIN-01 several y: linetype() case-insensitive" "r(`=_rc')"
+else test_pass "BIN-01 several y: linetype() case-insensitive"
+* BIN-02 (bughunt): with nograph the twoway options are checked, and
+* mlabels() labels each series' markers
+capture noisily {
+    sysuse auto, clear
+    capture cbinscatter price weight mpg, nograph xlabl(1 2)
+    assert _rc == 198
+    capture cbinscatter price weight mpg, nograph title("a") xlabel(1 2)
+    assert _rc == 0
+    quietly cbinscatter price weight mpg, mlabels(a "b c") nquantiles(5)
+    local gc `"`e(graphcmd)'"'
+    assert strpos(`"`gc'"', `""a""') & strpos(`"`gc'"', `""b c""')
+}
+if _rc test_fail "BIN-02 several y: nograph option check and mlabels()" "r(`=_rc')"
+else test_pass "BIN-02 several y: nograph option check and mlabels()"
 print_summary "several_outcomes"
     global CTOOLS_TEST_COMPLETE "checks"

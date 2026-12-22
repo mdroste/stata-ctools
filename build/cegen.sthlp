@@ -70,6 +70,11 @@ expression other than a variable name is first evaluated with
 subscript, or {cmd:sum()}. This group-local interpretation also applies to
 {cmd:median()}, {cmd:pctile()}, {cmd:iqr()} and {cmd:mad()}; native {cmd:egen}
 may evaluate such expressions in a different order for these functions.
+Without {opt by()}, the expression is evaluated over all observations, so a
+running {cmd:sum()} starts at the first observation of the dataset;
+{cmd:egen} starts it at the first observation of the {cmd:in} range (and,
+for {cmd:median()}, {cmd:pctile()}, {cmd:iqr()}, {cmd:mad()} and
+{cmd:rank()}, of the sample).
 To make the interpretation explicit when comparing commands, generate the
 expression into a variable under the intended {cmd:by} order first.
 

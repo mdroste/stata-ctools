@@ -346,6 +346,153 @@ static inline void kahan_cross_rows(const ST_double *X, const ST_double *y, cons
     }
 }
 
+/* ------------------------------------------------------------------------
+ * The packed form of the passes below: a few hundred rows of all the columns
+ * are stored row by row, the right-hand columns of a left column then being
+ * neighbours whose chains share vector registers (nearly twice the speed of
+ * four separate columns). Every pair's sum still takes its rows in order, so
+ * the results are those of kahan_rows() bit for bit.
+ * ------------------------------------------------------------------------ */
+
+/* Doubles of a pack (it stays in the first-level cache) and its rows */
+#define CTOOLS_KAHAN_PACK 8192
+#define CTOOLS_KAHAN_PACK_MOST 512
+#define CTOOLS_KAHAN_PACK_LEAST 32
+
+/* n rows of x against wd neighbouring columns of a pack of row length ld:
+ * the sums s and their errors c are continued */
+static CTOOLS_INLINE void kahan_pack_body(const int fused, const int wd, const ST_double *x,
+                                          const ST_double *r, ST_int ld, ST_int n, ST_double *sum,
+                                          ST_double *err)
+{
+    ST_double s[8], c[8];
+    for (int l = 0; l < wd; l++) {
+        s[l] = sum[l];
+        c[l] = err[l];
+    }
+    for (ST_int i = 0; i < n; i++) {
+        const ST_double xi = x[i];
+        const ST_double *ri = r + (size_t)i * ld;
+        for (int l = 0; l < wd; l++) KAHAN_STEP(s[l], c[l], xi, ri[l], fused);
+    }
+    for (int l = 0; l < wd; l++) {
+        sum[l] = s[l];
+        err[l] = c[l];
+    }
+}
+
+#define KAHAN_PACK_PARAMS                                                                          \
+    (const ST_double *x, const ST_double *r, ST_int ld, ST_int n, ST_double *sum, ST_double *err)
+#define KAHAN_PACK(wd)                                                                             \
+    static CTOOLS_INLINE void kahan_pack##wd##_body(const int fused, const ST_double *x,           \
+                                                    const ST_double *r, ST_int ld, ST_int n,       \
+                                                    ST_double *sum, ST_double *err)                \
+    {                                                                                              \
+        kahan_pack_body(fused, wd, x, r, ld, n, sum, err);                                         \
+    }                                                                                              \
+    CTOOLS_FMA_VARIANTS_VOID(static, kahan_pack##wd, KAHAN_PACK_PARAMS, x, r, ld, n, sum, err)
+KAHAN_PACK(1)
+KAHAN_PACK(2)
+KAHAN_PACK(3)
+KAHAN_PACK(4)
+KAHAN_PACK(5)
+KAHAN_PACK(6)
+KAHAN_PACK(7)
+
+/* Rows of a pack of cols columns */
+static inline ST_int kahan_pack_rows(ST_int cols)
+{
+    const ST_int rows = CTOOLS_KAHAN_PACK / cols;
+    if (rows > CTOOLS_KAHAN_PACK_MOST) return CTOOLS_KAHAN_PACK_MOST;
+    return rows < CTOOLS_KAHAN_PACK_LEAST ? CTOOLS_KAHAN_PACK_LEAST : rows;
+}
+
+/* Doubles of scratch that a thread needs for K columns (and y) */
+static inline size_t kahan_pack_scratch(ST_int K)
+{
+    return (size_t)kahan_pack_rows(K + 1) * ((size_t)K + 3);
+}
+
+/* Column k of a pack from rows of a column */
+static inline void kahan_pack_column(ST_double *pack, ST_int ld, ST_int k, const ST_double *x,
+                                     ST_int rows)
+{
+    ST_double *to = pack + k;
+    for (ST_int i = 0; i < rows; i++, to += ld) *to = x[i];
+}
+
+/* Left column j (rows of it at x) against columns j .. K-1 of the pack and,
+ * with has_y, column K, y. sc: (s, c) of (x_j, y) when has_y, then of
+ * (x_j, x_k), k = j .. K-1, continued. */
+static void kahan_pack_left(const ST_double *x, const ST_double *pack, ST_int ld, ST_int j,
+                            ST_int K, int has_y, ST_int rows, ST_double *sc)
+{
+    const ST_int end = K + has_y;
+    for (ST_int k = j; k < end;) {
+        /* four at a time, up to seven at the end: few chains would wait for
+         * each other's additions */
+        const int wd = end - k < 8 ? (int)(end - k) : 4;
+        ST_double s[8], c[8], *at[8];
+        for (int l = 0; l < wd; l++) {
+            at[l] = sc + 2 * (size_t)(k + l == K ? 0 : k + l - j + has_y);
+            s[l] = at[l][0];
+            c[l] = at[l][1];
+        }
+        const ST_double *r = pack + k;
+        switch (wd) {
+        case 1: kahan_pack1(x, r, ld, rows, s, c); break;
+        case 2: kahan_pack2(x, r, ld, rows, s, c); break;
+        case 3: kahan_pack3(x, r, ld, rows, s, c); break;
+        case 4: kahan_pack4(x, r, ld, rows, s, c); break;
+        case 5: kahan_pack5(x, r, ld, rows, s, c); break;
+        case 6: kahan_pack6(x, r, ld, rows, s, c); break;
+        default: kahan_pack7(x, r, ld, rows, s, c); break;
+        }
+        for (int l = 0; l < wd; l++) {
+            at[l][0] = s[l];
+            at[l][1] = c[l];
+        }
+        k += wd;
+    }
+}
+
+/* kahan_cross_block() from packs in the scratch buf */
+static void kahan_cross_block_packed(const ST_double *X, const ST_double *y, const ST_double *w,
+                                     ST_int N, ST_int K, ST_int lo, ST_int len, ST_double *sc,
+                                     size_t npairs, const ST_double *shift, int yty, ST_double *buf)
+{
+    const int has_y = y != NULL;
+    const ST_int ld = K + has_y, most = kahan_pack_rows(K + 1);
+    ST_double *left = buf + (size_t)most * ld, *column = left + most;
+
+    memset(sc, 0, 2 * npairs * sizeof(ST_double));
+    for (ST_int r0 = 0; r0 < len; r0 += most) {
+        const ST_int rows = (len - r0 < most) ? len - r0 : most;
+        const size_t at = (size_t)lo + (size_t)r0;
+        for (ST_int k = 0; k < K; k++)
+            kahan_pack_column(buf, ld, k,
+                              shift ? kahan_shifted_column(X, shift, N, K, k, at, rows, column)
+                                    : X + (size_t)k * N + at, rows);
+        if (has_y) kahan_pack_column(buf, ld, K, y + at, rows);
+        ST_double *p = sc;
+        for (ST_int j = 0; j < K; j++) {
+            const ST_double *x = shift ? kahan_shifted_column(X, shift, N, K, j, at, rows, column)
+                                       : X + (size_t)j * N + at;
+            if (w) {
+                const ST_double *wi = w + at;
+                for (ST_int i = 0; i < rows; i++) left[i] = wi[i] * x[i];
+                x = left;
+            }
+            kahan_pack_left(x, buf, ld, j, K, has_y, rows, p);
+            p += 2 * (size_t)(K - j + has_y);
+        }
+        if (yty) {
+            const ST_double *r[1] = {y + at};
+            kahan_rows(1, r[0], r, rows, sc + 2 * (npairs - 1));
+        }
+    }
+}
+
 /* Rows lo .. lo+len-1, every pair: sc receives (s, c) per pair, the pairs in
  * the order of the left columns and their right-hand columns */
 static void kahan_cross_block(const ST_double *X, const ST_double *y, const ST_double *w, ST_int N,
@@ -408,13 +555,25 @@ static void kahan_cross_core(const ST_double *X, const ST_double *y, const ST_do
             const ST_int nb = (nblocks - b0 < wave) ? nblocks - b0 : wave;
             ST_int b;
 #ifdef _OPENMP
-            #pragma omp parallel for schedule(dynamic, 1) if(threaded)
+            #pragma omp parallel if(threaded)
 #endif
-            for (b = 0; b < nb; b++) {
-                const ST_int lo = (b0 + b) * CTOOLS_KAHAN_BLOCK;
-                const ST_int len = (N - lo < CTOOLS_KAHAN_BLOCK) ? N - lo : CTOOLS_KAHAN_BLOCK;
-                kahan_cross_block(X, y, w, N, K, lo, len, part + (size_t)b * 2 * npairs, npairs,
-                                  out->shift, yty);
+            {
+                /* without memory for the packs: the same sums, slower */
+                ST_double *buf = (ST_double *)malloc(kahan_pack_scratch(K) * sizeof(ST_double));
+#ifdef _OPENMP
+                #pragma omp for schedule(dynamic, 1)
+#endif
+                for (b = 0; b < nb; b++) {
+                    const ST_int lo = (b0 + b) * CTOOLS_KAHAN_BLOCK;
+                    const ST_int len = (N - lo < CTOOLS_KAHAN_BLOCK) ? N - lo : CTOOLS_KAHAN_BLOCK;
+                    ST_double *sc = part + (size_t)b * 2 * npairs;
+                    if (buf)
+                        kahan_cross_block_packed(X, y, w, N, K, lo, len, sc, npairs, out->shift,
+                                                 yty, buf);
+                    else
+                        kahan_cross_block(X, y, w, N, K, lo, len, sc, npairs, out->shift, yty);
+                }
+                free(buf);
             }
             for (b = 0; b < nb; b++) {
                 const ST_double *sc = part + (size_t)b * 2 * npairs;
@@ -530,17 +689,31 @@ void ctools_kahan_cross_weighted_shifted(const ST_double *X, const ST_double *sh
  * stride rows) and y: each element sums Z[i,l] * B[l,k] over l in order, as
  * ctools_matmul_xb() does, times sqrt(w[i]) once summed when w is given
  * (ctools_matmul_xb_sqrtw()) */
-static void kahan_xb_rows(const ST_double *Z, ST_int N, ST_int L, const ST_double *B,
+static void kahan_xb_rows(const ST_double *restrict Z, ST_int N, ST_int L, const ST_double *B,
                           const ST_double *b, const ST_double *w, size_t at, ST_int rows,
-                          ST_int K, ST_double *x, ST_double *y)
+                          ST_int K, ST_int same, ST_double *restrict x, ST_double *restrict y)
 {
     ST_double sw[CTOOLS_KAHAN_ROWS];
     if (w) for (ST_int i = 0; i < rows; i++) sw[i] = sqrt(w[at + i]);
     for (ST_int k = 0; k <= K; k++) {
         ST_double *out = k < K ? x + (size_t)k * rows : y;
         const ST_double *coef = k < K ? B + (size_t)k * L : b;
+        if (k < same) {
+            const ST_double *z = Z + (size_t)k * N + at;
+            if (w) for (ST_int i = 0; i < rows; i++) out[i] = sw[i] * z[i];
+            else memcpy(out, z, (size_t)rows * sizeof(ST_double));
+            continue;
+        }
         for (ST_int i = 0; i < rows; i++) out[i] = 0.0;
-        for (ST_int l = 0; l < L; l++) {
+        ST_int l = 0;
+        /* four terms of each element at a time, in the order of l */
+        for (; l + 4 <= L; l += 4) {
+            const ST_double *z0 = Z + (size_t)l * N + at, *z1 = z0 + N, *z2 = z1 + N, *z3 = z2 + N;
+            const ST_double c0 = coef[l], c1 = coef[l + 1], c2 = coef[l + 2], c3 = coef[l + 3];
+            for (ST_int i = 0; i < rows; i++)
+                out[i] = (((out[i] + z0[i] * c0) + z1[i] * c1) + z2[i] * c2) + z3[i] * c3;
+        }
+        for (; l < L; l++) {
             const ST_double *z = Z + (size_t)l * N + at;
             const ST_double c = coef[l];
             for (ST_int i = 0; i < rows; i++) out[i] += z[i] * c;
@@ -549,30 +722,25 @@ static void kahan_xb_rows(const ST_double *Z, ST_int N, ST_int L, const ST_doubl
     }
 }
 
-/* kahan_cross_block() on the generated rows lo .. lo+len-1: x and y are
- * CTOOLS_KAHAN_ROWS rows of scratch (K + 1 columns) */
+/* kahan_cross_block() on the generated rows lo .. lo+len-1; buf holds two
+ * packs of K + 1 columns: the rows as columns, then side by side */
 static void kahan_cross_xb_block(const ST_double *Z, ST_int N, ST_int L, const ST_double *B,
-                                 const ST_double *b, const ST_double *w, ST_int K, ST_int lo,
-                                 ST_int len, ST_double *buf, ST_double *sc, size_t npairs)
+                                 const ST_double *b, const ST_double *w, ST_int K, ST_int same,
+                                 ST_int lo, ST_int len, ST_double *buf, ST_double *sc, size_t npairs)
 {
+    const ST_int ld = K + 1, most = kahan_pack_rows(ld);
+    ST_double *pack = buf + (size_t)most * ld;
+
     memset(sc, 0, 2 * npairs * sizeof(ST_double));
-    for (ST_int r0 = 0; r0 < len; r0 += CTOOLS_KAHAN_ROWS) {
-        const ST_int rows = (len - r0 < CTOOLS_KAHAN_ROWS) ? len - r0 : CTOOLS_KAHAN_ROWS;
-        ST_double *x = buf, *y = buf + (size_t)K * rows;
-        kahan_xb_rows(Z, N, L, B, b, w, (size_t)lo + (size_t)r0, rows, K, x, y);
+    for (ST_int r0 = 0; r0 < len; r0 += most) {
+        const ST_int rows = (len - r0 < most) ? len - r0 : most;
+        kahan_xb_rows(Z, N, L, B, b, w, (size_t)lo + (size_t)r0, rows, K, same, buf,
+                      buf + (size_t)K * rows);
+        for (ST_int k = 0; k < ld; k++) kahan_pack_column(pack, ld, k, buf + (size_t)k * rows, rows);
         ST_double *p = sc;
         for (ST_int j = 0; j < K; j++) {
-            const ST_int n_rhs = K - j + 1;
-            for (ST_int t = 0; t < n_rhs; t += 4) {
-                const int n_now = (n_rhs - t < 4) ? (int)(n_rhs - t) : 4;
-                const ST_double *r[4];
-                for (int q = 0; q < n_now; q++) {
-                    const ST_int rhs = t + q;
-                    r[q] = rhs == 0 ? y : x + (size_t)(j + rhs - 1) * rows;
-                }
-                kahan_rows(n_now, x + (size_t)j * rows, r, rows, p);
-                p += 2 * n_now;
-            }
+            kahan_pack_left(buf + (size_t)j * rows, pack, ld, j, K, 1, rows, p);
+            p += 2 * (size_t)(K - j + 1);
         }
     }
 }
@@ -580,6 +748,13 @@ static void kahan_cross_xb_block(const ST_double *Z, ST_int N, ST_int L, const S
 int ctools_kahan_cross_xb(const ST_double *Z, ST_int N, ST_int L, const ST_double *B,
                           const ST_double *b, const ST_double *w, ST_int K, ST_double *xtx,
                           ST_double *xty)
+{
+    return ctools_kahan_cross_xb_same(Z, N, L, B, b, w, K, 0, xtx, xty);
+}
+
+int ctools_kahan_cross_xb_same(const ST_double *Z, ST_int N, ST_int L, const ST_double *B,
+                               const ST_double *b, const ST_double *w, ST_int K, ST_int same,
+                               ST_double *xtx, ST_double *xty)
 {
     if (K <= 0 || N <= 0) return 1;
     const ST_int nblocks = N / CTOOLS_KAHAN_BLOCK + (N % CTOOLS_KAHAN_BLOCK != 0);
@@ -593,7 +768,7 @@ int ctools_kahan_cross_xb(const ST_double *Z, ST_int N, ST_int L, const ST_doubl
     threads = omp_get_max_threads();
     if (threads < 1) threads = 1;
 #endif
-    const size_t per = (size_t)CTOOLS_KAHAN_ROWS * ((size_t)K + 1);
+    const size_t per = 2 * (size_t)kahan_pack_rows(K + 1) * ((size_t)K + 1);
     ST_double *part = (ST_double *)malloc((size_t)wave * 2 * npairs * sizeof(ST_double));
     ST_double *buf = (ST_double *)malloc((size_t)threads * per * sizeof(ST_double));
     dd_real *total = (dd_real *)malloc(npairs * sizeof(dd_real));
@@ -617,7 +792,7 @@ int ctools_kahan_cross_xb(const ST_double *Z, ST_int N, ST_int L, const ST_doubl
 #endif
             const ST_int lo = (b0 + blk) * CTOOLS_KAHAN_BLOCK;
             const ST_int len = (N - lo < CTOOLS_KAHAN_BLOCK) ? N - lo : CTOOLS_KAHAN_BLOCK;
-            kahan_cross_xb_block(Z, N, L, B, b, w, K, lo, len, buf + (size_t)t * per,
+            kahan_cross_xb_block(Z, N, L, B, b, w, K, same, lo, len, buf + (size_t)t * per,
                                  part + (size_t)blk * 2 * npairs, npairs);
         }
         for (blk = 0; blk < nb; blk++) {
@@ -626,7 +801,7 @@ int ctools_kahan_cross_xb(const ST_double *Z, ST_int N, ST_int L, const ST_doubl
                 total[p] = dd_add_d(dd_add_d(total[p], sc[2 * p]), sc[2 * p + 1]);
         }
     }
-    const kahan_cross_out out = {xtx, xty, NULL, 1, K};
+    const kahan_cross_out out = {xtx, xty, NULL, 1, K, NULL, NULL};
     size_t p = 0;
     for (ST_int j = 0; j < K; j++) {
         const ST_int n_rhs = K - j + 1;
@@ -893,61 +1068,12 @@ void compute_xtx_xty(
 }
 
 /* ========================================================================
- * Compute weighted X'WX and X'Wy - BLAS-like implementation
- * W = diag(weights), so X'WX = sum_i (w_i * x_i * x_i')
- * For aweight/pweight: normalizes weights to sum to N (matches reghdfe.mata line 3598, 3609)
+ * Compute weighted X'WX and X'Wy: X'WX = sum_i (w_i * x_i * x_i'),
+ * compensated as compute_xtx_xty() (reghdfe uses quadcross(data, w, data)).
+ * The weights are taken as given: for aweight/pweight the caller has
+ * normalized them to sum to N (reghdfe.mata line 3598), as creghdfe does
+ * when it loads them.
  * ======================================================================== */
-
-/* Rows of a block of xtx_w_rows(), whose columns stay in the cache while
- * every right-hand column is taken, and the right-hand columns it takes */
-#define CTOOLS_XTWX_ROWS 2048
-#define CTOOLS_XTWX_RHS 64
-
-/* Elements first .. first + count - 1 of row j of the upper triangle (element
- * 0 is x_j' W y, element t > 0 is x_j' W x_{j+t-1}) into acc[]: every element
- * its own sum over the rows in order, the rows in blocks, w_i * x_ij formed
- * once per block and the right-hand columns taken four at a time */
-static void xtx_w_rows(const ST_double *data, const ST_double *weights, int scaled,
-                       ST_double weight_scale, ST_int N, ST_int j, ST_int first, ST_int count,
-                       ST_double *acc)
-{
-    const ST_double *y = &data[0];
-    const ST_double *xj = data + (size_t)(j + 1) * N;
-    ST_double wx[CTOOLS_XTWX_ROWS];
-
-    for (ST_int t = 0; t < count; t++) acc[t] = 0.0;
-    for (ST_int r0 = 0; r0 < N; r0 += CTOOLS_XTWX_ROWS) {
-        const ST_int rows = N - r0 < CTOOLS_XTWX_ROWS ? N - r0 : CTOOLS_XTWX_ROWS;
-        if (scaled) {
-            for (ST_int i = 0; i < rows; i++) {
-                const ST_double w_i = weights[r0 + i] * weight_scale;
-                wx[i] = w_i * xj[r0 + i];
-            }
-        } else {
-            for (ST_int i = 0; i < rows; i++) wx[i] = weights[r0 + i] * xj[r0 + i];
-        }
-        for (ST_int t = 0; t < count; t += 4) {
-            const ST_double *r[4];
-            const ST_int n_now = (count - t < 4) ? count - t : 4;
-            ST_double s[4] = {0.0, 0.0, 0.0, 0.0};
-            for (ST_int q = 0; q < 4; q++) {
-                const ST_int rhs = first + t + (q < n_now ? q : 0);
-                r[q] = ((rhs == 0) ? y : data + (size_t)(j + rhs) * N) + r0;
-                if (q < n_now) s[q] = acc[t + q];
-            }
-            ST_double s0 = s[0], s1 = s[1], s2 = s[2], s3 = s[3];
-            for (ST_int i = 0; i < rows; i++) {
-                const ST_double v = wx[i];
-                s0 += v * r[0][i];
-                s1 += v * r[1][i];
-                s2 += v * r[2][i];
-                s3 += v * r[3][i];
-            }
-            s[0] = s0; s[1] = s1; s[2] = s2; s[3] = s3;
-            for (ST_int q = 0; q < n_now; q++) acc[t + q] = s[q];
-        }
-    }
-}
 
 void compute_xtx_xty_weighted(
     const ST_double *data,     /* N x K matrix in column-major order */
@@ -959,51 +1085,14 @@ void compute_xtx_xty_weighted(
     ST_double *xty             /* Output: (K-1) x 1 */
 )
 {
-    ST_int i, j, k;
-    ST_int K_x = K - 1;  /* Number of X columns (excluding y) */
-
-    /* For aweight/pweight: normalize weights to sum to N (reghdfe.mata line 3598) */
-    const int scaled = (weight_type == 1 || weight_type == 3);
-    ST_double weight_scale = 1.0;
-    if (scaled) {
-        ST_double sum_w = 0.0;
-        for (i = 0; i < N; i++) sum_w += weights[i];
-        weight_scale = (ST_double)N / sum_w;
-    }
-
-    /* Initialize output */
-    memset(xtx, 0, (size_t)K_x * K_x * sizeof(ST_double));
-    memset(xty, 0, K_x * sizeof(ST_double));
-
-    /* xty[j] = sum_i (w_i x_ij) y_i and xtx[j,k] = sum_i (w_i x_ij) x_ik for
-     * k >= j, every element accumulated over the observations in order with
-     * plain double arithmetic, w_i = weights[i] * weight_scale rounded to a
-     * double (formed in the loop: a stored copy of the scaled weights would
-     * cost a pass over the rows and N doubles). The elements are independent
-     * sums, so the rows of the upper triangle run in parallel, each in row
-     * blocks (xtx_w_rows). */
-    #pragma omp parallel for schedule(dynamic) private(k) if(K_x > 1 && (size_t)N * (size_t)K_x > 100000)
-    for (j = 0; j < K_x; j++) {
-        /* right-hand columns: y, then x_j .. x_{K_x-1} */
-        const ST_int n_rhs = K_x - j + 1;
-        for (ST_int first = 0; first < n_rhs; first += CTOOLS_XTWX_RHS) {
-            const ST_int count = n_rhs - first < CTOOLS_XTWX_RHS ? n_rhs - first : CTOOLS_XTWX_RHS;
-            ST_double acc[CTOOLS_XTWX_RHS];
-            xtx_w_rows(data, weights, scaled, weight_scale, N, j, first, count, acc);
-            for (k = 0; k < count; k++) {
-                const ST_int rhs = first + k;
-                if (rhs == 0) xty[j] = acc[k];
-                else xtx[(size_t)j * K_x + (j + rhs - 1)] = acc[k];
-            }
-        }
-    }
-
-    /* Mirror upper triangle to lower */
-    for (j = 0; j < K_x; j++) {
-        for (k = j + 1; k < K_x; k++) {
-            xtx[(size_t)k * K_x + j] = xtx[(size_t)j * K_x + k];
-        }
-    }
+    (void)weight_type;
+    if (K - 1 <= 0) return;
+    if (N < 0) N = 0;
+    /* xty[j] = sum_i (w_i x_ij) y_i and xtx[j,k] = sum_i (w_i x_ij) x_ik, the
+     * product w_i x_ij rounded to a double and each element a compensated sum
+     * over the rows in blocks (the unweighted path's kernel with w) */
+    const kahan_cross_out out = {xtx, xty, NULL, 1, K - 1, NULL, NULL};
+    kahan_cross_core(data + (size_t)N, data, weights, N, K - 1, &out);
 }
 
 /* ========================================================================
@@ -1165,7 +1254,8 @@ void ctools_inverse_add_constant(const ST_double *inv, ST_int K, const ST_double
  * remaining diagonal is not positive, has fallen below 1e-9 of its own
  * original diagonal, or is below 1e-19 in absolute value is dependent and
  * zeroed, and the sweep continues with the other columns.
- * Returns 0 on success, -1 on memory error.
+ * Returns 0 on success, STATA_ERR_MEMORY on memory error and
+ * STATA_ERR_INVALID_INPUT on invalid arguments.
  * Output: inv (K x K), rank_out (number of non-singular pivots)
  * ======================================================================== */
 static ST_int invsym_sweep(const ST_double *A, ST_int K, ST_double *inv, ST_int *rank_out,
@@ -1200,10 +1290,3 @@ static ST_int invsym_sweep(const ST_double *A, ST_int K, ST_double *inv, ST_int 
     return 0;
 }
 
-/* ========================================================================
- * Pseudo-inverse for symmetric positive semidefinite matrices
- * Uses Jacobi eigenvalue decomposition (exact for small matrices).
- * Eigenvalues below rel_tol * max_eigenvalue are treated as zero.
- * Returns 0 on success, -1 on error.
- * Output: inv (K x K), rank (effective rank of matrix)
- * ======================================================================== */

@@ -52,6 +52,37 @@ capture noisily {
 if _rc test_fail "a qfit group of two observations is fitted, as binscatter" "r(`=_rc')"
 else test_pass "a qfit group of two observations is fitted, as binscatter"
 
+* BIN-03 (bughunt): discrete with nquantiles() is refused, as binscatter
+capture noisily {
+    sysuse auto, clear
+    capture cbinscatter price rep78, discrete nquantiles(10) nograph
+    assert _rc == 198
+    quietly cbinscatter price rep78, discrete nograph
+}
+if _rc test_fail "BIN-03 discrete with nquantiles() refused" "r(`=_rc')"
+else test_pass "BIN-03 discrete with nquantiles() refused"
+* BIN-04 (bughunt): discrete bins sit at the value itself, not at a mean of
+* copies an ulp away; by() with weights gives binscatter's CSV row count
+capture noisily {
+    clear
+    set obs 30
+    gen double x = 0.1*(1+mod(_n,3))
+    gen y = _n
+    gen w = 1 + mod(_n, 7)
+    gen g = mod(_n, 2)
+    quietly cbinscatter y x, nograph
+    assert el(e(bindata),1,3) == 0.1 & el(e(bindata),2,3) == 0.2
+    assert el(e(bindata),3,3) == 0.1*3
+    quietly cbinscatter y x [aw=w], by(g) nograph
+    tempname B
+    matrix `B' = e(bindata)
+    forval r = 1/`=rowsof(`B')' {
+        if !missing(`B'[`r',3]) assert inlist(`B'[`r',3], 0.1, 0.1*2, 0.1*3)
+    }
+}
+if _rc test_fail "BIN-04 discrete bin x equals the value" "r(`=_rc')"
+else test_pass "BIN-04 discrete bin x equals the value"
+
 print_summary "grouped_bins"
 
 * Reached only after the complete component script.

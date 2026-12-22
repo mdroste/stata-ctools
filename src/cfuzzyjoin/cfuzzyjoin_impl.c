@@ -140,8 +140,13 @@ stata_retcode cfj_load(ctools_filtered_data *fd, int first, int count, int flags
         for (int v = 1; v <= SF_nvars() && !standin; v++)
             if (!SF_var_is_string(v))
                 standin = v;
+        /* No numeric variable (link with string ids): any column the
+         * loader reads can stand in; load_strl_cut replaces it */
+        for (int j = 0; j < count && !standin; j++)
+            if (!cut[j])
+                standin = idx[j];
         if (!standin)
-            ncut = 0; /* no numeric variable to stand in: the loader's error */
+            ncut = 0; /* every column is cut: the loader's error */
         for (int j = 0; j < count && ncut; j++)
             if (cut[j])
                 idx[j] = standin;

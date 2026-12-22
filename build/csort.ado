@@ -341,7 +341,7 @@ program define csort, rclass
                 exit `__rc'
             }
             if `__do_timing' quietly _ctools_clock __ct_marked
-            capture noisily plugin call ctools_plugin `allvars', "csort put"
+            capture noisily plugin call ctools_plugin `allvars', "csort `threads_code' put"
             local __rc = _rc
             if `__rc' {
                 * The plugin wrote the observations back in their original

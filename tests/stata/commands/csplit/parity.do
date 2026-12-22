@@ -169,6 +169,12 @@ if `"`r(varlist)'"' == subinstr(`"`want'"', "ref", "got", .) & r(k_new) == `want
     test_pass "SPLIT-02 r(varlist) as split"
 }
 else test_fail "SPLIT-02 r(varlist) as split" `"[`r(varlist)'] vs [`want']"'
+* A name clash with the stub reports split's message and return code
+clear
+set obs 2
+generate s1 = 1
+generate s = "a b"
+noisily _ct_same_output "PNL-04 name clash message as split" "split s" "csplit s"
 }
 print_summary "csplit"
 global CTOOLS_TEST_COMPLETE "checks"

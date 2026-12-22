@@ -58,6 +58,9 @@ void ctools_matvec_add(const ST_double *X, ST_int N, ST_int K, const ST_double *
  * Each C[i,m] is 0 + X[i,0]*B[0,m] + ... + X[i,K-1]*B[K-1,m], summed in that
  * order (the accumulation order of ctools_matvec_add()).
  */
+/* to[0 .. n-1] = from[0 .. n-1], a large copy on all threads */
+void ctools_copy_doubles(ST_double *to, const ST_double *from, size_t n);
+
 void ctools_matmul_xb(const ST_double *X, ST_int N, ST_int K, const ST_double *B, ST_int M,
                       ST_double *C);
 

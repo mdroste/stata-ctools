@@ -1,21 +1,27 @@
 /*
- * ctools_fpenv.c - every thread computes with Stata's x87 precision (Windows GCC)
+ * ctools_fpenv.c - x87 precision of worker threads (Windows GCC)
  *
  * MinGW-w64's exp(), log() and related functions evaluate on the x87 unit,
  * so the last bit of their result depends on the x87 precision control.
  * Stata's thread runs with the Windows default control word, 0x027F
- * (53-bit precision, round to nearest, exceptions masked), as does every
- * thread Windows creates. winpthreads, under libgomp and the ctools thread
- * pool, calls _fpreset() as each thread starts. MinGW's _fpreset() is a bare
- * fninit, which selects 64-bit precision (0x037F). A worker's exp() then
- * differed in the last bit from the calling thread's for about one argument
- * in six, so a result depended on which thread computed it. The bootstrap
- * hands replicates to threads dynamically, so its results changed from run
- * to run and with threads().
+ * (53-bit precision, round to nearest, exceptions masked). If a worker ran
+ * at 64-bit precision (0x037F, what MinGW's bare-fninit _fpreset() selects),
+ * its exp() would differ in the last bit from the calling thread's for about
+ * one argument in six, and the bootstrap, which hands replicates to threads
+ * dynamically, would change from run to run and with threads().
  *
- * The linker takes this object's definition before MinGW's archive member,
- * so a thread starts in the state Stata's thread runs in. A thread Windows
- * creates directly (without winpthreads) already starts in that state.
+ * What keeps workers at 53 bits today is winpthreads, under libgomp and the
+ * ctools thread pool: pthread_create saves the creator's FP environment
+ * (fegetenv) and the new thread restores it (fesetenv), which calls
+ * _fpreset() only for FE_DFL_ENV. Every thread therefore inherits Stata's
+ * 0x027F. A thread Windows creates directly also starts in that state.
+ *
+ * The _fpreset() below is only a fallback for a winpthreads that calls
+ * _fpreset() at thread start. It is not a guarantee: the Windows link
+ * (-flto, --gc-sections) currently drops it in favor of MinGW's archive
+ * member, so the shipped plugin does not contain it. What checks the
+ * behavior is tests/stata/commands/cppmlhdfe/bootstrap.do, which compares
+ * draws(fast) bootstrap results with threads(1) exactly on each platform.
  */
 #if defined(_WIN32) && defined(__GNUC__) && (defined(__x86_64__) || defined(__i386__))
 

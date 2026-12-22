@@ -83,6 +83,33 @@ foreach wt in "" "[aw=w]" "[fw=fw]" {
     if "`r(levels)'" == "`levels'" test_pass "ineqdeco bygroup levels `wt'"
     else test_fail "ineqdeco bygroup levels `wt'" "`r(levels)' vs `levels'"
 }
+* bygroup() without welfare: ineqdeco still returns r(edehalf), r(ede1),
+* r(ede2); also through by() compat(ineqdeco)
+quietly ineqdeco x [aw=w], bygroup(g)
+_ci_keep
+quietly cineq x [aw=w], bygroup(g)
+_ci_compare "ineqdeco bygroup without welfare" 1e-9
+quietly cineq x [aw=w], by(g) compat(ineqdeco)
+_ci_compare "ineqdeco bygroup without welfare, by() compat(ineqdeco)" 1e-9
+* the globals both commands keep for their early versions
+foreach cmd in ineqdeco ineqdec0 {
+    local gl = cond("`cmd'" == "ineqdeco", "9010 7525 gini im1 i0 i1 i2 ahalf a1 a2", "9010 7525 gini i2")
+    macro drop S_*
+    quietly `cmd' x [aw=w]
+    foreach s of local gl {
+        local ref_`s' "${S_`s'}"
+    }
+    macro drop S_*
+    quietly cineq x [aw=w], compat(`cmd')
+    local ok 1
+    foreach s of local gl {
+        if "${S_`s'}" == "" | reldif(real("${S_`s'}"), real("`ref_`s''")) > 1e-10 local ok 0
+    }
+    if "`cmd'" == "ineqdec0" & "$S_a1" != "" local ok 0
+    if `ok' test_pass "`cmd' legacy globals S_*"
+    else test_fail "`cmd' legacy globals S_*" "S_gini=$S_gini ref `ref_gini'"
+}
+macro drop S_*
 quietly ineqdeco x [aw=w] if g < 3 in 100/4000
 _ci_keep
 quietly cineq x [aw=w] if g < 3 in 100/4000

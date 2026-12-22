@@ -49,5 +49,26 @@ capture noisily {
 if _rc test_fail "reference pairing retains the debug file collision guard" "r(`=_rc')"
 else test_pass "reference pairing retains the debug file collision guard"
 
+
+* group parts: one per by-group without first, 27 per by-group with first
+capture noisily {
+    clear
+    set obs 3000
+    gen long firm = ceil(_n/3)
+    gen str8 name = cond(mod(_n,3)==0, "bcme", "acme") + string(mod(_n,2))
+    gen long obs = _n
+    bysort firm (obs): cfuzzyjoin group name, gen(g1) threshold(.5)
+    bysort firm (obs): cfuzzyjoin group name, gen(g2) threshold(.5) first
+    sort g1 obs
+    by g1: assert firm == firm[1]
+    sort g2 obs
+    by g2: assert g1 == g1[1] & substr(name,1,1) == substr(name[1],1,1)
+    quietly tab g1
+    assert r(r) == 1000
+    quietly tab g2
+    assert r(r) == 2000
+}
+if _rc test_fail "group parts with many by-groups, with and without first" "r(`=_rc')"
+else test_pass "group parts with many by-groups, with and without first"
 print_summary "cfuzzyjoin duplicate best values"
 global CTOOLS_TEST_COMPLETE "checks"

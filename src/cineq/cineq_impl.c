@@ -578,8 +578,10 @@ static stata_retcode ci_gather_keys(const stata_data *data, const size_t *by, si
             dst->data.dbl = ctools_safe_cacheline_alloc2(G ? G : 1, sizeof(double));
             if (!dst->data.dbl)
                 return STATA_ERR_MEMORY;
+            /* + 0.0 turns a -0.0 key (grouped with +0.0) into +0.0, so row
+               names, r(levels) and stored by() values never read "-0" */
             for (size_t g = 0; g < G; g++)
-                dst->data.dbl[g] = src->data.dbl[first[g]];
+                dst->data.dbl[g] = src->data.dbl[first[g]] + 0.0;
             continue;
         }
         size_t bytes = 0, longest = 0;

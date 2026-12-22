@@ -426,5 +426,7 @@ _ct_says "transform() must be" 198 : chdfe price, absorb(rep78) generate(r_) tra
 _ct_says "acceleration() must be" 198 : chdfe price, absorb(rep78) generate(r_) acceleration(foo)
 _ct_says "tolerance() must be" 198 : chdfe price, absorb(rep78) generate(r_) tolerance(2)
 _ct_says "needs a categorical variable" 198 : chdfe price, absorb(c.weight) generate(r_)
+* A projection that stops at maxiter() says so, as hdfe does, not a generic failure
+_ct_says "convergence not achieved in 2 iterations" 430 : chdfe price weight, absorb(rep78 turn foreign) generate(r_) maxiter(2)
 noisily print_summary "chdfe"
 global CTOOLS_TEST_COMPLETE "checks"

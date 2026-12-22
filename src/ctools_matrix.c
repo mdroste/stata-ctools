@@ -254,7 +254,15 @@ static void matmul_xb_blocks(const ST_double *X, ST_int N, ST_int K, const ST_do
             if (zero_first) {
                 for (ST_int i = i0; i < i1; i++) c[i] = 0.0;
             }
-            for (ST_int k = 0; k < K; k++) {
+            ST_int k = 0;
+            /* four terms of each element at a time, in the order of k */
+            for (; k + 4 <= K; k += 4) {
+                const ST_double *x0 = X + (size_t)k * N, *x1 = x0 + N, *x2 = x1 + N, *x3 = x2 + N;
+                const ST_double b0 = b[k], b1 = b[k + 1], b2 = b[k + 2], b3 = b[k + 3];
+                for (ST_int i = i0; i < i1; i++)
+                    c[i] = (((c[i] + x0[i] * b0) + x1[i] * b1) + x2[i] * b2) + x3[i] * b3;
+            }
+            for (; k < K; k++) {
                 const ST_double *x = X + (size_t)k * N;
                 const ST_double bk = b[k];
                 for (ST_int i = i0; i < i1; i++) c[i] += x[i] * bk;
@@ -263,6 +271,18 @@ static void matmul_xb_blocks(const ST_double *X, ST_int N, ST_int K, const ST_do
                 for (ST_int i = i0; i < i1; i++) c[i] = sw[i - i0] * c[i];
             }
         }
+    }
+}
+
+void ctools_copy_doubles(ST_double *to, const ST_double *from, size_t n)
+{
+    const size_t block = 65536;
+    const ptrdiff_t blocks = (ptrdiff_t)(n / block + (n % block != 0));
+    ptrdiff_t b;
+    #pragma omp parallel for schedule(static) if(n > 400000)
+    for (b = 0; b < blocks; b++) {
+        const size_t at = (size_t)b * block;
+        memcpy(to + at, from + at, (n - at < block ? n - at : block) * sizeof(ST_double));
     }
 }
 
@@ -430,7 +450,8 @@ ST_retcode ctools_vce_robust_shifted(const ctools_vce_data *d, const ST_double *
      * - No weights:      w_i = e_i^2
      * - fweight:          w_i = e_i^2 * fw_i
      * - aw/pw normalized: w_i = (e_i * w_norm_i)^2
-     * - aw/pw raw (IV):   w_i = (w_i * e_i)^2    [but actually w_i * e_i^2]
+     * - aw/pw raw (IV):   w_i = (w_i * e_i)^2, the square of the score w * e
+     *   that the cluster branch sums
      * Symmetric: accumulate upper triangle, then mirror. */
     ST_double *obs_w = (ST_double *)malloc((size_t)N * sizeof(ST_double));
     if (!obs_w) {
@@ -452,8 +473,9 @@ ST_retcode ctools_vce_robust_shifted(const ctools_vce_data *d, const ST_double *
             ST_double ew = e * wn;
             w_i = ew * ew;
         } else {
-            /* Raw weights (IV path): w * e^2 */
-            w_i = d->weights[idx] * e * e;
+            /* Raw weights: the score w * e squared, as the cluster branch */
+            const ST_double ew = e * d->weights[idx];
+            w_i = ew * ew;
         }
         obs_w[idx] = w_i;
     }

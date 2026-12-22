@@ -638,5 +638,28 @@ capture noisily {
 if _rc test_fail "an 80-character UTF-8 data label survives creshape" "r(`=_rc')"
 else test_pass "an 80-character UTF-8 data label survives creshape"
 
+* a failed fallback reshape (strL data) leaves e(sample) on the estimation
+* rows, as reshape does, although reshape re-sorted the data before failing
+capture noisily {
+    foreach cmd in reshape creshape {
+        clear
+        set obs 6
+        generate id = 4 - ceil(_n/2)
+        generate strL note = "x"
+        generate x1 = _n
+        generate x2 = 2*_n
+        generate y = _n + mod(_n*7, 5)
+        generate long row = _n
+        quietly regress y x1 if row <= 3
+        capture `cmd' long x, i(id) j(t)
+        assert _rc == 9
+        quietly levelsof row if e(sample), local(rows_`cmd')
+    }
+    assert "`rows_reshape'" == "`rows_creshape'"
+    assert "`rows_creshape'" == "1 2 3"
+}
+if _rc test_fail "failed fallback reshape keeps e(sample) on its rows" "r(`=_rc')"
+else test_pass "failed fallback reshape keeps e(sample) on its rows"
+
 print_summary "creshape"
     global CTOOLS_TEST_COMPLETE "checks"

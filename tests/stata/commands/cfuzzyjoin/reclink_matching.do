@@ -59,5 +59,52 @@ capture noisily {
 }
 if _rc test_fail "exact matches come before reclink trims spaces" "r(`=_rc')"
 else test_pass "exact matches come before reclink trims spaces"
+
+* string idusing: reclink's sort by idusing puts the unmatched masters first
+capture noisily {
+    clear
+    input str3 uid str20 name
+    "u1" "john smith"
+    "u2" "mary jones"
+    "u3" "peter brown"
+    end
+    tempfile u9
+    save `u9'
+    clear
+    input mid str20 name
+    1 "zzzz qqqq"
+    2 "john smyth"
+    3 "xxxx yyyy"
+    4 "mary jonas"
+    end
+    tempfile m9
+    save `m9'
+    quietly reclink name using `u9', idmaster(mid) idusing(uid) gen(s)
+    assert uid[1] == "" & uid[2] == "" & uid[3] == "u1" & uid[4] == "u2"
+    use `m9', clear
+    quietly cfuzzyjoin link name using `u9', idmaster(mid) idusing(uid) gen(s)
+    assert mid[1] == 1 & mid[2] == 3 & mid[3] == 2 & mid[4] == 4
+    assert uid[1] == "" & uid[2] == "" & uid[3] == "u1" & uid[4] == "u2"
+}
+if _rc test_fail "string idusing lists unmatched masters first, as reclink" "r(`=_rc')"
+else test_pass "string idusing lists unmatched masters first, as reclink"
+
+* more than 64 matching variables: a message before the plugin is called
+capture noisily {
+    clear
+    set obs 2
+    gen id = _n
+    forvalues j = 1/65 {
+        gen str1 v`j' = "a"
+    }
+    tempfile u65
+    save `u65'
+    rename id mid
+    capture noisily cfuzzyjoin link v1-v65 using `u65', idm(mid) idu(id) gen(s)
+    assert _rc == 103
+    confirm new variable s
+}
+if _rc test_fail "link rejects more than 64 matching variables with a message" "r(`=_rc')"
+else test_pass "link rejects more than 64 matching variables with a message"
 print_summary "cfuzzyjoin reclink matching"
 global CTOOLS_TEST_COMPLETE "checks"

@@ -198,19 +198,21 @@ static char *xedit_shared_anchors(const char *oldxml, const char *merged) {
     if (!translated)
       goto done;
     length = strlen(translated);
-    if (length > (SIZE_MAX - 1) / 6) {
+    /* xlsx_escape_xml emits up to 7 bytes per character and stops once
+       fewer than 8 bytes remain, so size for 7 per character plus its guard. */
+    if (length > (SIZE_MAX - 8) / 7) {
       free(translated);
       goto done;
     }
-    char *escaped = malloc(length * 6 + 1);
+    char *escaped = malloc(length * 7 + 8);
     if (!escaped) {
       free(translated);
       goto done;
     }
-    xlsx_escape_xml(translated, escaped, length * 6 + 1);
+    xlsx_escape_xml(translated, escaped, length * 7 + 8);
     free(translated);
     StringBuffer node;
-    if (!strbuf_init(&node, length * 6 + 256)) {
+    if (!strbuf_init(&node, length * 7 + 256)) {
       free(escaped);
       goto done;
     }

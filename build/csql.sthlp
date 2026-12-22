@@ -48,7 +48,7 @@ Install DuckDB, or show the version in use
 {cmd:csql,} {opt inst:all} [{opt replace} {opt from(location)} {opt lib:rary(filename)}]
 
 {p 12 16 2}
-{cmd:csql,} {opt ver:sion} [{opt lib:rary(filename)}]
+{cmd:csql,} {opt vers:ion} [{opt lib:rary(filename)}]
 
 {synoptset 28 tabbed}{...}
 {synopthdr}
@@ -80,7 +80,7 @@ Install DuckDB, or show the version in use
 {synopt:{opt temp:dir(path)}}where DuckDB spills data that do not fit in memory{p_end}
 {synopt:{opt thr:eads(#)}}maximum number of threads, default is the {help ctools##threads:ctools setting}{p_end}
 {synopt:{opt lib:rary(filename)}}the DuckDB library to use{p_end}
-{synopt:{opt ver:bose}}display a timing breakdown{p_end}
+{synopt:{opt verb:ose}}display a timing breakdown{p_end}
 {synopt:{opt noprog:ress}}do not show the progress of long statements{p_end}
 {synoptline}
 {p 4 6 2}* {opt query()} or {opt file()} is required.{p_end}

@@ -1,19 +1,23 @@
 * Run from the repository root: do benchmarks/cgenerate.do
 * Optional arguments: output CSV, quoted sizes, repetitions, ctools threads,
 * build directory, quoted cases, route (c: skip the size crossover, as
-* CTOOLS_cgenerate_route c does, to measure it).
+* CTOOLS_cgenerate_route c does, to measure it), math mode (exact: as
+* ctools, exact(on); the default is cgenerate's fast mode).
 * Times generate and cgenerate, alternating AB/BA, on 20 variables of mixed
 * types (the README profile's layout). Timings include ado dispatch, parsing,
 * variable creation, evaluation and writes; making the data, dropping the
-* new variable and the exact comparison (values, type, format) are not
-* timed. Prints the median of each case and writes every timing to the CSV.
-args output sizes reps workers builddir cases route
+* new variable and the comparison (type, format and values: exact, or in
+* fast mode within 4e-15 of generate's, which covers the cases' sums of
+* function values) are not timed. Both commands of a pair start from one RNG state, so random draws
+* compare too. Prints the median of each case and writes every timing to the
+* CSV.
+args output sizes reps workers builddir cases route mode
 if `"`output'"' == "" local output "temp/cgenerate/timings.csv"
 if `"`sizes'"' == "" local sizes "100000 1000000"
 if "`reps'" == "" local reps 7
 if "`workers'" == "" local workers 0
 if `"`builddir'"' == "" local builddir "build"
-if `"`cases'"' == "" local cases "arithmetic if float function byte integer in lag sum by_n by_N by_lag by_sum string string_fn string_test"
+if `"`cases'"' == "" local cases "arithmetic if float function byte integer in lag sum by_n by_N by_lag by_sum string string_fn string_test string_var string_num sin exp atan atan2 invlogit math5 runiform rnormal rnormal_ms runiformint"
 capture mkdir "temp"
 capture mkdir "temp/cgenerate"
 adopath ++ "src/ado"
@@ -22,7 +26,8 @@ set more off
 set seed 173902
 if `workers' quietly ctools, threads(`workers')
 if "`route'" == "c" global CTOOLS_cgenerate_route c
-di "BENCH_ENV Stata=`c(stata_version)' Stata_processors=`c(processors)' ctools_threads=`workers' route=`route'"
+global CTOOLS_EXACT = cond("`mode'" == "exact", "on", "")
+di "BENCH_ENV Stata=`c(stata_version)' Stata_processors=`c(processors)' ctools_threads=`workers' route=`route' math=`=cond("`mode'" == "exact", "exact", "fast")'"
 capture mata: mata drop _cgb_median()
 mata:
 real scalar _cgb_median(string scalar t)
@@ -82,12 +87,26 @@ foreach n of local sizes {
         if "`case'" == "string" local stmt `"r = region + "-" + sector"'
         if "`case'" == "string_fn" local stmt "r = upper(substr(code, 1, 5))"
         if "`case'" == "string_test" local stmt `"byte r = region == "North" | strpos(code, "S01") > 0"'
+        if "`case'" == "string_var" local stmt "r = upper(region)"
+        if "`case'" == "string_num" local stmt `"r = region == "North""'
+        if "`case'" == "sin" local stmt "double r = sin(x1)"
+        if "`case'" == "exp" local stmt "double r = exp(x1)"
+        if "`case'" == "atan" local stmt "double r = atan(x1)"
+        if "`case'" == "atan2" local stmt "double r = atan2(x1, x2)"
+        if "`case'" == "invlogit" local stmt "double r = invlogit(x1)"
+        if "`case'" == "math5" local stmt "double r = exp(x1) + ln(v1 + 1) + abs(atan(x1)) + cos(x2) * sin(v1) + 1"
+        if "`case'" == "runiform" local stmt "double r = runiform()"
+        if "`case'" == "rnormal" local stmt "double r = rnormal()"
+        if "`case'" == "rnormal_ms" local stmt "double r = rnormal(2, 3)"
+        if "`case'" == "runiformint" local stmt "double r = runiformint(1, 6)"
         local tg
         local tc
         forvalues rep = 1/`reps' {
             local order = cond(mod(`rep', 2), "g c", "c g")
+            local rngstate `c(rngstate)'
             foreach m of local order {
                 local cmd = cond("`m'" == "g", "generate", "cgenerate")
+                quietly set rngstate `rngstate'
                 quietly _ctools_clock t0
                 quietly `prefix' `cmd' `stmt'
                 quietly _ctools_clock t1
@@ -95,7 +114,8 @@ foreach n of local sizes {
                 local s_`m' = `t1' - `t0'
                 if "`m'" == "`: word 1 of `order''" rename r reference
                 else {
-                    capture assert r == reference
+                    capture assert r == reference | ("`mode'" != "exact" & ///
+                        r < . & reference < . & abs(r - reference) <= 4e-15 * abs(reference))
                     local ok = !_rc
                     capture assert "`: type r'" == "`: type reference'" & ///
                         "`: format r'" == "`: format reference'"
@@ -116,3 +136,4 @@ foreach n of local sizes {
 }
 file close `results'
 global CTOOLS_cgenerate_route
+global CTOOLS_EXACT
