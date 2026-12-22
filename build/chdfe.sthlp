@@ -215,4 +215,4 @@ Boston College Department of Economics. Revised August 6, 2016.{p_end}
 
 
 {title:Also see}
-{pstd}{help creghdfe}, {help ctools}, {help hdfe} (if installed)
+{pstd}{help creghdfe}, {help ctools}, {help hdfe} (if installed){p_end}

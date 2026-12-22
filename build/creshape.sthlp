@@ -399,4 +399,4 @@ TX: Stata Press.{p_end}
 
 {title:Also see}
 
-{pstd}{help reshape}, {help csort}, {help cmerge}, {help ctools}
+{pstd}{help reshape}, {help csort}, {help cmerge}, {help ctools}{p_end}

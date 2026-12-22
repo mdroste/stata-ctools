@@ -183,4 +183,4 @@ Boston College Department of Economics. Revised April 15, 2021.{p_end}
 
 {title:Also see}
 
-{pstd}{help cmerge}, {help crangestat}, {help ctools}
+{pstd}{help cmerge}, {help crangestat}, {help ctools}{p_end}

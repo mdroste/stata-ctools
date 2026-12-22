@@ -142,6 +142,71 @@ list
 
 See the [creshape guide](commands/creshape.md) for string suffixes and multiple stubs.
 
+## Appending datasets: `cappend`
+
+Add the observations of a saved dataset and mark where each one came from:
+
+```stata
+clear
+input id value
+3 30
+4 40
+end
+tempfile more
+save `more'
+clear
+input id value
+1 10
+2 20
+end
+cappend using `more', generate(source)
+list
+```
+
+See the [cappend guide](commands/cappend.md) for storage types, value labels and failures.
+
+## New variables: `cgenerate`
+
+Create variables from expressions, as with `generate`. `cgen` is the short name:
+
+```stata
+sysuse auto, clear
+cgenerate double price_per_lb = price / weight
+bysort foreign (price): cgen rank = _n
+list make foreign price rank in 1/5
+```
+
+See the [cgenerate guide](commands/cgenerate.md) for the expressions that run in C and for
+`exact`, which gives `generate`'s bits from every function.
+
+## Results by group: `cstatsby`
+
+Run a regression for each group and keep one observation per group:
+
+```stata
+sysuse auto, clear
+cstatsby _b _se e(N), by(foreign) clear: regress price mpg weight
+list
+```
+
+See the [cstatsby guide](commands/cstatsby.md) for the commands computed in one pass.
+
+## Linear, logit and probit regression: `cregress`, `clogistic`, `cprobit`
+
+Fit the models of `regress`, `areg`, `logit` and `probit`. `creg` is the short name of `cregress`:
+
+```stata
+sysuse auto, clear
+creg price mpg weight i.foreign, vce(robust)
+cregress price mpg weight, absorb(rep78)
+clogistic foreign mpg weight
+cprobit foreign mpg weight
+margins, dydx(mpg)
+```
+
+See the [cregress](commands/cregress.md), [clogistic](commands/clogistic.md) and
+[cprobit](commands/cprobit.md) guides for covariance estimators and postestimation.
+
 ## SQL queries: `csql`
 
 Install DuckDB once with `csql, install`, then query the data in memory:

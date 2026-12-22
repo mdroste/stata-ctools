@@ -32,7 +32,7 @@
 {synopt:{opt noi:sily}, {opt tr:ace}}show the output, or the trace, of {it:command}{p_end}
 {synopt:{opt nol:egend}}suppress the legend{p_end}
 {synopt:{opt v:erbose}}show the whole legend and a timing breakdown{p_end}
-{synopt:{opt threads(#)}}maximum number of threads{p_end}
+{synopt:{opt thr:eads(#)}}maximum number of threads; {cmd:0} uses the ctools setting{p_end}
 {synopt:{opt compat(statsby)}}run Stata's {cmd:statsby}{p_end}
 {synoptline}
 
@@ -233,4 +233,4 @@ those commands.
 
 {title:Also see}
 
-{pstd}{help statsby}, {help ccollapse}, {help ctools}
+{pstd}{help statsby}, {help ccollapse}, {help ctools}{p_end}

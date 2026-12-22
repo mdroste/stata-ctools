@@ -137,7 +137,7 @@ by firm: cgenerate double cumulative = sum(sales)
 ## Performance
 
 The [README benchmark profile](../performance/README.md#compare-replace-generate-and-tsfill)
-times six statements, each making ten new variables:
+times seven statements, each making ten new variables:
 
 | Case | Statement |
 |---|---|
@@ -147,13 +147,18 @@ times six statements, each making ten new variables:
 | `generate_fn` | `generate double r = round(ln(abs(x1) + 1), .001)` |
 | `generate_lag` | `generate double r = x1 - x1[_n-1]` |
 | `generate_str` | `generate r = region + "-" + sector` |
+| `generate_random` | `generate double r = rnormal()` |
 
 `benchmarks/cgenerate.do` times these, by-group statements (`_n`, `_N`,
 lags and running sums within groups) and random draws (`runiform()`,
 `rnormal()`, `rnormal(2, 3)`, `runiformint(1, 6)`) at 100,000 and 1M
 observations. Arithmetic is bound by the memory traffic of writing a new
-column, which `generate` pays as well; conditions, functions, by-groups and
-especially strings gain more. `generate` draws random numbers one observation
+column, which `generate` pays as well, so simple statements gain little;
+conditions, functions, by-groups and especially strings gain more. The first
+new numeric variables of a Stata session, and those made after a wide dataset
+has been in memory, take `generate` two to four times as long as later ones;
+the published timings leave this out (see the
+[benchmark notes](../performance/README.md#compare-replace-generate-and-tsfill)). `generate` draws random numbers one observation
 at a time; `cgenerate` draws them serially too, but faster, and writes them in
 parallel: 5 times `generate`'s speed for `runiform()` and 3.5 times for
 `rnormal()` at 1M observations, 2 and 2.4 times at 100,000.

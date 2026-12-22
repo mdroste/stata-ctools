@@ -147,4 +147,4 @@ StataCorp does not support {cmd:csplit}. Undocumented differences between
 
 {title:Also see}
 
-{pstd}{help split}, {help destring}, {help ctools}
+{pstd}{help split}, {help destring}, {help ctools}{p_end}

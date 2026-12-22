@@ -40,7 +40,7 @@ speedup over all its cases and sizes.
 | `cegen` | `egen_mean`, `egen_tag`, `egen_group`, `egen_median`, and the same for `gegen` |
 | `cdistinct` | `distinct`, `gdistinct` |
 | `creplace` | `replace`, `replace_if`, `replace_float`, `replace_int`, `replace_str` (ten identical statements each) |
-| `cgenerate` | `generate`, `generate_if`, `generate_float`, `generate_fn`, `generate_lag`, `generate_str` (ten statements each) |
+| `cgenerate` | `generate`, `generate_if`, `generate_float`, `generate_fn`, `generate_lag`, `generate_str`, `generate_random` (ten statements each) |
 | `ctsfill` | `tsfill`, `tsfill_full`, `tsfill_ts` (one time series) |
 | `crangejoin` | `rangejoin`, `rangejoin_wide` (about five matches per row) |
 | `crangestat` | `rangestat`, `rangestat_stats`, `rangestat_x` (window on a continuous key) |
@@ -52,6 +52,7 @@ speedup over all its cases and sizes.
 | `chdfe` | `hdfe`, `hdfe_1fe`, `hdfe_3fe`, `hdfe_many` (six variables) |
 | `cpsmatch` | `psmatch2`, `psmatch2_nn5`, `psmatch2_probit`, `psmatch2_ate` |
 | `cineq` | `ineqdeco`, `ineqdec0` (`cineq, nonpositive`) |
+| `cregress` | `regress`, `regress_robust`, `regress_cluster` (clusters of 200 rows), `regress_fe` (`i.category i.group`, 104 levels), and with `absorb(firm)` `areg` and `areg_cluster` |
 | `clogistic` | `logit`, `logit_robust`, `logit_cluster` (clusters of 200 rows), `logit_fe` (`i.category i.group`, 104 levels) |
 | `cprobit` | `probit`, `probit_cluster` |
 
@@ -91,7 +92,10 @@ before each command and checking each result are not timed but still take
 time. Before the timed sizes, every comparison's ctools command runs once on
 10,000 observations, untimed and unrecorded, so the timed ctools calls find
 their programs compiled, the plugin loaded and its threads started, as in a
-session that has used ctools before; nothing unloads them during the run. To show where a run spends its time, the profiler writes the seconds of
+session that has used ctools before; nothing unloads them during the run. The
+Stata commands are not warmed up, so the first use of one in a session includes
+loading its programs: about a quarter of a second for `logit`, which matters
+only at 1M observations. To show where a run spends its time, the profiler writes the seconds of
 every step to `steps.csv` and prints a `PROFILE_STEP` line after each step.
 The report lists every step and ranks the comparisons by total run time. Press
 Break to stop a run; the report then covers the steps that finished.
@@ -188,7 +192,12 @@ milliseconds at 1M observations. They are statements `creplace` runs itself
 (see [what runs in C](../commands/creplace.md#what-runs-in-c)); statements it
 passes to `replace` are not timed. The `generate` comparisons likewise make
 ten new variables with the same statement, all statements `cgenerate` runs
-itself (see [what runs in C](../commands/cgenerate.md#what-runs-in-c)).
+itself (see [what runs in C](../commands/cgenerate.md#what-runs-in-c)). They run
+before the other comparisons: after the wide datasets of the `append`
+comparisons, `generate` takes two to four times as long on data loaded later in
+the session, which would overstate `cgenerate`'s speedup. When one session runs
+several sizes, this can still affect the sizes after the first;
+`refresh-profile` gives each size its own session.
 `benchmarks/cgenerate.do` times more kinds of statement, by-groups among
 them, at 100,000 and 1M observations; run `do benchmarks/cgenerate.do` in
 Stata from the ctools folder (its first lines list the arguments). The `tsfill` comparisons take about a tenth
@@ -360,9 +369,10 @@ Published timings describe the builds and settings recorded with each run.
 The README profile
 measures linear `cinterpolate` against `ipolate`, `cinterpolate, cubic`
 against SSC `cipolate`, and `chdfe` against SSC `hdfe`. The published profile
-uses one pass at 1 million, 10 million and 25 million observations, subject to
-each workload's size limit.
-The manifest records the machine, thread counts and measured build.
+uses 1 million, 10 million and 25 million observations, subject to each
+workload's size limit.
+The manifest records the machine, thread counts and, for each comparison, the
+measured build and the number of passes (the smallest time is kept).
 `csort` and `cmerge` do best on data with many
 observations relative to variables; their speedups shrink as the number of
 variables grows.

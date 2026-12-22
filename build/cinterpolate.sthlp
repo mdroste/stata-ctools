@@ -183,4 +183,4 @@ Economics. Revised October 16, 2005.{p_end}
 
 {title:Also see}
 
-{pstd}{help ipolate}, {help cipolate} (if installed), {help ctools}
+{pstd}{help ipolate}, {help cipolate} (if installed), {help ctools}{p_end}

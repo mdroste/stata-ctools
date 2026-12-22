@@ -99,4 +99,19 @@ With factor variables, `e(b)` is posted with `buildfvinfo` on a few thousand row
 picks (every cell among them) in a frame, and `e(sample)` reposted, as `cqreg` and `cppmlhdfe`
 do; when that post would not equal the whole sample's, it is made on the whole sample.
 
-See also [clogistic](clogistic.md).
+## Performance
+
+The [README benchmark profile](../benchmarks/readme_profile/results.md) times two models of a binary
+outcome on its 20-variable data at 1M, 10M and 25M observations:
+
+| Case | Stata command |
+|---|---|
+| `probit` | `probit treat x1 x2 x3 z` |
+| `probit_cluster` | the same with `vce(cluster firm)`, 200 observations per cluster |
+
+After each pair, the number of observations and a coefficient and its standard error are checked
+against Stata's.
+
+## See also
+
+[clogistic](clogistic.md), [cregress](cregress.md).

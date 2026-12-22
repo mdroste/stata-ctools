@@ -482,4 +482,4 @@ of Economics. Revised June 24, 2019.{p_end}
 
 {title:Also see}
 
-{pstd}{help crangejoin}, {help ctools}
+{pstd}{help crangejoin}, {help ctools}{p_end}

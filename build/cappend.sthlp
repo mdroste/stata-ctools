@@ -32,8 +32,8 @@ extension gets {cmd:.dta}.
 {synopt:{opt nonotes}}do not copy notes from the datasets on disk{p_end}
 {synopt:{opt force}}append string to numeric or numeric to string without error{p_end}
 {syntab:ctools}
-{synopt:{opt threads(#)}}maximum number of threads{p_end}
-{synopt:{opt verbose}}display a timing breakdown{p_end}
+{synopt:{opt thr:eads(#)}}maximum number of threads; {cmd:0} uses the ctools setting{p_end}
+{synopt:{opt v:erbose}}display a timing breakdown{p_end}
 {synopt:{opt snap:shot}}use {help preserve} to protect the dataset in memory{p_end}
 {synopt:{opt fast}}skip data recovery after an error or interruption{p_end}
 {synopt:{opt compat(append)}}run {cmd:append} itself{p_end}
@@ -228,4 +228,4 @@ StataCorp does not support {cmd:cappend}. Undocumented differences between
 
 {title:Also see}
 
-{pstd}{help append}, {help cmerge}, {help ctools}
+{pstd}{help append}, {help cmerge}, {help ctools}{p_end}

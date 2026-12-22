@@ -169,4 +169,4 @@ StataCorp does not support {cmd:ctsfill}. Undocumented differences between
 
 {title:Also see}
 
-{pstd}{help tsfill}, {help tsset}, {help xtset}, {help ctools}
+{pstd}{help tsfill}, {help tsset}, {help xtset}, {help ctools}{p_end}

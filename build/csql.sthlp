@@ -858,4 +858,4 @@ Please report bugs and questions about {cmd:csql} at
 
 {pstd}{help use}, {help collapse}, {help joinby}, {help cimport}, {help cexport}, {help ctools}
 
-{pstd}{browse "https://github.com/reisportela/parqit":parqit} (Portela, Costa, Guimarães, and Silva), which also runs DuckDB inside Stata, through Stata-style commands
+{pstd}{browse "https://github.com/reisportela/parqit":parqit} (Portela, Costa, Guimarães, and Silva), which also runs DuckDB inside Stata, through Stata-style commands{p_end}

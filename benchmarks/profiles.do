@@ -13,7 +13,8 @@ if "`__workload'" == "profile_readme" {
 * the Stata command. A ctools command with several Stata counterparts has one
 * pair for each (cbinscatter: binscatter, binscatter2, binsreg; creghdfe:
 * reghdfe, fereg, xhdfe; cppmlhdfe: ppmlhdfe, feppml; cwinsor: winsor, winsor2;
-* cineq: ineqdeco, ineqdec0), and each pair times the ctools command again.
+* cineq: ineqdeco, ineqdec0; cregress: regress, areg), and each pair times the
+* ctools command again.
 * fereg and xhdfe run every reghdfe case, and feppml every ppmlhdfe case.
 * binscatter2 and binsreg run every absorbed case (binscatter absorbs one variable only).
 * A pair named <command>_<case> is another workload for the same two commands
@@ -27,7 +28,7 @@ set graphics off
 if `"`outdir'"' == "" local outdir "docs/benchmarks/readme_profile"
 if `"`sizes'"' == "" local sizes "1000000 10000000 25000000"
 if "`threads'" == "" local threads = c(processors)
-local allpairs "export export_excel export_spss export_sasxport8 export_dbase export_pq import import_excel import_spss import_sas import_sasxport8 import_dbase import_parquet import_pq sort sort_str merge merge_11 join joinby append append_many append_wide append_str reshape_wide reshape_long greshape_wide greshape_long fastreshape_wide fastreshape_long collapse_mean collapse_stats collapse_str collapse_w gcollapse_mean gcollapse_stats gcollapse_str gcollapse_w fcollapse_mean fcollapse_stats fcollapse_str fcollapse_w egen_mean egen_tag egen_group egen_median gegen_mean gegen_tag gegen_group gegen_median sample bsample encode decode destring replace replace_if replace_float replace_int replace_str generate generate_if generate_float generate_fn generate_lag generate_str distinct gdistinct ineqdeco ineqdec0 ipolate cipolate tsfill tsfill_full tsfill_ts split rangejoin rangejoin_wide geonear geodist winsor winsor2 rangestat rangestat_stats rangestat_x binscatter binscatter_controls binscatter2 binscatter2_controls binscatter2_absorb binscatter2_3fe binscatter2_4fe binscatter2_5fe binsreg binsreg_absorb binsreg_controls binsreg_3fe binsreg_4fe binsreg_5fe reghdfe reghdfe_1fe reghdfe_3fe reghdfe_4fe reghdfe_5fe reghdfe_cluster reghdfe_aw fereg fereg_1fe fereg_3fe fereg_4fe fereg_5fe fereg_cluster fereg_aw xhdfe xhdfe_1fe xhdfe_3fe xhdfe_4fe xhdfe_5fe xhdfe_cluster xhdfe_aw ivreghdfe ivreghdfe_3fe ivreghdfe_4fe ivreghdfe_5fe ivreghdfe_cluster ppmlhdfe ppmlhdfe_1fe ppmlhdfe_3fe ppmlhdfe_4fe ppmlhdfe_5fe ppmlhdfe_cluster feppml feppml_1fe feppml_3fe feppml_4fe feppml_5fe feppml_cluster hdfe hdfe_1fe hdfe_3fe hdfe_many psmatch2 psmatch2_nn5 psmatch2_probit psmatch2_ate qreg logit logit_robust logit_cluster logit_fe probit probit_cluster statsby statsby_sum statsby_many statsby_generic"
+local allpairs "export export_excel export_spss export_sasxport8 export_dbase export_pq import import_excel import_spss import_sas import_sasxport8 import_dbase import_parquet import_pq sort sort_str merge merge_11 join joinby append append_many append_wide append_str reshape_wide reshape_long greshape_wide greshape_long fastreshape_wide fastreshape_long collapse_mean collapse_stats collapse_str collapse_w gcollapse_mean gcollapse_stats gcollapse_str gcollapse_w fcollapse_mean fcollapse_stats fcollapse_str fcollapse_w egen_mean egen_tag egen_group egen_median gegen_mean gegen_tag gegen_group gegen_median sample bsample encode decode destring replace replace_if replace_float replace_int replace_str generate generate_if generate_float generate_fn generate_lag generate_str generate_random distinct gdistinct ineqdeco ineqdec0 ipolate cipolate tsfill tsfill_full tsfill_ts split rangejoin rangejoin_wide geonear geodist winsor winsor2 rangestat rangestat_stats rangestat_x binscatter binscatter_controls binscatter2 binscatter2_controls binscatter2_absorb binscatter2_3fe binscatter2_4fe binscatter2_5fe binsreg binsreg_absorb binsreg_controls binsreg_3fe binsreg_4fe binsreg_5fe reghdfe reghdfe_1fe reghdfe_3fe reghdfe_4fe reghdfe_5fe reghdfe_cluster reghdfe_aw fereg fereg_1fe fereg_3fe fereg_4fe fereg_5fe fereg_cluster fereg_aw xhdfe xhdfe_1fe xhdfe_3fe xhdfe_4fe xhdfe_5fe xhdfe_cluster xhdfe_aw ivreghdfe ivreghdfe_3fe ivreghdfe_4fe ivreghdfe_5fe ivreghdfe_cluster ppmlhdfe ppmlhdfe_1fe ppmlhdfe_3fe ppmlhdfe_4fe ppmlhdfe_5fe ppmlhdfe_cluster feppml feppml_1fe feppml_3fe feppml_4fe feppml_5fe feppml_cluster hdfe hdfe_1fe hdfe_3fe hdfe_many psmatch2 psmatch2_nn5 psmatch2_probit psmatch2_ate qreg regress regress_robust regress_cluster regress_fe areg areg_cluster logit logit_robust logit_cluster logit_fe probit probit_cluster statsby statsby_sum statsby_many statsby_generic"
 if `"`pairs'"' == "" local pairs "`allpairs'"
 capture mkdir "`outdir'"
 log using "`outdir'/profile.log", text replace name(profile)
@@ -47,6 +48,14 @@ program define profile_readme
     args outdir sizes threads pairs allpairs
     set processors `threads'
     if `"`: list pairs - allpairs'"' != "" | `"`: list dups pairs'"' != "" error 198
+    * The generate pairs run first. After the wide datasets of the append
+    * pairs, Stata's numeric generate takes two to four times as long on data
+    * loaded later in the session, which would flatter cgenerate.
+    local first
+    foreach p of local pairs {
+        if strpos("`p'", "generate") == 1 local first `first' `p'
+    }
+    local pairs : list first | pairs
     adopath ++ "build"
     local candidate : environment CTOOLS_TEST_PLUGIN_DIR
     if `"`candidate'"' != "" adopath ++ `"`candidate'"'
@@ -55,7 +64,7 @@ program define profile_readme
     di "PROFILE_SETTINGS sizes=`sizes' variables=20 processors=`threads' seed=95183 pairs=`pairs'"
     foreach cmd in cimport cexport csort cmerge cappend cjoinby csample cbsample cencode cdecode ///
         cdestring creplace cgenerate ctsfill cdistinct distinct cinterpolate csplit crangejoin cqreg cwinsor crangestat cpsmatch ///
-        cbinscatter creghdfe civreghdfe cppmlhdfe chdfe cstatsby rangejoin rangestat gstats winsor2 ///
+        cbinscatter creghdfe civreghdfe cppmlhdfe chdfe cstatsby cregress clogistic cprobit rangejoin rangestat gstats winsor2 ///
         psmatch2 binscatter binscatter2 binsreg reghdfe fereg xhdfe ivreghdfe ppmlhdfe feppml hdfe ///
         cipolate ftools ivreg2 cgeonear geonear geodist cineq ineqdeco ineqdec0 ///
         ccollapse cegen creshape join fcollapse gcollapse gegen greshape ///
@@ -162,6 +171,12 @@ program define profile_readme
     }
     foreach p in psmatch2 psmatch2_nn5 psmatch2_probit psmatch2_ate {
         local ctools_`p' "cpsmatch"
+    }
+    foreach p in regress regress_robust regress_cluster regress_fe {
+        local ctools_`p' "cregress"
+    }
+    foreach p in areg areg_cluster {
+        local ctools_`p' "cregress, absorb()"
     }
     foreach p in logit logit_robust logit_cluster logit_fe {
         local ctools_`p' "clogistic"
@@ -397,6 +412,9 @@ program define profile_readme
         local c_generate_lag "profile_repeat 10 cgenerate double r# = x1 - x1[_n-1]"
         local ref_generate_str `"profile_repeat 10 generate r# = region + "-" + sector"'
         local c_generate_str `"profile_repeat 10 cgenerate r# = region + "-" + sector"'
+        * Random draws: from the same seed, both commands draw the same values.
+        local ref_generate_random "profile_repeat 10 generate double r# = rnormal()"
+        local c_generate_random "profile_repeat 10 cgenerate double r# = rnormal()"
         * The gaps are made when the data are loaded for these pairs (below).
         local ref_tsfill "tsfill"
         local c_tsfill "ctsfill"
@@ -425,6 +443,21 @@ program define profile_readme
         local c_ineqdec0 "cineq income [aw=w], nonpositive"
         local ref_qreg "qreg y x1 x2 x3"
         local c_qreg "cqreg y x1 x2 x3"
+        * Least squares on three regressors: classical, robust and clustered
+        * (by firm, 200 rows each) errors, 104 indicators, and firm absorbed,
+        * as areg does.
+        local ref_regress "regress y x1 x2 x3"
+        local c_regress "cregress y x1 x2 x3"
+        local ref_regress_robust "regress y x1 x2 x3, vce(robust)"
+        local c_regress_robust "cregress y x1 x2 x3, vce(robust)"
+        local ref_regress_cluster "regress y x1 x2 x3, vce(cluster firm)"
+        local c_regress_cluster "cregress y x1 x2 x3, vce(cluster firm)"
+        local ref_regress_fe "regress y x1 x2 x3 i.category i.group"
+        local c_regress_fe "cregress y x1 x2 x3 i.category i.group"
+        local ref_areg "areg y x1 x2 x3, absorb(firm)"
+        local c_areg "cregress y x1 x2 x3, absorb(firm)"
+        local ref_areg_cluster "areg y x1 x2 x3, absorb(firm) vce(cluster firm)"
+        local c_areg_cluster "cregress y x1 x2 x3, absorb(firm) vce(cluster firm)"
         * Binary outcomes: treat on four regressors; clusters are the firms
         * (200 rows each), the fixed effects 100 groups and 4 categories.
         local ref_logit "logit treat x1 x2 x3 z, nolog"
@@ -789,6 +822,17 @@ program define profile_readme
                         capture assert e(N)==`N'
                         if _rc local checkrc = _rc
                     }
+                    * Both commands estimate the same coefficient and standard error.
+                    if inlist("`stem'","regress","areg","logit","probit") {
+                        capture assert e(N)==`N' & !missing(_b[x1], _se[x1])
+                        if _rc local checkrc = _rc
+                        local b_`method' = _b[x1]
+                        local se_`method' = _se[x1]
+                        if "`method'"=="c" & !`checkrc' {
+                            capture assert reldif(`b_c',`b_ref') < 1e-7 & reldif(`se_c',`se_ref') < 1e-7
+                            if _rc local checkrc = _rc
+                        }
+                    }
                     if "`stem'"=="import" {
                         capture assert c(k)==20
                         if _rc local checkrc = _rc
@@ -798,7 +842,7 @@ program define profile_readme
                         if _rc local checkrc = _rc
                     }
                     * Both commands leave the same values in every variable.
-                    if inlist("`stem'","replace","generate","tsfill") {
+                    if inlist("`stem'","append","replace","generate","tsfill") {
                         quietly _datasignature, fast
                         if "`method'"=="ref" local signature_ref "`r(datasignature)'"
                         else {

@@ -221,6 +221,7 @@ profile_PAIRS = (
     "egen_group", "egen_median", "gegen_mean", "gegen_tag", "gegen_group", "gegen_median",
     "sample", "bsample", "encode", "decode", "destring", "replace", "replace_if", "replace_float", "replace_int", "replace_str",
     "generate", "generate_if", "generate_float", "generate_fn", "generate_lag", "generate_str",
+    "generate_random",
     "distinct", "gdistinct", "ineqdeco", "ineqdec0", "ipolate", "cipolate",
     "tsfill", "tsfill_full", "tsfill_ts", "split", "rangejoin", "rangejoin_wide", "geonear", "geodist", "winsor",
     "winsor2", "rangestat", "rangestat_stats", "rangestat_x", "binscatter", "binscatter_controls",
@@ -235,6 +236,7 @@ profile_PAIRS = (
     "feppml_cluster", "hdfe", "hdfe_1fe", "hdfe_3fe",
     "hdfe_many", "psmatch2", "psmatch2_nn5", "psmatch2_probit", "psmatch2_ate", "qreg",
     "statsby", "statsby_sum", "statsby_many", "statsby_generic",
+    "regress", "regress_robust", "regress_cluster", "regress_fe", "areg", "areg_cluster",
     "logit", "logit_robust", "logit_cluster", "logit_fe", "probit", "probit_cluster",
 )
 
@@ -259,7 +261,7 @@ def profile_ctools_name(pair):
         "cipolate": "cinterpolate, cubic", "ineqdeco": "cineq", "ineqdec0": "cineq, nonpositive",
         "geodist": "cgeonear", "binscatter2": "cbinscatter", "binsreg": "cbinscatter",
         "fereg": "creghdfe", "xhdfe": "creghdfe", "feppml": "cppmlhdfe", "psmatch2": "cpsmatch",
-        "logit": "clogistic", "probit": "cprobit",
+        "areg": "cregress, absorb()", "logit": "clogistic", "probit": "cprobit",
     }
     if pair == "export_pq":
         return "cexport"
@@ -415,6 +417,7 @@ profile_CHART = [
             ("cineq", ["ineqdeco", "ineqdec0"]),
             ("cbinscatter", ["binscatter", "binscatter2", "binsreg"]),
             ("cqreg", ["qreg"]),
+            ("cregress", ["regress", "areg"]),
             ("clogistic", ["logit"]),
             ("cprobit", ["probit"]),
             ("creghdfe", ["reghdfe", "fereg", "xhdfe"]),

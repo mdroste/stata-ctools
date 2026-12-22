@@ -224,4 +224,4 @@ College Department of Economics. Revised March 21, 2012.{p_end}
 
 
 {title:Also see}
-{pstd}{help ctools}, {help distinct} (if installed), {help distinctgen} (if installed)
+{pstd}{help ctools}, {help distinct} (if installed), {help distinctgen} (if installed){p_end}

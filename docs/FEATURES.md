@@ -14,7 +14,7 @@ defaults and restrictions, and the [command index](README.md) for all commands.
 | [creshape](commands/creshape.md) | `reshape` | `atwl()` in the basic syntax; handles empty datasets |
 | [cimport](commands/cimport.md), [cexport](commands/cexport.md) | `import`, `export` | Parquet; see [supported formats](IO_PARITY.md) |
 | [cencode](commands/cencode.md), [cdecode](commands/cdecode.md) | `encode`, `decode` | Multiple variables per call; replace source variables |
-| [cgenerate](commands/cgenerate.md) | `generate` | `threads()` and `verbose`; the short name `cgen` |
+| [cgenerate](commands/cgenerate.md) | `generate` | `exact` for `generate`'s bits from every function; `threads()` and `verbose`; the short name `cgen` |
 | [cegen](commands/cegen.md) | `egen`, `egenmore`'s `xtile()` | `by()` without sorting; extended `xtile()` and `pctile()` options |
 | [cinterpolate](commands/cinterpolate.md) | `ipolate`, `cipolate` | `by()` without changing row order |
 | [ctsfill](commands/ctsfill.md) | `tsfill` | `generate()` marks added observations; `r(N_added)` counts them |
