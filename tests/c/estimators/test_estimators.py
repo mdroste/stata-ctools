@@ -54,6 +54,23 @@ def test_binary_engine_native(parallel):
         run_test(Path(tmp), 'binary_engine_' + str(parallel), harness('binary_engine'), openmp=parallel)
 
 
+@PARALLEL
+def test_cregress_cluster_native(parallel):
+    """cregress's clustered middle matrix (cregress_cluster.c) without Stata.
+
+    One to four cluster variables against the definition (every combination grouped by
+    sorting, in long double) for few, nested, identical, constant, single-row and very many
+    clusters, with dense designs and indicators by level: the matrix, the number of groups
+    of every combination, and the same bits at one, three and eight threads. Also the shared
+    symmetric eigenproblem and the positive semidefinite part of a covariance.
+    """
+    with tempfile.TemporaryDirectory(prefix='ctools-cluster-') as tmp:
+        # about fifteen seconds on an M4 Pro; continuous integration's runners are
+        # several times slower
+        run_test(Path(tmp), 'cregress_cluster_' + str(parallel), harness('cregress_cluster'),
+                 openmp=parallel, timeout=300)
+
+
 def run_asan(prefix, program, **tail):
     """-O1 -g under ASan and UBSan, with -lm on every platform."""
     flags = ["-std=c11", "-O1", "-g", "-fno-fast-math", "-fno-omit-frame-pointer",

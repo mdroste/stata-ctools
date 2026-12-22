@@ -90,6 +90,32 @@ foreach spec in "price mpg weight, absorb(rep78)" "price mpg weight, absorb(rep7
     _cr_display "`spec'" "" areg
 }
 
+* several cluster variables: the header with the clusters per combination,
+* the table of the combinations, the notes and the footnote
+foreach spec in "price mpg weight foreign, vce(cluster rep78 turn)" ///
+    "price mpg weight foreign, vce(cluster rep78 turn) clustertable" ///
+    "price mpg weight, vce(cluster rep78 turn foreign) clustertable" ///
+    "price mpg weight, vce(cluster rep78 turn trunk headroom) clustertable" ///
+    "price mpg weight [aw=trunk], vce(cluster rep78 turn)" ///
+    "price mpg weight [pw=trunk], vce(cluster rep78 turn)" ///
+    "price mpg weight foreign [iw=trunk], vce(cluster rep78 turn) notable" ///
+    "price mpg weight, vce(cluster rep78 turn) noconstant" ///
+    "price mpg weight, vce(cluster rep78 turn) hascons" "price, vce(cluster rep78 turn)" ///
+    "price mpg weight mpg2 i.foreign, vce(cluster turn trunk) baselevels" ///
+    "price mpg weight, vce(cluster rep78 one)" "price mpg weight, vce(cluster rep78 turn) dfci" ///
+    "price mpg weight, vce(cluster rep78 turn) dfpvalues" ///
+    "price mpg weight, vce(cluster rep78 turn) level(90) noheader" ///
+    "price mpg weight, vce(cluster rep78 turn) notable" ///
+    "price mpg weight, vce(cluster rep78 turn) eform(exp(b)) cformat(%9.3f)" {
+    _cr_display "`spec'"
+}
+foreach spec in "price mpg weight, absorb(rep78) vce(cluster rep78 turn)" ///
+    "price mpg weight, absorb(rep78) vce(cluster foreign turn) clustertable" ///
+    "price mpg weight [aw=trunk], absorb(rep78) vce(cluster turn headroom) dfci" ///
+    "price mpg weight, absorb(rep78) vce(cluster rep78 one)" {
+    _cr_display "`spec'" "" areg
+}
+
 * large samples: thousands separators and wide statistics
 clear
 set obs 2000000

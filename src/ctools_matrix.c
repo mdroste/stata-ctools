@@ -908,3 +908,171 @@ ST_retcode ctools_vce_cluster_shifted(const ctools_vce_data *d, const ST_double 
     free(temp);
     return 0;
 }
+
+/* ============================================================================
+ * Symmetric eigenproblem
+ * ============================================================================ */
+
+/* Order from which the reduction's row loops run in parallel, and rows of
+ * eigenvectors times rotations from which those do */
+#define CTOOLS_EIGEN_PARALLEL 256
+#define CTOOLS_EIGEN_ROTATIONS 500000.0
+/* Plane rotations kept before they are applied, and columns of the
+ * eigenvectors a pass over them takes */
+#define CTOOLS_EIGEN_BATCH 16384
+#define CTOOLS_EIGEN_COLUMNS 128
+
+/* x'y in eight interleaved sums: a fixed order that vectorizes */
+static ST_double eigen_dot(const ST_double *x, const ST_double *y, ST_int n)
+{
+    ST_double s[8] = {0.0};
+    ST_int i = 0;
+    for (; i + 8 <= n; i += 8)
+        for (int l = 0; l < 8; l++) s[l] += x[i + l] * y[i + l];
+    ST_double t = 0.0;
+    for (; i < n; i++) t += x[i] * y[i];
+    for (int l = 0; l < 8; l++) t += s[l];
+    return t;
+}
+
+typedef struct { ST_int row; ST_double c, s; } eigen_rotation;
+
+/* The rotations in order, each on rows row and row + 1 of U (n x n) */
+static void eigen_rotate(ST_double *U, ST_int n, const eigen_rotation *rot, ST_int count)
+{
+    const ST_int blocks = (n + CTOOLS_EIGEN_COLUMNS - 1) / CTOOLS_EIGEN_COLUMNS;
+    ST_int b;
+    #pragma omp parallel for schedule(static) if(blocks > 1 && (double)count * n > CTOOLS_EIGEN_ROTATIONS)
+    for (b = 0; b < blocks; b++) {
+        const ST_int lo = b * CTOOLS_EIGEN_COLUMNS;
+        const ST_int len = n - lo < CTOOLS_EIGEN_COLUMNS ? n - lo : CTOOLS_EIGEN_COLUMNS;
+        for (ST_int r = 0; r < count; r++) {
+            ST_double *restrict x = U + (size_t)rot[r].row * n + lo;
+            ST_double *restrict y = x + n;
+            const ST_double c = rot[r].c, s = rot[r].s;
+            for (ST_int k = 0; k < len; k++) {
+                const ST_double h = y[k];
+                y[k] = s * x[k] + c * h;
+                x[k] = c * x[k] - s * h;
+            }
+        }
+    }
+}
+
+ST_retcode ctools_sym_eigen(const ST_double *A, ST_int n, ST_double *lambda, ST_double *U)
+{
+    if (n <= 0) return 0;
+    const size_t nn = (size_t)n * n;
+    for (size_t i = 0; i < nn; i++)
+        if (!isfinite(A[i])) return 430;
+    ST_double *a = (ST_double *)malloc(nn * sizeof(*a));
+    ST_double *e = (ST_double *)calloc((size_t)n + 1, sizeof(*e));
+    ST_double *tau = (ST_double *)calloc((size_t)n, sizeof(*tau));
+    ST_double *p = (ST_double *)malloc((size_t)n * sizeof(*p));
+    eigen_rotation *rot = (eigen_rotation *)malloc((CTOOLS_EIGEN_BATCH + (size_t)n) * sizeof(*rot));
+    ST_double *const d = lambda;
+    ST_retcode rc = (a && e && tau && p && rot) ? 0 : 920;
+    if (rc) goto done;
+    memcpy(a, A, nn * sizeof(*a));
+
+    /* Tridiagonal T = Q'AQ, Q = H_0 H_1 ...: H_k = I - tau_k v v' with v in
+     * a's row k from column k + 1 (v's first element 1) */
+    for (ST_int k = 0; k + 2 < n; k++) {
+        ST_double *v = a + (size_t)k * n + k + 1;
+        const ST_int len = n - k - 1;
+        const ST_double alpha = v[0], tail = eigen_dot(v + 1, v + 1, len - 1);
+        e[k] = alpha;
+        if (tail == 0.0) continue;
+        const ST_double norm = sqrt(alpha * alpha + tail), beta = alpha > 0 ? -norm : norm;
+        tau[k] = (beta - alpha) / beta;
+        for (ST_int j = 1; j < len; j++) v[j] /= alpha - beta;
+        v[0] = 1.0;
+        e[k] = beta;
+        ST_int i;
+        #pragma omp parallel for schedule(static) if(len > CTOOLS_EIGEN_PARALLEL)
+        for (i = 0; i < len; i++)
+            p[i] = tau[k] * eigen_dot(a + (size_t)(k + 1 + i) * n + k + 1, v, len);
+        const ST_double half = 0.5 * tau[k] * eigen_dot(p, v, len);
+        for (ST_int j = 0; j < len; j++) p[j] -= half * v[j];
+        #pragma omp parallel for schedule(static) if(len > CTOOLS_EIGEN_PARALLEL)
+        for (i = 0; i < len; i++) {
+            ST_double *restrict row = a + (size_t)(k + 1 + i) * n + k + 1;
+            const ST_double vi = v[i], pi = p[i];
+            for (ST_int j = 0; j < len; j++) row[j] -= vi * p[j] + pi * v[j];
+        }
+    }
+    for (ST_int i = 0; i < n; i++) d[i] = a[(size_t)i * n + i];
+    if (n > 1) e[n - 2] = a[(size_t)(n - 2) * n + n - 1];
+
+    /* U = Q', from the last reflection to the first */
+    memset(U, 0, nn * sizeof(*U));
+    for (ST_int i = 0; i < n; i++) U[(size_t)i * n + i] = 1.0;
+    for (ST_int k = n - 3; k >= 0; k--) {
+        if (tau[k] == 0.0) continue;
+        const ST_double *v = a + (size_t)k * n + k + 1;
+        const ST_int len = n - k - 1;
+        ST_int i;
+        #pragma omp parallel for schedule(static) if(len > CTOOLS_EIGEN_PARALLEL)
+        for (i = k + 1; i < n; i++) {
+            ST_double *restrict row = U + (size_t)i * n + k + 1;
+            const ST_double t = tau[k] * eigen_dot(row, v, len);
+            for (ST_int j = 0; j < len; j++) row[j] -= t * v[j];
+        }
+    }
+
+    /* Implicit QL on (d, e), as EISPACK's tql2; its rotations of the
+     * eigenvectors are kept and applied in batches */
+    ST_int kept = 0;
+    ST_double shift = 0.0, scale = 0.0;
+    for (ST_int l = 0; l < n && !rc; l++) {
+        const ST_double here = fabs(d[l]) + fabs(e[l]);
+        if (here > scale) scale = here;
+        ST_int m = l;
+        while (m < n - 1 && fabs(e[m]) > 2.220446049250313e-16 * scale) m++;
+        for (int iter = 0; m > l; iter++) {
+            if (iter == 100) { rc = 430; break; }
+            ST_double g = d[l], q = (d[l + 1] - g) / (2.0 * e[l]), r = hypot(q, 1.0);
+            if (q < 0) r = -r;
+            d[l] = e[l] / (q + r);
+            d[l + 1] = e[l] * (q + r);
+            const ST_double dl1 = d[l + 1], h = g - d[l];
+            for (ST_int i = l + 2; i < n; i++) d[i] -= h;
+            shift += h;
+            q = d[m];
+            ST_double c = 1.0, c2 = 1.0, c3 = 1.0, s = 0.0, s2 = 0.0;
+            const ST_double el1 = e[l + 1];
+            for (ST_int i = m - 1; i >= l; i--) {
+                c3 = c2;
+                c2 = c;
+                s2 = s;
+                g = c * e[i];
+                const ST_double w = c * q;
+                r = hypot(q, e[i]);
+                e[i + 1] = s * r;
+                s = e[i] / r;
+                c = q / r;
+                q = c * d[i] - s * g;
+                d[i + 1] = w + s * (c * g + s * d[i]);
+                rot[kept++] = (eigen_rotation){i, c, s};
+            }
+            q = -s * s2 * c3 * el1 * e[l] / dl1;
+            e[l] = s * q;
+            d[l] = c * q;
+            if (kept >= CTOOLS_EIGEN_BATCH) {
+                eigen_rotate(U, n, rot, kept);
+                kept = 0;
+            }
+            if (!(fabs(e[l]) > 2.220446049250313e-16 * scale)) break;
+        }
+        d[l] += shift;
+        e[l] = 0.0;
+    }
+    if (!rc) eigen_rotate(U, n, rot, kept);
+done:
+    free(a);
+    free(e);
+    free(tau);
+    free(p);
+    free(rot);
+    return rc;
+}

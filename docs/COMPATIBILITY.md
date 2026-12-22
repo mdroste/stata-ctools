@@ -87,7 +87,7 @@ not accepted. Follow a command link for its detailed differences.
 | [civreghdfe](commands/civreghdfe.md) | ivreghdfe | aw/fw/pw; iw without absorb() | The default projection retains rank safeguards. `compat(ivreghdfe)` uses the original omission and inference rules. Use `compat(ivreg2)` without absorption. |
 | [cppmlhdfe](commands/cppmlhdfe.md) | ppmlhdfe | aw/fw/pw | Adds bootstrap and spatial HAC inference. Extreme offsets and exposures can produce rounding differences. |
 | [cqreg](commands/cqreg.md) | qreg | fw/iw/pw | `iterate()` limits each interior-point solve. Version 12 and earlier use historical `qreg`, including analytic weights. Negative iweights and `absorb()` are unavailable. |
-| [cregress](commands/cregress.md) | regress / areg | aw/fw/iw/pw | Experimental. HAC, multiway clusters and HC2/HC3 with clusters or `dfadjust` run `regress`; more than one absorbed effect runs `creghdfe`. `suest` does not accept its results. |
+| [cregress](commands/cregress.md) | regress / areg | aw/fw/iw/pw | Experimental. HAC and HC2/HC3 with clusters or `dfadjust` run `regress`; more than one absorbed effect runs `creghdfe`. `suest` does not accept its results. |
 | [clogistic](commands/clogistic.md) | logit | fw/iw/pw | Posts `e(cmd)` `logit`. `from()`, `technique()`, `constraints()` and multiway clusters run `logit`. Where `logit`'s last step is below the rounding of its log likelihood, estimates can differ by about 1e-7 standard errors. |
 | [cprobit](commands/cprobit.md) | probit | fw/iw/pw | As `clogistic`, with `probit`. |
 | [cpsmatch](commands/cpsmatch.md) | psmatch2 | — | Follows version 4.1.0. Tied-neighbor matching and some error cases differ; see below. |

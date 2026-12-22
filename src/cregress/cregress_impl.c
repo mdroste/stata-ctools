@@ -8,7 +8,7 @@
  * The fit, in order:
  *   1. Load each source variable once (the dependent variable, the
  *      regressors, the variables of i.f indicators), then the absorbed
- *      variable, the cluster variable and the weight, selected by the sample
+ *      variable, the cluster variables and the weight, selected by the sample
  *      marker. With plain numeric inputs the ado leaves the missing values
  *      to this load (__cregress_screen): their rows are dropped and marked 0
  *      (hdfe_screen_missing), and without if, in or by the load also writes
@@ -38,10 +38,11 @@
  *      diagonal of the inverse is zero is omitted. The kept block of that
  *      inverse is (X'WX)^-1.
  *   6. Coefficients, residuals and the sums of squares; then the covariance:
- *      OLS, or HC1, HC2, HC3 and one-way clusters as a sandwich of the
- *      centered regressors and the constant (the structured code, with
- *      creg_layout_dense() for a design without indicators by level), its
- *      meat from the fast cross products; its rank and the model test.
+ *      OLS, or HC1, HC2, HC3 and clusters in one or more variables
+ *      (cregress_cluster.h) as a sandwich of the centered regressors and the
+ *      constant (the structured code, with creg_layout_dense() for a design
+ *      without indicators by level), its meat from the fast cross products;
+ *      its rank and the model test.
  *
  * Weights: aweights and pweights (and iweights with a robust or clustered
  * covariance, as regress) are scaled to sum to the number of observations;
@@ -54,6 +55,7 @@
  */
 
 #include "cregress_impl.h"
+#include "cregress_cluster.h"
 #include "cregress_cross.h"
 #include "cregress_factor.h"
 #include "../ctools_config.h"
@@ -99,9 +101,6 @@
 /* Indicator columns (i.f) at least, for their cross products by level
  * (cregress_factor.h) in place of the dense ones */
 #define CREG_STRUCT_MIN 3
-/* With clusters, a structured design keeps each factor's scores by cluster
- * and level: at most this many such cells per factor */
-#define CREG_STRUCT_CLUSTER_CELLS ((size_t)1 << 24)
 /* Rows per tile of the leverages */
 #define CREG_LTILE 512
 /* fitstart overlaps the computation with Stata's e(sample) pass only from
@@ -147,7 +146,9 @@ typedef struct
     int wtype;        /* CREG_W_* */
     int vce;          /* CREG_VCE_* */
     int absorb;       /* one absorbed variable after the sources */
-    int cluster;      /* the cluster variable after it */
+    int cluster;      /* cluster variables after it (0 without clusters) */
+    int clabs;        /* the cluster variable, from 1, that is the absorbed one, which the
+                       * varlist has once; 0: none is */
     int mse1;         /* the variance of the errors set to one */
     int absorbtest;   /* areg's F test of the absorbed indicators */
     int ordered;      /* collinearity by an ordered sweep (factor variables present) */
@@ -164,6 +165,12 @@ enum
     CREG_SCREEN_DROP = 1, /* if, in, weights and by only: rows with a missing input drop out */
     CREG_SCREEN_FILL = 2  /* not filled yet: the load writes 1, the weight rules, then as DROP */
 };
+
+/* The cluster variables the varlist holds after the absorbed one */
+static ST_int creg_clusters_loaded(const creg_input *in)
+{
+    return in->cluster - (in->clabs > 0);
+}
 
 static void creg_input_free(creg_input *in)
 {
@@ -204,6 +211,7 @@ static ST_retcode creg_read_input(creg_input *in)
     CREG_READ(vce, "__cregress_vce");
     CREG_READ(absorb, "__cregress_absorb");
     CREG_READ(cluster, "__cregress_cluster");
+    CREG_READ(clabs, "__cregress_clabs");
     CREG_READ(mse1, "__cregress_mse1");
     CREG_READ(absorbtest, "__cregress_absorbtest");
     CREG_READ(verbose, "__cregress_verbose");
@@ -214,7 +222,9 @@ static ST_retcode creg_read_input(creg_input *in)
     if (SF_scal_use("__cregress_levelcheck", &v) == 0 && v == 1)
         in->levelcheck = 1;
     if (in->K < 1 || in->K > 46340 || in->nsrc < 1 || in->nsrc > in->K || in->wtype < 0 ||
-        in->wtype > 4 || in->vce < 0 || in->vce > 4 || (in->vce == CREG_VCE_CLUSTER) != in->cluster ||
+        in->wtype > 4 || in->vce < 0 || in->vce > 4 || in->cluster < 0 ||
+        in->cluster > CREG_CLUSTER_MAX || (in->vce == CREG_VCE_CLUSTER) != (in->cluster > 0) ||
+        in->clabs < 0 || in->clabs > (in->absorb ? in->cluster : 0) ||
         in->screen < CREG_SCREEN_NONE || in->screen > CREG_SCREEN_FILL)
     {
         ctools_error("cregress", "invalid settings");
@@ -276,81 +286,6 @@ static void creg_blocks_total(const ST_double *part, ST_int nc, ST_int nb, ST_do
         }
         out[k] = tot.hi + tot.lo;
     }
-}
-
-/* Chunks of rows of the group sums: at most CREG_GCHUNKS, each at least
- * CREG_BLOCK rows, and their tables within CREG_GBUDGET bytes. They depend
- * on N, G and the number of columns alone. */
-#define CREG_GCHUNKS 32
-#define CREG_GBUDGET ((size_t)1 << 28)
-
-/*
- * Group sums for an absorbed variable: gsum[k * G + g - 1] =
- * sum over rows of level g of w_i * v_ik for every column k, and with
- * counts (G) the sums of the weights. Each column's rows go in a fixed
- * number of chunks of consecutive rows, every chunk with its own table of
- * compensated sums (two-sum: the addition's exact error); the columns and
- * chunks run in parallel and the chunks' tables are added in order in
- * double-double. Returns 0 or 920.
- */
-static ST_retcode creg_group_sums(const ST_double *const *cols, const ST_double *level,
-                                  ST_int nc, const ST_double *w, ST_int N, const ST_int *lv,
-                                  ST_int G, ST_double *gsum, ST_double *counts)
-{
-    const ST_int tasks = nc + (counts != NULL);
-    const size_t table = 2 * (size_t)G * sizeof(ST_double);
-    ST_int nch = N / CREG_BLOCK;
-    if (nch > CREG_GCHUNKS)
-        nch = CREG_GCHUNKS;
-    while (nch > 1 && (size_t)nch * tasks * table > CREG_GBUDGET)
-        nch /= 2;
-    if (nch < 1)
-        nch = 1;
-    /* part[(k * nch + ch) * 2G ...]: (s, c) per group */
-    ST_double *part = (ST_double *)calloc((size_t)tasks * nch * 2 * (size_t)G, sizeof(ST_double));
-    if (!part)
-        return 920;
-    const long long units = (long long)tasks * nch;
-    long long u;
-#pragma omp parallel for schedule(dynamic, 1) if (units > 1 && (double)N * tasks > CREG_PARALLEL)
-    for (u = 0; u < units; u++)
-    {
-        const ST_int k = (ST_int)(u / nch), ch = (ST_int)(u % nch);
-        const ST_int lo = (ST_int)(((long long)ch * N) / nch);
-        const ST_int hi = (ST_int)(((long long)(ch + 1) * N) / nch);
-        ST_double *sc = part + (size_t)u * 2 * G;
-        const ST_double *x = k < nc ? cols[k] : NULL;
-        const ST_double lev = k < nc ? level[k] : -1.0;
-        for (ST_int i = lo; i < hi; i++)
-        {
-            ST_double v = x ? creg_value(x, lev, i) : 1.0;
-            if (w)
-                v = x ? v * w[i] : w[i];
-            ST_double *p = sc + 2 * (size_t)(lv[i] - 1);
-            const ST_double t = p[0] + v;
-            const ST_double z = t - p[0];
-            p[1] += (p[0] - (t - z)) + (v - z);
-            p[0] = t;
-        }
-    }
-    ST_int k;
-#pragma omp parallel for schedule(static) if (tasks > 1 && (double)G * tasks * nch > CREG_PARALLEL)
-    for (k = 0; k < tasks; k++)
-    {
-        ST_double *out = k < nc ? gsum + (size_t)k * G : counts;
-        for (ST_int g = 0; g < G; g++)
-        {
-            dd_real a = {0.0, 0.0};
-            for (ST_int ch = 0; ch < nch; ch++)
-            {
-                const ST_double *p = part + ((size_t)k * nch + ch) * 2 * G + 2 * (size_t)g;
-                a = dd_add_d(dd_add_d(a, p[0]), p[1]);
-            }
-            out[g] = a.hi + a.lo;
-        }
-    }
-    free(part);
-    return 0;
 }
 
 /* Column k of D: the column's values less shift[k] (shift NULL: zero), or
@@ -500,25 +435,6 @@ static ST_retcode creg_xte(const ST_double *const *D, ST_int N, const ST_int *ke
     return 0;
 }
 
-/* Clusters (or absorbed groups) numbered 1..G in order of first
- * appearance, at every thread count: the covariances and areg's statistics
- * add the groups' terms in that order, and hdfe_remap_levels() numbers them
- * otherwise on several threads than on one. Returns 0, or -1 on failure. */
-static int creg_level_ids(const ST_double *v, ST_int N, ST_int *cl, ST_int *G)
-{
-    HDFE_RemapOrder ord;
-    memset(&ord, 0, sizeof(ord));
-    const int rc = hdfe_remap_levels_ordered(v, N, cl, G, &ord);
-    free(ord.first_row);
-    free(ord.single_rows);
-    if (rc == 0)
-        return 0;
-    if (rc < 0)
-        return -1;
-    /* too many clusters for the parallel route: serially */
-    return remap_and_count(v, N, cl, G, NULL, NULL, NULL) == 0 ? 0 : -1;
-}
-
 /*
  * creg_leverage() for a structured design: h_i = w_i (z_i' A z_i + c0) over
  * the kept columns keep[0..Kk-1], where z_i holds the dense columns of D
@@ -666,109 +582,6 @@ done:
     return rc;
 }
 
-/*
- * Clustered scores of a structured design: U (G x m, row-major, m = Kk +
- * with_const) with U[c][j] = sum over the rows of cluster c of s_i z_ij for
- * the kept columns (z as in creg_struct_leverage()) and, with with_const,
- * U[c][Kk] = sum s_i. cl holds each row's cluster, 1..G. The sums are
- * creg_group_sums(): the dense columns' by cluster, and each factor's by
- * cluster and level. Returns 0 or 920.
- */
-static ST_retcode creg_struct_cluster_scores(const creg_layout *lay, const ST_double *const *D, ST_int N,
-                                             const ST_int *keep, ST_int Kk,
-                                             const ST_double *mean, const ST_double *s,
-                                             const ST_int *cl, ST_int G, int with_const,
-                                             ST_double *U)
-{
-    const ST_int m = Kk + (with_const ? 1 : 0), nf = lay->nf;
-    ST_retcode rc = 0;
-    ST_int nk = 0;
-    const ST_double **dc = (const ST_double **)malloc((size_t)(Kk > 0 ? Kk : 1) * sizeof(*dc));
-    ST_int *dj = (ST_int *)malloc((size_t)(Kk > 0 ? Kk : 1) * sizeof(ST_int));
-    ST_double *dlev = (ST_double *)malloc((size_t)(Kk > 0 ? Kk : 1) * sizeof(ST_double));
-    ST_double *T = (ST_double *)malloc((size_t)G * sizeof(ST_double));
-    ST_double *gs = NULL, *F = NULL;
-    ST_int *gidx = NULL;
-    if (!dc || !dj || !dlev || !T)
-    {
-        rc = 920;
-        goto done;
-    }
-    for (ST_int j = 0; j < Kk; j++)
-    {
-        const ST_int k = keep[j];
-        if (lay->dpos[k] >= 0)
-        {
-            dc[nk] = D[lay->dpos[k]];
-            dlev[nk] = -1.0;
-            dj[nk++] = j;
-        }
-    }
-    gs = (ST_double *)malloc(((size_t)nk * G + 1) * sizeof(ST_double));
-    if (!gs)
-    {
-        rc = 920;
-        goto done;
-    }
-    if ((rc = creg_group_sums(dc, dlev, nk, s, N, cl, G, gs, T)))
-        goto done;
-    for (ST_int c = 0; c < G; c++)
-    {
-        ST_double *u = U + (size_t)c * m;
-        for (ST_int j = 0; j < m; j++)
-            u[j] = 0.0;
-        for (ST_int a = 0; a < nk; a++)
-            u[dj[a]] = gs[(size_t)a * G + c];
-        if (with_const)
-            u[Kk] = T[c];
-    }
-    /* each factor: the sums by cluster and level, then each kept
-     * indicator less its mean times the cluster's sum */
-    for (ST_int f = 0; f < nf; f++)
-    {
-        const ST_int L = lay->L[f];
-        int any = 0;
-        for (ST_int j = 0; j < Kk && !any; j++)
-            any = lay->fidx[keep[j]] == f;
-        if (!any)
-            continue;
-        free(F);
-        F = (ST_double *)malloc((size_t)G * L * sizeof(ST_double));
-        if (!gidx)
-            gidx = (ST_int *)malloc((size_t)N * sizeof(ST_int));
-        if (!F || !gidx)
-        {
-            rc = 920;
-            goto done;
-        }
-        const ST_double *fv = lay->fv[f];
-        ST_int i;
-#pragma omp parallel for schedule(static) if (N > 200000)
-        for (i = 0; i < N; i++)
-            gidx[i] = (cl[i] - 1) * L + (ST_int)fv[i] + 1;
-        if ((rc = creg_group_sums(NULL, NULL, 0, s, N, gidx, G * L, NULL, F)))
-            goto done;
-        for (ST_int j = 0; j < Kk; j++)
-        {
-            const ST_int k = keep[j];
-            if (lay->fidx[k] != f)
-                continue;
-            const ST_double mk = mean ? mean[k] : 0.0;
-            for (ST_int c = 0; c < G; c++)
-                U[(size_t)c * m + j] = F[(size_t)c * L + lay->lev[k]] - mk * T[c];
-        }
-    }
-done:
-    free(gidx);
-    free(F);
-    free(gs);
-    free(T);
-    free(dlev);
-    free(dj);
-    free(dc);
-    return rc;
-}
-
 /* Rank of a symmetric matrix as Stata's rowsof(V) - diag0cnt(invsym(V)), and
  * optionally the quadratic form b' invsym(V) b. Returns -1 on failure. */
 static ST_int creg_rank(const ST_double *V, ST_int n, const ST_double *b, ST_double *quad)
@@ -877,6 +690,27 @@ static ST_int creg_rank_qr(const ST_double *V, ST_int n, ST_double tol)
     free(A);
     free(norms);
     return rank;
+}
+
+/* C = A B for m x m matrices (row-major, C apart from both): every element
+ * the sum over the inner index in order, the rows of C in parallel */
+static void creg_product(const long double *A, const long double *B, ST_int m, long double *C)
+{
+    ST_int r;
+#pragma omp parallel for schedule(static) if ((double)m * m * m > 1e6)
+    for (r = 0; r < m; r++)
+    {
+        long double *restrict c = C + (size_t)r * m;
+        for (ST_int j = 0; j < m; j++)
+            c[j] = 0.0L;
+        for (ST_int q = 0; q < m; q++)
+        {
+            const long double a = A[(size_t)r * m + q];
+            const long double *restrict b = B + (size_t)q * m;
+            for (ST_int j = 0; j < m; j++)
+                c[j] += a * b[j];
+        }
+    }
 }
 
 /* x (n) into row 1 of an existing 1 x n Stata matrix */
@@ -1198,6 +1032,9 @@ typedef struct
     ST_double b_cons, rss, mss, tss, df_m_post, df_r, df_r_ols, r2, r2_a, F, rmse, ll, ll_0,
         tss_w, r2_c;
     ST_int *is_coll;
+    ST_int *clusters; /* by combination of the cluster variables (bit mask) */
+    int clipped;      /* the multiway covariance was not positive semidefinite */
+    ST_int ksingle;   /* absorbed groups of one observation (projection route) */
     ST_double *b, *sd, *V, *Vmb;
     double t_prep, t_cross, t_solve, t_vce, t_end;
 } creg_job;
@@ -1229,6 +1066,7 @@ static void creg_job_free(creg_job *j)
     free(j->var_idx);
     free(j->cols);
     free(j->is_coll);
+    free(j->clusters);
     free(j->b);
     free(j->sd);
     free(j->V);
@@ -1237,6 +1075,7 @@ static void creg_job_free(creg_job *j)
     j->cols = NULL;
     j->omega = NULL;
     j->is_coll = NULL;
+    j->clusters = NULL;
     j->b = j->sd = j->V = j->Vmb = NULL;
 }
 
@@ -1250,7 +1089,7 @@ static ST_retcode creg_load(creg_job *j)
     const creg_input in = j->in;
     ctools_filtered_data *const fd = &j->fd;
     const ST_int K = in.K;
-    const ST_int n_extra = in.absorb + in.cluster + (in.wtype != CREG_W_NONE);
+    const ST_int n_extra = in.absorb + creg_clusters_loaded(&in) + (in.wtype != CREG_W_NONE);
     if (SF_nvars() != in.nsrc + n_extra + 1)
     {
         ctools_error("cregress", "plugin received %d variables, expected %d", (int)SF_nvars(),
@@ -1259,7 +1098,7 @@ static ST_retcode creg_load(creg_job *j)
     }
 
     /* ---------------------------------------------------------------
-     * 1. Load the sources, [absorbed], [cluster], [weight]
+     * 1. Load the sources, [absorbed], [clusters], [weight]
      * --------------------------------------------------------------- */
     const ST_int nload = in.nsrc + n_extra;
     j->var_idx = (int *)malloc((size_t)nload * sizeof(int));
@@ -1346,7 +1185,7 @@ static ST_retcode creg_load(creg_job *j)
         }
     }
     const ST_double *wraw =
-        in.wtype ? fd->data.vars[in.nsrc + in.absorb + in.cluster].data.dbl : NULL;
+        in.wtype ? fd->data.vars[in.nsrc + n_extra - 1].data.dbl : NULL;
 
     j->cols = (const ST_double **)malloc((size_t)K * sizeof(ST_double *));
     if (!j->cols)
@@ -1409,9 +1248,10 @@ static ST_retcode creg_compute(creg_job *job)
     const ST_double sum_w_raw = job->sum_w_raw, N_eff = job->N_eff, W = job->W;
     const int normalize = job->normalize;
     const ST_double *absvals = in.absorb ? job->fd.data.vars[in.nsrc].data.dbl : NULL;
-    const ST_double *clvals = in.cluster ? job->fd.data.vars[in.nsrc + in.absorb].data.dbl : NULL;
     ST_retcode rc = 0;
     double t_prep = 0, t_cross = 0, t_solve = 0, t_vce = 0, t_mark = job->t_mark;
+    ST_int N_clust = 0, vrank_multi = 0, positive = 0;
+    int clipped = 0;
 
     ST_double *means = NULL, *Dblock = NULL, *S = NULL, *ginv = NULL, *Ac = NULL;
     ST_double **Dc = NULL;
@@ -1425,31 +1265,28 @@ static ST_retcode creg_compute(creg_job *job)
     int structured = 0;
     const ST_double **dcols = NULL;
     ST_double *dlev = NULL, *dmeans = NULL;
-    ST_int *lv = NULL, *cl = NULL, *keep = NULL, *is_coll = NULL;
+    ST_int *lv = NULL, *keep = NULL, *is_coll = NULL;
+    /* the clusters: every cluster variable's (lv for the absorbed one) */
+    ST_int *cl[CREG_CLUSTER_MAX] = {NULL}, *clusters = NULL, clG[CREG_CLUSTER_MAX] = {0};
 
     /* ---------------------------------------------------------------
      * 3. Means and the design matrix
      * --------------------------------------------------------------- */
-    /* The clusters, numbered 1..N_clust */
-    ST_int N_clust = 0;
-    if (in.vce == CREG_VCE_CLUSTER)
+    /* The clusters of every variable, numbered from 1 (those of the
+     * absorbed variable are its levels, below) */
+    for (int d = 0, v = in.nsrc + in.absorb; d < in.cluster; d++)
     {
-        cl = (ST_int *)malloc((size_t)N * sizeof(ST_int));
-        if (!cl)
-        {
-            rc = 920;
-            goto cleanup;
-        }
-        if (creg_level_ids(clvals, N, cl, &N_clust) != 0)
+        if (d + 1 == in.clabs)
+            continue;
+        cl[d] = (ST_int *)malloc((size_t)N * sizeof(ST_int));
+        if (!cl[d] || creg_level_ids(job->fd.data.vars[v++].data.dbl, N, cl[d], &clG[d]) != 0)
         {
             rc = 920;
             goto cleanup;
         }
     }
     /* i.f indicators: their cross products, residuals, leverages and
-     * scores by level of their factor, without forming them (with
-     * clusters while each factor's cluster-by-level cells stay within
-     * CREG_STRUCT_CLUSTER_CELLS) */
+     * scores by level of their factor, without forming them */
     if (!in.absorb)
     {
         const int lr = creg_layout_init(&lay, cols, in.level, K, N, CREG_STRUCT_MIN);
@@ -1459,14 +1296,6 @@ static ST_retcode creg_compute(creg_job *job)
             goto cleanup;
         }
         structured = lr == 1;
-        for (ST_int f = 0; structured && in.vce == CREG_VCE_CLUSTER && f < lay.nf; f++)
-        {
-            if ((size_t)N_clust * (size_t)lay.L[f] > CREG_STRUCT_CLUSTER_CELLS)
-            {
-                creg_layout_free(&lay);
-                structured = 0;
-            }
-        }
     }
     const ST_int nd = structured ? lay.nd : K;
     means = (ST_double *)malloc((size_t)K * sizeof(ST_double));
@@ -1616,6 +1445,26 @@ static ST_retcode creg_compute(creg_job *job)
             goto cleanup;
     }
 
+    /* areg's projection route counts the absorbed groups of one observation
+     * (with fweights, those whose weights sum to one) */
+    if (in.absorb && in.projection)
+    {
+        ST_double *rows = gcount;
+        if (omega && in.wtype != CREG_W_FW)
+        {
+            rows = (ST_double *)malloc((size_t)G * sizeof(ST_double));
+            if (!rows || (rc = creg_group_sums(NULL, NULL, 0, NULL, N, lv, G, NULL, rows)))
+            {
+                free(rows);
+                rc = 920;
+                goto cleanup;
+            }
+        }
+        for (ST_int g = 0; g < G; g++)
+            job->ksingle += rows[g] == 1.0;
+        if (rows != gcount)
+            free(rows);
+    }
     /* the absorbed groups' means (their sums were taken above) */
     for (ST_int k = 0; in.absorb && k < K; k++)
         for (ST_int g = 0; g < G; g++)
@@ -1928,7 +1777,17 @@ cross:
     {
         /* in the weights' own units (regress scales aweights and pweights
          * only for the fit) */
-        const ST_double unit = normalize ? (ST_double)N / sum_w_raw : 1.0;
+        ST_double unit = normalize ? (ST_double)N / sum_w_raw : 1.0;
+        /* with several cluster variables regress takes this matrix from its
+         * OLS covariance over e(rmse)^2: in the scaled weights' units but
+         * for iweights, and zero after a perfect fit */
+        if (in.cluster > 1 && !in.absorb)
+        {
+            if (in.wtype != CREG_W_IW)
+                unit = 1.0;
+            if (!(s2 > 0))
+                unit = 0.0;
+        }
         for (ST_int j = 0; j < m * m; j++)
             Vmb[j] = unit * Afull[j];
     }
@@ -1944,6 +1803,8 @@ cross:
         for (ST_int j = 0; j < m * m; j++)
             V[j] = s2 * Afull[j];
     }
+    else if (m == 0 && in.cluster == 1)
+        N_clust = in.clabs ? G : clG[0];
     else if (m > 0)
     {
         /* a design without indicators by level goes through the same code
@@ -1963,22 +1824,20 @@ cross:
          * cluster's w e z. */
         const ST_int KS = K + (cons ? 1 : 0);
         ST_double adj = 1.0;
-        long double *Mcl = NULL;
-        ST_double *Sm = NULL;
+        ST_double *Mcl = NULL, *Sm = NULL;
         if (in.vce == CREG_VCE_CLUSTER)
         {
-            df_r = (ST_double)N_clust - 1.0;
+            /* every combination of the cluster variables with its own
+             * factor G / (G - 1), and the residual degrees of freedom of the
+             * one with the fewest clusters */
             const ST_double denom = N_dof - k_dof;
-            adj = (N_clust >= 2 && denom > 0)
-                      ? ((N_dof - 1.0) / denom) * ((ST_double)N_clust / (N_clust - 1))
-                      : 0.0;
+            adj = denom > 0 ? (N_dof - 1.0) / denom : 0.0;
             ST_double *sw = (ST_double *)malloc((size_t)N * sizeof(ST_double));
-            ST_double *U = (ST_double *)malloc((size_t)N_clust * m * sizeof(ST_double) + 1);
-            Mcl = (long double *)calloc((size_t)m * m, sizeof(long double));
-            if (!sw || !U || !Mcl)
+            Mcl = (ST_double *)malloc((size_t)m * m * sizeof(ST_double));
+            clusters = (ST_int *)calloc((size_t)1 << in.cluster, sizeof(ST_int));
+            if (!sw || !Mcl || !clusters)
             {
                 free(sw);
-                free(U);
                 free(Mcl);
                 rc = 920;
                 goto cleanup;
@@ -1987,32 +1846,26 @@ cross:
 #pragma omp parallel for schedule(static) if (N > 200000)
             for (i = 0; i < N; i++)
                 sw[i] = omega ? e[i] * omega[i] : e[i];
-            rc = adj > 0 ? creg_struct_cluster_scores(vl, D, N, keep, Kk, cons ? means : NULL, sw,
-                                                      cl, N_clust, cons, U)
-                         : 0;
+            const ST_int *ids[CREG_CLUSTER_MAX];
+            for (int d = 0; d < in.cluster; d++)
+            {
+                ids[d] = d + 1 == in.clabs ? lv : cl[d];
+                if (d + 1 == in.clabs)
+                    clG[d] = G;
+            }
+            const creg_scores scores = {vl, D, N, keep, Kk, cons ? means : NULL, sw, cons};
+            rc = creg_cluster_meat(&scores, in.cluster, ids, clG, clusters, Mcl);
             free(sw);
             if (rc)
             {
-                free(U);
                 free(Mcl);
                 goto cleanup;
             }
-            /* sum over clusters of u_c u_c', in cluster order */
-            ST_int r;
-#pragma omp parallel for schedule(dynamic, 1) if (adj > 0 && (double)N_clust * m * m > CREG_PARALLEL)
-            for (r = 0; r < m; r++)
-            {
-                for (ST_int c = 0; adj > 0 && c < N_clust; c++)
-                {
-                    const ST_double *u = U + (size_t)c * m;
-                    const long double ur = u[r];
-                    for (ST_int q = r; q < m; q++)
-                        Mcl[(size_t)r * m + q] += ur * u[q];
-                }
-                for (ST_int q = r + 1; q < m; q++)
-                    Mcl[(size_t)q * m + r] = Mcl[(size_t)r * m + q];
-            }
-            free(U);
+            N_clust = clusters[1];
+            for (int c = 2; c < 1 << in.cluster; c++)
+                if (clusters[c] < N_clust)
+                    N_clust = clusters[c];
+            df_r = (ST_double)N_clust - 1.0;
         }
         else
         {
@@ -2082,12 +1935,13 @@ cross:
             }
         }
         /* the kept columns and the constant */
-        long double *Mc = Mcl ? Mcl : (long double *)malloc((size_t)m * m * sizeof(long double));
+        long double *Mc = (long double *)malloc((size_t)m * m * sizeof(long double));
         long double *Bc = (long double *)calloc((size_t)m * m, sizeof(long double));
         long double *tmp = (long double *)malloc((size_t)m * m * sizeof(long double));
         if (!Mc || !Bc || !tmp)
         {
             free(Sm);
+            free(Mcl);
             free(Mc);
             free(Bc);
             free(tmp);
@@ -2100,8 +1954,7 @@ cross:
             for (ST_int c = 0; c < m; c++)
             {
                 const ST_int cc = c < Kk ? keep[c] : K;
-                if (Sm)
-                    Mc[(size_t)r * m + c] = Sm[(size_t)cr * KS + cc];
+                Mc[(size_t)r * m + c] = Mcl ? Mcl[(size_t)r * m + c] : Sm[(size_t)cr * KS + cc];
                 if (r < Kk && c < Kk)
                     Bc[(size_t)r * m + c] = Akk[(size_t)r * Kk + c];
             }
@@ -2109,23 +1962,10 @@ cross:
         if (cons)
             Bc[(size_t)Kk * m + Kk] = 1.0L / W;
         free(Sm);
+        free(Mcl);
         /* Vc = Bc Mc Bc */
-        for (ST_int r = 0; r < m; r++)
-            for (ST_int c = 0; c < m; c++)
-            {
-                long double s = 0.0L;
-                for (ST_int q = 0; q < m; q++)
-                    s += Bc[(size_t)r * m + q] * Mc[(size_t)q * m + c];
-                tmp[(size_t)r * m + c] = s;
-            }
-        for (ST_int r = 0; r < m; r++)
-            for (ST_int c = 0; c < m; c++)
-            {
-                long double s = 0.0L;
-                for (ST_int q = 0; q < m; q++)
-                    s += tmp[(size_t)r * m + q] * Bc[(size_t)q * m + c];
-                Mc[(size_t)r * m + c] = s;
-            }
+        creg_product(Bc, Mc, m, tmp);
+        creg_product(tmp, Bc, m, Mc);
         if (cons)
         {
             /* T Vc T' with T = [I 0; -m' 1] */
@@ -2166,6 +2006,8 @@ cross:
         for (ST_int r = 0; r < m; r++)
             for (ST_int c = r + 1; c < m; c++)
                 V[(size_t)c * m + r] = V[(size_t)r * m + c];
+        if (in.cluster > 1 && (rc = creg_cluster_psd(V, m, &vrank_multi, &positive, &clipped)))
+            goto cleanup;
     }
 
     /* Rank of V and the model test, F = b_s' V_s^-1 b_s / q over the tested
@@ -2173,7 +2015,10 @@ cross:
      * but the last regressor, which stands for it; with hascons, all of
      * them). regress: when V has lower rank than the coefficients, df_m is
      * that rank less the constant and F is missing. areg: df_m is the rank
-     * of the regressors' block, and F is missing below their number. */
+     * of the regressors' block, and F is missing below their number; so
+     * regress with several cluster variables, which then tests every
+     * regressor (also with tsscons) and posts the number of V's eigenvalues
+     * above 1e-12 as e(rank). */
     const ST_int vrank = creg_rank(V, m, NULL, NULL);
     if (vrank < 0)
     {
@@ -2196,10 +2041,11 @@ cross:
     }
     else
     {
-        const int last_is_cons = in.tsscons && !cons;
+        const int multiway = in.cluster > 1;
+        const int last_is_cons = in.tsscons && !cons && !multiway;
         const ST_int q_n = Kk - (last_is_cons ? 1 : 0);
         const int c_adj = cons || last_is_cons;
-        if (!in.absorb && vrank < rank_b && rss > 0)
+        if (!in.absorb && !multiway && vrank < rank_b && rss > 0)
         {
             df_m_post = (ST_double)(vrank - c_adj > 0 ? vrank - c_adj : 0);
         }
@@ -2215,8 +2061,12 @@ cross:
                 for (ST_int j = 0; j < q_n; j++)
                     Vs[(size_t)i * q_n + j] = V[(size_t)i * m + j];
             ST_double wald = 0.0;
-            const ST_int q = creg_rank(Vs, q_n, b, &wald);
+            ST_int q = creg_rank(Vs, q_n, b, &wald);
             free(Vs);
+            /* (a covariance made semidefinite is singular but for rounding,
+             * which the sweep may take for rank) */
+            if (multiway && q > positive)
+                q = positive;
             if (q < 0)
             {
                 rc = 920;
@@ -2227,7 +2077,7 @@ cross:
                 F = wald / q;
             /* areg's projection route (clusters other than the absorbed
              * variable): e(rank) from a pivoted QR of V, tolerance 1e-9 */
-            if (in.absorb && in.projection)
+            if (in.absorb && in.projection && !multiway)
             {
                 const ST_int rq = creg_rank_qr(V, m, 1e-9);
                 if (rq < 0)
@@ -2242,6 +2092,16 @@ cross:
         {
             df_m_post = 0;
             F = 0.0;
+        }
+        if (multiway)
+        {
+            vrank_post = vrank_multi;
+            /* (regress; areg leaves its test as it is) */
+            if (vrank_multi == 0 && !in.absorb)
+            {
+                df_m_post = 0;
+                F = SV_missval;
+            }
         }
     }
     t_vce = ctools_timer_seconds() - t_mark;
@@ -2325,6 +2185,9 @@ cross:
     job->vrank_post = vrank_post;
     job->tss_w = S[0];
     job->N_clust = N_clust;
+    job->clusters = clusters;
+    clusters = NULL;
+    job->clipped = clipped;
     job->G = G;
     job->r2_c = r2_c;
     job->is_coll = is_coll;
@@ -2367,10 +2230,45 @@ cleanup:
     free(Spool);
     free(gpool);
     free(lv);
-    free(cl);
+    for (int d = 0; d < CREG_CLUSTER_MAX; d++)
+        free(cl[d]);
+    free(clusters);
     free(keep);
     free(is_coll);
     return rc;
+}
+
+/* __cregress_kcluster (1 x 2^Q - 1): the clusters of every combination of
+ * the Q cluster variables, those of one variable first, then of two, ...,
+ * each in lexicographic order (as regress lists them) */
+static ST_retcode creg_save_combinations(const ST_int *clusters, int Q)
+{
+    ST_retcode rc;
+    if (!clusters)
+        return 0; /* no coefficients */
+    int pick[CREG_CLUSTER_MAX], col = 0;
+    for (int size = 1; size <= Q; size++)
+    {
+        for (int i = 0; i < size; i++)
+            pick[i] = i;
+        for (;;)
+        {
+            int mask = 0;
+            for (int i = 0; i < size; i++)
+                mask |= 1 << pick[i];
+            if ((rc = SF_mat_store("__cregress_kcluster", 1, ++col, (ST_double)clusters[mask])))
+                return rc;
+            int i = size - 1;
+            while (i >= 0 && pick[i] == Q - size + i)
+                i--;
+            if (i < 0)
+                break;
+            pick[i]++;
+            for (int l = i + 1; l < size; l++)
+                pick[l] = pick[l - 1] + 1;
+        }
+    }
+    return 0;
 }
 
 /* Step 8 of the fit: the results to the __cregress_* scalars and matrices
@@ -2410,7 +2308,11 @@ static ST_retcode creg_save(creg_job *j)
     CREG_SAVE("rank", (ST_double)j->vrank_post);
     CREG_SAVE("tss_w", j->tss_w);
     CREG_SAVE("N_clust", (ST_double)j->N_clust);
+    if (in->cluster > 1 && (rc = creg_save_combinations(j->clusters, in->cluster)))
+        return rc;
+    CREG_SAVE("clipped", (ST_double)j->clipped);
     CREG_SAVE("k_absorb", (ST_double)j->G);
+    CREG_SAVE("ksingle", (ST_double)j->ksingle);
     CREG_SAVE("r2_c", j->r2_c);
     for (ST_int c = 0; c < Kx; c++)
     {

@@ -84,6 +84,10 @@ _cr_prefix "regress price mpg weight [pw=gear_ratio], vce(jackknife)" ///
     "cregress price mpg weight [pw=gear_ratio], vce(jackknife)" "vce(jackknife) with pweights"
 _cr_prefix "jackknife: regress price mpg weight, vce(cluster rep78)" ///
     "jackknife: cregress price mpg weight, vce(cluster rep78)" "jackknife prefix"
+_cr_prefix "bootstrap, reps(20) seed(5): regress price mpg weight, vce(cluster rep78 turn)" ///
+    "bootstrap, reps(20) seed(5): cregress price mpg weight, vce(cluster rep78 turn)" "bootstrap prefix, multiway clusters"
+_cr_prefix "by foreign, sort: regress price mpg weight, vce(cluster rep78 turn)" ///
+    "by foreign, sort: cregress price mpg weight, vce(cluster rep78 turn) compat(regress)" "by: refuses multiway clusters with compat(regress)"
 _cr_prefix "nestreg: regress price (mpg) (weight foreign)" ///
     "nestreg: cregress price (mpg) (weight foreign)" "nestreg"
 _cr_prefix "stepwise, pr(.2): regress price mpg weight foreign trunk" ///
@@ -105,12 +109,12 @@ svyset psu [pw=gear_ratio], vce(jackknife)
 _cr_prefix "svy: regress price mpg weight" "svy: cregress price mpg weight" "svy jackknife"
 restore
 
-* routes to Stata's own commands
+* routes to Stata's own commands, and multiway clusters
 generate t = _n
 tsset t
 _cr_prefix "regress price mpg weight, vce(hac nwest 2)" "cregress price mpg weight, vce(hac nwest 2)" "vce(hac) runs regress"
 _cr_prefix "regress price mpg weight, vce(cluster rep78 foreign)" ///
-    "cregress price mpg weight, vce(cluster rep78 foreign)" "multiway clusters run regress"
+    "cregress price mpg weight, vce(cluster rep78 foreign)" "multiway clusters"
 _cr_prefix "regress price mpg weight, vce(hc2 rep78, dfadjust)" ///
     "cregress price mpg weight, vce(hc2 rep78, dfadjust)" "vce(hc2 clustvar, dfadjust) runs regress"
 _cr_prefix "regress price mpg weight, vce(hc3) dfpvalues" "cregress price mpg weight, vce(hc3) dfpvalues" "dfpvalues runs regress"

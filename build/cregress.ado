@@ -5,16 +5,16 @@
 
 * Linear regression as regress, and with one absorbed variable as areg. The
 * plugin (src/cregress) fits the model: means, cross products, collinearity,
-* coefficients and the OLS, robust (HC1, HC2, HC3) and clustered
-* covariances. This file marks the sample, expands factor variables, posts
+* coefficients and the OLS, robust (HC1, HC2, HC3) and clustered (one or
+* more cluster variables) covariances. This file marks the sample, expands factor variables, posts
 * e() and displays the results.
 *
 * Routes away from the plugin:
 *   - vce(bootstrap) and vce(jackknife) run the prefix (_vce_parserun) on
 *     cregress itself, as regress does.
-*   - vce(hac ...), multiway clustering, vce(hc2|hc3 clustvar[, dfadjust]),
-*     dfci, dfpvalues, clustertable and compat(regress) run Stata's regress
-*     (areg with absorb()).
+*   - vce(hac ...), more than 8 cluster variables, vce(hc2|hc3 clustvar[,
+*     dfadjust]), dfci and dfpvalues (but for multiway clusters) and
+*     compat(regress) run Stata's regress (areg with absorb()).
 *   - absorb() with more than one variable, or with i./# terms, runs
 *     creghdfe.
 *
@@ -24,7 +24,7 @@
 *
 * Plugin contract (src/cregress/cregress_impl.c): the varlist is the source
 * variables (y first; each variable once), [absorbed variable], [cluster
-* variable], [weight variable], sample marker. Matrix __cregress_cols (2 x
+* variables, less the absorbed one], [weight variable], sample marker. Matrix __cregress_cols (2 x
 * K) gives each column's source variable and the level it indicates (-1:
 * the variable itself). Scalars __cregress_* carry the settings in and the
 * results out; __cregress_V (and __cregress_Vmb) the covariance of the kept
@@ -177,7 +177,7 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
 
     * Covariance. vce(hac ...), vce(hc2|hc3 clustvar ...) and dfadjust are
     * not in the plugin: those fits are regress's own.
-    local fallback = ("`compat'" == "regress") | ("`dfci'`dfpvalues'`clustertable'" != "")
+    local fallback = ("`compat'" == "regress")
     local vce_l = strlower(strtrim(`"`vce'"'))
     gettoken vce_k vce_rest : vce_l, parse(" ,")
     if "`vce_k'" == "hac" local fallback 1
@@ -188,19 +188,26 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
             exit 190
         }
     }
-    * multiway clustering: vce(cluster a b ...)
+    * under by, vce(cluster a b) is refused on every route
     local vce_len = strlen("`vce_k'")
-    if `vce_len' >= 2 & "`vce_k'" == substr("cluster", 1, `vce_len') {
+    if _by() & `vce_len' >= 2 & "`vce_k'" == substr("cluster", 1, `vce_len') {
         gettoken vce_cl : vce_rest, parse(",")
         if `: word count `vce_cl'' > 1 {
-            local fallback 1
-            if _by() {
-                di as error "multiway cluster may not be combined with by"
-                exit 190
-            }
+            di as error "multiway cluster may not be combined with by"
+            exit 190
         }
     }
+    local multi 0
+    local nclust 0
     if !`fallback' {
+        * cluster() without vce() takes one variable, as in regress
+        if `"`vce'"' == "" & regexm(`"`cluster'"', "\((.*)\)$") {
+            if wordcount(regexs(1)) > 1 {
+                di as error "too many variables specified"
+                di as error "option {bf:cluster()} incorrectly specified"
+                exit 198
+            }
+        }
         _vce_parse, argopt(CLuster) opt(OLS Robust HC2 HC3) old pwallowed(hc2) ///
             : [`weight'`exp'], vce(`vce') `robust' `cluster'
         local vcekind `r(vce)'
@@ -210,11 +217,31 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
             if "`robust'" != "" | "`weight'" == "pweight" local vcekind robust
             else local vcekind ols
         }
-        if `: word count `clustvar'' > 1 {
-            local fallback 1
-            if _by() {
-                di as error "multiway cluster may not be combined with by"
-                exit 190
+        * several cluster variables: the plugin takes up to 8
+        local nclust : word count `clustvar'
+        local multi = (`nclust' > 1)
+        if `multi' {
+            if `nclust' > 8 local fallback 1
+            else {
+                if "`beta'" != "" {
+                    di as error "{p}options {bf:vce(cluster} {it:varlist}{bf:)} and {bf:beta} may not be combined{p_end}"
+                    exit 184
+                }
+                opts_exclusive "`dfci' `dfpvalues'"
+                if "`clustertable'" != "" {
+                    capture findfile cluster_multiway_table.ado
+                    if _rc {
+                        di as error "option {bf:clustertable} requires Stata 18 or later"
+                        exit 199
+                    }
+                }
+                local displayopts `displayopts' `dfci' `dfpvalues' `clustertable'
+                * regress ignores hascons with several cluster variables: it
+                * fits the regressors without a constant
+                if "`hascons'" != "" & "`absvar'" == "" {
+                    local constant noconstant
+                    local hascons
+                }
             }
         }
         * The hc2 and hc3 options, as regress reads them: vce() conflicts
@@ -230,6 +257,8 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
             }
             else if "`cluster'`robust'" == "" & "`weight'" != "pweight" local vcekind `hcopt'
         }
+        * the reporting options of vce(hc2), vce(hc3) and one cluster variable
+        if !`multi' & "`dfci'`dfpvalues'`clustertable'" != "" local fallback 1
     }
     if `fallback' {
         local fopts `constant' `hascons' `tsscons' `robust' `cluster' `hc2' `hc3' `beta' ///
@@ -514,15 +543,24 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
         }
 
         * String or wide identifiers are numbered first
+        * (a cluster variable that is the absorbed one is passed once: clabs
+        * is its place among the cluster variables)
         local clvar_p
-        if "`clustvar'" != "" {
-            local clvar_p `clustvar'
-            capture confirm numeric variable `clustvar'
+        local clabs 0
+        local cl_i 0
+        foreach cv of local clustvar {
+            local ++cl_i
+            if "`cv'" == "`absvar'" & !`clabs' {
+                local clabs `cl_i'
+                continue
+            }
+            capture confirm numeric variable `cv'
             if _rc {
                 tempvar clnum
-                quietly _ctools_group `clustvar' if `touse', generate(`clnum')
-                local clvar_p `clnum'
+                quietly _ctools_group `cv' if `touse', generate(`clnum')
+                local clvar_p `clvar_p' `clnum'
             }
+            else local clvar_p `clvar_p' `cv'
         }
         local absvar_p
         if "`absvar'" != "" {
@@ -559,7 +597,9 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
         scalar __cregress_wtype = `wcode'
         scalar __cregress_vce = `vcecode'
         scalar __cregress_absorb = ("`absvar'" != "")
-        scalar __cregress_cluster = (`vcecode' == 4)
+        scalar __cregress_cluster = cond(`vcecode' == 4, `nclust', 0)
+        scalar __cregress_clabs = `clabs'
+        if `multi' matrix __cregress_kcluster = J(1, 2^`nclust' - 1, 0)
         scalar __cregress_mse1 = ("`mse1'" != "")
         scalar __cregress_absorbtest = ("`noabsorbtest'" == "" & `vcecode' == 0)
         scalar __cregress_verbose = ("`verbose'" != "")
@@ -634,7 +674,7 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
         cond(`vcecode' == 2, "hc2", cond(`vcecode' == 3, "hc3", "cluster"))))
     if `vcecode' == 2 & "`hc2'" != "" & "`hc3'" != "" & `"`vce'"' == "" local vce_post hc2 hc3
     * standardized coefficients (regress's e(beta)) of the regressors' terms
-    local wantbeta = ("`absvar'" == "" & `vcecode' != 4)
+    local wantbeta = ("`absvar'" == "" & (`vcecode' != 4 | `multi'))
     local nb 0
     local dropped 0
     mata: _cregress_results("`b'", "`V'", "`Vmb'", "`betam'", `T', `K_keep', `has_cons', ///
@@ -652,7 +692,7 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
     * an empty cell's standardized coefficient is missing, also a base's
     local empty
     mata: _cregress_notes("`names_all'", "`is_base'", "`est_names'", `hasfv')
-    if `nb' > 0 & "`absvar'" == "" & `vcecode' != 4 {
+    if `nb' > 0 & "`absvar'" == "" & (`vcecode' != 4 | `multi') {
         foreach t of local empty {
             if `t' <= `nb' matrix `betam'[1, `t'] = .
         }
@@ -684,7 +724,18 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
             ereturn scalar ll_0 = scalar(__cregress_ll_0)
         }
         ereturn scalar rank = scalar(__cregress_rank)
-        if `vcecode' == 4 ereturn scalar N_clust = scalar(__cregress_N_clust)
+        if `vcecode' == 4 & !`multi' ereturn scalar N_clust = scalar(__cregress_N_clust)
+        if `multi' {
+            * a model with only the constant has no test
+            if `T' == 0 ereturn local F
+            else ereturn scalar p = Ftail(e(df_m), e(df_r), e(F))
+            if "`weight'" == "iweight" {
+                * regress scales these weights before it fits
+                ereturn hidden scalar rmse_mb = sqrt(e(rss) * scalar(__cregress_sum_w) / e(N) ///
+                    / (scalar(__cregress_sum_w) - `K_keep' - `has_cons'))
+                ereturn scalar sum_w = e(N)
+            }
+        }
         ereturn local cmdline `"`cmdline'"'
         ereturn local title "Linear regression"
         ereturn local marginsok "XB default"
@@ -704,7 +755,7 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
                 cond(`vcecode' == 3, "Robust HC3", "Robust"))
         }
         if `vcecode' == 4 ereturn local clustvar `clustvar'
-        if `nb' > 0 & `vcecode' != 4 ereturn matrix beta = `betam'
+        if `nb' > 0 & (`vcecode' != 4 | `multi') ereturn matrix beta = `betam'
         if `vcecode' ereturn matrix V_modelbased = `Vmb'
         ereturn hidden local marginsprop minus
         * the total's degrees of freedom in the header: N less one with a
@@ -720,12 +771,14 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
         if "`weight'" != "" ereturn hidden local cregress_wgt `"[`weight'`exp']"'
         ereturn hidden local cregress_opts `"`spec_opts'"'
     }
+    if `multi' _cregress_post_multi `clustvar'
     if "`verbose'" != "" quietly _ctools_clock __ct_posted
 
     * "(sum of wgt is #)", as regress
-    if inlist("`weight'", "aweight", "pweight") | ("`weight'" == "iweight" & `vcecode') {
+    if inlist("`weight'", "aweight", "pweight") | ("`weight'" == "iweight" & `vcecode' & !`multi') {
         di as text "(sum of wgt is " strtrim(string(e(sum_w), "%18.0gc")) ")"
     }
+    if `multi' _cregress_multi_notes
     _cregress_display, `displayopts'
     if "`verbose'" != "" {
         if `async' _cregress_timing `__ct_start' `__ct_call' `__ct_called' `__ct_posted' ///
@@ -735,12 +788,51 @@ program define cregress, eclass byable(recall) prop(svyb svyj swml mi)
     _ctools_cleanup cregress
 end
 
+* The combinations of several cluster variables: e(kcluster), the clusters
+* of each, and e(cluster1), e(cluster2), ..., its variables (those of one
+* variable, then of two, ..., in lexicographic order, as the plugin fills
+* __cregress_kcluster)
+program define _cregress_post_multi, eclass
+    local q : word count `0'
+    tempname kc
+    matrix `kc' = __cregress_kcluster
+    local cols
+    forvalues i = 1/`=colsof(`kc')' {
+        local cols `cols' cluster`i'
+    }
+    matrix colnames `kc' = `cols'
+    matrix rownames `kc' = "#Groups"
+    mata: _cregress_combinations(tokens(st_local("0")))
+    ereturn matrix kcluster = `kc'
+    forvalues i = `=wordcount("`cols'")'(-1)1 {
+        ereturn local cluster`i' `combo`i''
+    }
+end
+
+* regress's notes about them
+program define _cregress_multi_notes
+    tempname kc
+    matrix `kc' = e(kcluster)
+    local ones 0
+    forvalues i = 1/`=colsof(`kc')' {
+        if `kc'[1, `i'] == 1 local ++ones
+    }
+    if `ones' == 1 di as text "{p 0 6 2}note: one cluster combination has only one level{p_end}"
+    else if `ones' di as text "{p 0 6 2}note: `ones' cluster combinations have only one level{p_end}"
+    if scalar(__cregress_clipped) == 1 {
+        local dash = uchar(8211)
+        di as text "{p 0 6 2}note: multiway-cluster variance`dash'covariance " ///
+            "{help j_cluster_multiway_pd:matrix} is not positive semidefinite.{p_end}"
+    }
+end
+
 * e() of an areg fit (one absorbed variable)
 program define _cregress_post_areg, eclass
     syntax, absvar(string) vce(string) [clustvar(string) vmb(string) weight(string)]
     * clusters other than the absorbed variable: areg's alternating
     * projections route, whose results areg_p and the display read
     local map = "`vce'" == "cluster" & "`clustvar'" != "`absvar'"
+    local multi = `: word count `clustvar'' > 1
     ereturn scalar sum_w = scalar(__cregress_sum_w)
     ereturn scalar df_m = scalar(__cregress_df_m)
     ereturn scalar df_r = scalar(__cregress_df_r)
@@ -757,12 +849,25 @@ program define _cregress_post_areg, eclass
     ereturn scalar k_absorb = scalar(__cregress_k_absorb)
     ereturn scalar rank = scalar(__cregress_rank)
     ereturn scalar rc = 0
-    if "`vce'" == "cluster" ereturn scalar N_clust = scalar(__cregress_N_clust)
+    if "`vce'" == "cluster" & !`multi' ereturn scalar N_clust = scalar(__cregress_N_clust)
     if e(F) == 0 {
         ereturn scalar df_m = 0
         ereturn scalar F = .
     }
     ereturn scalar p = Ftail(e(df_m), e(df_r), e(F))
+    if `map' {
+        * that route tests nothing in a model with only the constant, and
+        * without a variance of the constant takes the total mean square
+        * over N
+        local k = colsof(e(b))
+        if `k' == 1 {
+            ereturn local F
+            ereturn local p
+        }
+        if el(e(V), `k', `k') == 0 {
+            ereturn scalar r2_a = 1 - (e(rss) / scalar(__cregress_df_r_ols)) / (e(tss) / e(N))
+        }
+    }
     if !missing(scalar(__cregress_r2_c)) {
         ereturn hidden scalar r2_c = scalar(__cregress_r2_c)
         ereturn scalar F_absorb = ((e(r2) - e(r2_c)) / e(df_a)) / ((1 - e(r2)) / e(df_r))
@@ -793,7 +898,7 @@ program define _cregress_post_areg, eclass
         ereturn local apm projection
         ereturn hidden local map_method projection
         tempname ks dfa ka
-        matrix `ks' = (0)
+        matrix `ks' = (scalar(__cregress_ksingle))
         matrix rownames `ks' = singletons
         matrix colnames `ks' = `absvar'
         matrix `dfa' = (e(df_a))
@@ -829,6 +934,7 @@ capture mata: mata drop _cregress_columns()
 capture mata: mata drop _cregress_bases()
 capture mata: mata drop _cregress_fvars()
 capture mata: mata drop _cregress_notes()
+capture mata: mata drop _cregress_combinations()
 capture mata: mata drop _cregress_hget()
 capture mata: mata drop _cregress_hput()
 capture mata: mata drop _cregress_hcheck()
@@ -936,6 +1042,27 @@ void _cregress_bases(string scalar isbase, string scalar tvars, string scalar tl
     }
     st_local("base_vars", bv)
     st_local("base_lev", bl)
+}
+
+/* combo1, combo2, ... in the caller: every combination of the cluster
+ * variables, joined by #, by size and then in lexicographic order */
+void _cregress_combinations(string rowvector v)
+{
+    real scalar q, k, i, l, c
+    real rowvector pick
+
+    q = cols(v)
+    c = 0
+    for (k = 1; k <= q; k++) {
+        pick = 1..k
+        while (1) {
+            st_local("combo" + strofreal(++c), invtokens(v[pick], "#"))
+            for (i = k; i >= 1; i--) if (pick[i] < q - k + i) break
+            if (i < 1) break
+            pick[i] = pick[i] + 1
+            for (l = i + 1; l <= k; l++) pick[l] = pick[l - 1] + 1
+        }
+    }
 }
 
 /* regress's notes, in e(b)'s order: "omitted because of collinearity" for a
@@ -1334,13 +1461,20 @@ end
 * Display: regress's header and table, or areg's
 program define _cregress_replay
     syntax [, Level(cilevel) beta EForm(passthru) noHEader noTABle PLus *]
+    * regress's display options of multiway clusters
+    if "`e(kcluster)'" == "matrix" {
+        local 0 , `options'
+        syntax [, dfci DFPValues CLUSTERTable *]
+        opts_exclusive "`dfci' `dfpvalues'"
+    }
     _get_diopts diopts options, `options'
     if `"`options'"' != "" {
         gettoken bad : options, bind
         di as error "option {bf:`bad'} not allowed"
         exit 198
     }
-    _cregress_display, level(`level') `beta' `eform' `header' `table' `plus' `diopts'
+    _cregress_display, level(`level') `beta' `eform' `header' `table' `plus' `diopts' ///
+        `dfci' `dfpvalues' `clustertable'
 end
 
 program define _cregress_display, eclass
@@ -1361,6 +1495,28 @@ program define _cregress_display, eclass
     if "`beta'" != "" & "`e(vce)'" == "cluster" {
         di as error "{p}options {bf:vce(cluster} {it:clustvar}{bf:)} and {bf:beta} may not be combined{p_end}"
         exit 184
+    }
+    if "`e(kcluster)'" == "matrix" {
+        * several cluster variables: regress's display of those
+        local 0 , `options'
+        syntax [, CLUSTERTable *]
+        if "`header'" == "" _coef_table_header, title(`e(title)')
+        if "`clustertable'" != "" cluster_multiway_table
+        if "`table'" == "" {
+            if "`header'" == "" di
+            _coef_table, level(`level') `eform' `plus' `options'
+            local cv `e(clustvar)'
+            local list
+            local n : word count `cv'
+            forvalues i = 1/`n' {
+                local v {bf:`: word `i' of `cv''}
+                if `i' == 1 local list `v'
+                else if `i' < `n' local list `list', `v'
+                else local list = `"`list'"' + cond(`n' > 2, ",", "") + `" and `v'"'
+            }
+            di as text "{p 0 4 2}Cluster combinations formed by `list'.{p_end}"
+        }
+        exit
     }
     if "`header'" == "" _cregress_header
     if "`table'" == "" {

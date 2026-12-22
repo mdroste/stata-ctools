@@ -80,6 +80,12 @@ void ctools_matmul_xb(const ST_double *X, ST_int N, ST_int K, const ST_double *B
 // C = A' * diag(w) * B  (weighted)
 void ctools_matmul_atdb(const ST_double *A, const ST_double *B, const ST_double *w,
                         ST_int N, ST_int K1, ST_int K2, ST_double *C);
+
+// Eigenvalues and orthonormal eigenvectors (rows of U) of a symmetric matrix:
+// Householder reduction and implicit QL, parallel for large n, the same bits at
+// every thread count. Errors are of the order of the rounding of A's largest
+// elements: refine small eigenvalues where they matter (creg_cluster_psd())
+ST_retcode ctools_sym_eigen(const ST_double *A, ST_int n, ST_double *lambda, ST_double *U);
 ```
 
 ### Sandwich VCE (`ctools_matrix.h`)

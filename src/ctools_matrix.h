@@ -101,6 +101,17 @@ void ctools_matmul_atdb(const ST_double * restrict A, const ST_double * restrict
 void ctools_matmul_atdb_full(const ST_double *A, const ST_double *B, const ST_double *w,
                              ST_int N, ST_int K1, ST_int K2, ST_double *C);
 
+/*
+ * Eigenvalues lambda (n, in no particular order) and orthonormal
+ * eigenvectors of the symmetric n x n matrix A: row e of U (n x n) is the
+ * eigenvector of lambda[e]. A is not changed. Householder reduction to
+ * tridiagonal form and implicit QL, errors of the order of the rounding of
+ * A's largest elements; O(n^3) work, in parallel for large n, with the same
+ * result at every thread count. Returns 0, 920 when memory runs out, or 430
+ * when an eigenvalue does not converge (A not finite).
+ */
+ST_retcode ctools_sym_eigen(const ST_double *A, ST_int n, ST_double *lambda, ST_double *U);
+
 /* ============================================================================
  * Sandwich VCE
  *

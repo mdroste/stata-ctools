@@ -176,8 +176,8 @@ estimate(
     predict="xb stdp",
 )
 
-# cregress against regress; absorb() against areg. dfci, dfpvalues and
-# clustertable run regress itself (the same call on both sides).
+# cregress against regress; absorb() against areg. vce(hc2 g, dfadjust) runs
+# regress itself (the same call on both sides).
 cregress_opts = [
     "",
     "vce(robust)",
@@ -197,6 +197,8 @@ cregress_opts = [
     "vce(hc2 g, dfadjust) dfci",
     "vce(hc2 g, dfadjust) dfpvalues",
     "vce(cluster g h) clustertable",
+    "vce(cluster g h) dfci",
+    "vce(cluster g h) dfpvalues",
 ]
 estimate(
     "cregress",
@@ -223,6 +225,8 @@ estimate(
         "vce dfci",
         "vce dfpvalues",
         "vce clustertable",
+        "vce dfci",
+        "vce dfpvalues",
     ],
     predict="xb stdp",
     scalars="df_m df_r F r2 r2_a rmse mss rss ll ll_0 rank",
@@ -246,7 +250,7 @@ for weight in ["aw=w", "fw=fw", "pw=w", "iw=w"]:
         names=["vce", "vce"],
         scalars="df_m df_r F r2 rmse rss rank",
     )
-for vce in ["", "vce(robust)", "vce(cluster g) noabsorbtest", "vce(cluster h)"]:
+for vce in ["", "vce(robust)", "vce(cluster g) noabsorbtest", "vce(cluster h)", "vce(cluster g h)"]:
     case(
         "cregress",
         f"areg absorb {vce}",
