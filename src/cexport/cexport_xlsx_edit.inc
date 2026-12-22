@@ -259,9 +259,18 @@ static void xedit_merge_row(StringBuffer *sb, const xedit_node *old,
     strbuf_append_n(sb, old->start, (size_t)(old->end - old->start));
     return;
   }
+  /* An empty old <row .../> keeps its attributes (height, hidden, style). */
+  const int empty_row = old && old->empty && old->open_end - old->start > 6 &&
+                        !strncmp(old->start, "<row", 4) &&
+                        (old->start[4] == ' ' || old->start[4] == '\t' ||
+                         old->start[4] == '\n' || old->start[4] == '\r') &&
+                        old->open_end[-2] == '/' && old->open_end[-1] == '>';
   if (old && !old->empty)
     strbuf_append_n(sb, old->start, (size_t)(old->open_end - old->start));
-  else
+  else if (empty_row) {
+    strbuf_append_n(sb, old->start, (size_t)(old->open_end - 2 - old->start));
+    strbuf_append(sb, ">");
+  } else
     strbuf_appendf(
         sb,
         "<row r=\"%d\" "

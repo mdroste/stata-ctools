@@ -536,6 +536,8 @@ program define _cwinsor_impl, rclass
         if "`compat'" == "gstats" {
             * gstats labels each variable independently, with a space before the percentiles.
             local label_low = cond(`p' == 0, "0", "`label_low'")
+            * gstats puts a 0 before either cut written with a leading point
+            if `label_high' < 1 & `label_high' > 0 local label_high "0`label_high'"
             local label_note = cond("`trim'" != "", " - Trimmed", " - Winsor") + " (p`label_low', p`label_high')"
         }
         else local label_note = cond("`trim'" != "", "-Trim", "-Winsor") + "(p`label_low',p`label_high')"

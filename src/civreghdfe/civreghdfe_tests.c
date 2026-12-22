@@ -107,7 +107,18 @@ static ST_int civ_partial_cols_pre(const ST_double *A, ST_int ncol, const ST_dou
             for (ST_int i0 = b0, i1; i0 < b1; i0 = i1) {
                 i1 = (b1 - i0 < block) ? b1 : i0 + block;
                 if (o != a) memcpy(o + i0, a + i0, (size_t)(i1 - i0) * sizeof(ST_double));
-                for (ST_int p = 0; residualize && p < P; p++) {
+                ST_int p = 0;
+                /* four regressors at a time, in order (one at a time when a
+                   coefficient is zero: its regressor is not read) */
+                for (; residualize && p + 4 <= P; p += 4) {
+                    const ST_double *bp = XA + (size_t)c * P + p;
+                    if (bp[0] == 0.0 || bp[1] == 0.0 || bp[2] == 0.0 || bp[3] == 0.0) break;
+                    const ST_double *x0 = X + (size_t)p * N, *x1 = x0 + N, *x2 = x1 + N, *x3 = x2 + N;
+                    const ST_double p0 = bp[0], p1 = bp[1], p2 = bp[2], p3 = bp[3];
+                    for (ST_int i = i0; i < i1; i++)
+                        o[i] = (((o[i] - x0[i] * p0) - x1[i] * p1) - x2[i] * p2) - x3[i] * p3;
+                }
+                for (; residualize && p < P; p++) {
                     const ST_double *x = X + (size_t)p * N;
                     ST_double bp = XA[(size_t)c * P + p];
                     if (bp != 0.0) for (ST_int i = i0; i < i1; i++) o[i] -= x[i] * bp;
@@ -386,7 +397,8 @@ static ST_int civ_sym_sqrt(const ST_double *A, ST_int n, ST_double *R)
 */
 static ST_int civ_gmm_eff_j(const ST_double *y, const ST_double *X, ST_int K,
                             const ST_double *Z, ST_int L, const ST_double *w, ST_int N,
-                            const ST_double *S, ST_double *J)
+                            const ST_double *S, const ST_double *ZtX, const ST_double *Zty,
+                            ST_double *J)
 {
     ST_double *ZX = (ST_double *)calloc((size_t)L * K, sizeof(ST_double));
     ST_double *Zy = (ST_double *)calloc((size_t)L, sizeof(ST_double));
@@ -397,8 +409,10 @@ static ST_int civ_gmm_eff_j(const ST_double *y, const ST_double *X, ST_int K,
     ST_double *e = (ST_double *)malloc((size_t)N * sizeof(ST_double));
     ST_int rc = (ZX && Zy && SiZX && Sig && H && b && e) ? 0 : -1;
     if (!rc) {
-        civ_cross(Z, L, X, K, w, N, ZX);
-        civ_zwe(Z, L, y, w, N, Zy);
+        if (ZtX) memcpy(ZX, ZtX, (size_t)L * K * sizeof(ST_double));
+        else civ_cross(Z, L, X, K, w, N, ZX);
+        if (Zty) memcpy(Zy, Zty, (size_t)L * sizeof(ST_double));
+        else civ_cross(Z, L, y, 1, w, N, Zy);
         memcpy(SiZX, ZX, (size_t)L * K * sizeof(ST_double));
         memcpy(Sig, Zy, (size_t)L * sizeof(ST_double));
         rc = civ_sym_solve(S, L, SiZX, K, SiZX);
@@ -419,12 +433,11 @@ static ST_int civ_gmm_eff_j(const ST_double *y, const ST_double *X, ST_int K,
         rc = civ_sym_solve(H, K, b, 1, b);
     }
     if (!rc) {
-        for (ST_int i = 0; i < N; i++) {
-            ST_double f = 0.0;
-            for (ST_int k = 0; k < K; k++) f += X[(size_t)k * N + i] * b[k];
-            e[i] = y[i] - f;
-        }
-        civ_zwe(Z, L, e, w, N, Zy);
+        ctools_matmul_xb(X, N, K, b, 1, e);
+        ST_int i;
+        #pragma omp parallel for schedule(static) if(N > 200000)
+        for (i = 0; i < N; i++) e[i] = y[i] - e[i];
+        civ_cross(Z, L, e, 1, w, N, Zy);
         memcpy(Sig, Zy, (size_t)L * sizeof(ST_double));
         rc = civ_sym_solve(S, L, Sig, 1, Sig);
     }
@@ -443,7 +456,7 @@ static ST_int civ_j_direct(const ST_double *e, const ST_double *Z, ST_int L,
 {
     ST_double *g = (ST_double *)calloc((size_t)L * 2, sizeof(ST_double));
     if (!g) return -1;
-    civ_zwe(Z, L, e, w, N, g);
+    civ_cross(Z, L, e, 1, w, N, g);
     ST_int rc = civ_sym_solve(S, L, g, 1, g + L);
     if (!rc) {
         ST_double j = 0.0;
@@ -476,11 +489,48 @@ static ST_int civ_j_direct(const ST_double *e, const ST_double *Z, ST_int L,
     Returns 0 with the statistic in *stat, 920 when memory runs out, or -1
     when a factorization fails.
 */
+/* The Wald statistics of Zx in the regressions of each column of Y on Zx,
+   under the moment covariance S (KL x KL, raw) of their residuals. With b_a =
+   Qzz^-1 g_a and V_a = Qzz^-1 S_aa Qzz^-1 (Qzz = Zx'WZx, g_a = Zx'WY_a, S_aa
+   the a-th diagonal block), b_a' V_a^-1 b_a = g_a' S_aa^-1 g_a. By Frisch and
+   Waugh it is the first stage's statistic of the excluded instruments, the
+   included ones having been partialled out of both. NaN for a block that is
+   not of full rank (a generalized inverse would depend on the form taken).
+   Returns 0 or 920. */
+static ST_retcode civ_rk_first_stage(const ST_double *S, ST_int K, ST_int L, const ST_double *G,
+                                     ST_double N_eff, ST_double *wald)
+{
+    const size_t D = (size_t)K * L, DG = (size_t)L + K;
+    ST_double *Sa = (ST_double *)malloc(((size_t)L + 1) * L * sizeof(ST_double));
+    if (!Sa) return 920;
+    ST_double *x = Sa + (size_t)L * L;
+    ST_retcode rc = 0;
+    for (ST_int a = 0; a < K && !rc; a++) {
+        const ST_double *g = G + (L + (size_t)a) * DG;
+        for (ST_int c = 0; c < L; c++)
+            memcpy(Sa + (size_t)c * L, S + ((size_t)a * L + c) * D + (size_t)a * L,
+                   (size_t)L * sizeof(ST_double));
+        const ST_int rank = civ_sym_rank(Sa, L, 1.0 / N_eff);
+        if (rank < 0) rc = 920;
+        if (rank != L) continue;
+        if (civ_sym_solve(Sa, L, g, 1, x) != 0) {
+            rc = 920;
+            continue;
+        }
+        ST_double q = 0.0;
+        for (ST_int l = 0; l < L; l++) q += g[l] * x[l];
+        if (isfinite(q)) wald[a] = q;
+    }
+    free(Sa);
+    return rc;
+}
+
 /* G, when given, is the (L + K) x (L + K) cross product of [Zx, Y] (W'd,
-   not divided by N), the same sums as the three civ_cross() below */
+   not divided by N), the same sums as the three civ_cross() below. fs_wald,
+   with wald and G: see civ_rk_first_stage() */
 static ST_int civ_kp_rk(const ST_double *Y, ST_int K, const ST_double *Zx, ST_int L,
                         const ST_double *w, ST_int N, const civ_omega *om,
-                        ST_int wald, const ST_double *G, ST_double *stat)
+                        ST_int wald, const ST_double *G, ST_double *stat, ST_double *fs_wald)
 {
     const size_t DG = (size_t)L + (size_t)K;
     ST_double NN = om->N_eff;
@@ -557,6 +607,7 @@ static ST_int civ_kp_rk(const ST_double *Y, ST_int K, const ST_double *Zx, ST_in
         }
     }
     if (!rc) rc = civ_omega_build(om, wald ? vhat : Y, K, Zx, L, S);   /* 0 or 920 */
+    if (!rc && wald && G && fs_wald) rc = civ_rk_first_stage(S, K, L, G, NN, fs_wald);
     if (!rc && K == 1) {
         /* One endogenous regressor: the full-rank test is ranktest's test
            of rank 0, N g' shat0^- g with g = Zx'WY/N and shat0 = S/N
@@ -713,7 +764,8 @@ ST_retcode civreghdfe_compute_underid_test(
     ST_double *underid_stat,
     ST_int *underid_df,
     ST_double *cd_f,
-    ST_double *kp_f
+    ST_double *kp_f,
+    ST_double *fs_wald
 )
 {
     ST_int L = K_iv - K_exog;  /* Number of excluded instruments */
@@ -726,6 +778,7 @@ ST_retcode civreghdfe_compute_underid_test(
     *cd_f = 0.0;
     *kp_f = 0.0;
 
+    for (ST_int e = 0; fs_wald && e < K_endog; e++) fs_wald[e] = NAN;
     if (K_endog <= 0 || L < K_endog) return 0;
 
     /* ivreg2: the clustered rk F keeps dofminus in its residual dof */
@@ -886,10 +939,10 @@ ST_retcode civreghdfe_compute_underid_test(
            two-way, HAC/AC/Driscoll-Kraay with the Bartlett kernel): LM for
            idstat, Wald for widstat, converted as ivreghdfe does */
         ST_double lm = 0.0, wald = 0.0;
-        ST_int lm_rc = civ_kp_rk(Y, K_endog, Zx, L, w, N, rk_om, 0, Gzy, &lm);
+        ST_int lm_rc = civ_kp_rk(Y, K_endog, Zx, L, w, N, rk_om, 0, Gzy, &lm, NULL);
         /* never the iid Anderson LM under the Kleibergen-Paap label */
         *underid_stat = (lm_rc == 0) ? (rk_cluster ? lm : lm * lm_scale) : SV_missval;
-        ST_int wald_rc = civ_kp_rk(Y, K_endog, Zx, L, w, N, rk_om, 1, Gzy, &wald);
+        ST_int wald_rc = civ_kp_rk(Y, K_endog, Zx, L, w, N, rk_om, 1, Gzy, &wald, fs_wald);
         if (lm_rc == 920 || wald_rc == 920) trc = 920;
         *kp_f = SV_missval;   /* overwritten on success */
         if (wald_rc == 0) {
@@ -924,6 +977,8 @@ ST_retcode civreghdfe_compute_hansen_j(
     ST_int N,
     const ST_double *S,
     const ST_double *resid,
+    const ST_double *ZtX,
+    const ST_double *Zty,
     ST_double *J,
     ST_int *overid_df
 )
@@ -934,7 +989,7 @@ ST_retcode civreghdfe_compute_hansen_j(
     if (*overid_df <= 0) return 0;
     ST_double j = 0.0;
     ST_int rc = resid ? civ_j_direct(resid, Z, K_iv, w, N, S, &j)
-                      : civ_gmm_eff_j(y, X_all, K_total, Z, K_iv, w, N, S, &j);
+                      : civ_gmm_eff_j(y, X_all, K_total, Z, K_iv, w, N, S, ZtX, Zty, &j);
     /* both fail only when memory runs out: missing, never 0 (p = 1) */
     if (rc != 0) {
         *J = SV_missval;
@@ -949,8 +1004,8 @@ ST_retcode civreghdfe_compute_hansen_j(
 */
 ST_retcode civreghdfe_compute_dwh_test(
     const ST_double *y,
-    const ST_double *X_exog,
-    const ST_double *X_endog,
+    const ST_double *X_all,
+    const ST_double *XtX,
     const ST_double *Z,
     const ST_double *temp1,
     const ST_double *weights,
@@ -979,67 +1034,49 @@ ST_retcode civreghdfe_compute_dwh_test(
     *endog_chi2 = SV_missval;
     *endog_f = SV_missval;
 
-    /* Augmented design matrix [X_exog, X_endog, v] with the first-stage
-       residuals v = X_endog - Z * pi written in place; v_resid is the
+    /* The augmented design is [X, v], X = [X_exog, X_endog] (X_all) and v the
+       first-stage residuals X_endog - Z * pi: only v is formed, and of the
+       cross products only those with v when the fit has X'WX; v_resid is the
        N-row buffer of the fitted values below */
     ST_int K_aug = K_total + K_endog;
-    ST_double *v_resid = (ST_double *)malloc((size_t)N * sizeof(ST_double));
-    ST_double *X_aug = (ST_double *)ctools_safe_malloc3((size_t)N, (size_t)K_aug, sizeof(ST_double));
-    ST_double *XaXa = (ST_double *)calloc(K_aug * K_aug, sizeof(ST_double));
-    ST_double *Xay = (ST_double *)calloc(K_aug, sizeof(ST_double));
+    const ST_double *w = (weights && weight_type != 0) ? weights : NULL;
+    ST_double *v_resid = (ST_double *)ctools_safe_malloc2((size_t)N, sizeof(ST_double));
+    ST_double *v = (ST_double *)ctools_safe_malloc3((size_t)N, (size_t)K_endog, sizeof(ST_double));
+    ST_double *XaXa = (ST_double *)calloc((size_t)K_aug * K_aug, sizeof(ST_double));
+    ST_double *Xay = (ST_double *)calloc((size_t)K_aug, sizeof(ST_double));
+    ST_double *part = (ST_double *)calloc((size_t)K_aug * K_aug, sizeof(ST_double));
 
-    if (!v_resid || !X_aug || !XaXa || !Xay) {
-        free(v_resid);
-        free(X_aug); free(XaXa); free(Xay);
+    if (!v_resid || !v || !XaXa || !Xay || !part) {
+        free(v_resid); free(v); free(XaXa); free(Xay); free(part);
         return 920;
     }
-
-    if (K_exog > 0) {
-        if (X_exog) memcpy(X_aug, X_exog, (size_t)N * K_exog * sizeof(ST_double));
-        else memset(X_aug, 0, (size_t)N * K_exog * sizeof(ST_double));
-    }
-    if (X_endog) memcpy(X_aug + (size_t)K_exog * N, X_endog, (size_t)N * K_endog * sizeof(ST_double));
-    else memset(X_aug + (size_t)K_exog * N, 0, (size_t)N * K_endog * sizeof(ST_double));
+    ctools_matmul_xb(Z, N, K_iv, temp1 + (size_t)K_exog * K_iv, K_endog, v);
     for (ST_int e = 0; e < K_endog; e++) {
-        const ST_double *x_endog_col = X_aug + (size_t)(K_exog + e) * N;
-        ST_double *v_col = X_aug + (size_t)(K_total + e) * N;
-        const ST_double *pi_col = temp1 + (K_exog + e) * K_iv;
-
-        /* fitted value accumulated over the instruments in order */
-        ctools_matmul_xb(Z, N, K_iv, pi_col, 1, v_col);
+        const ST_double *x_e = X_all + (size_t)(K_exog + e) * N;
+        ST_double *v_e = v + (size_t)e * N;
         #pragma omp parallel for schedule(static) if(N > 200000)
-        for (i = 0; i < N; i++) v_col[i] = x_endog_col[i] - v_col[i];
+        for (i = 0; i < N; i++) v_e[i] = x_e[i] - v_e[i];
     }
 
-    /* Compute X_aug'W X_aug */
-    const ST_double *w = (weights && weight_type != 0) ? weights : NULL;
-    if (w) {
-        /* Element (i, j) sums X_aug[,i] * (w * X_aug[,j]): the transpose of
-         * the full weighted product, which weights its left column */
-        ST_double *T = (ST_double *)malloc((size_t)K_aug * K_aug * sizeof(ST_double));
-        if (!T) {
-            free(v_resid);
-            free(X_aug); free(XaXa); free(Xay);
-            return 920;
-        }
-        ctools_matmul_atdb_full(X_aug, X_aug, w, N, K_aug, K_aug, T);
-        for (j = 0; j < K_aug; j++)
-            for (i = 0; i < K_aug; i++)
-                XaXa[(size_t)j * K_aug + i] = T[(size_t)i * K_aug + j];
-        free(T);
-    }
-    else ctools_matmul_ata(X_aug, N, K_aug, XaXa);
+    /* [X, v]'W[X, v] */
+    if (XtX) memcpy(part, XtX, (size_t)K_total * K_total * sizeof(ST_double));
+    else civ_cross(X_all, K_total, X_all, K_total, w, N, part);
+    for (j = 0; j < K_total; j++)
+        memcpy(XaXa + (size_t)j * K_aug, part + (size_t)j * K_total, (size_t)K_total * sizeof(ST_double));
+    civ_cross(X_all, K_total, v, K_endog, w, N, part);
+    for (j = 0; j < K_endog; j++)
+        for (i = 0; i < K_total; i++)
+            XaXa[(size_t)(K_total + j) * K_aug + i] = XaXa[(size_t)i * K_aug + K_total + j] =
+                part[(size_t)j * K_total + i];
+    civ_cross(v, K_endog, v, K_endog, w, N, part);
+    for (j = 0; j < K_endog; j++)
+        for (i = 0; i < K_endog; i++)
+            XaXa[(size_t)(K_total + j) * K_aug + K_total + i] = part[(size_t)j * K_endog + i];
+    free(part);
 
-    /* Compute X_aug'W y (one independent sum per column) */
-    #pragma omp parallel for schedule(static) private(i) if(K_aug > 1 && (size_t)N * (size_t)K_aug > 200000)
-    for (j = 0; j < K_aug; j++) {
-        ST_double sum = 0.0;
-        const ST_double *xa_col = X_aug + (size_t)j * N;
-        for (i = 0; i < N; i++) {
-            sum += (w ? w[i] : 1.0) * xa_col[i] * y[i];
-        }
-        Xay[j] = sum;
-    }
+    /* [X, v]'W y */
+    civ_cross(X_all, K_total, y, 1, w, N, Xay);
+    civ_cross(v, K_endog, y, 1, w, N, Xay + K_total);
 
     /* Solve for augmented OLS coefficients */
     ST_double *XaXa_L = (ST_double *)calloc(K_aug * K_aug, sizeof(ST_double));
@@ -1064,8 +1101,8 @@ ST_retcode civreghdfe_compute_dwh_test(
             /* Compute residuals and sigma^2: the fitted values accumulated
                over the columns in order, then the weighted squares of the
                residuals summed over fixed blocks of rows (civ_block_sum) */
-            memset(v_resid, 0, (size_t)N * sizeof(ST_double));
-            ctools_matvec_add(X_aug, N, K_aug, beta_aug, v_resid);
+            ctools_matmul_xb(X_all, N, K_total, beta_aug, 1, v_resid);
+            ctools_matvec_add(v, N, K_endog, beta_aug + K_total, v_resid);
             #pragma omp parallel for schedule(static) if(N > 200000)
             for (i = 0; i < N; i++) {
                 ST_double r = y[i] - v_resid[i];
@@ -1112,7 +1149,7 @@ ST_retcode civreghdfe_compute_dwh_test(
     }
 
     free(v_resid);
-    free(X_aug);
+    free(v);
     free(XaXa);
     free(Xay);
     free(XaXa_L);
@@ -1208,7 +1245,7 @@ ST_retcode civreghdfe_compute_cstat(
             a++;
         }
         ST_double Jr = 0.0;
-        if (civ_gmm_eff_j(y, X_all, K_total, Zr, K_rest, w, N, Srr, &Jr) == 0) {
+        if (civ_gmm_eff_j(y, X_all, K_total, Zr, K_rest, w, N, Srr, NULL, NULL, &Jr) == 0) {
             *cstat = J_full - Jr;
             if (*cstat < 0) *cstat = 0;
         } else {
@@ -1233,8 +1270,7 @@ ST_retcode civreghdfe_compute_cstat(
 */
 ST_retcode civreghdfe_compute_endogtest_subset(
     const ST_double *y,
-    const ST_double *X_exog,
-    const ST_double *X_endog,
+    const ST_double *X_all,
     const ST_double *Z,
     ST_int N,
     const ST_double *weights,
@@ -1264,7 +1300,7 @@ ST_retcode civreghdfe_compute_endogtest_subset(
     *endogtest_stat = SV_missval;
     ST_retcode trc = 920;   /* until the work arrays exist */
 
-    ST_double *X_all = (ST_double *)ctools_safe_malloc3((size_t)N, (size_t)K_total, sizeof(ST_double));
+    const ST_double *X_endog = X_all + (size_t)N * K_exog;
     ST_double *Z_aug = (ST_double *)ctools_safe_malloc3((size_t)N, (size_t)K_aug, sizeof(ST_double));
     ST_double *e = (ST_double *)ctools_safe_malloc2((size_t)N, sizeof(ST_double));
     ST_double *S_aug = (ST_double *)calloc((size_t)K_aug * K_aug, sizeof(ST_double));
@@ -1277,22 +1313,19 @@ ST_retcode civreghdfe_compute_endogtest_subset(
     ST_double *b = (ST_double *)calloc((size_t)K_total, sizeof(ST_double));
     ST_double *X_ex = NULL, *X_en = NULL;
     ST_double kclass = 1.0, J_aug = 0.0, J_r = 0.0;
-    if (!X_all || !Z_aug || !e || !S_aug || !S_r || !ZZ || !ZX || !Zy || !A || !XkX || !b)
+    if (!Z_aug || !e || !S_aug || !S_r || !ZZ || !ZX || !Zy || !A || !XkX || !b)
         goto endogtest_cleanup;
     trc = 0;
 
-    if (K_exog > 0) memcpy(X_all, X_exog, (size_t)N * K_exog * sizeof(ST_double));
-    memcpy(X_all + (size_t)N * K_exog, X_endog, (size_t)N * K_endog * sizeof(ST_double));
-
     /* Z_aug = [Z, tested endogenous regressors] (distinct, in range: a
        repeated column would make Z_aug singular) */
-    memcpy(Z_aug, Z, (size_t)N * K_iv * sizeof(ST_double));
+    ctools_copy_doubles(Z_aug, Z, (size_t)N * K_iv);
     for (ST_int t = 0; t < n_endogtest; t++) {
         ST_int idx = endogtest_indices[t] - 1;
         if (idx < 0 || idx >= K_endog) goto endogtest_cleanup;
         for (ST_int u = 0; u < t; u++)
             if (endogtest_indices[u] - 1 == idx) goto endogtest_cleanup;
-        memcpy(Z_aug + (size_t)(K_iv + t) * N, X_endog + (size_t)idx * N, (size_t)N * sizeof(ST_double));
+        ctools_copy_doubles(Z_aug + (size_t)(K_iv + t) * N, X_endog + (size_t)idx * N, (size_t)N);
     }
 
     /* k-class fit of the exogenous model: k = 1 (2SLS, and GMM2S's first
@@ -1302,13 +1335,13 @@ ST_retcode civreghdfe_compute_endogtest_subset(
         X_ex = (ST_double *)ctools_safe_malloc3((size_t)N, (size_t)K_ex, sizeof(ST_double));
         X_en = (ST_double *)ctools_safe_malloc3((size_t)N, (size_t)(K_en > 0 ? K_en : 1), sizeof(ST_double));
         if (!X_ex || !X_en) { trc = 920; goto endogtest_cleanup; }
-        if (K_exog > 0) memcpy(X_ex, X_exog, (size_t)N * K_exog * sizeof(ST_double));
-        memcpy(X_ex + (size_t)N * K_exog, Z_aug + (size_t)N * K_iv, (size_t)N * n_endogtest * sizeof(ST_double));
+        if (K_exog > 0) ctools_copy_doubles(X_ex, X_all, (size_t)N * K_exog);
+        ctools_copy_doubles(X_ex + (size_t)N * K_exog, Z_aug + (size_t)N * K_iv, (size_t)N * n_endogtest);
         ST_int ne = 0;
         for (ST_int k = 0; k < K_endog; k++) {
             ST_int tested = 0;
             for (ST_int t = 0; t < n_endogtest; t++) if (endogtest_indices[t] - 1 == k) tested = 1;
-            if (!tested) memcpy(X_en + (size_t)(ne++) * N, X_endog + (size_t)k * N, (size_t)N * sizeof(ST_double));
+            if (!tested) ctools_copy_doubles(X_en + (size_t)(ne++) * N, X_endog + (size_t)k * N, (size_t)N);
         }
         kclass = civreghdfe_compute_liml_lambda(y, X_en, X_ex, Z_aug, weights, weight_type,
                                                 N, K_ex, K_en, K_aug);
@@ -1316,7 +1349,7 @@ ST_retcode civreghdfe_compute_endogtest_subset(
     }
     civ_cross(Z_aug, K_aug, Z_aug, K_aug, w, N, ZZ);
     civ_cross(Z_aug, K_aug, X_all, K_total, w, N, ZX);
-    civ_zwe(Z_aug, K_aug, y, w, N, Zy);
+    civ_cross(Z_aug, K_aug, y, 1, w, N, Zy);
     memcpy(A, ZX, (size_t)K_aug * K_total * sizeof(ST_double));
     /* civ_sym_solve, civ_omega_build and the J helpers below fail only when
        memory runs out */
@@ -1325,7 +1358,7 @@ ST_retcode civreghdfe_compute_endogtest_subset(
     /* XkX = (1-k) X'WX + k X'Pz X, b = (1-k) X'Wy + k X'Pz y */
     if (kclass != 1.0) {
         civ_cross(X_all, K_total, X_all, K_total, w, N, XkX);
-        civ_zwe(X_all, K_total, y, w, N, b);
+        civ_cross(X_all, K_total, y, 1, w, N, b);
     }
     for (ST_int c = 0; c < K_total; c++) {
         for (ST_int r = 0; r < K_total; r++) {
@@ -1338,11 +1371,10 @@ ST_retcode civreghdfe_compute_endogtest_subset(
         b[c] = (1.0 - kclass) * b[c] + kclass * s;
     }
     if (civ_sym_solve(XkX, K_total, b, 1, b) != 0) goto endogtest_cleanup;
-    for (ST_int i = 0; i < N; i++) {
-        ST_double f = 0.0;
-        for (ST_int k = 0; k < K_total; k++) f += X_all[(size_t)k * N + i] * b[k];
-        e[i] = y[i] - f;
-    }
+    ctools_matmul_xb(X_all, N, K_total, b, 1, e);
+    ST_int row;
+    #pragma omp parallel for schedule(static) if(N > 200000)
+    for (row = 0; row < N; row++) e[row] = y[row] - e[row];
 
     /* The exogenous model's S and J: iid Sargan with its sigma^2; otherwise
        the efficient GMM J (GMM2S's own J, or the 2SLS/LIML Hansen J) */
@@ -1358,20 +1390,20 @@ ST_retcode civreghdfe_compute_endogtest_subset(
         }
     }
     if ((iid ?civ_j_direct(e, Z_aug, K_aug, w, N, S_aug, &J_aug)
-             : civ_gmm_eff_j(y, X_all, K_total, Z_aug, K_aug, w, N, S_aug, &J_aug)) != 0)
+             : civ_gmm_eff_j(y, X_all, K_total, Z_aug, K_aug, w, N, S_aug, NULL, NULL, &J_aug)) != 0)
         goto endogtest_cleanup;
 
     /* Original model, efficient GMM with the Z block of S_aug */
     for (ST_int c = 0; c < K_iv; c++)
         memcpy(S_r + (size_t)c * K_iv, S_aug + (size_t)c * K_aug, (size_t)K_iv * sizeof(ST_double));
-    if (civ_gmm_eff_j(y, X_all, K_total, Z, K_iv, w, N, S_r, &J_r) != 0) goto endogtest_cleanup;
+    if (civ_gmm_eff_j(y, X_all, K_total, Z, K_iv, w, N, S_r, NULL, NULL, &J_r) != 0) goto endogtest_cleanup;
 
     *endogtest_stat = J_aug - J_r;
     if (*endogtest_stat < 0) *endogtest_stat = 0;
     trc = 0;
 
 endogtest_cleanup:
-    free(X_all); free(Z_aug); free(e); free(S_aug); free(S_r); free(ZZ);
+    free(Z_aug); free(e); free(S_aug); free(S_r); free(ZZ);
     free(ZX); free(Zy); free(A); free(XkX); free(b); free(X_ex); free(X_en);
     return trc;
 }

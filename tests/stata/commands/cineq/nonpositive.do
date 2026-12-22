@@ -82,5 +82,28 @@ capture noisily {
 }
 if _rc test_fail "all-zero incomes" "r(`=_rc')"
 else test_pass "all-zero incomes"
+
+* Sen's index for a negative mean: ineqdec0 returns mean*(1-Gini), the
+* Gini signed (here also for each subgroup with welfare)
+clear
+set obs 6
+gen double y = cond(_n<=4, -10*_n, 5)
+gen byte g = _n > 3
+quietly ineqdec0 y
+local ref = r(wgini)
+quietly cineq y, compat(ineqdec0)
+local c1 = r(wgini)
+quietly cineq y, nonpositive stats(wgini) reps(5) seed(1) noprint
+local c2 = r(wgini)
+local se = r(se_wgini)
+quietly ineqdec0 y, bygroup(g) welfare
+local r0 = r(wgini_0)
+local r1 = r(wgini_1)
+quietly cineq y, compat(ineqdec0) bygroup(g) welfare
+if !missing(`ref', `r0', `r1', `se') & reldif(`c1', `ref') < 1e-12 & ///
+    reldif(`c2', `ref') < 1e-12 & reldif(r(wgini_0), `r0') < 1e-12 & ///
+    reldif(r(wgini_1), `r1') < 1e-12 ///
+    test_pass "wgini with a negative mean as ineqdec0"
+else test_fail "wgini with a negative mean as ineqdec0" "cineq `c1' `c2' ref `ref'"
 print_summary "cineq nonpositive"
 global CTOOLS_TEST_COMPLETE "checks"

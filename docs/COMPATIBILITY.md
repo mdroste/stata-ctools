@@ -34,6 +34,7 @@ for the exact syntax. The installed version can differ from the reference.
 |---|---|---|
 | Reproduce grouped positional expressions or a weighted percentile boundary | `cegen, compat(egen)` or `ccollapse, compat(collapse)` | Installed command |
 | Reproduce Stata's method on a reshape or reversal | `creshape, compat(reshape)` | Installed command honors the saved `favor()` setting |
+| Get `generate`'s exact bits from `exp()`, `ln()`, `sin()` and the other C-library functions | `cgenerate ..., exact`, or `ctools, exact(on)` for the session | ctools, with the C library functions Stata itself calls |
 | Match headers, separators and precision or select the first workbook tab | `cimport delimited` or `cimport excel` with `compat(import)` | Installed delimited reader. Excel uses the ctools reader unless `locale()` is also specified, which invokes Stata's reader |
 | Limit concurrent Parquet decoding | `cimport parquet, favormemory compat(import)` | Plugin decodes one selected column at a time |
 | Reject an empty XPORT5 export or apply XPORT8's missing-value mask | `cexport` with `compat(export)` | ctools. The XPORT8 mask can drop all rows with string columns |
@@ -56,7 +57,7 @@ not accepted. Follow a command link for its detailed differences.
 | [cexport](commands/cexport.md) | export | — | Parquet support; see [file-format compatibility](IO_PARITY.md) for conversions and metadata. |
 | [cdistinct](commands/cdistinct.md) | distinct | — | Follows version 1.4.3; SSC distributes 1.2.1. With `in`, every variable uses the same observations. |
 | [cegen](commands/cegen.md) | egen | — | Grouped sums and ties use observation order. Unsupported functions and long strings fall back to `egen`; see the guide for numerical limits. |
-| [cgenerate](commands/cgenerate.md) | generate | — | Expressions outside its C grammar, `strL` results and small datasets (below 50,000 to 300,000 observations, by statement) run `generate`. |
+| [cgenerate](commands/cgenerate.md) | generate | — | `exp()`, `ln()`, `sin()` and ten other functions use ctools' own routines by default, within 2 units in the last place of `generate`'s values; `exact` gives `generate`'s bits. Expressions outside its C grammar, `strL` results and small datasets (below 20,000 to 300,000 observations, by statement) run `generate`. |
 | [creplace](commands/creplace.md) | replace | — | Exploratory. Accelerates supported expressions on large datasets; other cases run `replace`. |
 | [chdfe](commands/chdfe.md) | hdfe | aw/fw/pw | Supports categorical effects and slopes. Solver iteration counts can differ. |
 | [csort](commands/csort.md) | sort | — | Stable by default. `in` ranges and datasets containing `strL` use `sort, stable`. Replaces the caller's `r()` unless `compat(sort)` is requested. |

@@ -1846,11 +1846,14 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
             } else {
                 #pragma omp parallel for schedule(static) if (N_orig > 200000)
                 for (i = 0; i < N_orig; i++) mask[i] = 1;
-                /* A refit after a separation drop (no FE check) counts
-                 * singletons in fweights, as ppmlhdfe's reload of the
-                 * HDFE does; the first pass counts rows, as its screen */
+                /* A refit after a separation drop counts singletons in
+                 * fweights, as ppmlhdfe's reload of the HDFE does; the
+                 * first pass counts rows, as its screen, whether or not
+                 * fe is in separation() */
+                ST_double refit_scales = 0;
+                SF_scal_use("__cppmlhdfe_scale_fixed", &refit_scales);
                 const ST_double *single_fw =
-                    (has_weights && weight_type == 2 && !check_fe) ? weights : NULL;
+                    (has_weights && weight_type == 2 && refit_scales != 0) ? weights : NULL;
                 selection_rc = ppml_select_fe_sample_counted_fw(data, selection_levels,
                     selection_nlevels, G, N_orig, mask, &num_singletons, &num_separated,
                     slope_only, keep_singletons, check_fe && !keep_singletons, single_fw,

@@ -55,6 +55,9 @@ ST_double civ_block_dot(const ST_double *a, const ST_double *b, const ST_double 
     - underid_df: Output - degrees of freedom
     - cd_f: Output - Cragg-Donald F statistic
     - kp_f: Output - Kleibergen-Paap rk Wald F statistic
+    - fs_wald: Output, K_endog values, or NULL - each endogenous regressor's
+      first-stage Wald statistic of the excluded instruments under rk_om's
+      moment covariance; NaN where it is not available here
 */
 ST_retcode civreghdfe_compute_underid_test(
     const ST_double *X_endog,
@@ -76,7 +79,8 @@ ST_retcode civreghdfe_compute_underid_test(
     ST_double *underid_stat,
     ST_int *underid_df,
     ST_double *cd_f,
-    ST_double *kp_f
+    ST_double *kp_f,
+    ST_double *fs_wald
 );
 
 /*
@@ -92,6 +96,7 @@ ST_retcode civreghdfe_compute_underid_test(
     - resid: residuals for J (the model's own when it is efficient for S:
       iid, GMM2S, CUE); NULL = the residuals of efficient GMM for S (Hansen J
       of an inefficient 2SLS / k-class fit)
+    - ZtX, Zty: Z'WX_all (K_iv x K_total) and Z'Wy when the fit has them, or NULL
     - J: Output - overidentification test statistic
     - overid_df: Output - degrees of freedom (K_iv - K_total)
 */
@@ -106,6 +111,8 @@ ST_retcode civreghdfe_compute_hansen_j(
     ST_int N,
     const ST_double *S,
     const ST_double *resid,
+    const ST_double *ZtX,
+    const ST_double *Zty,
     ST_double *J,
     ST_int *overid_df
 );
@@ -123,8 +130,8 @@ ST_retcode civreghdfe_compute_hansen_j(
 
     Parameters:
     - y: Dependent variable (N x 1)
-    - X_exog: Exogenous regressors (N x K_exog, may be NULL)
-    - X_endog: Endogenous regressors (N x K_endog)
+    - X_all: The regressors [X_exog, X_endog] (N x K_total)
+    - XtX: X_all'W X_all (K_total x K_total) when the fit has it, or NULL
     - Z: All instruments (N x K_iv)
     - temp1: First-stage coefficients (K_iv x K_total)
     - weights, weight_type: the regression weights (NULL/0 unweighted)
@@ -135,8 +142,8 @@ ST_retcode civreghdfe_compute_hansen_j(
 */
 ST_retcode civreghdfe_compute_dwh_test(
     const ST_double *y,
-    const ST_double *X_exog,
-    const ST_double *X_endog,
+    const ST_double *X_all,
+    const ST_double *XtX,
     const ST_double *Z,
     const ST_double *temp1,
     const ST_double *weights,
@@ -211,8 +218,7 @@ ST_retcode civreghdfe_compute_cstat(
 */
 ST_retcode civreghdfe_compute_endogtest_subset(
     const ST_double *y,
-    const ST_double *X_exog,
-    const ST_double *X_endog,
+    const ST_double *X_all,
     const ST_double *Z,
     ST_int N,
     const ST_double *weights,

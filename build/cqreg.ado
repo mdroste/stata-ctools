@@ -273,7 +273,7 @@ program define cqreg, eclass byable(recall) prop(sw mi)
         foreach __v of local __mvars {
             local __cond `__cond' & !missing(`__v')
         }
-        if "`__wexp'" != "" local __cond `__cond' & `__wexp' > 0
+        if "`__wexp'" != "" local __cond `__cond' & !missing(`__wexp') & `__wexp' > 0
         if `"`if'"' != "" local __cond (`=substr(`"`if'"', 4, .)') & `__cond'
         local __range = cond(`"`in'"' != "", `"`in'"', "in 1/`=min(_N, 1000)'")
         _return restore `__rhold', hold
@@ -391,8 +391,9 @@ program define cqreg, eclass byable(recall) prop(sw mi)
         exit 2000
     }
 
-    if `nobs' < 2 {
-        di as error "cqreg: not enough observations"
+    * qreg refuses two or fewer observations (unweighted count)
+    if `nobs' <= 2 {
+        di as error "cqreg: insufficient observations"
         exit 2001
     }
 

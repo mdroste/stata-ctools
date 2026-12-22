@@ -132,5 +132,17 @@ global CTOOLS_cregress_fault
 if !`crc' & "`e(cmd)'" == "cregress" test_pass "overlap: a small fit posts as usual"
 else test_fail "overlap: a small fit posts as usual" "rc `crc'"
 
+* absorb(): areg's refusals (iweights, the hc2 and hc3 options, depname())
+sysuse auto, clear
+foreach spec in "price mpg [iw=gear_ratio], absorb(rep78)" "price mpg, absorb(rep78) hc2" ///
+    "price mpg, absorb(rep78) hc3" "price mpg, absorb(rep78) depname(foo)" {
+    capture quietly areg `spec'
+    local rrc = _rc
+    capture quietly cregress `spec'
+    local crc = _rc
+    if `rrc' & `crc' == `rrc' test_pass `"error: `spec' (r(`rrc'))"'
+    else test_fail `"error: `spec'"' "areg r(`rrc'), cregress r(`crc')"
+}
+
 print_summary "cregress errors"
 global CTOOLS_TEST_COMPLETE "checks"

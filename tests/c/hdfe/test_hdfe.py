@@ -63,6 +63,18 @@ def test_hdfe_coef_native(parallel):
 
 
 @PARALLEL
+def test_hdfe_slopes_native(parallel):
+    """The projection on effects with heterogeneous slopes, against its definition.
+
+    The residuals are orthogonal to every effect and do not change when a combination of the
+    effects is added to the column: weights, rows grouped or not, slopes with and without
+    their intercept or variation, the same bits on one thread and four, every allocation
+    refused, and the iteration limit.
+    """
+    run_program('ctools-hdfe-slopes-', 'hdfe_slopes', parallel)
+
+
+@PARALLEL
 def test_hdfe_grouped_native(parallel):
     """One-pass projections on rows grouped by a fixed effect, bit for bit against the general
     passes.

@@ -59,7 +59,7 @@ COMPANIONS = {
     "ctools_types.c": ["ctools_platform.c"],
     "csort/csort_stream.c": ["ctools_platform.c"],
     "csample/csample_impl.c": ["ctools_group.c"],
-    "creplace/creplace_impl.c": ["ctools_expr.c"],
+    "creplace/creplace_impl.c": ["ctools_expr.c", "ctools_stata_math.c", "ctools_fastmath.c"],
     "cbsample/cbsample_impl.c": ["ctools_group.c"],
     "cexport/cexport_parse.c": ["formats/ctools_output.c"],
     "formats/ctools_dta.c": ["formats/ctools_output.c"],

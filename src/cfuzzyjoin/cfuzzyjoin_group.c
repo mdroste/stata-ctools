@@ -458,14 +458,16 @@ ST_retcode cfj_group(const char *args)
     stata_retcode rc = STATA_OK;
     const unsigned char **str = (const unsigned char **)malloc((n ? n : 1) * sizeof(char *));
     uint32_t *len = (uint32_t *)malloc((n ? n : 1) * sizeof(uint32_t));
-    uint32_t *key = (uint32_t *)malloc((n ? n : 1) * sizeof(uint32_t));
+    uint64_t *key = (uint64_t *)malloc((n ? n : 1) * sizeof(uint64_t));
     double *out = (double *)malloc((n ? n : 1) * sizeof(double));
     if (!str || !len || !key || !out)
         rc = STATA_ERR_MEMORY;
 
-    /* Cleaned strings, parts (by-group * 27 + first character) */
+    /* Cleaned strings, parts (by-group * 27 + first character with first,
+     * else the by-group): 64-bit keys, so that no by-group count wraps */
+    const uint64_t per_by = first ? 27u : 1u;
     size_t nparts_max = 0, used = 0;
-    uint32_t byid = 0;
+    uint64_t byid = 0;
     if (!rc)
     {
         size_t prev = (size_t)-1;
@@ -487,16 +489,16 @@ ST_retcode cfj_group(const char *args)
             out[i] = SV_missval;
             if (b == a)
             {
-                key[i] = UINT32_MAX;
+                key[i] = UINT64_MAX;
                 continue;
             }
             if (nby && prev != (size_t)-1 && !same_by(&fd, nby, prev, i))
                 byid++;
             prev = i;
-            key[i] = byid * 27u + (first ? (uint32_t)bucket_of(str[i][0]) : 0u);
+            key[i] = byid * per_by + (first ? (uint64_t)bucket_of(str[i][0]) : 0u);
             used++;
         }
-        nparts_max = ((size_t)byid + 1) * 27;
+        nparts_max = ((size_t)byid + 1) * (size_t)per_by;
     }
 
     /* Rows of each part, in observation order (counting sort by part) */
@@ -514,7 +516,7 @@ ST_retcode cfj_group(const char *args)
     if (!rc)
     {
         for (size_t i = 0; i < n; i++)
-            if (key[i] != UINT32_MAX)
+            if (key[i] != UINT64_MAX)
                 start[key[i] + 1]++;
         for (size_t p = 0; p < nparts_max; p++)
         {
@@ -535,7 +537,7 @@ ST_retcode cfj_group(const char *args)
         {
             memcpy(fill, start, (nparts_max + 1) * sizeof(size_t));
             for (size_t i = 0; i < n; i++)
-                if (key[i] != UINT32_MAX)
+                if (key[i] != UINT64_MAX)
                     rows[fill[key[i]]++] = (uint32_t)i;
             free(fill);
             size_t k = 0;

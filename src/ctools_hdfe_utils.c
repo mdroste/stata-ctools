@@ -374,8 +374,141 @@ static int compare_string_index(const void *a, const void *b)
     return strcmp(pa->str, pb->str);
 }
 
+static int compare_strings(const void *a, const void *b)
+{
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+/* The distinct strings of a block of rows: open addressing on slots, whose
+   entries are 1 + the place of a string in str (in order of appearance) */
+typedef struct {
+    ST_int *slot;
+    const char **str;
+    ST_int *rank;   /* the string's place among all distinct strings */
+    size_t mask;
+    ST_int n, cap;
+} ctools_string_set;
+
+static void ctools_string_set_free(ctools_string_set *t)
+{
+    free(t->slot);
+    free(t->str);
+    free(t->rank);
+}
+
+/* Room for one more string: 0, or -1 when memory runs out */
+static int ctools_string_set_grow(ctools_string_set *t)
+{
+    if (t->n < t->cap) return 0;
+    const ST_int cap = t->cap ? 2 * t->cap : 1024;
+    const char **str = (const char **)malloc((size_t)cap * sizeof(*str));
+    ST_int *slot = (ST_int *)calloc(4 * (size_t)cap, sizeof(ST_int));
+    if (!str || !slot) {
+        free(str);
+        free(slot);
+        return -1;
+    }
+    if (t->n) memcpy(str, t->str, (size_t)t->n * sizeof(*str));
+    free(t->str);
+    free(t->slot);
+    t->str = str;
+    t->slot = slot;
+    t->cap = cap;
+    t->mask = 4 * (size_t)cap - 1;
+    for (ST_int i = 0; i < t->n; i++) {
+        unsigned long long h = 1469598103934665603ULL;
+        for (const char *c = str[i]; *c; c++) h = (h ^ (unsigned char)*c) * 1099511628211ULL;
+        size_t at = (size_t)(h ^ (h >> 32)) & t->mask;
+        while (slot[at]) at = (at + 1) & t->mask;
+        slot[at] = i + 1;
+    }
+    return 0;
+}
+
+/* The ids of ctools_strings_to_cluster_ids() without sorting the rows: each
+   block of rows finds its distinct strings, those of all blocks are sorted
+   and numbered, and the rows take their string's number. Returns 1 if done, 0
+   when there are too many distinct strings for that to pay or memory ran out
+   (the caller then sorts). */
+static int ctools_strings_by_sets(char **strings, ST_int N, ST_int *ids, ST_int *num_groups)
+{
+    const int B = ctools_hdfe_row_blocks(N);
+    const ST_int most = N / (3 * B) + 1024; /* distinct strings of a block */
+    ctools_string_set *set = (ctools_string_set *)calloc((size_t)B, sizeof(*set));
+    if (!set) return 0;
+    int blk, given_up = 0;
+    #pragma omp parallel for schedule(static) reduction(| : given_up)
+    for (blk = 0; blk < B; blk++) {
+        ctools_string_set *t = &set[blk];
+        ST_int i0, i1, last = -1;
+        ctools_hdfe_block_range(N, B, blk, &i0, &i1);
+        for (ST_int i = i0; i < i1; i++) {
+            const char *s = strings[i];
+            if (s == NULL || s[0] == '\0') {
+                ids[i] = -1;
+                continue;
+            }
+            if (last >= 0 && strcmp(t->str[last], s) == 0) {
+                ids[i] = last;
+                continue;
+            }
+            if (t->n >= most || ctools_string_set_grow(t)) {
+                given_up = 1;
+                break;
+            }
+            unsigned long long h = 1469598103934665603ULL;
+            for (const char *c = s; *c; c++) h = (h ^ (unsigned char)*c) * 1099511628211ULL;
+            size_t at = (size_t)(h ^ (h >> 32)) & t->mask;
+            while (t->slot[at] && strcmp(t->str[t->slot[at] - 1], s) != 0) at = (at + 1) & t->mask;
+            if (!t->slot[at]) {
+                t->str[t->n++] = s;
+                t->slot[at] = t->n;
+            }
+            ids[i] = last = t->slot[at] - 1;
+        }
+    }
+    size_t total = 0;
+    for (blk = 0; blk < B; blk++) total += (size_t)set[blk].n;
+    const char **all = given_up ? NULL : (const char **)malloc((total ? total : 1) * sizeof(*all));
+    if (all) {
+        size_t at = 0;
+        ST_int groups = 0;
+        for (blk = 0; blk < B; blk++)
+            for (ST_int i = 0; i < set[blk].n; i++) all[at++] = set[blk].str[i];
+        qsort(all, total, sizeof(*all), compare_strings);
+        for (size_t i = 0; i < total; i++)
+            if (i == 0 || strcmp(all[groups - 1], all[i]) != 0) all[groups++] = all[i];
+        #pragma omp parallel for schedule(static) reduction(| : given_up)
+        for (blk = 0; blk < B; blk++) {
+            ctools_string_set *t = &set[blk];
+            ST_int i0, i1;
+            t->rank = (ST_int *)malloc((size_t)(t->n > 0 ? t->n : 1) * sizeof(ST_int));
+            if (!t->rank) {
+                given_up = 1;
+                continue;
+            }
+            for (ST_int i = 0; i < t->n; i++) {
+                const char *const *hit = (const char *const *)bsearch(&t->str[i], all, (size_t)groups,
+                                                                      sizeof(*all), compare_strings);
+                t->rank[i] = (ST_int)(hit - all);
+            }
+            ctools_hdfe_block_range(N, B, blk, &i0, &i1);
+            for (ST_int i = i0; i < i1; i++)
+                if (ids[i] >= 0) ids[i] = t->rank[ids[i]];
+        }
+        if (!given_up) *num_groups = groups;
+    } else {
+        given_up = 1;
+    }
+    free(all);
+    for (blk = 0; blk < B; blk++) ctools_string_set_free(&set[blk]);
+    free(set);
+    return !given_up;
+}
+
 /*
-    Convert string array to integer cluster IDs using sort-based grouping.
+    Convert string array to integer cluster IDs: the distinct strings numbered
+    from 0 in strcmp() order, missing ones -1.
 */
 ST_int ctools_strings_to_cluster_ids(
     char **strings,
@@ -385,6 +518,7 @@ ST_int ctools_strings_to_cluster_ids(
 )
 {
     if (N <= 0 || !strings || !cluster_ids || !num_groups) return -1;
+    if (N > 50000 && ctools_strings_by_sets(strings, N, cluster_ids, num_groups)) return 0;
 
     /* First pass: count non-missing strings and mark missing */
     ST_int n_valid = 0;
@@ -507,6 +641,186 @@ static int ctools_pair_ids_by_table(const ST_int *a, const ST_int *b, ST_int N,
     return 1;
 }
 
+/* Rows from which the pairs are numbered in parallel, the buckets that the
+   first component is counted in and the rows a partition aims for */
+#define CTOOLS_PAIR_PARALLEL_ROWS 200000
+#define CTOOLS_PAIR_BUCKETS 4096
+#define CTOOLS_PAIR_PART_ROWS 32768
+#define CTOOLS_PAIR_DIGIT 11
+
+/* Stable sort of n records by key - base (below 2^bits), least significant
+   digit first. Returns 0 if its scratch cannot be allocated. */
+static int ctools_pair_radix(ctools_pair_key *recs, size_t n, unsigned long long base, int bits)
+{
+    size_t count[(size_t)1 << CTOOLS_PAIR_DIGIT];
+    const unsigned long long mask = ((unsigned long long)1 << CTOOLS_PAIR_DIGIT) - 1;
+    int in_order = 1;
+    for (size_t r = 1; r < n && in_order; r++) in_order = recs[r - 1].key <= recs[r].key;
+    if (in_order) return 1;
+    ctools_pair_key *const scratch = (ctools_pair_key *)malloc(n * sizeof(*scratch));
+    if (!scratch) return 0;
+    ctools_pair_key *src = recs, *tmp = scratch;
+    for (int shift = 0; shift < bits; shift += CTOOLS_PAIR_DIGIT) {
+        memset(count, 0, sizeof(count));
+        for (size_t r = 0; r < n; r++) count[((src[r].key - base) >> shift) & mask]++;
+        size_t at = 0;
+        int one = 0;
+        for (size_t d = 0; d <= mask; d++) {
+            const size_t c = count[d];
+            one |= c == n;
+            count[d] = at;
+            at += c;
+        }
+        if (one) continue; /* every record has this digit */
+        for (size_t r = 0; r < n; r++) tmp[count[((src[r].key - base) >> shift) & mask]++] = src[r];
+        ctools_pair_key *swap = src;
+        src = tmp;
+        tmp = swap;
+    }
+    if (src != recs) memcpy(recs, src, n * sizeof(*recs));
+    free(scratch);
+    return 1;
+}
+
+/* The IDs of ctools_pair_ids() with every step in parallel: the rows are
+   dealt to partitions of consecutive values of a, in row order, and each
+   partition is sorted by (a, b) on its own. The records of a pair stay in row
+   order, so its first record is its first row. Ascending IDs count the pairs
+   of the partitions before; IDs by first appearance are the rank of a pair's
+   first row among all first rows. Both are the integers of the serial routes,
+   for any number of threads. Returns 1 if done, 0 if memory ran out (nothing
+   is written then that the serial route does not overwrite). */
+static int ctools_pair_ids_parallel(const ST_int *a, const ST_int *b, ST_int N,
+                                    ST_int max_a, ST_int max_b, int sorted,
+                                    ST_int *ids, ST_int *num_groups)
+{
+    const int B = ctools_hdfe_row_blocks(N);
+    int shift = 0, bits_b = 0;
+    while (((long long)max_a >> shift) >= CTOOLS_PAIR_BUCKETS) shift++;
+    while (((long long)max_b >> bits_b) > 0) bits_b++;
+    const int buckets = (int)(max_a >> shift) + 1;
+
+    ctools_pair_key *recs = (ctools_pair_key *)malloc((size_t)N * sizeof(*recs));
+    size_t *count = (size_t *)calloc((size_t)B * (size_t)buckets, sizeof(size_t));
+    ST_int *first = (ST_int *)malloc(((size_t)buckets + 1) * sizeof(ST_int)); /* bucket of a partition */
+    size_t *start = (size_t *)malloc(((size_t)buckets + 1) * sizeof(size_t));
+    ST_int *before = (ST_int *)calloc((size_t)buckets + 1, sizeof(ST_int));
+    ST_int *rank = sorted ? NULL : (ST_int *)malloc((size_t)N * sizeof(ST_int));
+    ST_int *block_first = (ST_int *)calloc((size_t)B + 1, sizeof(ST_int));
+    int ok = recs && count && first && start && before && block_first && (sorted || rank);
+    if (ok) {
+        int blk;
+        #pragma omp parallel for schedule(static)
+        for (blk = 0; blk < B; blk++) {
+            ST_int i0, i1;
+            size_t *c = count + (size_t)blk * (size_t)buckets;
+            ctools_hdfe_block_range(N, B, blk, &i0, &i1);
+            for (ST_int i = i0; i < i1; i++) c[a[i] >> shift]++;
+        }
+        /* partitions: consecutive buckets with about CTOOLS_PAIR_PART_ROWS
+           rows; count becomes where each row block writes in each bucket */
+        int parts = 0;
+        size_t at = 0, part_at = 0;
+        for (int k = 0; k < buckets; k++) {
+            if (k == 0 || at - part_at >= CTOOLS_PAIR_PART_ROWS) {
+                first[parts] = k;
+                start[parts++] = part_at = at;
+            }
+            for (blk = 0; blk < B; blk++) {
+                size_t *c = &count[(size_t)blk * (size_t)buckets + (size_t)k];
+                const size_t n = *c;
+                *c = at;
+                at += n;
+            }
+        }
+        first[parts] = buckets;
+        start[parts] = at;
+        #pragma omp parallel for schedule(static)
+        for (blk = 0; blk < B; blk++) {
+            ST_int i0, i1;
+            size_t *c = count + (size_t)blk * (size_t)buckets;
+            ctools_hdfe_block_range(N, B, blk, &i0, &i1);
+            for (ST_int i = i0; i < i1; i++) {
+                ctools_pair_key *r = &recs[c[a[i] >> shift]++];
+                r->key = ((unsigned long long)(unsigned int)a[i] << bits_b) | (unsigned int)b[i];
+                r->index = i;
+            }
+        }
+
+        int part;
+        #pragma omp parallel for schedule(dynamic, 1) reduction(& : ok)
+        for (part = 0; part < parts; part++) {
+            const size_t n = start[part + 1] - start[part];
+            const unsigned long long base =
+                ((unsigned long long)first[part] << shift) << bits_b;
+            const unsigned long long span =
+                (((unsigned long long)first[part + 1] << shift) - ((unsigned long long)first[part] << shift));
+            int bits = bits_b;
+            while ((span - 1) >> (bits - bits_b)) bits++;
+            const ctools_pair_key *s = recs + start[part];
+            if (!ctools_pair_radix(recs + start[part], n, base, bits)) {
+                ok = 0;
+                continue;
+            }
+            ST_int groups = 0, head = 0;
+            for (size_t r = 0; r < n; r++) {
+                if (r == 0 || s[r].key != s[r - 1].key) {
+                    groups++;
+                    head = s[r].index;
+                }
+                if (!sorted) ids[s[r].index] = head;
+            }
+            before[part + 1] = groups;
+        }
+        for (part = 0; part < parts; part++) before[part + 1] += before[part];
+        *num_groups = ok ? before[parts] : 0;
+
+        if (!ok) {
+            /* the caller's serial route writes every ID */
+        } else if (sorted) {
+            #pragma omp parallel for schedule(dynamic, 1)
+            for (part = 0; part < parts; part++) {
+                const size_t n = start[part + 1] - start[part];
+                const ctools_pair_key *s = recs + start[part];
+                ST_int id = before[part] - 1;
+                for (size_t r = 0; r < n; r++) {
+                    if (r == 0 || s[r].key != s[r - 1].key) id++;
+                    ids[s[r].index] = id;
+                }
+            }
+        } else {
+            /* ids[i] is the first row of i's pair: rows that are their own
+               first row are numbered along the rows */
+            #pragma omp parallel for schedule(static)
+            for (blk = 0; blk < B; blk++) {
+                ST_int i0, i1, n = 0;
+                ctools_hdfe_block_range(N, B, blk, &i0, &i1);
+                for (ST_int i = i0; i < i1; i++) n += ids[i] == i;
+                block_first[blk + 1] = n;
+            }
+            for (blk = 0; blk < B; blk++) block_first[blk + 1] += block_first[blk];
+            #pragma omp parallel for schedule(static)
+            for (blk = 0; blk < B; blk++) {
+                ST_int i0, i1, n = block_first[blk];
+                ctools_hdfe_block_range(N, B, blk, &i0, &i1);
+                for (ST_int i = i0; i < i1; i++)
+                    if (ids[i] == i) rank[i] = n++;
+            }
+            ST_int i;
+            #pragma omp parallel for schedule(static)
+            for (i = 0; i < N; i++) ids[i] = rank[ids[i]];
+        }
+    }
+    free(recs);
+    free(count);
+    free(first);
+    free(start);
+    free(before);
+    free(rank);
+    free(block_first);
+    return ok;
+}
+
 static ST_int ctools_pair_ids(const ST_int *a, const ST_int *b, ST_int N, int sorted,
                               ST_int *ids, ST_int *num_groups)
 {
@@ -514,12 +828,21 @@ static ST_int ctools_pair_ids(const ST_int *a, const ST_int *b, ST_int N, int so
     *num_groups = 0;
     if (N == 0) return 0;
 
-    ST_int max_a = 0, max_b = 0;
-    for (ST_int i = 0; i < N; i++) {
-        if (a[i] < 0 || b[i] < 0) return -1;
-        if (a[i] > max_a) max_a = a[i];
-        if (b[i] > max_b) max_b = b[i];
+    ST_int max_a = 0, max_b = 0, low = 0;
+    ST_int row;
+    #pragma omp parallel for schedule(static) reduction(max : max_a, max_b) reduction(min : low) if (N > CTOOLS_PAIR_PARALLEL_ROWS)
+    for (row = 0; row < N; row++) {
+        const ST_int least = a[row] < b[row] ? a[row] : b[row];
+        if (least < low) low = least;
+        if (a[row] > max_a) max_a = a[row];
+        if (b[row] > max_b) max_b = b[row];
     }
+    if (low < 0) return -1;
+    /* A table of no more cells than rows is the fastest route of all */
+    const int small_table = ((long long)max_a + 1) * ((long long)max_b + 1) <= (long long)N;
+    if (!small_table && N > CTOOLS_PAIR_PARALLEL_ROWS && ctools_hdfe_row_blocks(N) > 1 &&
+        ctools_pair_ids_parallel(a, b, N, max_a, max_b, sorted, ids, num_groups))
+        return 0;
     if (ctools_pair_ids_by_table(a, b, N, max_a, max_b, sorted, ids, num_groups)) return 0;
 
     ctools_pair_key *pairs = (ctools_pair_key *)malloc((size_t)N * sizeof(*pairs));

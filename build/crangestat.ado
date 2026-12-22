@@ -108,6 +108,8 @@ program define _crangestat_impl
         di as error "crangestat: key variable `keyvar' must be numeric"
         exit 109
     }
+    * Expanded now, before result variables can make an abbreviation ambiguous
+    unab keyvar : `keyvar', max(1)
 
     * Convert interval bounds (handle . for +/- infinity). As in rangestat, a
     * bound may be a numeric variable: the bound itself (not an offset),
@@ -899,13 +901,16 @@ program define _crangestat_impl
             di as text "{hline 55}"
         }
 
-        * Clean up timing scalars
-        capture scalar drop _crangestat_time_load _crangestat_time_sort _crangestat_time_groups
-        capture scalar drop _crangestat_time_compute _crangestat_time_store _crangestat_time_total
+        * The timing scalars the help documents stay; the thread diagnostics go
         capture scalar drop _crangestat_threads_max _crangestat_openmp_enabled
     }
     else {
         di as text "(`=`nstats' - `ncw' + `nflex'' range statistics computed)"
+        * Without verbose, no scalars are left behind (as rangestat)
+        capture scalar drop _crangestat_time_load _crangestat_time_sort _crangestat_time_groups
+        capture scalar drop _crangestat_time_compute _crangestat_time_store _crangestat_time_total
+        capture scalar drop _crangestat_nobs _crangestat_nstats _crangestat_ngroups
+        capture scalar drop _crangestat_threads_max _crangestat_openmp_enabled
     }
 end
 

@@ -121,5 +121,61 @@ capture noisily {
 }
 if _rc test_fail "Parquet favormemory load failure recovery" "r(`=_rc')"
 else test_pass "Parquet favormemory load failure recovery"
+capture noisily {
+    foreach ext in xls xlsx {
+        clear
+        set obs 2
+        gen double a = cond(_n==1, 2020, 1)
+        gen double b = cond(_n==1, .25, 2)
+        gen double c = cond(_n==1, 1e-7, 3)
+        export excel using "`dir'/numeric_heading.`ext'", replace
+        import excel using "`dir'/numeric_heading.`ext'", firstrow clear
+        local want
+        foreach v of varlist _all {
+            local want `"`want' `v'=`: var label `v''"'
+        }
+        cimport excel using "`dir'/numeric_heading.`ext'", firstrow clear
+        local got
+        foreach v of varlist _all {
+            local got `"`got' `v'=`: var label `v''"'
+        }
+        assert `"`got'"'==`"`want'"' & `"`: var label A'"'=="2020"
+    }
+}
+if _rc test_fail "Excel numeric firstrow headings label as native in .xls and .xlsx" "r(`=_rc')"
+else test_pass "Excel numeric firstrow headings label as native in .xls and .xlsx"
+capture noisily {
+    foreach ext in xlsx xls {
+        putexcel set "`dir'/cellrange_start.`ext'", replace
+        putexcel A1="Title" H1="note"
+        putexcel B3=1 C3=2 D3=3 B4=4 C4=5 D4=6
+        putexcel save
+        foreach cr in B3 F3 C4 {
+            import excel using "`dir'/cellrange_start.`ext'", cellrange(`cr') clear
+            quietly ds
+            local want "`c(N)' `r(varlist)'"
+            save "`reference'", replace
+            sysuse auto, clear
+            cimport excel using "`dir'/cellrange_start.`ext'", cellrange(`cr') clear
+            quietly ds
+            assert "`c(N)' `r(varlist)'"=="`want'"
+            cf _all using "`reference'", all
+        }
+    }
+}
+if _rc test_fail "Excel cellrange(<start>) ends at the sheet's last column in .xlsx and .xls" "r(`=_rc')"
+else test_pass "Excel cellrange(<start>) ends at the sheet's last column in .xlsx and .xls"
+capture noisily {
+    clear
+    set obs 2
+    gen x = _n
+    export delimited using "`dir'/locale.csv", replace
+    capture import delimited using "`dir'/locale.csv", clear parselocale(xx_YY)
+    local native = _rc
+    capture cimport delimited using "`dir'/locale.csv", clear parselocale(xx_YY)
+    assert _rc==`native' & _rc==198
+}
+if _rc test_fail "unknown parselocale() fails as native" "r(`=_rc')"
+else test_pass "unknown parselocale() fails as native"
 print_summary "cimport reference options"
 global CTOOLS_TEST_COMPLETE "checks"

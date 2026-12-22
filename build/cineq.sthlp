@@ -207,7 +207,8 @@ the generalized entropy indices GE(a) with a <= 0 when an income is zero,
 all but GE(2) when an income is negative, the Atkinson indices with an income
 below zero (with a zero income, A(e) = 1 for e >= 1), and the logarithmic
 measures. Gini and GE(2) remain defined for a negative, nonzero mean; the
-Gini then has a negative sign. For an all-zero sample both are zero. With
+Gini then has a negative sign, and Sen's index {cmd:wgini}, mean*(1-Gini),
+uses it, as in {cmd:ineqdec0}. For an all-zero sample both are zero. With
 a zero mean and nonconstant incomes, both relative indices are missing,
 but their within/between decomposition remains defined when the overall
 mean is nonzero. Other relative measures require a positive mean.
@@ -481,7 +482,6 @@ whole number.
 {synopt:{cmd:r(N)}}number of observations{p_end}
 {synopt:{cmd:r(N_subgroups)}}number of decomposition subgroup rows{p_end}
 {synopt:{cmd:r(subgroup_matrix)}}1 when the subgroup table was posted, 0 if omitted{p_end}
-{synopt:{cmd:r(subgroup_file)}}path written by {opt subgroupsaving()}{p_end}
 {synopt:{cmd:r(N_groups)}}number of by() groups (1 without by()){p_end}
 {synopt:{cmd:r(ngps)}}with {opt sumdist()}: the number of quantile groups{p_end}
 {synopt:{cmd:r(sumw)}, {cmd:r(sum_w)}}sum of weights (without and with by()){p_end}
@@ -489,8 +489,9 @@ whole number.
 name, among them all of {cmd:ineqdeco}'s ({cmd:r(mean)}, {cmd:r(Var)},
 {cmd:r(sd)}, {cmd:r(min)}, {cmd:r(max)}, {cmd:r(p5)} ... {cmd:r(p95)},
 {cmd:r(p90p10)} ... {cmd:r(p75p50)}, {cmd:r(gini)}, {cmd:r(gem1)} ...
-{cmd:r(ge2)}, {cmd:r(ahalf)}, {cmd:r(a1)}, {cmd:r(a2)}, and with {opt welfare}
-{cmd:r(edehalf)} ... {cmd:r(wgini)}){p_end}
+{cmd:r(ge2)}, {cmd:r(ahalf)}, {cmd:r(a1)}, {cmd:r(a2)}, with {opt welfare}
+{cmd:r(edehalf)} ... {cmd:r(wgini)}, and with {opt bygroup()} but without
+{opt nonpositive} {cmd:r(edehalf)}, {cmd:r(ede1)}, {cmd:r(ede2)}){p_end}
 {synopt:{cmd:r(within_}{it:stat}{cmd:)}, {cmd:r(between_}{it:stat}{cmd:)}}without
 by(), with {opt bygroup()}: decomposition terms (and {cmd:r(overlap_gini)}){p_end}
 {synopt:{cmd:r(}{it:stat}{cmd:_}{it:k}{cmd:)}}without by(), with {opt bygroup()}: the
@@ -510,6 +511,7 @@ longer than 32 characters is only in the matrices){p_end}
 {synopt:{cmd:r(by)}, {cmd:r(bygroup)}}the by() and bygroup() variables{p_end}
 {synopt:{cmd:r(sourcevars)}}the sources() variables{p_end}
 {synopt:{cmd:r(levels)}}without by(): the values of the bygroup() variable{p_end}
+{synopt:{cmd:r(subgroup_file)}}path written by {opt subgroupsaving()}{p_end}
 {synopt:{cmd:r(wtype)}, {cmd:r(wexp)}}weight type and expression{p_end}
 {synopt:{cmd:r(seed)}, {cmd:r(citype)}}bootstrap seed and interval type{p_end}
 {synopt:{cmd:r(cluster)}, {cmd:r(strata)}}with {opt reps()}: the cluster() and strata() variables{p_end}
@@ -530,6 +532,13 @@ each S-Gini {cmd:sgini}{it:#} {cmd:conc_sgini}{it:#} ... {cmd:elasticity_sgini}{
 group): group, value, N, sumw, population share, mean, relative mean, income
 share, log of the mean, and the displayed statistics{p_end}
 {p2colreset}{...}
+
+{pstd}
+Without by(), {cmd:cineq} also sets the globals that {cmd:ineqdeco} keeps for
+its early versions ({cmd:$S_9010}, {cmd:$S_7525}, {cmd:$S_gini}, {cmd:$S_im1},
+{cmd:$S_i0}, {cmd:$S_i1}, {cmd:$S_i2}, {cmd:$S_ahalf}, {cmd:$S_a1}, {cmd:$S_a2});
+with {opt nonpositive}, the four that {cmd:ineqdec0} sets ({cmd:$S_9010},
+{cmd:$S_7525}, {cmd:$S_gini}, {cmd:$S_i2}).
 
 
 {marker author}{...}

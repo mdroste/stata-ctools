@@ -56,6 +56,8 @@
     - cluster2_ids: Second cluster IDs (1-indexed)
     - num_clusters2: Number of second-dimension clusters
     - df_a: Absorbed degrees of freedom
+    - S: the moment covariance (civ_omega_build) of the same residuals, weights
+      and clusters, from which V is taken when nothing is lost by it, or NULL
     - V: Output VCE matrix (K_total x K_total)
 
     Returns 0 on success or 920 on allocation failure. Callers must not
@@ -77,6 +79,7 @@ ST_retcode ivvce_compute_twoway(
     const ST_int *cluster2_ids,
     ST_int num_clusters2,
     ST_int df_a, ST_int small,
+    const ST_double *S,
     ST_double *V
 );
 
@@ -123,6 +126,7 @@ ST_retcode ivvce_compute_sandwich(
     - cluster_ids, num_clusters: Clustering info
     - df_a, nested_adj: DOF adjustments (df_a includes ivreg2's sdofminus)
     - dofminus: ivreg2's large-sample dofminus (not used with clusters)
+    - S: as for ivvce_compute_twoway (not used when unadjusted)
     - V: Output VCE matrix (K_total x K_total)
 */
 ST_retcode ivvce_compute_full(
@@ -142,6 +146,7 @@ ST_retcode ivvce_compute_full(
     ST_int df_a,
     ST_int nested_adj,
     ST_int dofminus, ST_int small,
+    const ST_double *S,
     ST_double *V
 );
 

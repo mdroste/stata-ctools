@@ -289,5 +289,20 @@ capture noisily {
 if _rc test_fail "IV-01 saved auxiliary coefficients and covariance retain original units" "r(`=_rc')"
 else test_pass "IV-01 saved auxiliary coefficients and covariance retain original units"
 
+* IVA-02: noreturn with a collinear instrument (the rerun path) leaves
+* the previous estimation results untouched
+capture noisily {
+    sysuse auto, clear
+    quietly gen w2 = 2 * weight
+    quietly regress price mpg
+    local prev_cmdline `"`e(cmdline)'"'
+    civreghdfe price (mpg = weight w2) turn, noreturn
+    assert "`e(cmd)'" == "regress"
+    assert `"`e(cmdline)'"' == `"`prev_cmdline'"'
+    assert missing(e(N_full)) & missing(e(num_singletons))
+}
+if _rc test_fail "IVA-02 noreturn collinearity rerun leaves previous e()" "r(`=_rc')"
+else test_pass "IVA-02 noreturn collinearity rerun leaves previous e()"
+
 print_summary "civreghdfe_translation_and_outputs"
 global CTOOLS_TEST_COMPLETE "checks"

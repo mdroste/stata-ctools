@@ -32,6 +32,10 @@ program define creshape, rclass
         local holdsample : list posof "sample" in esample
         if !`holdsample' {
             _creshape_impl `sub' `0'
+            if `"`__creshape_fellback'"' != "" {
+                _creshape_fallback `sub' `__creshape_fellback'
+                exit
+            }
             return add
             exit
         }
@@ -44,7 +48,7 @@ program define creshape, rclass
             drop `esvar'
             capture noisily break _creshape_impl `sub' `0'
             local rc = _rc
-            if `rc' {
+            if `rc' | `"`__creshape_fellback'"' != "" {
                 quietly gen byte `esvar' = 0
                 mata: st_store(.,st_local("esvar"),`esbitmap')
             }
@@ -52,6 +56,11 @@ program define creshape, rclass
             mata: mata drop `esbitmap'
         }
         if `rc' exit `rc'
+        if `"`__creshape_fellback'"' != "" {
+            * e(sample) is active again, so reshape moves it with the rows
+            _creshape_fallback `sub' `__creshape_fellback'
+            exit
+        }
         return add
         exit
     }
@@ -61,6 +70,34 @@ program define creshape, rclass
     * error). The settings are characteristics of the dataset that reshape
     * and creshape share, so reshape handles these subcommands.
     reshape `0'
+end
+
+* _creshape_fallback <dir> <timing> [<t_parse> <t_plancall> <ct_start>] <reason>
+* runs Stata's reshape for data the plugin refused (strL and similar), after
+* _creshape_impl declared the settings, and shows the verbose breakdown.
+program define _creshape_fallback
+    version 14.1
+    gettoken dir 0 : 0
+    gettoken timing 0 : 0
+    if `timing' {
+        gettoken __t_parse 0 : 0
+        gettoken __t_plancall 0 : 0
+        gettoken __ct_start 0 : 0
+    }
+    local reason = strtrim(`"`0'"')
+    reshape `dir'
+    if `timing' {
+        quietly _ctools_lap __t_reshape __ct_start `__ct_start'
+        local __threads
+        local __openmp
+        capture local __threads = scalar(_creshape_threads_max)
+        capture local __openmp = scalar(_creshape_openmp_enabled)
+        _ctools_cleanup creshape
+        _ctools_timing creshape, stata("Settings and checks" `__t_parse' ///
+            "Plugin checks" `__t_plancall' "Stata's reshape" `__t_reshape') ///
+            info("Reshaped by" "reshape (`reason')") ///
+            threads(`__threads') openmp(`__openmp')
+    }
 end
 
 * creshape long and creshape wide: reshape's basic syntax (stubs and options)
@@ -266,20 +303,14 @@ program define _creshape_impl, rclass
         exit `rc'
     }
     if `fallback' {
-        * strL variables, which a plugin cannot write: reshape does it
-        reshape `dir'
+        * strL variables, which a plugin cannot write: reshape does it. The
+        * caller runs it (_creshape_fallback) after restoring e(sample), so
+        * that reshape's sort, which stays in place when its checks fail,
+        * carries the hidden sample marker.
         if `timing' {
-            quietly _ctools_lap __t_reshape __ct_start `__ct_start'
-            local __threads
-            local __openmp
-            capture local __threads = scalar(_creshape_threads_max)
-            capture local __openmp = scalar(_creshape_openmp_enabled)
-            _ctools_cleanup creshape
-            _ctools_timing creshape, stata("Settings and checks" `__t_parse' ///
-                "Plugin checks" `__t_plancall' "Stata's reshape" `__t_reshape') ///
-                info("Reshaped by" "reshape (`__creshape_fallback')") ///
-                threads(`__threads') openmp(`__openmp')
+            c_local __creshape_fellback `timing' `__t_parse' `__t_plancall' `__ct_start' `__creshape_fallback'
         }
+        else c_local __creshape_fellback 0 `__creshape_fallback'
         exit
     }
 

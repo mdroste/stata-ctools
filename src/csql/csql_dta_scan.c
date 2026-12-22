@@ -41,8 +41,12 @@ typedef struct
     uint64_t size;
 #ifdef _WIN32
     HANDLE file, mapping;
+    FILETIME written;
 #else
     int fd;
+    dev_t dev;
+    ino_t ino;
+    time_t mtime;
 #endif
 } dta_map;
 
@@ -57,8 +61,9 @@ static int dta_map_open(dta_map *m, const char *path, char *msg, size_t cap)
         snprintf(msg, cap, "file %s not found", path);
         return 601;
     }
-    m->file = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
-                          FILE_ATTRIBUTE_NORMAL, NULL);
+    /* FILE_SHARE_DELETE lets a write in the same call replace the file. */
+    m->file = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                          NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     free(w);
     if (m->file == INVALID_HANDLE_VALUE) {
         m->file = NULL;
@@ -72,6 +77,7 @@ static int dta_map_open(dta_map *m, const char *path, char *msg, size_t cap)
         return 692;
     }
     m->size = (uint64_t)sz.QuadPart;
+    if (!GetFileTime(m->file, NULL, NULL, &m->written)) memset(&m->written, 0, sizeof(m->written));
     if (m->size == 0) {
         CloseHandle(m->file);
         snprintf(msg, cap, "%s is empty", path);
@@ -98,6 +104,9 @@ static int dta_map_open(dta_map *m, const char *path, char *msg, size_t cap)
         return 610;
     }
     m->size = (uint64_t)st.st_size;
+    m->dev = st.st_dev;
+    m->ino = st.st_ino;
+    m->mtime = st.st_mtime;
     void *p = mmap(NULL, (size_t)m->size, PROT_READ, MAP_SHARED, m->fd, 0);
     if (p == MAP_FAILED) {
         close(m->fd);
@@ -107,6 +116,26 @@ static int dta_map_open(dta_map *m, const char *path, char *msg, size_t cap)
     m->base = p;
 #endif
     return 0;
+}
+
+/* Whether path still names the file m maps (not replaced or rewritten). */
+static int dta_map_current(const dta_map *m, const char *path)
+{
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
+    wchar_t *w = n > 0 ? malloc((size_t)n * sizeof(wchar_t)) : NULL;
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    int ok = w && MultiByteToWideChar(CP_UTF8, 0, path, -1, w, n) > 0 &&
+             GetFileAttributesExW(w, GetFileExInfoStandard, &a) &&
+             (((uint64_t)a.nFileSizeHigh << 32) | a.nFileSizeLow) == m->size &&
+             CompareFileTime(&a.ftLastWriteTime, &m->written) == 0;
+    free(w);
+    return ok;
+#else
+    struct stat st;
+    return stat(path, &st) == 0 && st.st_dev == m->dev && st.st_ino == m->ino &&
+           (uint64_t)st.st_size == m->size && st.st_mtime == m->mtime;
+#endif
 }
 
 static void dta_map_close(dta_map *m)
@@ -478,8 +507,13 @@ void csql_dta_close_all(void)
 
 static int dta_open(csql_ctx *ctx, const char *path, dta_file **out, char *msg, size_t cap)
 {
+    /* The newest entry for a path is reused while the file is unchanged. A
+     * replaced file (COPY ... TO it earlier in this call) is opened afresh;
+     * the old entry stays until csql_dta_close_all, since results already
+     * read may point into its mapping. */
     for (dta_file *f = g_files; f; f = f->next)
         if (strcmp(f->path, path) == 0) {
+            if (!dta_map_current(&f->map, path)) break;
             *out = f;
             return 0;
         }

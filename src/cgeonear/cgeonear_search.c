@@ -543,6 +543,20 @@ int cgeo_search_all(const cgeo_cfg *c, const cgeo_index *x, const double *lat, c
                 out->nbor[dst + j] = chunk_vec[ch].v[src].loc;
                 out->dist[dst + j] = cgeo_report_value(c, chunk_vec[ch].v[src].key);
             }
+            /* geonear converts to miles before it sorts, so neighbours whose
+             * distinct km keys round to the same miles value go in identifier
+             * order (the ado's sort marker says so). The conversion is
+             * monotone, so such ties are adjacent: insertion within them. */
+            if (c->miles)
+                for (size_t j = 1; j < counts[b]; j++)
+                {
+                    double d = out->dist[dst + j];
+                    uint32_t n = out->nbor[dst + j];
+                    size_t i = j;
+                    for (; i > 0 && out->dist[dst + i - 1] == d && out->nbor[dst + i - 1] > n; i--)
+                        out->nbor[dst + i] = out->nbor[dst + i - 1];
+                    out->nbor[dst + i] = n;
+                }
         }
     }
     out->nout = total;

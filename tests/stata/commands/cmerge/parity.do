@@ -1901,6 +1901,25 @@ tempfile using_file
 save `using_file'
 test_error_match, stata_cmd(merge 1:1 make using `using_file') ctools_cmd(cmerge 1:1 make using `using_file', noreport) testname("_merge variable already exists")
 
+* generate() with nogenerate: merge rejects the combination; cmerge must too,
+* and must not add the generate() variable to the master
+clear
+set obs 3
+gen id = _n
+gen a = 1
+tempfile using_file
+save `using_file'
+clear
+set obs 3
+gen id = _n
+gen b = 2
+test_error_match, stata_cmd(merge 1:1 id using `using_file', generate(m) nogenerate) ctools_cmd(cmerge 1:1 id using `using_file', generate(m) nogenerate noreport) testname("generate() with nogenerate")
+capture cmerge 1:1 id using `using_file', generate(m) nogenerate fast noreport
+local gen_nogen_rc = _rc
+capture confirm variable m, exact
+if `gen_nogen_rc' == 111 & _rc != 0 & c(k) == 2 test_pass "generate() with nogenerate leaves master unchanged"
+else test_fail "generate() with nogenerate leaves master unchanged" "rc=`gen_nogen_rc', k=`c(k)'"
+
 * Empty master dataset
 clear
 set obs 0

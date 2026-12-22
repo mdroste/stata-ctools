@@ -72,5 +72,33 @@ foreach order in "turn foreign" "foreign turn" {
     drop se model_var
 }
 test_pass "prediction variance includes the repaired constant row and column"
+* LA-01: the weighted cross products are compensated like the unweighted
+* ones, so unit aweights reproduce the unweighted fit of a near-collinear
+* design and general aweights stay within the 7-digit contract of reghdfe
+clear
+set obs 20000
+set seed 1
+gen id = ceil(_n/20)
+gen t = mod(_n,20)
+gen double x1 = rnormal()+id
+gen double x2 = x1+1e-4*rnormal()
+gen double y = x1+x2+rnormal()
+gen double w1 = 1
+gen double w2 = 1+runiform()
+capture noisily {
+    quietly creghdfe y x1 x2, absorb(id t)
+    matrix b_unw = e(b)
+    matrix V_unw = e(V)
+    quietly creghdfe y x1 x2 [aw=w1], absorb(id t)
+    assert mreldif(e(b), b_unw) < 1e-9
+    assert mreldif(e(V), V_unw) < 1e-9
+    quietly reghdfe y x1 x2 [aw=w2], absorb(id t)
+    matrix b_ref = e(b)
+    quietly creghdfe y x1 x2 [aw=w2], absorb(id t)
+    * the slopes (the constant, near zero, is compared unweighted elsewhere)
+    assert reldif(_b[x1], b_ref[1,1]) < 1e-7 & reldif(_b[x2], b_ref[1,2]) < 1e-7
+}
+if _rc test_fail "LA-01 compensated weighted cross products" "r(`=_rc')"
+else test_pass "LA-01 compensated weighted cross products"
 print_summary "OLS numerical conventions"
 global CTOOLS_TEST_COMPLETE "checks"

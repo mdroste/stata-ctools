@@ -1031,9 +1031,8 @@ static ST_retcode cmerge_plan(const char *args)
                 SF_error("cmerge: key variable types must match\n");
                 rc = 106;
             } else if (joined == -2 || joined == -3) {
-                SF_error(joined == -2 ?
-                    "cmerge: keys do not uniquely identify master observations\n" :
-                    "cmerge: keys do not uniquely identify using observations\n");
+                /* The ado prints merge's message, which names the keys */
+                SF_scal_save("_cmerge_nonunique", joined == -2 ? 1.0 : 2.0);
                 rc = 459;
             } else {
                 SF_error("cmerge: Merge join failed\n");

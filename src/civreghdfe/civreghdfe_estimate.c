@@ -907,7 +907,7 @@ ST_retcode ivest_fit_core(civ_fit_io *io)
         lambda = compute_liml_lambda(y, X_endog, X_exog, Z, weights, weight_type, N, K_exog, K_endog, K_iv);
         if (isnan(lambda)) {
             /* never 2SLS under the LIML label */
-            if (report) SF_error("civreghdfe: Memory allocation failed for the LIML eigenvalue\n");
+            if (report) SF_error("civreghdfe: the LIML eigenvalue could not be computed (memory allocation failure or non-convergence)\n");
             return 920;
         }
         if (lambda < 0.0 && K_iv != K_total) {
@@ -1052,7 +1052,8 @@ ST_retcode ivest_fit_core(civ_fit_io *io)
      *
      * X_hat[i,j] = sum_{k=0}^{K_iv-1} Z[i,k] * temp1[k,j], accumulated in
      * that order for every element, and for weighted fits times sqrt(w[i])
-     * (X_hat'X_hat = X'W*PzX). ctools_kahan_cross_xb() forms X_hat and y_hat
+     * (X_hat'X_hat = X'W*PzX); the exogenous regressors, which are Z's first
+     * columns, are their own projection. The kernel forms X_hat and y_hat
      * a few thousand rows at a time inside the cross product; only when it
      * cannot are they formed whole. */
     const int root_w = weights && weight_type != 0;
@@ -1076,8 +1077,8 @@ ST_retcode ivest_fit_core(civ_fit_io *io)
     /* X'PzX = X_hat' * X_hat and X'Pzy = X_hat' * y_hat with Kahan-compensated
      * products: every element an independent sum, all of them in one blocked
      * pass over the rows */
-    if (ctools_kahan_cross_xb(Z, N, K_iv, temp1, ZtZ_inv_Zty, root_w ? weights : NULL,
-                              K_total, XtPzX, XtPzy) != 0) {
+    if (ctools_kahan_cross_xb_same(Z, N, K_iv, temp1, ZtZ_inv_Zty, root_w ? weights : NULL,
+                                   K_total, K_exog, XtPzX, XtPzy) != 0) {
         X_hat = (ST_double *)ctools_safe_malloc3((size_t)N, (size_t)K_total, sizeof(ST_double));
         ST_double *y_hat = (ST_double *)ctools_safe_malloc2((size_t)N, sizeof(ST_double));
         if (!X_hat || !y_hat) {
@@ -1652,6 +1653,7 @@ ST_retcode ivest_compute_2sls(
     ST_double *XtX = NULL, *Xty = NULL, *XkX = NULL, *Xky = NULL;
     ST_double *XkX_copy = NULL, *beta_temp = NULL, *S_main = NULL;
     ST_double *gmm_hessian_inv = NULL, *XkX_inv = NULL, *coviv_bread = NULL;
+    ST_double *fs_wald_buf = NULL;
     civ_omega om;
     memset(&om, 0, sizeof(om));
 
@@ -1781,12 +1783,7 @@ ST_retcode ivest_compute_2sls(
     }
 
     /* Compute RSS (needed for Sargan test; VCE helper computes its own internally) */
-    ST_double rss = 0.0;
-    if (weights && weight_type != 0) {
-        for (i = 0; i < N; i++) rss += weights[i] * resid[i] * resid[i];
-    } else {
-        for (i = 0; i < N; i++) rss += resid[i] * resid[i];
-    }
+    ST_double rss = civ_block_dot(resid, resid, weights && weight_type != 0 ? weights : NULL, N);
 
     /* iid S = sigma^2 Z'WZ with sigma^2 = e'We/(N-dofminus) from the model's
        residuals */
@@ -1866,6 +1863,12 @@ ST_retcode ivest_compute_2sls(
         }
     }
 
+    /* S_main, when it is the moment covariance of the model's residuals under
+       the chosen VCE as it is (not centered, given or made semidefinite): the
+       sandwich then needs no other pass over the observations */
+    const ST_double *vce_S = s_noniid && s_kernel <= 0 && est_method <= 3 && !S0 && !W0 && !b0 &&
+                             !center && !om.psd ? S_main : NULL;
+
     if (gmm_hessian_inv == NULL && gmmw_ineff) {
         /* inefficient GMM with a given W (ivreg2's s_iegmm):
            V = B (X'Z) W S W (Z'X) B, B = (X'Z W Z'X)^-1 */
@@ -1910,7 +1913,7 @@ ST_retcode ivest_compute_2sls(
             N, N_eff, K_total, K_iv,
             cluster_ids, num_clusters,
             cluster2_ids, num_clusters2,
-            effective_df_a, small,
+            effective_df_a, small, vce_S,
             V
         );
         if (vce_rc) {
@@ -1991,7 +1994,7 @@ ST_retcode ivest_compute_2sls(
             /* the absorbed columns count like absorbed dof, after the
                nested-fixed-effect adjustment */
             ((vce_type == CIVREGHDFE_VCE_CLUSTER && df_a == 0 && nested_adj == 1) ? 1 : df_a) + n_absorbed_x,
-            0, dofminus, small,
+            0, dofminus, small, vce_S,
             V
         );
 
@@ -2008,6 +2011,49 @@ ST_retcode ivest_compute_2sls(
         ST_double adjustment = N_eff / (N_eff - dofminus);
         for (i=0; i<K_total*K_total; i++) V[i] *= adjustment;
         for (i=0; i<K_iv*K_iv; i++) S_main[i] *= adjustment;
+    }
+
+    /* ranktest's S, for the identification and redundancy statistics and the
+       endogtest re-estimation: ivreghdfe passes bw() but never kernel() to
+       ranktest and to the re-estimated model, so a kernel becomes Bartlett;
+       kiefer passes neither bw() nor robust, so iid */
+    civ_omega rk_om = civ_omega_with_kernel(&om, (!kiefer && s_kernel > 0) ? CIVREGHDFE_KERNEL_BARTLETT : 0);
+    rk_om.center = 0;   /* ivreg2 does not pass center to ranktest */
+    rk_om.psd = 0;      /* nor psd0 / psda */
+    ST_int rk_cluster = s_cluster && !kiefer;
+    civ_omega id_om = rk_om;   /* identification and redundancy only */
+    id_om.N_eff = N_diag;
+
+    /* Compute underidentification test and weak instrument stats */
+    /* Calls modular function from civreghdfe_tests.c */
+    ST_double underid_stat = 0.0;
+    ST_int L = K_iv - K_exog;  /* Number of excluded instruments */
+    ST_int underid_df = L;
+    ST_double cd_f = 0.0;       /* Cragg-Donald Wald F (homoskedastic) */
+    ST_double kp_f = 0.0;       /* Kleibergen-Paap rk Wald F (robust) */
+
+    /* The tests return 920 when memory runs out; a statistic they cannot
+       compute otherwise is posted as missing */
+    /* The Kleibergen-Paap Wald statistic's S holds the robust first-stage
+       Wald statistics' own (see civ_rk_first_stage()) when both use the
+       model's structure */
+    ST_double *fs_wald = NULL;
+    if (first_stage_F && s_noniid && s_kernel <= 0 && !kiefer && !center && !om.psd && K_endog > 0) {
+        fs_wald = fs_wald_buf = (ST_double *)malloc((size_t)K_endog * sizeof(ST_double));
+        if (!fs_wald) {
+            est_rc = 920;
+            goto est_cleanup;
+        }
+    }
+    est_rc = civreghdfe_compute_underid_test(
+        X_endog, Z,
+        weights, weight_type, N, N_diag, K_exog, K_endog, K_iv, df_a_full + n_absorbed_iv_all,
+        dofminus, &id_om, rk_cluster, s_nclust, ZtZ, ZtX,
+        &underid_stat, &underid_df, &cd_f, &kp_f, fs_wald
+    );
+    if (est_rc) {
+        SF_error("civreghdfe: Memory allocation failed for the diagnostic tests\n");
+        goto est_cleanup;
     }
 
     /* Step 10: Compute first-stage F statistics */
@@ -2032,8 +2078,10 @@ ST_retcode ivest_compute_2sls(
             ST_double wald_robust = NAN;
             {
                 ST_double *fs_coef = (ST_double *)calloc((size_t)(K_iv > 0 ? K_iv : 1), sizeof(ST_double));
-                ST_double *pz_xe = (ST_double *)ctools_safe_malloc2((size_t)(N > 0 ? N : 1), sizeof(ST_double));
-                if (!fs_coef || !pz_xe) {
+                const int have_wald = fs_wald && isfinite(fs_wald[e]);
+                ST_double *pz_xe = have_wald ? NULL :
+                    (ST_double *)ctools_safe_malloc2((size_t)(N > 0 ? N : 1), sizeof(ST_double));
+                if (!fs_coef || (!have_wald && !pz_xe)) {
                     free(fs_coef); free(pz_xe);
                     est_rc = 920;
                     goto est_cleanup;
@@ -2045,11 +2093,17 @@ ST_retcode ivest_compute_2sls(
                     }
                     fs_coef[k] = ziz_inv_zx;
                 }
-                ctools_matmul_xb(Z, N, K_iv, fs_coef, 1, pz_xe);
-                xpx_full = civ_block_dot(X_e, pz_xe, w_fs, N);
+                if (have_wald) {
+                    /* X_e'W P_Z X_e = (Z'WX_e)'(Z'WZ)^-1 Z'WX_e */
+                    wald_robust = fs_wald[e];
+                    for (k = 0; k < K_iv; k++) xpx_full += ZtX[(K_exog + e) * K_iv + k] * fs_coef[k];
+                } else {
+                    ctools_matmul_xb(Z, N, K_iv, fs_coef, 1, pz_xe);
+                    xpx_full = civ_block_dot(X_e, pz_xe, w_fs, N);
+                }
                 /* ivreg2 robustifies the first-stage F under robust, cluster
                    and kernel VCEs (s_ffirst) */
-                ST_retcode fs_rc = s_noniid
+                ST_retcode fs_rc = s_noniid && !have_wald
                     ? civ_first_stage_robust_wald(&om, Z, X_e, pz_xe, fs_coef, ZtZ_inv,
                                                   N, K_iv, K_exog, &wald_robust)
                     : 0;
@@ -2146,7 +2200,7 @@ ST_retcode ivest_compute_2sls(
                Wald/(N-1)*(N-L_all-sdofminus)*(G-1)/G/L. The moment covariance
                carries the N/(N-dofminus) factor of m_omega without clusters. */
             if (s_noniid) {
-                ST_double fs_df_a = (vce_type == CIVREGHDFE_VCE_CLUSTER && df_a == 0 && nested_adj == 1) ? 1 : df_a;
+                ST_double fs_df_a = (s_cluster && df_a == 0 && nested_adj == 1) ? 1 : df_a;
                 ST_double fs_resid_df = N_diag - Kiv_dof - fs_df_a;
                 ST_double wald = wald_robust;
                 if (!s_cluster) {
@@ -2194,38 +2248,6 @@ ST_retcode ivest_compute_2sls(
         }
     }
 
-    /* ranktest's S, for the identification and redundancy statistics and the
-       endogtest re-estimation: ivreghdfe passes bw() but never kernel() to
-       ranktest and to the re-estimated model, so a kernel becomes Bartlett;
-       kiefer passes neither bw() nor robust, so iid */
-    civ_omega rk_om = civ_omega_with_kernel(&om, (!kiefer && s_kernel > 0) ? CIVREGHDFE_KERNEL_BARTLETT : 0);
-    rk_om.center = 0;   /* ivreg2 does not pass center to ranktest */
-    rk_om.psd = 0;      /* nor psd0 / psda */
-    ST_int rk_cluster = s_cluster && !kiefer;
-    civ_omega id_om = rk_om;   /* identification and redundancy only */
-    id_om.N_eff = N_diag;
-
-    /* Step 10b: Compute underidentification test and weak instrument stats */
-    /* Calls modular function from civreghdfe_tests.c */
-    ST_double underid_stat = 0.0;
-    ST_int L = K_iv - K_exog;  /* Number of excluded instruments */
-    ST_int underid_df = L;
-    ST_double cd_f = 0.0;       /* Cragg-Donald Wald F (homoskedastic) */
-    ST_double kp_f = 0.0;       /* Kleibergen-Paap rk Wald F (robust) */
-
-    /* The tests return 920 when memory runs out; a statistic they cannot
-       compute otherwise is posted as missing */
-    est_rc = civreghdfe_compute_underid_test(
-        X_endog, Z,
-        weights, weight_type, N, N_diag, K_exog, K_endog, K_iv, df_a_full + n_absorbed_iv_all,
-        dofminus, &id_om, rk_cluster, s_nclust, ZtZ, ZtX,
-        &underid_stat, &underid_df, &cd_f, &kp_f
-    );
-    if (est_rc) {
-        SF_error("civreghdfe: Memory allocation failed for the diagnostic tests\n");
-        goto est_cleanup;
-    }
-
     /* Excluded instruments dropped as collinear (with nocollin) or absorbed
        by the fixed effects still count in ivreg2's excluded-instrument
        count L2, which divides the Cragg-Donald and KP Wald F, enters their
@@ -2271,6 +2293,7 @@ ST_retcode ivest_compute_2sls(
         y, Xa, b0 ? 0 : K_total, Z, K_iv,
         weights, weight_type, N, S_main,
         ((s_noniid || gmmw_ineff) && est_method != 4 && est_method != 5 && !b0 && !(S0 && effic1s)) ? NULL : resid,
+        ZtX, Zty,
         &sargan_stat, &overid_df
     );
     if (b0) overid_df = K_iv - K_total;
@@ -2294,7 +2317,7 @@ ST_retcode ivest_compute_2sls(
     ST_int endog_df = K_endog;
 
     est_rc = civreghdfe_compute_dwh_test(
-        y, X_exog, X_endog, Z, temp1, weights, weight_type,
+        y, Xa, extra ? extra->XtX : NULL, Z, temp1, weights, weight_type,
         N, N_eff, K_exog, K_endog, K_iv, df_a_full,
         &endog_chi2, &endog_f, &endog_df
     );
@@ -2338,7 +2361,7 @@ ST_retcode ivest_compute_2sls(
            otherwise (cue and kclass are not passed) */
         ST_int endog_est = (est_method == 1 || est_method == 2) ? 1 : (est_method == 4 ? 4 : 0);
         est_rc = civreghdfe_compute_endogtest_subset(
-            y, X_exog, X_endog, Z, N, weights, weight_type,
+            y, Xa, Z, N, weights, weight_type,
             K_exog, K_endog, K_iv, endog_est, &rk_om,
             test_cols->endogtest, test_cols->n_endogtest,
             &endogtest_stat, &endogtest_df_out
@@ -2366,6 +2389,10 @@ ST_retcode ivest_compute_2sls(
             SF_error("civreghdfe: Memory allocation failed for the diagnostic tests\n");
             goto est_cleanup;
         }
+        /* ivreg2 scales the redundancy LM by (N - dofminus)/N unless
+           clustered, as the underidentification LM */
+        if (!rk_cluster && dofminus != 0 && redund_stat < SV_missval)
+            redund_stat *= (N_diag - dofminus) / N_diag;
 
         ctools_scal_save("__civreghdfe_redund_stat", redund_stat);
         ctools_scal_save("__civreghdfe_redund_df", (ST_double)redund_df);
@@ -2396,6 +2423,7 @@ est_cleanup:
     free(XtPzX); free(XtPzy); free(temp1); free(X_all); free(resid);
     free(X_hat); free(ZtZ_inv_Zty);
     free(XkX_copy); free(beta_temp); free(XkX_inv); free(gmm_hessian_inv); free(coviv_bread);
+    free(fs_wald_buf);
     free(XtX); free(Xty); free(XkX); free(Xky);
     free(W_bread); free(W_zx);
 

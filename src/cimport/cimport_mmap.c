@@ -109,6 +109,12 @@ void cimport_madvise_normal(CImportContext *ctx)
     (void)ctx; /* No-op on Windows */
 }
 
+int cimport_source_unchanged(const CImportContext *ctx)
+{
+    (void)ctx;
+    return 1;
+}
+
 #else /* Unix/POSIX */
 
 #include <sys/mman.h>
@@ -135,6 +141,9 @@ int cimport_mmap_file(CImportContext *ctx, const char *filename)
 
     ctx->file_size = st.st_size;
     ctx->mmap_size = st.st_size;
+    ctx->source_size = (long long)st.st_size;
+    ctx->source_mtime = (long long)st.st_mtime;
+    ctx->source_ino = (unsigned long long)st.st_ino;
     if (ctx->file_size == 0) {
         /* Empty file - set file_data to NULL and return success.
          * The caller should handle this case by creating an empty dataset. */
@@ -187,6 +196,17 @@ void cimport_madvise_normal(CImportContext *ctx)
     if (ctx->mmap_data) {
         madvise(ctx->mmap_data, ctx->mmap_size, MADV_NORMAL);
     }
+}
+
+int cimport_source_unchanged(const CImportContext *ctx)
+{
+    struct stat st;
+    if (!ctx->mmap_data)
+        return 1; /* nothing mapped to read */
+    return ctx->filename && stat(ctx->filename, &st) == 0 &&
+           (long long)st.st_size == ctx->source_size &&
+           (long long)st.st_mtime == ctx->source_mtime &&
+           (unsigned long long)st.st_ino == ctx->source_ino;
 }
 
 #endif /* CIMPORT_WINDOWS */

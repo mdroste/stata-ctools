@@ -450,7 +450,14 @@ int cio_shp_export(void)
                     break;
                 limit = r;
             }
-        for (int dimension = 0; kind && dimension < 1 + z + m; dimension++)
+        /* The M block of a Z record is optional: write it only when the
+         * imported record had it, as the stored word count reflects. Native
+         * export refuses MultipointM and Multipatch, whose measures import
+         * drops, so those still require it (r(3300) as native). */
+        int writem = m && (kind == 28 || kind == 31 ||
+                           (point ? (size_t)words * 2 >= 20 + 8 * (size_t)z + 8
+                                  : prefix + 4 + 16 * (size_t)z + 16 <= (size_t)length));
+        for (int dimension = 0; kind && dimension < 1 + z + writem; dimension++)
         {
             if (dimension && !point)
             {

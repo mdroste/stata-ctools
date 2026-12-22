@@ -15,51 +15,137 @@
 * before anything is written; a numeric statement whose new variable already
 * exists is dropped again (data and c(changed) as before) and generate runs.
 *
-* Plugin contract (src/cgenerate/cgenerate_impl.h): numeric expressions of
-* numeric variables are one call ("fill") into the new variable; anything
-* with strings is "eval" (values kept in the plugin), then the variable is
-* created with its final type, then "store".
-* _cgenerate_scan("local local ..."): reads the expressions in the caller's
-* locals and sets __cg_scan (0: not for the C grammar), __cg_sources (the
-* variables named, once each, every one an exact name), __cg_strings (one
-* is a string), __cg_quotes (a string literal) and __cg_literals (the texts
-* of decimal, exponent and 16-digit or longer literals, once each). Names
-* followed by "(" must be functions of the C grammar; compound quotes,
+* Plugin contract (src/cgenerate/cgenerate_impl.h): numeric results are one
+* call ("fill") into the new variable (with strings involved and no storage
+* type, a parse-only "probe" first says whether the result is numeric); a
+* string result is "eval" (values kept in the plugin), then the variable is
+* created with its final width, then "store". Random-number functions
+* continue c(rngstate) (mt64 only), which the plugin returns in
+* __cg_rngstate for set rngstate once the variable is in place. __cg_exact
+* selects the math mode: 1 is exact (generate's bits), 0 is fast (ctools'
+* kernels for exp(), ln(), sin() and the like; __cg_lanes reports their
+* lane width).
+* _cgenerate_parse(): one Mata pass over the caller's locals anything
+* ([type] newvar[:lblname] = exp) and if. Sets type, name, lbl, strtype,
+* __cg_expr, __cg_if, __cg_ok (the statement's form is one the plugin takes)
+* and, from the expression and condition, __cg_scan (0: not for the C
+* grammar), __cg_sources (the variables named, once each, every one an
+* exact name), __cg_strings (one is a string), __cg_quotes (a string
+* literal), __cg_rng (a random-number function) and __cg_literals (the
+* texts of decimal, exponent and 16-digit or longer literals, once each).
+* Names followed by "(" must be functions of the C grammar; compound quotes,
 * macro characters, abbreviations, scalars and strL variables are refused.
+* _cgenerate_strvar(): __cg_hasstr is 1 when a name in the caller's
+* command line (local 0, outside string literals and not followed by "(")
+* is a string variable. Cheaper than the full parse, for statements below
+* their minimum size that only strings would put in C.
+capture mata: mata drop _cgenerate_strvar()
+capture mata: mata drop _cgenerate_parse()
 capture mata: mata drop _cgenerate_scan()
 mata:
-void _cgenerate_scan(string scalar fields)
+void _cgenerate_strvar()
 {
-    string rowvector names, functions, sources, literals
-    string scalar s, token, type
+    string scalar s
     real rowvector c
-    real scalar f, i, j, k, n, ok, strings, quotes, index, fraction, exponent
-    functions = ("abs", "sqrt", "floor", "ceil", "int", "sign", "exp", "ln", "log",
-        "log10", "logit", "invlogit", "upper", "strupper", "lower", "strlower", "trim",
-        "strtrim", "ltrim", "strltrim", "rtrim", "strrtrim", "strlen", "length",
-        "missing", "min", "max", "inrange", "cond", "round", "mod", "inlist", "sum",
-        "substr", "strpos")
-    names = tokens(fields)
+    real scalar i, j, k, n, index, found
+    s = st_local("0")
+    n = strlen(s)
+    c = ascii(s)
+    found = 0
+    i = 1
+    while (i <= n & !found) {
+        if (c[i] == 34) {
+            for (j = i + 1; j <= n; j++) if (c[j] == 34) break
+            i = j + 1
+        }
+        else if ((c[i] >= 65 & c[i] <= 90) | (c[i] >= 97 & c[i] <= 122) | c[i] == 95) {
+            for (j = i; j <= n; j++) {
+                if (!((c[j] >= 65 & c[j] <= 90) | (c[j] >= 97 & c[j] <= 122) |
+                    (c[j] >= 48 & c[j] <= 57) | c[j] == 95)) break
+            }
+            for (k = j; k <= n; k++) if (c[k] != 32) break
+            if (k > n | c[min((k, n))] != 40) {
+                index = _st_varindex(substr(s, i, j - i), 0)
+                if (index < .) found = st_isstrvar(index)
+            }
+            i = j
+        }
+        else i++
+    }
+    st_local("__cg_hasstr", strofreal(found))
+}
+void _cgenerate_parse()
+{
+    string rowvector sources, literals, lhs, fields
+    string scalar all, s, token, type, name, lbl, vtype, functions, random
+    real rowvector c
+    real scalar eq, colon, f, i, j, k, n, ok, scan, strings, quotes, rng
+    real scalar index, fraction, exponent, strtype
+    all = st_local("anything")
+    eq = strpos(all, "=")
+    lhs = tokens(strtrim(substr(all, 1, eq - 1)))
+    type = ""
+    name = ""
+    lbl = ""
+    if (cols(lhs)) name = lhs[cols(lhs)]
+    if (cols(lhs) == 2) type = lhs[1]
+    colon = strpos(name, ":")
+    if (colon) {
+        lbl = substr(name, colon + 1, .)
+        name = substr(name, 1, colon - 1)
+    }
+    fields = (strtrim(substr(all, eq + 1, .)), substr(st_local("if"), 4, .))
+    ok = eq > 1 & (cols(lhs) == 1 | cols(lhs) == 2) & fields[1] != "" &
+        regexm(name, "^[A-Za-z_][A-Za-z_0-9]*$") &
+        strlen(fields[1]) + strlen(fields[2]) <= 8000
+    if (ok & colon) ok = regexm(lbl, "^[A-Za-z_][A-Za-z_0-9]*$")
+    // str# is read as bytes; strL results are generate's (the plugin
+    // interface cannot write strL values)
+    strtype = 0
+    if (ok & type != "") {
+        if (regexm(type, "^str([0-9]+)$")) {
+            strtype = 1
+            ok = strtoreal(regexs(1)) >= 1 & strtoreal(regexs(1)) <= 2045
+        }
+        else if (type == "str") strtype = 1
+        else ok = anyof(("byte", "int", "long", "float", "double"), type)
+    }
+    // a storage type alone is not a name (generate: too few variables)
+    if (ok) ok = !regexm(name, "^(byte|int|long|float|double|str[0-9]*|strL)$")
+    st_local("type", type)
+    st_local("name", name)
+    st_local("lbl", lbl)
+    st_local("strtype", strofreal(strtype))
+    st_local("__cg_expr", fields[1])
+    st_local("__cg_if", fields[2])
+    st_local("__cg_ok", strofreal(ok))
+    random = " runiform runiformint rnormal rexponential rlogistic "
+    functions = random + "abs sqrt floor ceil int sign exp ln log log10 logit " +
+        "invlogit upper strupper lower strlower trim strtrim ltrim strltrim rtrim " +
+        "strrtrim strlen length missing min max inrange cond round mod inlist sum " +
+        "substr strpos sin cos atan atan2 sinh cosh ln1p log1p ln1m log1m expm1 " +
+        "invcloglog "
     sources = J(1, 0, "")
     literals = J(1, 0, "")
-    ok = 1
+    scan = ok
     strings = 0
     quotes = 0
-    for (f = 1; f <= cols(names) & ok; f++) {
-        s = st_local(names[f])
+    rng = 0
+    for (f = 1; f <= 2 & scan; f++) {
+        s = fields[f]
         n = strlen(s)
         if (!n) continue
         c = ascii(s)
         i = 1
-        while (i <= n & ok) {
+        while (i <= n & scan) {
             if (c[i] == 34) {
                 quotes = 1
                 for (j = i + 1; j <= n; j++) if (c[j] == 34) break
-                if (j > n) ok = 0
-                else if (j < n) if (c[j + 1] == 39) ok = 0
+                if (j > n) scan = 0
+                else if (j < n) if (c[j + 1] == 39) scan = 0
                 i = j + 1
             }
-            else if (c[i] == 96 | c[i] == 36) ok = 0
+            else if (c[i] == 96 | c[i] == 36) scan = 0
             else if ((c[i] >= 65 & c[i] <= 90) | (c[i] >= 97 & c[i] <= 122) | c[i] == 95) {
                 for (j = i; j <= n; j++) {
                     if (!((c[j] >= 65 & c[j] <= 90) | (c[j] >= 97 & c[j] <= 122) |
@@ -68,16 +154,17 @@ void _cgenerate_scan(string scalar fields)
                 token = substr(s, i, j - i)
                 for (k = j; k <= n; k++) if (c[k] != 32) break
                 if (k <= n & c[min((k, n))] == 40) {
-                    if (!anyof(functions, token)) ok = 0
+                    if (!strpos(functions, " " + token + " ")) scan = 0
+                    else if (strpos(random, " " + token + " ")) rng = 1
                 }
-                else if (!anyof(("_n", "_N", "_pi"), token)) {
+                else if (token != "_n" & token != "_N" & token != "_pi") {
                     index = _st_varindex(token, 0)
-                    if (index >= .) ok = 0
+                    if (index >= .) scan = 0
                     else {
-                        type = st_vartype(index)
-                        if (type == "strL") ok = 0
+                        vtype = st_vartype(index)
+                        if (vtype == "strL") scan = 0
                         else {
-                            if (substr(type, 1, 3) == "str") strings = 1
+                            if (substr(vtype, 1, 3) == "str") strings = 1
                             if (!anyof(sources, token)) sources = sources, token
                         }
                     }
@@ -109,7 +196,7 @@ void _cgenerate_scan(string scalar fields)
                 }
                 if (j <= n) {
                     if ((c[j] >= 65 & c[j] <= 90) | (c[j] >= 97 & c[j] <= 122) |
-                        (c[j] >= 48 & c[j] <= 57) | c[j] == 95 | c[j] == 46) ok = 0
+                        (c[j] >= 48 & c[j] <= 57) | c[j] == 95 | c[j] == 46) scan = 0
                 }
                 token = substr(s, i, j - i)
                 if (fraction | exponent | j - i >= 16) {
@@ -124,10 +211,11 @@ void _cgenerate_scan(string scalar fields)
             else i++
         }
     }
-    st_local("__cg_scan", strofreal(ok))
+    st_local("__cg_scan", strofreal(scan))
     st_local("__cg_sources", invtokens(sources))
     st_local("__cg_strings", strofreal(strings))
     st_local("__cg_quotes", strofreal(quotes))
+    st_local("__cg_rng", strofreal(rng))
     st_local("__cg_literals", invtokens(literals))
 }
 end
@@ -138,20 +226,40 @@ program define cgenerate, byable(onecall)
     version 14.1
     local by
     if _by() local by "by `_byvars'`_byrc0':"
-    * The size crossover, from benchmarks/cgenerate.do (route c): plain
-    * numeric statements break even with generate near 200,000 observations,
-    * by-groups near 300,000; conditions, subscripts, running sums and string
-    * literals win from 50,000, functions from 100,000. Below it, generate
-    * runs without parsing unless options must be removed.
+    if !inlist("$CTOOLS_EXACT", "", "on", "off") {
+        di as error "global CTOOLS_EXACT must be on or off; run ctools, exact(on) or ctools, exact(off)"
+        exit 198
+    }
+    * The size crossover, from benchmarks/cgenerate.do (route c, 12 ctools
+    * threads): plain numeric statements break even with generate near
+    * 120,000 observations, by-groups near 300,000; functions win from
+    * 50,000, conditions, subscripts and running sums from 35,000, runiform()
+    * from 30,000, the other random-number functions and anything with
+    * strings from 20,000. String variables show only in the scan, so every
+    * statement of 20,000 observations or more is scanned, and one below
+    * its minimum then runs generate. Below 20,000, generate runs without
+    * parsing unless options must be removed.
     local route "$CTOOLS_cgenerate_route"
-    local minimum 200000
-    if _by() local minimum 300000
-    else if strpos(`"`0'"', `"""') | strpos(`"`0'"', "[") | strpos(`"`0'"', "sum(") | ///
-        strpos(`"`0'"', " if ") local minimum 50000
-    else if strpos(`"`0'"', "(") local minimum 100000
-    if "`route'" == "" & !strpos(`"`0'"', ",") & (_N < `minimum' | `caller' < 14.1) {
+    local minimum 120000
+    if strpos(`"`0'"', "rnormal") | strpos(`"`0'"', "runiformint") | ///
+        strpos(`"`0'"', "rexponential") | strpos(`"`0'"', "rlogistic") | ///
+        strpos(`"`0'"', `"""') local minimum 20000
+    else if strpos(`"`0'"', "runiform") local minimum 30000
+    else if _by() local minimum 300000
+    else if strpos(`"`0'"', "[") | strpos(`"`0'"', "sum(") | strpos(`"`0'"', " if ") ///
+        local minimum 35000
+    else if strpos(`"`0'"', "(") local minimum 50000
+    if "`route'" == "" & !strpos(`"`0'"', ",") & (_N < min(`minimum', 20000) | `caller' < 14.1) {
         version `caller': `by' generate `0'
         exit
+    }
+    if "`route'" == "" & !strpos(`"`0'"', ",") & _N < `minimum' {
+        mata: _cgenerate_strvar()
+        if !`__cg_hasstr' {
+            version `caller': `by' generate `0'
+            exit
+        }
+        local minimum 20000
     }
     * (CTOOLS_cgenerate_route: validation hook. "c" skips the size crossover
     * and records the route taken in CTOOLS_cgenerate_used; "native" runs
@@ -159,7 +267,7 @@ program define cgenerate, byable(onecall)
     if "`route'" != "" global CTOOLS_cgenerate_used generate
     local original `"`0'"'
     capture syntax anything(equalok) [if] [in] ///
-        [, Verbose THReads(integer 0) COMPat(string) *]
+        [, Verbose THReads(integer 0) COMPat(string) EXact *]
     if _rc {
         version `caller': `by' generate `original'
         exit
@@ -172,80 +280,53 @@ program define cgenerate, byable(onecall)
         di as error "cgenerate: threads() must be between 0 and 256"
         exit 198
     }
+    * exact (or global CTOOLS_EXACT on, from ctools, exact(on)): the C
+    * library's math functions, as generate calls them, for generate's bits.
+    * Otherwise ctools' own kernels compute exp(), ln(), sin() and the like
+    * within 2 ulp (src/ctools_fastmath.h).
+    local __cg_exact = "`exact'" != "" | "$CTOOLS_EXACT" == "on"
     local nativeopts
     if `"`options'"' != "" local nativeopts `", `options'"'
     local native `"`anything' `if' `in'`nativeopts'"'
     local timing = "`verbose'" != ""
     if `timing' quietly _ctools_clock __cg_c0
     if `"`compat'"' != "" | "`route'" == "native" | `caller' < 14.1 | _N > 2147483647 | ///
-        _N == 0 | ("`route'" != "c" & _N < `minimum') | ("`by'" != "" & `"`in'"' != "") {
+        _N == 0 | ("`route'" != "c" & _N < min(`minimum', 20000)) | ///
+        ("`by'" != "" & `"`in'"' != "") {
         version `caller': `by' generate `native'
         if `timing' _cgenerate_timing, start(`__cg_c0') route(generate)
         exit
     }
 
-    * [type] newvar[:lblname] = exp
-    local eq = strpos(`"`anything'"', "=")
-    local lhs = strtrim(substr(`"`anything'"', 1, `eq' - 1))
-    local __cg_expr = strtrim(substr(`"`anything'"', `eq' + 1, .))
-    local nw : word count `lhs'
-    local type
-    local name
-    if `nw' local name : word `nw' of `lhs'
-    if `nw' == 2 local type : word 1 of `lhs'
-    local lbl
-    local colon = strpos("`name'", ":")
-    if `colon' {
-        local lbl = substr("`name'", `colon' + 1, .)
-        local name = substr("`name'", 1, `colon' - 1)
-    }
-    local ok = `eq' > 1 & inlist(`nw', 1, 2) & `"`__cg_expr'"' != "" & ///
-        regexm("`name'", "^[A-Za-z_][A-Za-z_0-9]*$")
-    if `ok' & `colon' local ok = regexm("`lbl'", "^[A-Za-z_][A-Za-z_0-9]*$")
-    * str# is read as bytes; strL results are generate's (the plugin
-    * interface cannot write strL values)
-    local strtype = 0
-    if `ok' & "`type'" != "" {
-        if regexm("`type'", "^str([0-9]+)$") {
-            local strtype = 1
-            local ok = inrange(real(regexs(1)), 1, 2045)
-        }
-        else if "`type'" == "str" local strtype = 1
-        else local ok = inlist("`type'", "byte", "int", "long", "float", "double")
-    }
-    * a storage type alone is not a name (generate: too few variables)
-    if `ok' local ok = !regexm("`name'", "^(byte|int|long|float|double|str[0-9]*|strL)$")
-    if `ok' {
+    * [type] newvar[:lblname] = exp, its form checked and the expression
+    * and condition scanned in one Mata pass (_cgenerate_parse): the
+    * variables named, each exactly; decimal, exponent and long integer
+    * literals; string literals and function names, all outside the C
+    * grammar refused.
+    mata: _cgenerate_parse()
+    if `__cg_ok' {
         capture confirm new variable `name'
-        local ok = !_rc
+        local __cg_ok = !_rc
     }
     * (the second syntax resets if and in: keep them first)
-    local __cg_if = substr(`"`if'"', 4, .)
     local inrange `"`in'"'
     local before
     local after
-    if `ok' & `"`options'"' != "" {
+    if `__cg_ok' & `"`options'"' != "" {
         local 0 `", `options'"'
         capture syntax [, Before(varname) After(varname)]
-        local ok = !_rc & ("`before'" == "" | "`after'" == "")
+        local __cg_ok = !_rc & ("`before'" == "" | "`after'" == "")
     }
     local in `"`inrange'"'
-    local scan `"`__cg_expr' `__cg_if'"'
-    if !`ok' | strlen(`"`scan'"') > 8000 {
+    if `__cg_strings' local minimum = min(`minimum', 20000)
+    if !`__cg_ok' | !`__cg_scan' | (`__cg_rng' & "`c(rng_current)'" != "mt64") | ///
+        ("`route'" != "c" & _N < `minimum') {
         version `caller': `by' generate `native'
         if `timing' _cgenerate_timing, start(`__cg_c0') route(generate)
         exit
     }
-
-    * One pass over the text (_cgenerate_scan): the variables it names, each
-    * exactly; decimal, exponent and long integer literals; string literals
-    * and function names, all outside the C grammar refused.
-    mata: _cgenerate_scan("__cg_expr __cg_if")
-    if !`__cg_scan' {
-        version `caller': `by' generate `native'
-        if `timing' _cgenerate_timing, start(`__cg_c0') route(generate)
-        exit
-    }
+    local __cg_rngstate
+    if `__cg_rng' local __cg_rngstate `"`c(rngstate)'"'
     * Stata parses each literal once, into a temporary scalar that the
     * plugin reads exactly, so no second decimal-to-binary parser is needed.
     local __cg_scalars
@@ -313,10 +394,30 @@ program define cgenerate, byable(onecall)
     if _rc | "`ctools_plugin_protocol'" != "`__ado_protocol'" {
         _ctools_load
     }
+    * A numeric result of string inputs is filled in one pass too: a numeric
+    * storage type says so, otherwise the plugin's parse does (probe).
+    if !`numeric' & !`strtype' {
+        if "`type'" != "" local numeric 1
+        else {
+            local __cg_vars `plugvars'
+            local __cg_bypos
+            local __cg_type auto
+            local __cg_kind
+            capture plugin call ctools_plugin `plugvars', "cgenerate probe"
+            if _rc | "`__cg_kind'" == "" {
+                version `caller': `by' generate `native'
+                if `timing' _cgenerate_timing, start(`__cg_c0') route(generate)
+                exit
+            }
+            local numeric = "`__cg_kind'" == "num"
+        }
+    }
     local changed0 = c(changed)
     local __cg_done 0
-    foreach t in groups sums main store {
-        local __cg_t_`t' 0
+    if `timing' {
+        foreach t in groups rand sums main store {
+            local __cg_t_`t' 0
+        }
     }
     if `numeric' {
         if "`type'" == "" local type = c(type)
@@ -346,6 +447,7 @@ program define cgenerate, byable(onecall)
                     drop `name'
                     mata: st_updata(`changed0')
                 }
+                else if `__cg_rng' set rngstate `__cg_rngstate'
             }
         }
         if `rc' exit `rc'
@@ -393,6 +495,7 @@ program define cgenerate, byable(onecall)
                     drop `name'
                     mata: st_updata(`changed0')
                 }
+                else if `__cg_rng' set rngstate `__cg_rngstate'
                 if !`rc' & !`__cg_done' local rc 198
             }
         }
@@ -419,9 +522,11 @@ program define cgenerate, byable(onecall)
     }
     if "`route'" != "" global CTOOLS_cgenerate_used c
     if `timing' {
+        local math = cond(`__cg_exact', "exact", "fast, `__cg_lanes' lanes")
         _cgenerate_timing, start(`__cg_c0') route(c) c1(`__cg_c1') c2(`__cg_c2') ///
-            groups(`__cg_t_groups') sums(`__cg_t_sums') main(`__cg_t_main') ///
-            store(`__cg_t_store') threads(`__cg_threads')
+            groups(`__cg_t_groups') rand(`__cg_t_rand') sums(`__cg_t_sums') ///
+            main(`__cg_t_main') store(`__cg_t_store') threads(`__cg_threads') ///
+            math(`math')
     }
 end
 
@@ -430,7 +535,8 @@ end
 program define _cgenerate_timing
     version 14.1
     syntax, start(real) route(string) [c1(real -1) c2(real -1) groups(real 0) ///
-        sums(real 0) main(real 0) store(real 0) threads(integer 1)]
+        rand(real 0) sums(real 0) main(real 0) store(real 0) threads(integer 1) ///
+        math(string)]
     quietly _ctools_clock now
     if "`route'" == "generate" {
         _ctools_timing cgenerate, stata("Stata's generate" `=`now' - `start'') ///
@@ -438,12 +544,12 @@ program define _cgenerate_timing
         exit
     }
     local ctotal = `c2' - `c1'
-    local inner = `groups' + `sums' + `main' + `store'
-    _ctools_timing cgenerate, c("By-groups" `groups' "Running sums" `sums' ///
+    local inner = `groups' + `rand' + `sums' + `main' + `store'
+    _ctools_timing cgenerate, c("By-groups" `groups' "Random draws" `rand' "Running sums" `sums' ///
         "Evaluate" `main' "Store" `store' "Other plugin work" `=max(`ctotal' - `inner', 0)') ///
         ctotal(`ctotal') stata("Parse and setup" `=`c1' - `start'' ///
         "Label, order and message" `=`now' - `c2'') wall(`=`now' - `start'') ///
-        info("Route" "C") threads(`threads')
+        info("Route" "C" "Math" "`math'") threads(`threads')
 end
 
 * ctools-helpers:begin (generated by scripts/sync_release.py from src/ado; edit those files)

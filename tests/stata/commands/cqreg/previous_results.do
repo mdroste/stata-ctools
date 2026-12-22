@@ -17,6 +17,8 @@ generate long gneg = cond(_n == 3, -1, mod(_n, 3))
 generate double gfrac = cond(_n == 3, 1.5, mod(_n, 3))
 generate double ycon = 1
 generate double xmis = .
+generate double wmis = .
+generate double w2 = cond(_n <= 2, 1, .)
 
 * options, the if, in and weight expressions, marksample's weight rules
 * (noninteger fweight, negative weights, zero weights), factor-variable
@@ -27,6 +29,26 @@ foreach spec in "y x, quantile(150)" "y x, wlsiter(0)" "y x, nosuch" "y x, vce(b
     "y x [fw=wneg]" "y x [pw=wneg]" "y x [fw=wz]" "y i.gneg" "y i.gfrac" "y x i.gneg [fw=w15]" ///
     "y x if x > 100" "y xmis" "y x in 1" "y x in 1/2" "y x if e(N) > 1e9" ///
     "y x [aw=w]" "y L.x" "y nosuchvar" "y x, iterate(1)" "ycon x" "y x in 1/3" {
+    quietly regress y x
+    capture quietly qreg `spec'
+    local qrc = _rc
+    local qkeep = ("`e(cmd)'" == "regress")
+    quietly regress y x
+    capture quietly cqreg `spec'
+    local crc = _rc
+    local ckeep = ("`e(cmd)'" == "regress")
+    if `qrc' & `crc' == `qrc' & `ckeep' == `qkeep' {
+        test_pass `"previous results after: `spec' (r(`qrc'), kept `qkeep')"'
+    }
+    else test_fail `"previous results after: `spec'"' "qreg r(`qrc') keeps `qkeep', cqreg r(`crc') keeps `ckeep'"
+}
+
+* missing weights are outside the sample in the early check as in marksample:
+* all missing (r(2000)) or two left (r(2001)) keeps them, as qreg; two
+* observations of a constant-only model (r(2001), kept) and as many
+* observations as parameters (qreg's perfect fit, r(498), not kept)
+foreach spec in "y x [fw=wmis]" "y x [pw=wmis]" "y x [iw=wmis]" "y x [fw=w2]" ///
+    "y x [pw=w2]" "y x [iw=w2]" "y in 1/2" "y x w in 1/3" {
     quietly regress y x
     capture quietly qreg `spec'
     local qrc = _rc

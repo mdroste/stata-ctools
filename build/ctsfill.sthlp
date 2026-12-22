@@ -119,10 +119,11 @@ that fails, the data are still held by {cmd:ctsfill}: free memory if you can
 and type {cmd:ctsfill, restore} before running any other ctools command, or
 reload the data from disk.
 
-{pstd}Differences from {cmd:tsfill}: observations with the same missing time
-value in a panel keep their order, where {cmd:tsfill} sorts them in the order
-of Stata's sort seed; and panel data without observations are sorted, where
-{cmd:tsfill} fails with error 111 on a variable it could not create.
+{pstd}As with {cmd:tsfill}, the order of observations with the same missing
+time value in a panel is not fixed: it can depend on the data size and on
+Stata's sort seed. Difference from {cmd:tsfill}: panel data without
+observations are sorted, where {cmd:tsfill} fails with error 111 on a variable
+it could not create.
 
 
 {title:Author}

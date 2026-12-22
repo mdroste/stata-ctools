@@ -1510,6 +1510,20 @@
           "anchor": "saved setting written"
         }
       ]
+    },
+    "exact": {
+      "kind": "contract",
+      "reason": "exact(on) makes cgenerate match generate bit for bit for every fast-mode function, exact(off) restores the default and clears CTOOLS_EXACT, and invalid values are refused.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cgenerate/fastmath.do",
+          "anchor": "ctools, exact(on): cgenerate double c"
+        },
+        {
+          "path": "tests/stata/commands/cgenerate/fastmath.do",
+          "anchor": "ctools, exact(maybe): error 198"
+        }
+      ]
     }
   },
   "cmerge": {
@@ -3659,6 +3673,62 @@
       "route": "mixed",
       "target": "ivreg2",
       "invocation": "`residuals compat(ivreg2)`"
+    }
+  },
+  "cregress": {
+    "bootstrap": {
+      "kind": "differential",
+      "reason": "Internal: vce() names as regress abbreviates them. vce(bootstrap) equals regress's e(b) and e(V), and by: refuses it with regress's return code.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cregress/prefixes.do",
+          "anchor": "\"cregress price mpg weight, vce(bootstrap, reps(30) seed(5))\" \"vce(bootstrap)\""
+        },
+        {
+          "path": "tests/stata/commands/cregress/prefixes.do",
+          "anchor": "\"by: refuses vce(bootstrap)\""
+        }
+      ]
+    },
+    "jackknife": {
+      "kind": "differential",
+      "reason": "Internal: vce() names as regress abbreviates them. by: refuses vce(jackknife) with regress's return code.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cregress/prefixes.do",
+          "anchor": "\"by: refuses vce(jackknife)\""
+        }
+      ]
+    },
+    "bstrap": {
+      "kind": "rejection",
+      "reason": "Internal: regress's other spelling of vce(bootstrap); by: refuses it with regress's return code.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cregress/prefixes.do",
+          "anchor": "\"by: refuses vce(bstrap)\""
+        }
+      ]
+    },
+    "jacknife": {
+      "kind": "rejection",
+      "reason": "Internal: regress's other spelling of vce(jackknife); by: refuses it with regress's return code.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cregress/prefixes.do",
+          "anchor": "\"by: refuses vce(jacknife)\""
+        }
+      ]
+    },
+    "jknife": {
+      "kind": "rejection",
+      "reason": "Internal: regress's other spelling of vce(jackknife); by: refuses it with regress's return code.",
+      "evidence": [
+        {
+          "path": "tests/stata/commands/cregress/prefixes.do",
+          "anchor": "\"by: refuses vce(jknife)\""
+        }
+      ]
     }
   },
   "cregress_p": {

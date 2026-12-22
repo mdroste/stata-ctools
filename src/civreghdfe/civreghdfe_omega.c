@@ -59,6 +59,20 @@ static ST_int omega_max_lag(ST_int kernel, ST_double bw, ST_int tmax_idx, ST_dou
     return bw >= 1.0 ? (bw < 2147483646.0 ? (ST_int)floor(bw) : 2147483646) : 0;
 }
 
+/* 1 if the 1-based ids never decrease along the rows (every cluster is one
+   run of rows, as in a panel sorted by its unit) and the runs are enough to
+   keep the threads busy, each run being one thread's work */
+#define CIV_RUN_CLUSTERS 128
+static ST_int omega_ids_in_runs(const ST_int *id, ST_int N, ST_int G)
+{
+    int down = 0;
+    ST_int i;
+    if (!id || N < 1 || G < CIV_RUN_CLUSTERS) return 0;
+    #pragma omp parallel for schedule(static) reduction(| : down) if (N > 200000)
+    for (i = 1; i < N; i++) down |= id[i] < id[i - 1];
+    return !down && id[0] >= 1 && id[N - 1] <= G;
+}
+
 typedef struct { ST_int a, b, i; } omega_key;
 
 static int cmp_key(const void *x, const void *y)
@@ -95,20 +109,43 @@ ST_retcode civ_omega_init(civ_omega *om, ST_int kind, ST_int kernel, ST_double b
         om->max_lag = omega_max_lag(om->kernel, bw, ts->tmax_idx, ts->tdelta);
     }
 
+    if ((kind == CIV_OMEGA_CLUSTER || kind == CIV_OMEGA_TWOWAY) && om->kernel <= 0) {
+        om->runs1 = omega_ids_in_runs(cl1, N, ncl1);
+        om->runs2 = kind == CIV_OMEGA_TWOWAY && omega_ids_in_runs(cl2, N, ncl2);
+    }
+
     /* Two-way: intersection clusters by sorting the (c1, c2) pairs (with a
        kernel the HAC S takes their place) */
     if (kind == CIV_OMEGA_TWOWAY && om->kernel <= 0) {
         ST_int g = 0;
         om->cl12 = (ST_int *)ctools_safe_malloc2((size_t)N, sizeof(ST_int));
-        /* 1-based ids in ascending (c1, c2) order */
-        if (!om->cl12 || ctools_intersect_cluster_ids_sorted(cl1, cl2, N, om->cl12, &g) != 0) {
+        /* 1-based ids in ascending (c1, c2) order; in (c2, c1) order when only
+           c2 is in runs along the rows, whose pairs are then consecutive */
+        const int by2 = !om->runs1 && om->runs2;
+        if (!om->cl12 || ctools_intersect_cluster_ids_sorted(by2 ? cl2 : cl1, by2 ? cl1 : cl2, N,
+                                                             om->cl12, &g) != 0) {
             civ_omega_free(om);
             return 920;
         }
-        for (ST_int i = 0; i < N; i++) om->cl12[i] += 1;
         om->ncl12 = g;
+        om->pair1 = (ST_int *)ctools_safe_malloc2((size_t)g, sizeof(ST_int));
+        om->pair2 = (ST_int *)ctools_safe_malloc2((size_t)g, sizeof(ST_int));
+        if (!om->pair1 || !om->pair2) {
+            civ_omega_free(om);
+            return 920;
+        }
+        /* a pair's rows all write the same two values */
+        ST_int i;
+        #pragma omp parallel for schedule(static) if (N > 200000)
+        for (i = 0; i < N; i++) {
+            const ST_int pair = om->cl12[i];
+            #pragma omp atomic write
+            om->pair1[pair] = cl1[i];
+            #pragma omp atomic write
+            om->pair2[pair] = cl2[i];
+            om->cl12[i] = pair + 1;
+        }
     }
-
     /* Kernel lags within panels: observations sorted by (panel, time) */
     if (om->kernel > 0 && (kind == CIV_OMEGA_IID || kind == CIV_OMEGA_ROBUST || kind == CIV_OMEGA_TWOWAY)) {
         ST_int P = (ts->panel && ts->num_panels > 0) ? ts->num_panels : 1;
@@ -151,6 +188,8 @@ void civ_omega_free(civ_omega *om)
 {
     if (!om || !om->owns) return;
     free(om->cl12); om->cl12 = NULL;
+    free(om->pair1); om->pair1 = NULL;
+    free(om->pair2); om->pair2 = NULL;
     free(om->order); om->order = NULL;
     free(om->pstart); om->pstart = NULL;
 }
@@ -245,6 +284,311 @@ static int pair_next(pair_iter *it, ST_int *now, ST_int *lagobs)
     }
 }
 
+/* Rows whose moments are formed together, and the parts of the rows summed
+   apart: both fixed, so the sums do not depend on the number of threads */
+#define CIV_LAG0_ROWS 512
+#define CIV_LAG0_PARTS 64
+/* Doubles that the parts' sums may take: fewer parts beyond that */
+#define CIV_LAG0_BUDGET ((size_t)1 << 25)
+
+/* s[q] += x'r[q] over n rows for four columns r, four chains a sum */
+static inline void lag0_dots(const ST_double *restrict x, const ST_double *const *r, ST_int n,
+                             ST_double *s)
+{
+    const ST_double *restrict r0 = r[0], *restrict r1 = r[1];
+    const ST_double *restrict r2 = r[2], *restrict r3 = r[3];
+    ST_double a0 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
+    ST_double b0 = 0.0, b1 = 0.0, b2 = 0.0, b3 = 0.0;
+    ST_double c0 = 0.0, c1 = 0.0, c2 = 0.0, c3 = 0.0;
+    ST_double d0 = 0.0, d1 = 0.0, d2 = 0.0, d3 = 0.0;
+    ST_int i = 0;
+    for (; i + 4 <= n; i += 4) {
+        const ST_double x0 = x[i], x1 = x[i + 1], x2 = x[i + 2], x3 = x[i + 3];
+        a0 += x0 * r0[i]; b0 += x1 * r0[i + 1]; c0 += x2 * r0[i + 2]; d0 += x3 * r0[i + 3];
+        a1 += x0 * r1[i]; b1 += x1 * r1[i + 1]; c1 += x2 * r1[i + 2]; d1 += x3 * r1[i + 3];
+        a2 += x0 * r2[i]; b2 += x1 * r2[i + 1]; c2 += x2 * r2[i + 2]; d2 += x3 * r2[i + 3];
+        a3 += x0 * r3[i]; b3 += x1 * r3[i + 1]; c3 += x2 * r3[i + 2]; d3 += x3 * r3[i + 3];
+    }
+    for (; i < n; i++) {
+        a0 += x[i] * r0[i]; a1 += x[i] * r1[i]; a2 += x[i] * r2[i]; a3 += x[i] * r3[i];
+    }
+    s[0] += (a0 + b0) + (c0 + d0);
+    s[1] += (a1 + b1) + (c1 + d1);
+    s[2] += (a2 + b2) + (c2 + d2);
+    s[3] += (a3 + b3) + (c3 + d3);
+}
+
+/* The upper triangle of Sp += sum over n rows of c_i u_i u_i' for D columns u
+   stored ld apart (c NULL: 1; then cu, n doubles of scratch, is not used) */
+static void lag0_block(const ST_double *u, size_t ld, ST_int D, const ST_double *c, ST_double *cu,
+                       ST_int n, ST_double *Sp)
+{
+    for (ST_int d = 0; d < D; d++) {
+        const ST_double *x = u + (size_t)d * ld;
+        if (c) {
+            for (ST_int i = 0; i < n; i++) cu[i] = c[i] * x[i];
+            x = cu;
+        }
+        for (ST_int a = d; a < D; a += 4) {
+            const ST_double *r[4];
+            ST_double s[4] = {0.0, 0.0, 0.0, 0.0};
+            const ST_int m = D - a < 4 ? D - a : 4;
+            for (ST_int q = 0; q < 4; q++) r[q] = u + (size_t)(q < m ? a + q : a) * ld;
+            lag0_dots(x, r, n, s);
+            for (ST_int q = 0; q < m; q++) Sp[(size_t)d * D + a + q] += s[q];
+        }
+    }
+}
+
+/* The number of parts for N rows and D x D sums */
+static ST_int lag0_parts(ST_int N, ST_int D)
+{
+    const ST_int blocks = N / CIV_LAG0_ROWS + (N % CIV_LAG0_ROWS != 0);
+    ST_int parts = CIV_LAG0_PARTS;
+    if ((size_t)parts > CIV_LAG0_BUDGET / ((size_t)D * D))
+        parts = (ST_int)(CIV_LAG0_BUDGET / ((size_t)D * D));
+    if (parts > blocks) parts = blocks;
+    return parts < 1 ? 1 : parts;
+}
+
+/* Both triangles of S += sign * the parts' upper triangles, in part order */
+static void lag0_total(const ST_double *sums, ST_int parts, ST_int D, ST_double sign, ST_double *S)
+{
+    for (ST_int d = 0; d < D; d++)
+        for (ST_int a = d; a < D; a++) {
+            ST_double acc = 0.0;
+            for (ST_int part = 0; part < parts; part++)
+                acc += sums[((size_t)part * D + d) * D + a];
+            S[(size_t)d * D + a] += sign * acc;
+            if (a != d) S[(size_t)a * D + d] += sign * acc;
+        }
+}
+
+/* S += f * sum_g h_g h_g', component d of h_g at h[d * G + g] */
+static ST_retcode omega_outer(const ST_double *h, ST_int G, ST_int D, ST_double f, int nt,
+                              ST_double *S)
+{
+    const ST_int parts = lag0_parts(G, D), blocks = G / CIV_LAG0_ROWS + (G % CIV_LAG0_ROWS != 0);
+    ST_double *sums = (ST_double *)ctools_safe_calloc3((size_t)parts, (size_t)D * D, sizeof(ST_double));
+    if (!sums) return 920;
+    ST_int part;
+    #pragma omp parallel for schedule(dynamic, 1) num_threads(nt) if (nt > 1 && (size_t)G * (size_t)D * (size_t)D > 200000)
+    for (part = 0; part < parts; part++) {
+        const ST_int b1 = (ST_int)((long long)blocks * (part + 1) / parts);
+        for (ST_int b = (ST_int)((long long)blocks * part / parts); b < b1; b++) {
+            const ST_int at = b * CIV_LAG0_ROWS;
+            lag0_block(h + at, (size_t)G, D, NULL, NULL,
+                       G - at < CIV_LAG0_ROWS ? G - at : CIV_LAG0_ROWS,
+                       sums + (size_t)part * D * D);
+        }
+    }
+    lag0_total(sums, parts, D, f, S);
+    free(sums);
+    return 0;
+}
+
+/* h[d * G + g] = component d of h_g = sum_{i in g} w_i u_i over the G groups
+   gid (1-based; NULL: the periods of om->tidx), every sum over its rows in
+   order, the components in parallel */
+static ST_double *omega_group_sums(const civ_omega *om, const ST_double *E, ST_int K,
+                                   const ST_double *Z, ST_int L, const ST_int *gid, ST_int G,
+                                   const ST_double *mc)
+{
+    const ST_int D = K * L, N = om->N;
+    const ST_double *w = om->w;
+    ST_double *h = (ST_double *)ctools_safe_calloc3((size_t)G, (size_t)D, sizeof(ST_double));
+    if (!h) return NULL;
+    ST_int d;
+    #pragma omp parallel for schedule(dynamic, 1) if (D > 1 && (size_t)N * (size_t)D > 200000)
+    for (d = 0; d < D; d++) {
+        const ST_double *e = E + (size_t)(d / L) * N;
+        const ST_double *z = Z + (size_t)(d % L) * N;
+        ST_double *hd = h + (size_t)d * G;
+        const ST_double md = mc ? mc[d] : 0.0;
+        if (gid && !om->mult) {
+            /* ids are 1 .. G: every row has its clusters */
+            if (w) {
+                for (ST_int i = 0; i < N; i++) hd[gid[i] - 1] += w[i] * (e[i] * z[i]) - md;
+            } else {
+                for (ST_int i = 0; i < N; i++) hd[gid[i] - 1] += e[i] * z[i] - md;
+            }
+            continue;
+        }
+        for (ST_int i = 0; i < N; i++) {
+            ST_int g = gid ? gid[i] - 1 : om->tidx[i];
+            if (g < 0 || g >= G) continue;
+            ST_double wi = w ? w[i] : 1.0;
+            /* A bootstrap replicate's row stands for mult copies (om->w
+               already carries the multiplicity), and each copy is centered */
+            ST_double copies = om->mult ? om->mult[i] : 1.0;
+            hd[g] += wi * (e[i] * z[i]) - copies * md;
+        }
+    }
+    return h;
+}
+
+/* Rows taken together by omega_in_runs() (a run of one cluster is never cut),
+   and the doubles that the parts' sums over the other variable may take */
+#define CIV_RUN_ROWS 4096
+#define CIV_RUN_BUDGET ((size_t)1 << 24)
+
+/* S of clusters that are runs of rows (lead: ids that never decrease along the
+   rows), and with other != NULL of the two-way combination S_lead + S_other -
+   S_pairs. The sums of a stretch of whole runs are formed, multiplied and
+   forgotten, so nothing is kept per cluster of lead or per pair; only the
+   other variable's clusters, which many stretches share, have sums of their
+   own in each part of the rows. The parts are fixed and added in order. */
+static ST_retcode omega_in_runs(const civ_omega *om, const ST_double *E, ST_int K,
+                                const ST_double *Z, ST_int L, const ST_int *lead,
+                                const ST_int *other, const ST_int *pair_other, ST_int G_other,
+                                const ST_double *mc, ST_double *S)
+{
+    const ST_int N = om->N, D = K * L;
+    const size_t DD = (size_t)D * D, own = other ? (size_t)G_other * D : 0;
+    const ST_double *w = om->w;
+    const int nt = ctools_get_openmp_threads();
+    ST_int parts = lag0_parts(N, D);
+    /* too many clusters to have in every part: summed from the rows below */
+    const int own_sums = own > 0 && own <= CIV_RUN_BUDGET / 8;
+    if (own_sums && (size_t)parts > CIV_RUN_BUDGET / own) parts = (ST_int)(CIV_RUN_BUDGET / own);
+    ST_double *sums = (ST_double *)ctools_safe_calloc3((size_t)parts, DD, sizeof(ST_double));
+    ST_double *pairs = other ? (ST_double *)ctools_safe_calloc3((size_t)parts, DD, sizeof(ST_double)) : NULL;
+    ST_double *h_other = own_sums ? (ST_double *)ctools_safe_calloc3((size_t)parts, own, sizeof(ST_double)) : NULL;
+    int failed = !sums || (other && !pairs) || (own_sums && !h_other);
+    const int ready = !failed; /* in the region each thread's failed starts at 0 */
+    /* the ids whose sums the rows are added to */
+    const ST_int *gid = other ? om->cl12 : lead;
+
+    #pragma omp parallel num_threads(nt) reduction(| : failed) if (nt > 1 && (size_t)N * (size_t)D > 200000)
+    {
+        size_t cap = 0;
+        ST_double *h = NULL;
+        ST_int part;
+        #pragma omp for schedule(dynamic, 1)
+        for (part = 0; part < parts; part++) {
+            if (!ready || failed) continue;
+            ST_int r0 = (ST_int)((long long)N * part / parts);
+            ST_int end = (ST_int)((long long)N * (part + 1) / parts);
+            while (r0 > 0 && r0 < N && lead[r0] == lead[r0 - 1]) r0++;
+            while (end > 0 && end < N && lead[end] == lead[end - 1]) end++;
+            while (r0 < end) {
+                ST_int r1 = end - r0 > CIV_RUN_ROWS ? r0 + CIV_RUN_ROWS : end;
+                while (r1 < end && lead[r1] == lead[r1 - 1]) r1++;
+                /* the groups of whole runs are consecutive */
+                ST_int lo = gid[r0], hi = gid[r0];
+                for (ST_int i = r0 + 1; i < r1; i++) {
+                    if (gid[i] < lo) lo = gid[i];
+                    if (gid[i] > hi) hi = gid[i];
+                }
+                const ST_int n = hi - lo + 1, leads = lead[r1 - 1] - lead[r0] + 1;
+                if ((size_t)n + (size_t)leads > cap) {
+                    cap = (size_t)n + (size_t)leads;
+                    if (cap < 2 * CIV_RUN_ROWS) cap = 2 * CIV_RUN_ROWS;
+                    free(h);
+                    h = (ST_double *)ctools_safe_malloc3(cap, (size_t)D, sizeof(ST_double));
+                    if (!h) {
+                        cap = 0;
+                        failed = 1;
+                        break;
+                    }
+                }
+                memset(h, 0, (size_t)n * D * sizeof(ST_double));
+                for (ST_int d = 0; d < D; d++) {
+                    const ST_double *e = E + (size_t)(d / L) * N, *z = Z + (size_t)(d % L) * N;
+                    ST_double *hd = h + (size_t)d * n;
+                    const ST_double md = mc ? mc[d] : 0.0;
+                    if (w) {
+                        for (ST_int i = r0; i < r1; i++) hd[gid[i] - lo] += w[i] * (e[i] * z[i]) - md;
+                    } else {
+                        for (ST_int i = r0; i < r1; i++) hd[gid[i] - lo] += e[i] * z[i] - md;
+                    }
+                }
+                for (ST_int at = 0; at < n; at += CIV_LAG0_ROWS)
+                    lag0_block(h + at, (size_t)n, D, NULL, NULL,
+                               n - at < CIV_LAG0_ROWS ? n - at : CIV_LAG0_ROWS,
+                               (other ? pairs : sums) + (size_t)part * DD);
+                if (other) {
+                    /* the pairs' sums into their clusters of either variable */
+                    const ST_int *of_lead = lead == om->cl1 ? om->pair1 : om->pair2;
+                    ST_double *hl = h + (size_t)n * D;
+                    memset(hl, 0, (size_t)leads * D * sizeof(ST_double));
+                    for (ST_int d = 0; d < D; d++) {
+                        const ST_double *hd = h + (size_t)d * n;
+                        ST_double *to = hl + (size_t)d * leads;
+                        for (ST_int g = 0; g < n; g++) to[of_lead[lo - 1 + g] - lead[r0]] += hd[g];
+                        if (!own_sums) continue;
+                        to = h_other + (size_t)part * own + (size_t)d * G_other;
+                        for (ST_int g = 0; g < n; g++) to[pair_other[lo - 1 + g] - 1] += hd[g];
+                    }
+                    for (ST_int at = 0; at < leads; at += CIV_LAG0_ROWS)
+                        lag0_block(hl + at, (size_t)leads, D, NULL, NULL,
+                                   leads - at < CIV_LAG0_ROWS ? leads - at : CIV_LAG0_ROWS,
+                                   sums + (size_t)part * DD);
+                }
+                r0 = r1;
+            }
+        }
+        free(h);
+    }
+    if (!failed) {
+        lag0_total(sums, parts, D, 1.0, S);
+        if (other) lag0_total(pairs, parts, D, -1.0, S);
+    }
+    free(sums);
+    free(pairs);
+    if (!failed && other) {
+        ST_double *h = h_other;
+        if (own_sums) {
+            /* the parts' sums, in part order, into the first part's */
+            ST_int d;
+            #pragma omp parallel for schedule(static) num_threads(nt) if (nt > 1 && (size_t)parts * own > 200000)
+            for (d = 0; d < D; d++)
+                for (ST_int part = 1; part < parts; part++) {
+                    ST_double *to = h + (size_t)d * G_other;
+                    const ST_double *from = to + (size_t)part * own;
+                    for (ST_int g = 0; g < G_other; g++) to[g] += from[g];
+                }
+        } else {
+            h_other = h = omega_group_sums(om, E, K, Z, L, other, G_other, mc);
+        }
+        failed = !h || omega_outer(h, G_other, D, 1.0, nt, S);
+    }
+    free(h_other);
+    return failed ? 920 : 0;
+}
+
+/* Two-way S = S1 + S2 - S12 (no kernel, no bootstrap replicate): the rows are
+   summed once, into the intersection clusters, and those sums into the
+   clusters of each variable */
+static ST_retcode omega_twoway(const civ_omega *om, const ST_double *E, ST_int K,
+                               const ST_double *Z, ST_int L, const ST_double *mc, ST_double *S)
+{
+    const ST_int D = K * L, G12 = om->ncl12;
+    const int nt = ctools_get_openmp_threads();
+    ST_double *h12 = omega_group_sums(om, E, K, Z, L, om->cl12, G12, mc);
+    ST_retcode rc = h12 ? omega_outer(h12, G12, D, -1.0, nt, S) : 920;
+    for (int v = 0; v < 2 && !rc; v++) {
+        const ST_int *of = v ? om->pair2 : om->pair1;
+        const ST_int G = v ? om->ncl2 : om->ncl1;
+        ST_double *h = (ST_double *)ctools_safe_calloc3((size_t)G, (size_t)D, sizeof(ST_double));
+        if (!h) {
+            rc = 920;
+            break;
+        }
+        ST_int d;
+        #pragma omp parallel for schedule(dynamic, 1) if (D > 1 && (size_t)G12 * (size_t)D > 200000)
+        for (d = 0; d < D; d++) {
+            const ST_double *from = h12 + (size_t)d * G12;
+            ST_double *to = h + (size_t)d * G;
+            for (ST_int p = 0; p < G12; p++) to[of[p] - 1] += from[p];
+        }
+        rc = omega_outer(h, G, D, 1.0, nt, S);
+        free(h);
+    }
+    free(h12);
+    return rc;
+}
+
 /* Sum over groups of h_g h_g', h_g = sum_{i in g} w_i u_i (1-based ids);
    sign +1 or -1. Used for clusters and Driscoll-Kraay periods (with the
    kernel lags when kernel > 0). */
@@ -254,66 +598,8 @@ static ST_retcode omega_groups(const civ_omega *om, const ST_double *E, ST_int K
                                ST_double *S)
 {
     ST_int D = K * L, N = om->N;
-    /* h is stored by moment: h[d * G + g] is component d of group g's sum */
-    ST_double *h = (ST_double *)ctools_safe_calloc3((size_t)G, (size_t)D, sizeof(ST_double));
+    ST_double *h = omega_group_sums(om, E, K, Z, L, gid, G, mc);
     if (!h) return 920;
-
-    /* Every component of every group accumulates over the group's
-       observations in order. With fewer components than threads and the rows
-       grouped (ids never decreasing: every group one run, as in a panel
-       sorted by its unit) the threads take stretches of rows that end where a
-       run ends instead, each adding every component of its groups. */
-    int grouped = 0;
-#ifdef _OPENMP
-    const int threads = ctools_get_openmp_threads();
-    if (gid && !om->mult && !omp_in_parallel() && D < threads &&
-        (size_t)N * (size_t)D > 200000) {
-        int down = 0;
-        ST_int i;
-        #pragma omp parallel for schedule(static) reduction(| : down)
-        for (i = 1; i < N; i++) down |= gid[i] < gid[i - 1];
-        grouped = !down && gid[0] >= 1 && gid[N - 1] <= G;
-    }
-    if (grouped) {
-        #pragma omp parallel num_threads(threads)
-        {
-            const int team = omp_get_num_threads(), me = omp_get_thread_num();
-            ST_int r0 = (ST_int)((long long)N * me / team);
-            ST_int r1 = (ST_int)((long long)N * (me + 1) / team);
-            while (r0 > 0 && r0 < N && gid[r0] == gid[r0 - 1]) r0++;
-            while (r1 > 0 && r1 < N && gid[r1] == gid[r1 - 1]) r1++;
-            for (ST_int c = 0; c < D; c++) {
-                const ST_double *e = E + (size_t)(c / L) * N;
-                const ST_double *z = Z + (size_t)(c % L) * N;
-                ST_double *hd = h + (size_t)c * G;
-                const ST_double md = mc ? mc[c] : 0.0;
-                /* om->mult is NULL here: one copy of each row */
-                if (om->w) {
-                    for (ST_int i = r0; i < r1; i++) hd[gid[i] - 1] += om->w[i] * (e[i] * z[i]) - md;
-                } else {
-                    for (ST_int i = r0; i < r1; i++) hd[gid[i] - 1] += e[i] * z[i] - md;
-                }
-            }
-        }
-    }
-#endif
-    ST_int d;
-    #pragma omp parallel for schedule(static) if (D > 1 && (size_t)N * (size_t)D > 200000)
-    for (d = 0; d < (grouped ? 0 : D); d++) {
-        const ST_double *e = E + (size_t)(d / L) * N;
-        const ST_double *z = Z + (size_t)(d % L) * N;
-        ST_double *hd = h + (size_t)d * G;
-        ST_double md = mc ? mc[d] : 0.0;
-        for (ST_int i = 0; i < N; i++) {
-            ST_int g = gid ? gid[i] - 1 : om->tidx[i];
-            if (g < 0 || g >= G) continue;
-            ST_double wi = om->w ? om->w[i] : 1.0;
-            /* A bootstrap replicate's row stands for mult copies (om->w
-               already carries the multiplicity), and each copy is centered */
-            ST_double copies = om->mult ? om->mult[i] : 1.0;
-            hd[g] += wi * (e[i] * z[i]) - copies * md;
-        }
-    }
 
     /* Bootstrap replicates resampling the clusters: each group's count
        (its rows share it); the lag-0 products are divided by it */
@@ -334,6 +620,13 @@ static ST_retcode omega_groups(const civ_omega *om, const ST_double *E, ST_int K
         ST_double kw = civreghdfe_kernel_weight(om->kernel, tau, om->bw);
         if (kw == 0.0) continue;
         ST_double f = sign * kw;
+        if (tau == 0 && !gm) {
+            if (omega_outer(h, G, D, f, om->mult ? 1 : ctools_get_openmp_threads(), S)) {
+                free(h);
+                return 920;
+            }
+            continue;
+        }
         /* S[r, c] adds the groups' products in group order; the elements of
            S are independent */
         ST_int e;
@@ -345,8 +638,6 @@ static ST_retcode omega_groups(const civ_omega *om, const ST_double *E, ST_int K
             ST_double acc = S[e];
             if (tau == 0 && gm) {
                 for (ST_int g = 0; g < G; g++) acc += f * hr[g] * hc[g] / gm[g];
-            } else if (tau == 0) {
-                for (ST_int g = 0; g < G; g++) acc += f * hr[g] * hc[g];
             } else {
                 for (ST_int g = tau; g < G; g++)
                     acc += f * (hr[g] * hc[g - tau] + hr[g - tau] * hc[g]);
@@ -359,6 +650,57 @@ static ST_retcode omega_groups(const civ_omega *om, const ST_double *E, ST_int K
     return 0;
 }
 
+/* S += sign * sum_i c_i u_i u_i' (c = w^2 for aw/pw, w for fw): the moments
+   of a block of rows as columns, then the products of the upper triangle */
+static ST_retcode omega_lag0(const civ_omega *om, const ST_double *E, ST_int K,
+                             const ST_double *Z, ST_int L, ST_double sign, const ST_double *mc,
+                             int nt, ST_double *S)
+{
+    const ST_int N = om->N, D = K * L;
+    const ST_double *w = om->w;
+    const ST_int blocks = N / CIV_LAG0_ROWS + (N % CIV_LAG0_ROWS != 0);
+    const ST_int parts = lag0_parts(N, D);
+    ST_double *sums = (ST_double *)ctools_safe_calloc3((size_t)parts, (size_t)D * D, sizeof(ST_double));
+    int failed = !sums;
+
+    #pragma omp parallel num_threads(nt) reduction(| : failed) if (N > 5000 && nt > 1)
+    {
+        /* D columns of moments, then the rows' c and a column times c */
+        ST_double *u = sums ? (ST_double *)malloc(((size_t)D + 2) * CIV_LAG0_ROWS * sizeof(ST_double)) : NULL;
+        if (!u) failed = 1;
+        ST_int part;
+        #pragma omp for schedule(dynamic, 1)
+        for (part = 0; part < parts; part++) {
+            if (!u) continue;
+            ST_double *c = u + (size_t)D * CIV_LAG0_ROWS;
+            const ST_int b1 = (ST_int)((long long)blocks * (part + 1) / parts);
+            for (ST_int b = (ST_int)((long long)blocks * part / parts); b < b1; b++) {
+                const ST_int at = b * CIV_LAG0_ROWS;
+                const ST_int n = N - at < CIV_LAG0_ROWS ? N - at : CIV_LAG0_ROWS;
+                if (w) {
+                    for (ST_int i = 0; i < n; i++)
+                        c[i] = om->wtype == 2 ? w[at + i] : w[at + i] * w[at + i];
+                    if (om->mult && om->wtype != 2)
+                        for (ST_int i = 0; i < n; i++) c[i] /= om->mult[at + i];
+                }
+                for (ST_int d = 0; d < D; d++) {
+                    const ST_double *e = E + (size_t)(d / L) * N + at;
+                    const ST_double *z = Z + (size_t)(d % L) * N + at;
+                    const ST_double m = mc ? mc[d] : 0.0;
+                    ST_double *ud = u + (size_t)d * CIV_LAG0_ROWS;
+                    for (ST_int i = 0; i < n; i++) ud[i] = e[i] * z[i] - m;
+                }
+                lag0_block(u, CIV_LAG0_ROWS, D, w ? c : NULL, c + CIV_LAG0_ROWS, n,
+                           sums + (size_t)part * D * D);
+            }
+        }
+        free(u);
+    }
+    if (!failed) lag0_total(sums, parts, D, sign, S);
+    free(sums);
+    return failed ? 920 : 0;
+}
+
 /* Heteroskedastic S (HC; with a kernel HAC), added to S with the given
    sign: lag 0 = sum c_i u_i u_i', c = w^2 (aw/pw) or w (fw), and for each
    kernel lag kw(tau) * sum w_t w_s (u_t u_s' + u_s u_t') */
@@ -369,10 +711,10 @@ static ST_retcode omega_hetero(const civ_omega *om, const ST_double *E, ST_int K
     ST_int N = om->N, D = K * L;
     const ST_double *w = om->w;
     size_t DD = (size_t)D * D;
-    /* Threads' partial sums are added in thread order, so the last bits
-       depend on their number. A bootstrap replicate (om->mult) already runs
-       on a worker of the replicate scheduler: it sums serially, so that its
-       S does not depend on the scheduling (and opens no nested team). */
+    /* A bootstrap replicate (om->mult) already runs on a worker of the
+       replicate scheduler and opens no nested team. The kernel lags' partial
+       sums are added in thread order, so their last bits depend on the number
+       of threads; lag 0 is summed over fixed blocks (omega_lag0). */
     int nt = om->mult ? 1 : ctools_get_openmp_threads();
     if (nt < 1) nt = 1;
     ST_int maxlag = om->kernel > 0 ? om->max_lag : 0;
@@ -380,25 +722,9 @@ static ST_retcode omega_hetero(const civ_omega *om, const ST_double *E, ST_int K
     ST_double *buf = (ST_double *)ctools_safe_calloc3((size_t)nt, DD + 2 * (size_t)D, sizeof(ST_double));
     if (!buf) return 920;
     size_t per = DD + 2 * (size_t)D;
-    #pragma omp parallel num_threads(nt) if (N > 5000 && nt > 1)
-    {
-        int t = 0;
-#ifdef _OPENMP
-        t = omp_get_thread_num();
-#endif
-        ST_double *Sl = buf + (size_t)t * per, *u = Sl + DD;
-        #pragma omp for schedule(static)
-        for (ST_int i = 0; i < N; i++) {
-            ST_double c = 1.0;
-            if (w) c = (om->wtype == 2) ? w[i] : w[i] * w[i];
-            if (om->mult && w && om->wtype != 2) c /= om->mult[i];
-            moment_row(E, K, Z, L, N, i, mc, u);
-            for (ST_int b = 0; b < D; b++) {
-                ST_double cb = c * u[b];
-                ST_double *Sb = Sl + (size_t)b * D;
-                for (ST_int a = 0; a < D; a++) Sb[a] += u[a] * cb;
-            }
-        }
+    if (omega_lag0(om, E, K, Z, L, sign, mc, nt, S)) {
+        free(buf);
+        return 920;
     }
 
     /* HAC lags: kw(tau) * sum w_t w_s (u_t u_s' + u_s u_t'). Lags go to the
@@ -531,7 +857,17 @@ static ST_retcode omega_build_raw(const civ_omega *om, const ST_double *E, ST_in
     if (om->center && om->kind != CIV_OMEGA_IID && omega_center(om, E, K, Z, L, &mc))
         return 920;
     if (om->kind == CIV_OMEGA_CLUSTER) {
-        ST_retcode rc = omega_groups(om, E, K, Z, L, om->cl1, om->ncl1, 0, 1.0, mc, S);
+        ST_retcode rc = om->runs1 && !om->mult
+            ? omega_in_runs(om, E, K, Z, L, om->cl1, NULL, NULL, 0, mc, S)
+            : omega_groups(om, E, K, Z, L, om->cl1, om->ncl1, 0, 1.0, mc, S);
+        free(mc);
+        return rc;
+    }
+    if (om->kind == CIV_OMEGA_TWOWAY && om->kernel <= 0 && !om->mult) {
+        ST_retcode rc =
+            om->runs1 ? omega_in_runs(om, E, K, Z, L, om->cl1, om->cl2, om->pair2, om->ncl2, mc, S)
+            : om->runs2 ? omega_in_runs(om, E, K, Z, L, om->cl2, om->cl1, om->pair1, om->ncl1, mc, S)
+            : omega_twoway(om, E, K, Z, L, mc, S);
         free(mc);
         return rc;
     }

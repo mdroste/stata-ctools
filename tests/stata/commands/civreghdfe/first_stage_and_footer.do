@@ -143,5 +143,45 @@ capture noisily {
 }
 if _rc test_fail "IV-31 civreghdfe nooutput" "r(`=_rc')"
 else test_pass "IV-31 civreghdfe nooutput"
+* IVA-01: with clustering or Driscoll-Kraay the stored first stage and
+* reduced form keep ivreg2's residual dof N - rankxx - dofminus -
+* sdofminus: base levels left out, dofminus(), sdofminus(), nopartialsmall
+* and absorbed effects counted once
+local fails
+foreach o in "" "dofminus(3)" "sdofminus(2)" "partial(headroom)" ///
+    "partial(headroom) nopartialsmall" "absorb(foreign)" "absorb(foreign) dofminus(2)" ///
+    "dkraay(2)" "dkraay(2) dofminus(3)" "factor" {
+    capture noisily {
+        sysuse auto, clear
+        quietly gen cl = mod(_n, 10)
+        quietly gen t = ceil(_n / 10)
+        quietly xtset cl t
+        local ref_cmd = cond(strpos(`"`o'"', "absorb("), "ivreghdfe", "ivreg2")
+        local spec price (mpg = trunk turn) weight headroom
+        local vce cluster(cl)
+        if strpos(`"`o'"', "dkraay(") local vce
+        local opt `o'
+        if `"`o'"' == "factor" {
+            local spec price (mpg = i.rep78) weight
+            local opt
+        }
+        estimates clear
+        quietly `ref_cmd' `spec', `vce' savefirst saverf `opt'
+        foreach eq in mpg price {
+            quietly estimates restore _ivreg2_`eq'
+            local rdf_`eq' = e(df_r)
+        }
+        estimates clear
+        quietly civreghdfe `spec', `vce' savefirst saverf `opt'
+        foreach eq in mpg price {
+            quietly estimates restore _ivreg2_`eq'
+            assert e(df_r) == `rdf_`eq''
+        }
+        estimates clear
+    }
+    if _rc local fails `"`fails' [`o']"'
+}
+if `"`fails'"' != "" test_fail "IVA-01 stored first-stage and reduced-form df_r under clustering" `"`fails'"'
+else test_pass "IVA-01 stored first-stage and reduced-form df_r under clustering"
 print_summary "first_stage_and_footer"
     global CTOOLS_TEST_COMPLETE "checks"

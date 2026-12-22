@@ -34,7 +34,8 @@ typedef ST_retcode (*ctools_async_fn)(void *arg);
 
 /* On Stata's thread, inside a plugin call. *started: 1 when fn detached and
  * is still running (end it with ctools_async_finish or ctools_async_drop);
- * 0 when fn returned, its result returned here. With no thread to be had,
+ * 0 when fn returned, its result returned here. A Break pending when fn
+ * detaches drops it and returns 1 with *started 0. With no thread to be had,
  * fn runs here, as a plain call. */
 ST_retcode ctools_async_run(ctools_async_fn fn, void *arg, int *started);
 

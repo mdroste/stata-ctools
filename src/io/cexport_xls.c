@@ -5,6 +5,7 @@
 #include "cexport/cexport_parse.h"
 #include "ctools_runtime.h"
 #include "ctools_parse.h"
+#include "formats/excel_address.h"
 #include <limits.h>
 #include <ctype.h>
 #include <math.h>
@@ -310,24 +311,28 @@ ST_retcode cexport_xls_main(const char *args) {
         else if (!strcmp(t, "nofirstrow"))
             firstrow = 0;
         else if (!strncmp(t, "cell=", 5)) {
-            const char *p = t + 5;
-            col0 = 0;
-            while (*p >= 'A' && *p <= 'Z') {
-                col0 = col0 * 26 + *p - 'A' + 1;
-                p++;
-            }
-            col0--;
-            row0 = atoi(p) - 1;
-            if (row0 < 0 || col0 < 0) {
+            /* A BIFF8 sheet has columns A-IV and rows 1-65536. */
+            int c = 0, r = 0;
+            if (!ctools_excel_address(t + 5, 256, 65536, false, &c, &r, NULL)) {
+                ctools_error("cexport", "invalid cell(%s): the .xls range is A1 to IV65536", t + 5);
                 rc = 198;
                 goto done;
             }
+            col0 = c - 1;
+            row0 = r - 1;
         }
     }
     for (int i = SF_in1(); i <= SF_in2(); i++)
         if (SF_ifobs(i))
             n++;
-    if (n + (size_t)row0 + (size_t)firstrow > 65536 || col0 + k > 256) {
+    if (n + (size_t)row0 + (size_t)firstrow > 65536) {
+        /* native export excel's refusal */
+        ctools_error("cexport", "too many or no observations specified");
+        rc = 198;
+        goto done;
+    }
+    if (col0 + k > 256) {
+        ctools_error("cexport", "too many variables specified: an .xls sheet ends at column IV");
         rc = 198;
         goto done;
     }

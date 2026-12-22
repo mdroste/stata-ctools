@@ -115,5 +115,37 @@ capture noisily {
 }
 if _rc test_fail "update fills missing labels and keeps the master's data label" "r(`=_rc')"
 else test_pass "update fills missing labels and keeps the master's data label"
+* characteristics of a shared variable whose names only begin with "note"
+* are copied like any other; the notes themselves are appended once
+capture noisily {
+    tempfile u4 m4
+    clear
+    set obs 3
+    gen byte id = _n
+    gen byte x = _n
+    char x[notesrc] "from using"
+    char x[notebook] "nb"
+    notes x: using shared note
+    quietly save `u4'
+    clear
+    set obs 3
+    gen byte id = _n
+    gen byte x = .
+    quietly save `m4'
+    quietly merge 1:1 id using `u4', nogenerate
+    local want_src : char x[notesrc]
+    local want_nb : char x[notebook]
+    local want_n0 : char x[note0]
+    local want_n1 : char x[note1]
+    quietly use `m4', clear
+    quietly cmerge 1:1 id using `u4', nogenerate
+    assert `"`want_src'"' == "from using"
+    assert `"`: char x[notesrc]'"' == `"`want_src'"'
+    assert `"`: char x[notebook]'"' == `"`want_nb'"'
+    assert `"`: char x[note0]'"' == `"`want_n0'"'
+    assert `"`: char x[note1]'"' == `"`want_n1'"'
+}
+if _rc test_fail "characteristics named note* other than note slots are copied" "r(`=_rc')"
+else test_pass "characteristics named note* other than note slots are copied"
 print_summary "cmerge update metadata and fallback"
 global CTOOLS_TEST_COMPLETE "checks"

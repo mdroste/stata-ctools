@@ -307,28 +307,45 @@ program define cpsmatch, rclass sortpreserve
     }
     else if "`pscore'" != "" {
         local score `pscore'
-        quietly gen double _pscore = `pscore'
-        label variable _pscore "cpsmatch: Propensity Score"
+        * psmatch2 makes _pscore (and marks the sample out on it) only for
+        * the score metric: with mahalanobis() a supplied score serves
+        * common support alone, and rows without one stay in the sample
+        if "`metric'" == "pscore" {
+            quietly gen double _pscore = `pscore'
+            label variable _pscore "cpsmatch: Propensity Score"
+        }
+    }
+    local __haveps = 0
+    if "`score'" != "" {
+        capture confirm variable _pscore, exact
+        local __haveps = !_rc
     }
     if "`verbose'" != "" {
         local missing_scores 0
-        if "`score'" != "" {
+        if `__haveps' {
             quietly count if `touse' & missing(_pscore)
             local missing_scores = r(N)
         }
     }
-    if "`score'" != "" markout `touse' _pscore
+    if `__haveps' markout `touse' _pscore
     * odds: match on the log odds; common support still uses the score. A
     * row without log odds (a score of 0 or 1, or with index one outside
     * (0, 1)) leaves the sample, where psmatch2 keeps it unmatchable.
     * psmatch2 marks the sample out before the odds transform, so its common
     * support (on the score) still spans those rows: oddsample keeps them.
+    * psmatch2 matches kernel, radius and llr other than the Epanechnikov
+    * kernel on the score before odds (its matchon), so for them odds only
+    * rewrites _pscore and no row leaves the sample.
     local __oddsdrop = 0
-    if "`odds'" != "" & "`score'" != "" {
+    local __matchon _pscore
+    if "`odds'" != "" & `__haveps' {
+        local __oddsraw = "`metric'" == "pscore" & "`spline'" == "" & ///
+            ("`method'" == "kernel" | ("`method'" == "llr" & "`kerneltype'" != "epan"))
         tempvar oddsample
         quietly gen byte `oddsample' = `touse'
         quietly replace _pscore = ln(_pscore/(1 - _pscore))
-        markout `touse' _pscore
+        if `__oddsraw' local __matchon `score'
+        else markout `touse' _pscore
         quietly count if `oddsample' & !`touse'
         local __oddsdrop = r(N)
     }
@@ -635,7 +652,7 @@ program define cpsmatch, rclass sortpreserve
         * that row is, as psmatch2's pass does (single; with no row after it,
         * psmatch2 stops with a Mata error, r(3301), and cpsmatch with r(2001)).
         local ny : word count `outcome'
-        local allvars "`depvar' _pscore _support _weight _nn"
+        local allvars "`depvar' `__matchon' _support _weight _nn"
         local flags "`__presup' nnvar=5 fill"
         local id_idx = 0
         local p = 5
@@ -747,7 +764,7 @@ program define cpsmatch, rclass sortpreserve
         _cpsmatch_mata, threads(`threads') method(`method') metric(`metric') neighbor(`neighbor') ///
             caliper(`caliper') kerneltype(`kerneltype') bwidth(`bwidth') ai(`ai') ///
             outcome(`outcome') mahalanobis(`mahalanobis') w(`w') order(`order') ///
-            touse(`touse') `ate' `altvariance'
+            touse(`touse') matchon(`__matchon') `ate' `altvariance'
     }
     if `nearest' & !`__plugin' {
         * psmatch2 compresses _id and gives _n# its type (the plugin's
@@ -768,9 +785,11 @@ program define cpsmatch, rclass sortpreserve
     * observation's _weight thus gains (number of targets) / _N.
     * (the plugin does this for its own matching)
     if `radius_all' & !`__plugin' {
-        quietly count if _support == 1 & (_treated == 1 | "`ate'" != "")
+        * (targets: the treated, with ate also the controls; other codes
+        * keep _treated as the base, as ate zeroes only the treated)
+        quietly count if _support == 1 & (_treated == 1 | ("`ate'" != "" & _treated == 0))
         local n_targets = r(N)
-        quietly replace _weight = cond("`ate'" != "", 0, _treated) + `n_targets' / _N if _support == 1
+        quietly replace _weight = cond("`ate'" != "" & _treated == 1, 0, _treated) + `n_targets' / _N if _support == 1
         quietly replace _weight = . if _weight == 0 | _support == 0
     }
 
@@ -1176,6 +1195,8 @@ program define cpsmatch, rclass sortpreserve
     }
     if "`treatvar'" != "" return local exog "`treatvar'"
     _estimates unhold `previous_estimates', not
+    * psmatch2 clears e(): no score model's (or earlier) results remain
+    ereturn clear
     restore, not
 end
 
@@ -1415,7 +1436,7 @@ end
 program define _cpsmatch_mata
     syntax, method(string) metric(string) neighbor(integer) caliper(real) THReads(integer) ///
         order(varname) touse(varname) [kerneltype(string) bwidth(real 0.06) ai(integer 0) ///
-        outcome(varlist) mahalanobis(string) w(string) ate altvariance]
+        outcome(varlist) mahalanobis(string) w(string) matchon(string) ate altvariance]
 
     tempvar msup
     quietly gen byte `msup' = -_support
@@ -1465,7 +1486,7 @@ program define _cpsmatch_mata
         }
     }
     else {
-        local xvars _pscore
+        local xvars = cond("`matchon'" != "", "`matchon'", "_pscore")
         matrix `W' = (1)
     }
     local matched

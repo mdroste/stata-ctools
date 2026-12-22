@@ -56,5 +56,35 @@ capture noisily {
 }
 if _rc test_fail "cexport sas writes %tC without leap seconds" "r(`=_rc')"
 else test_pass "cexport sas writes %tC without leap seconds"
+* STA-02: a Z shapefile without the optional M block round-trips (as native).
+capture noisily {
+    local f "temp/cexport_shp_znom.shp"
+    tempname fh
+    file open `fh' using "`f'", write binary replace
+    file set `fh' byteorder hilo
+    file write `fh' %4bs (9994) %4bs (0) %4bs (0) %4bs (0) %4bs (0) %4bs (0) %4bs (110)
+    file set `fh' byteorder lohi
+    file write `fh' %4bs (1000) %4bs (13)
+    foreach v in 0 0 1 1 1 2 0 0 {
+        file write `fh' %8z (`v')
+    }
+    file set `fh' byteorder hilo
+    file write `fh' %4bs (1) %4bs (56)
+    file set `fh' byteorder lohi
+    file write `fh' %4bs (13) %8z (0) %8z (0) %8z (1) %8z (1) %4bs (1) %4bs (2) %4bs (0)
+    file write `fh' %8z (0) %8z (0) %8z (1) %8z (1) %8z (1) %8z (2) %8z (1) %8z (2)
+    file close `fh'
+    cimport shp using "`f'", clear
+    cexport shp using "temp/cexport_shp_znom_out.shp", replace
+    checksum "`f'"
+    local in = r(checksum)
+    checksum "temp/cexport_shp_znom_out.shp"
+    assert r(checksum) == `in'
+    foreach x in "`f'" "temp/cexport_shp_znom_out.shp" "temp/cexport_shp_znom_out.shx" "temp/cexport_shp_znom_out.dbf" {
+        capture erase "`x'"
+    }
+}
+if _rc test_fail "cexport shp writes a Z record without M as imported" "r(`=_rc')"
+else test_pass "cexport shp writes a Z record without M as imported"
 print_summary "dates_and_paths"
     global CTOOLS_TEST_COMPLETE "checks"

@@ -754,5 +754,11 @@ csql, database(`"`__dir'/rt.duckdb"') query("SELECT * FROM t") clear
 _cx_cmp "csql [database] a table made from the data in memory reads back unchanged" `__rt' ""
 _csql_ok "csql [database] r(changed) counts the rows CREATE TABLE AS stores" `=`ch' != 20000' "`ch'"
 
+* SQL-02: ver abbreviates neither version nor verbose (vers and verb do)
+capture csql, ver
+local rc = _rc
+capture quietly csql, vers
+_csql_ok "csql ver is ambiguous; vers is version" `=!(`rc' == 198 & _rc == 0 & "`r(version)'" != "")' "rc `rc' `=_rc'"
+
 print_summary "csql_extra"
 global CTOOLS_TEST_COMPLETE "checks"

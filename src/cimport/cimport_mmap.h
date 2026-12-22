@@ -49,4 +49,12 @@ void cimport_munmap_file(struct CImportContext *ctx);
  */
 void cimport_madvise_normal(struct CImportContext *ctx);
 
+/*
+ * Whether the file still has the size, modification time and inode it had
+ * when mapped. A truncated mapping faults (SIGBUS) when read, so the load
+ * checks before it reads a mapping kept from the scan. Always 1 on Windows,
+ * where a mapped file cannot be truncated.
+ */
+int cimport_source_unchanged(const struct CImportContext *ctx);
+
 #endif /* CIMPORT_MMAP_H */

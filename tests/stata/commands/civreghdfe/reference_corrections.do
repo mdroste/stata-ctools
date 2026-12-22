@@ -74,5 +74,82 @@ foreach rhs in "z2" "large_scale small_scale" {
     if _rc test_fail "civreghdfe df_m and F with two clusters as ivreg2 (`rhs')" "r(`=_rc')"
     else test_pass "civreghdfe df_m and F with two clusters as ivreg2 (`rhs')"
 }
+* LIML with many endogenous regressors: the eigenvalue solver must converge
+* (a capped Jacobi gave lambda < 1 from about 8 endogenous regressors).
+clear
+quietly set obs 2000
+set seed 1
+forvalues j = 1/15 {
+    quietly gen double z`j' = rnormal()
+}
+quietly gen double u = rnormal()
+quietly gen double y = u + rnormal()
+forvalues j = 1/12 {
+    local jn = `j' + 1
+    quietly gen double x`j' = z`j' + 0.5*z`jn' + 0.5*u + rnormal()
+    quietly replace y = y + x`j'
+}
+foreach options in "liml" "fuller(1)" {
+    capture noisily {
+        quietly ivreg2 y (x1-x12 = z1-z15), `options'
+        matrix expected=e(b)
+        scalar expected_lambda=e(lambda)
+        quietly civreghdfe y (x1-x12 = z1-z15), `options'
+        matrix actual=e(b)
+        assert e(lambda) >= 1
+        assert reldif(e(lambda),expected_lambda)<1e-7
+        assert mreldif(actual,expected)<1e-7
+    }
+    if _rc test_fail "civreghdfe lambda and b with 12 endogenous regressors as ivreg2 (`options')" "r(`=_rc')"
+    else test_pass "civreghdfe lambda and b with 12 endogenous regressors as ivreg2 (`options')"
+}
+* sdofminus() adds to the partial() count in the weak-identification F.
+foreach options in "small" "small robust" "small sdofminus(2)" "small robust sdofminus(2)" {
+    capture noisily {
+        sysuse auto, clear
+        quietly ivreg2 price (mpg = weight length) turn headroom, partial(turn) `options'
+        scalar expected_cdf=e(cdf)
+        scalar expected_widstat=e(widstat)
+        quietly civreghdfe price (mpg = weight length) turn headroom, partial(turn) `options'
+        assert reldif(e(cdf),expected_cdf)<1e-8
+        assert reldif(e(widstat),expected_widstat)<1e-8
+    }
+    if _rc test_fail "civreghdfe partial() cdf and widstat as ivreg2 (`options')" "r(`=_rc')"
+    else test_pass "civreghdfe partial() cdf and widstat as ivreg2 (`options')"
+}
+* The redundancy LM statistic carries ivreg2's dofminus() scaling unless clustered.
+foreach options in "dofminus(5)" "robust dofminus(5)" "cluster(rep78) dofminus(5)" {
+    capture noisily {
+        sysuse auto, clear
+        quietly ivreg2 price weight (mpg = length turn trunk), redundant(trunk) `options'
+        scalar expected_redstat=e(redstat)
+        scalar expected_redp=e(redp)
+        quietly civreghdfe price weight (mpg = length turn trunk), redundant(trunk) `options'
+        assert reldif(e(redstat),expected_redstat)<1e-8
+        assert reldif(e(redp),expected_redp)<1e-8
+    }
+    if _rc test_fail "civreghdfe redundant() statistic as ivreg2 (`options')" "r(`=_rc')"
+    else test_pass "civreghdfe redundant() statistic as ivreg2 (`options')"
+}
+* Two-way clustering with an absorbed effect nested in a cluster: the
+* headline first-stage F uses the same nested-FE count as the ffirst table.
+clear
+quietly set obs 600
+set seed 4321
+gen id = ceil(_n/6)
+gen yr = mod(_n,6) + 1
+gen double z1 = rnormal()
+gen double z2 = rnormal()
+gen double a = rnormal()
+gen double x = z1 + .3*z2 + rnormal()
+gen double y = 1 + .5*x + a + rnormal()
+capture noisily {
+    quietly civreghdfe y (x = z1 z2) a, absorb(id) vce(cluster id yr) ffirst
+    scalar expected_F=el(e(first),rownumb(e(first),"F"),1)
+    quietly civreghdfe y (x = z1 z2) a, absorb(id) vce(cluster id yr)
+    assert reldif(e(F_first1),expected_F)<1e-10
+}
+if _rc test_fail "civreghdfe two-way cluster nested FE F_first1 as the ffirst table" "r(`=_rc')"
+else test_pass "civreghdfe two-way cluster nested FE F_first1 as the ffirst table"
 print_summary "civreghdfe_reference_corrections"
     global CTOOLS_TEST_COMPLETE "checks"

@@ -1010,9 +1010,15 @@ static ST_retcode cqreg_restore_units(cqreg_state *s, double shift, int exponent
     long double intercept = 0, variance = 0;
     for (int i = 0; i < K; i++) {
         intercept += t[i] * s->beta[i];
+        if (s->vce_unshifted) {
+            /* V is already in the unshifted basis (cqreg_compute_vce) */
+            cross[i] = s->V[(size_t)i*K+last];
+            continue;
+        }
         for (int j = 0; j < K; j++) cross[i] += s->V[(size_t)i*K+j] * t[j];
         variance += t[i] * cross[i];
     }
+    if (s->vce_unshifted) variance = s->V[(size_t)last*K+last];
     for (int i = 0; i < last; i++) {
         s->beta[i] = (double)scalbnl(s->beta[i], exponent - s->x_exponent[i]);
         for (int j = 0; j < last; j++) {
@@ -1531,10 +1537,12 @@ ST_retcode cqreg_full_regression(const char *args)
         }
     }
 
-    /* The sample must exceed the effective rank, after redundant columns go. */
+    /* The sample must exceed the effective rank, after redundant columns go.
+     * qreg fits such a sample exactly and then cannot compute the VCE
+     * (r(498)); fewer than three observations were refused before. */
     if (N <= K) {
-        ctools_error("cqreg", "insufficient observations");
-        rc = 2001;
+        ctools_error("cqreg", "perfect fit; VCE computation failed");
+        rc = 498;
         goto cleanup;
     }
 

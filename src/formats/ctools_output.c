@@ -123,9 +123,14 @@ static int output_metadata(ctools_output *out)
     if (fd < 0) return -1;
     int rc = 0;
     if (exists) {
+        /* Group and ACL copies are best effort: an unprivileged user may
+         * only chgrp to a group they belong to, and native export, which
+         * recreates the file, keeps the creation defaults in that case. */
         struct stat temp;
-        if (fstat(fd, &temp) || (temp.st_gid != st.st_gid && fchown(fd, -1, st.st_gid))) rc = -1;
-        if (output_copy_acl(out->destination, fd)) rc = -1;
+        if (fstat(fd, &temp)) rc = -1;
+        else if (temp.st_gid != st.st_gid && fchown(fd, -1, st.st_gid) &&
+                 errno != EPERM && errno != EINVAL) rc = -1;
+        if (output_copy_acl(out->destination, fd) && errno != EPERM) rc = -1;
     }
 #ifdef __APPLE__
     if (!exists && out->creation_acl && acl_set_fd_np(fd, out->creation_acl, ACL_TYPE_EXTENDED)) rc = -1;

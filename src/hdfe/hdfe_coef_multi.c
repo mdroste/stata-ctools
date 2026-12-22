@@ -1570,7 +1570,7 @@ static ST_retcode hcm_block_lap(const hcm_system *M, int h, hcm_blocks *P, hcm_u
     if (!P->lap[h])
     {
         if (!over)
-            return 920;
+            return ctools_cancel_requested() ? 1 : 920; /* Break, or no memory */
         *skipped = 1;
         return 0;
     }
@@ -2754,6 +2754,7 @@ typedef struct
     int grouped_rhs; /* the right-hand side by hcm_rhs(), not hdfe_coef_rows_rhs() */
     int direct;      /* Sd and dead hold the factor of S: chosen, or made when the
                         iteration turned out slow (hcm_probe_escalate) */
+    int no_dense;    /* memory ran out for that factor: the diagonal goes on */
     /* the block preconditioner: the context's own (own_blocks) or the kept
      * system's; NULL until an iteration needs it */
     hcm_blocks *blocks;
@@ -2885,6 +2886,8 @@ static int hcm_probe_escalate(void *ctx, ST_double need)
     hcm_system *M = E->X->T ? &E->X->T->M : &E->X->M;
     if (M->m <= HDFE_COEF_MULTI_DENSE_MAX)
     {
+        if (E->X->no_dense)
+            return 0;
         const ST_double pays =
             hcm_sweeps_cost(M, E->X->W.K, need < HCM_PROBE_MOST ? need : HCM_PROBE_MOST);
         const ST_double fixed = hcm_dense_fixed(M);
@@ -3148,9 +3151,24 @@ static HDFE_SolveResult hcm_solve(hcm_context *X, const HDFE_State *S, ST_double
                     if (E.dense)
                     {
                         /* stopped at the end of the probe for the factor of S */
-                        if ((rc = hcm_dense_factor(X)))
+                        rc = hcm_dense_factor(X);
+                        if (rc == 920 && !X->direct)
+                        {
+                            /* the factor is an accelerator: without memory
+                             * for it, the diagonal goes on from where the
+                             * probe stopped, and no later probe tries it */
+                            rc = 0;
+                            X->no_dense = 1;
+                            P.warm = 1;
+                            P.maxiter =
+                                S->maxiter - iterations > 0 ? S->maxiter - iterations : 1;
+                            solve = hdfe_coef_pcg(&P, g, beta, f0, scale, pcg, state, &used);
+                            iterations += used;
+                        }
+                        else if (rc)
                             goto done;
-                        solve = 0;
+                        else
+                            solve = 0;
                     }
                     /* stopped at the end of the probe for blocks with a factor */
                     else if (solve == 430 && probe && used == HCM_PROBE_ITERATIONS && X->blocks &&

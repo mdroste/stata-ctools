@@ -3,7 +3,8 @@
 program define ctools, rclass
     version 14.1
 
-    syntax [, Version ENVironment_check Verbose UPDATE FORCE THReads(string) PERManently]
+    syntax [, Version ENVironment_check Verbose UPDATE FORCE THReads(string) PERManently ///
+        EXact(string)]
 
     if "`permanently'" != "" & `"`threads'"' == "" {
         di as error "option permanently requires threads()"
@@ -16,7 +17,7 @@ program define ctools, rclass
 
     local __ado_version "1.7.0"
     if "`update'" != "" {
-        if "`version'`environment_check'`verbose'`permanently'" != "" | `"`threads'"' != "" {
+        if "`version'`environment_check'`verbose'`permanently'" != "" | `"`threads'`exact'"' != "" {
             di as error "update may only be combined with force"
             exit 198
         }
@@ -162,6 +163,24 @@ program define ctools, rclass
         exit
     }
 
+    if `"`exact'"' != "" {
+        * exact(on): cgenerate computes exp(), ln(), sin() and the like with
+        * the C library's functions, as generate does, for generate's bits;
+        * exact(off), the default: ctools' own kernels, within 2 ulp. The
+        * session global CTOOLS_EXACT holds the setting.
+        local __exact = lower(strtrim(`"`exact'"'))
+        if !inlist("`__exact'", "on", "off") {
+            di as error "exact() must be on or off"
+            exit 198
+        }
+        if "`__exact'" == "on" global CTOOLS_EXACT on
+        else global CTOOLS_EXACT
+        if "`environment_check'" == "" & "`version'" == "" & `"`threads'"' == "" {
+            if "`__exact'" == "on" di as text "cgenerate math: exact (generate's functions and results)"
+            else di as text "cgenerate math: fast (ctools' kernels, within 2 ulp of generate)"
+            exit
+        }
+    }
     if "`environment_check'" != "" | "`version'" != "" | `"`threads'"' != "" {
         * Load the plugin if not already loaded
         _ctools_load
@@ -247,6 +266,8 @@ program define ctools, rclass
         di as text "  OMP_NUM_THREADS" _col(40) as result "`__show_omp'"
         di as text "  OMP_THREAD_LIMIT" _col(40) as result "`__show_omp_limit'"
         di as text "  OpenMP" _col(40) as result "`__openmp'"
+        local __math = cond("$CTOOLS_EXACT" == "on", "exact", "fast")
+        di as text "  cgenerate math (CTOOLS_EXACT)" _col(40) as result "`__math'"
         if "`ctools_threads_session'" == "invalid" {
             di as error "  global CTOOLS_THREADS is invalid; ctools commands will fail until"
             di as error "  you run {cmd:ctools, threads(default)} or set it to an integer from 1 through 256"
@@ -270,6 +291,7 @@ program define ctools, rclass
         return local threads_session "`ctools_threads_session'"
         return local threads_saved "`ctools_threads_saved'"
         return local threads_file `"`ctools_threads_file'"'
+        return local math "`__math'"
         exit
     }
 
@@ -332,6 +354,7 @@ program define ctools, rclass
     di as text "{ul:Utilities}"
     di as text "  {cmd:ctools, environment_check} - Check plugin status and threads"
     di as text "  {cmd:ctools, threads(#)}        - Set threads ({cmd:permanently} saves it)"
+    di as text "  {cmd:ctools, exact(on)}         - cgenerate math as generate's, bit for bit"
     di as text "  {cmd:ctools, update}            - Install the latest GitHub release"
     di as text ""
     di as text "For help: {cmd:help} {it:command}    Source: {browse github.com/mdroste/stata-ctools}"

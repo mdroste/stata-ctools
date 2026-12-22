@@ -39,5 +39,33 @@ capture noisily {
 }
 if _rc test_fail "long keeps geonear's labels, data label, notes and characteristics" "r(`=_rc')"
 else test_pass "long keeps geonear's labels, data label, notes and characteristics"
+* Long form in miles: km distances one ulp apart can round to one miles
+* value; geonear then orders them by identifier, as the sort marker says
+capture noisily {
+    clear
+    set seed 1001
+    set obs 4000
+    generate double d = 0.01 + round(runiform()*0.5, 1e-6) if mod(_n,2)
+    replace d = d[_n-1] * (1 + c(epsdouble)) if !mod(_n,2)
+    * the farther point of each pair takes the lower identifier
+    generate long nid = cond(mod(_n,2), _n + 1, _n - 1)
+    generate double nlat = d
+    generate double nlon = 0
+    drop d
+    tempfile ulp_nb
+    save `ulp_nb'
+    clear
+    set obs 1
+    generate long id = 1
+    generate double lat = 0
+    generate double lon = 0
+    cgeonear id lat lon using `ulp_nb', n(nid nlat nlon) long nearcount(4000) miles
+    assert "`: sortedby'" == "id mi_to_nid nid"
+    generate long o = _n
+    sort id mi_to_nid nid
+    assert o == _n
+}
+if _rc test_fail "PNL-01 long miles ties follow the sort marker" "r(`=_rc')"
+else test_pass "PNL-01 long miles ties follow the sort marker"
 print_summary "cgeonear long metadata"
 global CTOOLS_TEST_COMPLETE "checks"

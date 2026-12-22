@@ -197,4 +197,15 @@ HDFE_SolveResult hdfe_coef_partial_out_plan(const HDFE_State *S, hdfe_coef_plan 
                                             ST_double *data, ST_int N, ST_int K,
                                             hdfe_coef_method method, int *declined);
 
+/*
+ * Effects with heterogeneous slopes (hdfe_coef_slope.inc): whether S, with at
+ * least one slope, one categorical effect and enough rows, is projected on in
+ * coefficient space, and the projection. Status 198 (the level sums would take
+ * too much memory) and 920 leave data as it was or with parts of the effects'
+ * span removed: the iteration on the rows can start from it.
+ */
+int hdfe_coef_slopes_apply(const HDFE_State *S);
+HDFE_SolveResult hdfe_coef_slope_partial_out(const HDFE_State *S, ST_double *data, ST_int N,
+                                             ST_int K);
+
 #endif /* CTOOLS_HDFE_COEF_H */

@@ -833,6 +833,23 @@ ST_retcode compute_bins_by_key(
     rc = compute_bin_statistics(y, x, bin_ids, weights, N, unique_count, NULL,
                                 compute_se, result);
 
+    /* Discrete bins (key is x) sit at the value itself, as binscatter plots
+     * them, not at a weighted mean of copies that can be an ulp off. Every
+     * unique value is a non-empty bin, so bin j is result->bins[j - 1]. */
+    if (rc == CBINSCATTER_OK && key == x && result->num_bins == unique_count) {
+        j = 0;
+        prev_val = SV_missval;
+        for (i = 0; i < N; i++) {
+            ST_double val = key[sort_idx[i]];
+            if (SF_is_missing(val)) continue;
+            if (j == 0 || val != prev_val) {
+                j++;
+                prev_val = val;
+                if (result->bins[j - 1].sum_weights > 0.0) result->bins[j - 1].x_mean = val;
+            }
+        }
+    }
+
     /* Every unique value is a non-empty bin, so these ids are already dense */
     if (bin_ids_out) memcpy(bin_ids_out, bin_ids, (size_t)N * sizeof(ST_int));
 

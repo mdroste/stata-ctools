@@ -59,7 +59,7 @@ program define _cppmlhdfe_impl, eclass
     * Drop whatever an interrupted run left behind
     _ctools_cleanup cppmlhdfe
 
-    syntax varlist(min=1 fv ts) [aw fw pw] [if] [in] [, Absorb(string) VCE(string) FEVCE(string) Verbose(integer 0) ///
+    syntax varlist(min=1 numeric fv ts) [aw fw pw] [if] [in] [, Absorb(string) VCE(string) FEVCE(string) Verbose(integer 0) ///
         TOLerance(real 1e-8) ITERATE(real 10000) THReads(integer 0) ///
         EXPosure(varname) OFFset(varname) ///
         IRLSTOLerance(real 0) IRLSMAXiter(real 10000) ///
@@ -155,7 +155,10 @@ program define _cppmlhdfe_impl, eclass
     local separation : subinstr local separation "ir" "relu", word all
     local allowed fe simplex relu mu
     local invalid : list separation - allowed
-    if "`invalid'" != "" error 198
+    if "`invalid'" != "" {
+        di as error `"separation(`separation') not allowed"'
+        exit 9
+    }
     local fe_option fe
     local do_fe : list fe_option in separation
     local relu_option relu
@@ -192,7 +195,19 @@ program define _cppmlhdfe_impl, eclass
     if "`guess_method'"=="var" local guess_method variable
     if !inlist("`guess_method'","simple","ols","variable") error 198
     local guess_code = cond("`guess_method'"=="simple",0,cond("`guess_method'"=="ols",1,2))
-    if `guess_code'==2 confirm numeric variable `guess_var'
+    * ppmlhdfe's guess(variable) refusals are r(9)
+    if `guess_code'==2 {
+        local guess_var = strtrim(`"`guess_var'"')
+        if `"`guess_var'"' == "" {
+            di as error `"guess() invalid; valid initial value options are "simple", "ols", and "variable <varname>""'
+            exit 9
+        }
+        capture confirm numeric variable `guess_var'
+        if _rc {
+            di as error "guess(variable `guess_var') invalid; variable must exist and be numeric"
+            exit 9
+        }
+    }
     else if "`guess_var'"!="" error 198
     if "`tagsep'`zvarname'" != "" _ctools_newvars `tagsep' `zvarname'
 
@@ -242,7 +257,10 @@ program define _cppmlhdfe_impl, eclass
         local absorb_orig _cons
     }
     else local absorb_orig "`absorb'"
-    if "`d'" != "" & "`d2'" != "" error 198
+    if "`d'" != "" & "`d2'" != "" {
+        di as error "d() syntax error"
+        exit 9
+    }
     if "`d2'" != "" {
         local d _ppmlhdfe_d
     }
@@ -786,6 +804,10 @@ program define _cppmlhdfe_impl, eclass
         gettoken vce_word vce_rest : vce, parse(" ,")
         if substr("`vce_word'", 1, 3) == "ols" | substr("`vce_word'", 1, 2) == "un" | "`vce_word'" == "conventional" {
             local vce_word unadjusted
+            if `weight_type' == 3 {
+                di as error "pweights do not work with vce(unadjusted), use a different vce()"
+                exit 9
+            }
         }
         else if substr("`vce_word'", 1, 1) == "r" local vce_word robust
         local vce `"`vce_word'`vce_rest'"'
@@ -1545,6 +1567,13 @@ program define _cppmlhdfe_impl, eclass
         matrix `Vinv' = syminv(`V_test')
         matrix `Wald' = `b_kept' * `Vinv' * `b_kept''
         if diag0cnt(`Vinv') == 0 local F = `Wald'[1,1] / `df_m'
+        * reghdfe's warning, as ppmlhdfe shows it (with the HDFE verbosity)
+        if !`__bs' & `hdfe_verbose' > -1 {
+            if diag0cnt(`Vinv') {
+                di as text "warning: missing F statistic; dropped variables due to collinearity or too few clusters"
+            }
+            else if missing(`F') di as text "warning: missing F statistic"
+        }
     }
 
     * Without regressors only the constant is posted

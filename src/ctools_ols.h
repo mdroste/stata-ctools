@@ -260,6 +260,12 @@ int ctools_kahan_cross_xb(const ST_double *Z, ST_int N, ST_int L, const ST_doubl
                           const ST_double *b, const ST_double *w, ST_int K, ST_double *xtx,
                           ST_double *xty);
 
+/* The same when X's first same columns are Z's (the columns of B then being
+ * unit vectors): they are read, not formed */
+int ctools_kahan_cross_xb_same(const ST_double *Z, ST_int N, ST_int L, const ST_double *B,
+                               const ST_double *b, const ST_double *w, ST_int K, ST_int same,
+                               ST_double *xtx, ST_double *xty);
+
 /* One block's chain of ctools_kahan_cross() for one pair, continued: (s, c)
  * in sc plus x'y over n rows. A block of CTOOLS_KAHAN_BLOCK rows from
  * sc = (0, 0), the blocks' (s, c) then added with dd_add_d() in order,
@@ -305,8 +311,10 @@ void compute_xtx_xty(
     ST_double *xty          /* Output: (K-1) x 1 */
 );
 
-/* Compute weighted X'WX and X'Wy where W = diag(weights)
- * For aweight/pweight: normalizes weights to sum to N (matches reghdfe.mata line 3598, 3609) */
+/* Compute weighted X'WX and X'Wy where W = diag(weights), compensated as
+ * compute_xtx_xty(). The weights are taken as given (weight_type is not
+ * read): for aweight/pweight pass them normalized to sum to N, as reghdfe
+ * does (reghdfe.mata line 3598) */
 void compute_xtx_xty_weighted(
     const ST_double *data,     /* N x K matrix in column-major order */
     const ST_double *weights,  /* N x 1 weight vector */
@@ -344,7 +352,7 @@ void ctools_inverse_add_constant(const ST_double *inv, ST_int K, const ST_double
 /* Sweep-based generalized inverse for symmetric matrices (matches Mata invsym):
  * pivots on the largest remaining diagonal and zeros a column whose remaining
  * diagonal is not positive, below 1e-9 of its original diagonal, or below 1e-19.
- * Returns 0 on success, -1 on error. */
+ * Returns 0 on success, STATA_ERR_MEMORY or STATA_ERR_INVALID_INPUT on error. */
 ST_int ctools_invsym(const ST_double *A, ST_int K, ST_double *inv, ST_int *rank_out);
 
 /* ctools_invsym with the columns swept in the order 0..K-1, as Mata's

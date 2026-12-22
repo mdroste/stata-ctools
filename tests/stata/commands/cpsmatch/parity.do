@@ -1052,6 +1052,100 @@ capture noisily {
 if _rc test_fail "odds and common: scores of 0 or 1 still bound the support, as psmatch2" "r(`=_rc')"
 else test_pass "odds and common: scores of 0 or 1 still bound the support, as psmatch2"
 
+* odds with kernel, radius and llr other than the Epanechnikov kernel:
+* psmatch2 matches these on the score before odds (only _pscore holds the
+* log odds), so the effect, weights and support equal psmatch2's
+foreach o in "kernel odds" "radius caliper(.1) odds" "llr kerneltype(normal) odds" ///
+    "pscore(ps) kernel odds" "pscore(ps) kernel odds ate" "pscore(ps) kernel odds common" {
+    capture noisily {
+        sysuse auto, clear
+        quietly probit foreign mpg weight
+        quietly predict double ps
+        local rhs = cond(strpos("`o'", "pscore("), "", "mpg weight")
+        quietly psmatch2 foreign `rhs', outcome(price) `o'
+        local ratt = r(att)
+        quietly gen double ref_w = _weight
+        quietly gen double ref_s = _support
+        quietly gen double ref_p = _pscore
+        drop _treated _support _weight _pscore _price
+        capture drop _id _n1 _nn _pdif
+        quietly cpsmatch foreign `rhs', outcome(price) `o'
+        assert reldif(r(att), `ratt') < 1e-7
+        assert reldif(_weight, ref_w) < 1e-7 | (missing(_weight) & missing(ref_w))
+        assert _support == ref_s
+        assert reldif(_pscore, ref_p) < 1e-7 | (missing(_pscore) & missing(ref_p))
+    }
+    if _rc test_fail "odds ignored by `o' matching, as psmatch2" "r(`=_rc')"
+    else test_pass "odds ignored by `o' matching, as psmatch2"
+}
+
+* mahalanobis() with pscore(): psmatch2 neither makes _pscore nor drops rows
+* without a score (the score serves common support alone)
+foreach o in "" "common" "kernel" {
+    capture noisily {
+        sysuse auto, clear
+        set seed 1
+        gen double ps = runiform() if _n > 15
+        quietly psmatch2 foreign, mahalanobis(mpg weight) pscore(ps) outcome(price) `o'
+        local ratt = r(att)
+        quietly gen double ref_w = _weight
+        quietly gen double ref_s = _support
+        drop _treated _support _weight _price
+        capture drop _id _n1 _nn _pdif
+        quietly cpsmatch foreign, mahalanobis(mpg weight) pscore(ps) outcome(price) `o'
+        assert reldif(r(att), `ratt') < 1e-7
+        assert reldif(_weight, ref_w) < 1e-7 | (missing(_weight) & missing(ref_w))
+        assert _support == ref_s
+        capture confirm variable _pscore
+        assert _rc == 111
+    }
+    if _rc test_fail "mahalanobis() pscore() `o': rows without a score stay, as psmatch2" "r(`=_rc')"
+    else test_pass "mahalanobis() pscore() `o': rows without a score stay, as psmatch2"
+}
+
+* psmatch2 clears e(): no score model's or earlier results remain
+capture noisily {
+    sysuse auto, clear
+    quietly cpsmatch foreign mpg weight
+    assert "`e(cmd)'" == ""
+    quietly probit foreign mpg weight
+    quietly predict double ps
+    quietly regress price mpg
+    drop _treated _support _weight _pscore
+    quietly cpsmatch foreign, pscore(ps) outcome(price)
+    assert "`e(cmd)'" == ""
+}
+if _rc test_fail "e() cleared after matching, as psmatch2" "r(`=_rc')"
+else test_pass "e() cleared after matching, as psmatch2"
+
+* radius ate without caliper(): rows with other treatment codes are no
+* targets and keep _weight = _treated as the base (psmatch2)
+foreach o in "radius ate" "radius ate common" "radius" {
+    capture noisily {
+        clear
+        set obs 30
+        gen byte t = mod(_n, 3)
+        gen double ps = _n/31
+        gen y = _n
+        quietly psmatch2 t, pscore(ps) outcome(y) `o'
+        local rse = r(seate)
+        local rsu = r(seatu)
+        local ratt = r(att)
+        quietly gen double ref_w = _weight
+        drop _treated _support _weight _pscore _y
+        quietly cpsmatch t, pscore(ps) outcome(y) `o'
+        local catt = r(att)
+        local cse = r(seate)
+        local csu = r(seatu)
+        assert reldif(_weight, ref_w) < 1e-7 | (missing(_weight) & missing(ref_w))
+        assert reldif(`catt', `ratt') < 1e-7
+        assert reldif(`cse', `rse') < 1e-7 | (`cse' >= . & `rse' >= .)
+        assert reldif(`csu', `rsu') < 1e-7 | (`csu' >= . & `rsu' >= .)
+    }
+    if _rc test_fail "`o' with a third treatment code: weights as psmatch2" "r(`=_rc')"
+    else test_pass "`o' with a third treatment code: weights as psmatch2"
+}
+
 noi print_summary "cpsmatch"
 }
 

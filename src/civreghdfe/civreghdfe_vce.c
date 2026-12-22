@@ -62,6 +62,37 @@ ST_retcode ivvce_compute_sandwich(
     return 0;
 }
 
+/* Largest ratio of the terms' magnitudes to a diagonal element of A'SA with
+   which the meat is taken from S: about four of a double's sixteen digits */
+#define IVVCE_MEAT_CANCEL 1e4
+
+/*
+    V from S as ivvce_compute_sandwich forms it, when S (the moment covariance
+    of the same residuals, weights and clusters) gives the meat (P_Z X)'(..)
+    (P_Z X) = A'SA without loss: returns 1 with V, 0 when a diagonal element
+    of A'SA is small next to its terms (nearly collinear instruments; the
+    caller then sums over the observations) or is not positive, and 920.
+*/
+static ST_retcode ivvce_from_moments(const ST_double *A, const ST_double *S,
+                                     const ST_double *XkX_inv, ST_int K_total, ST_int K_iv,
+                                     ST_double dof_adj, ST_double *V)
+{
+    for (ST_int j = 0; j < K_total; j++) {
+        const ST_double *a = A + (size_t)j * K_iv;
+        ST_double sum = 0.0, size = 0.0;
+        for (ST_int c = 0; c < K_iv; c++) {
+            for (ST_int r = 0; r < K_iv; r++) {
+                const ST_double term = a[r] * S[(size_t)c * K_iv + r] * a[c];
+                sum += term;
+                size += fabs(term);
+            }
+        }
+        if (!(sum > 0.0) || !(size <= IVVCE_MEAT_CANCEL * sum)) return 0;
+    }
+    const ST_retcode rc = ivvce_compute_sandwich(A, S, XkX_inv, K_total, K_iv, dof_adj, V);
+    return rc ? rc : 1;
+}
+
 /*
     P_Z X = Z (Z'Z)^-1 Z'X = Z * temp_kiv_ktotal, N x K_total column-major.
     Returns NULL on allocation failure; the caller frees the result.
@@ -99,12 +130,29 @@ ST_retcode ivvce_compute_twoway(
     const ST_int *cluster2_ids,
     ST_int num_clusters2,
     ST_int df_a, ST_int small,
+    const ST_double *S,
     ST_double *V
 )
 {
     ST_int i;
     ST_retcode rc = 0;
     const size_t KK = (size_t)K_total * K_total;
+
+    /* As ivreg2: the three terms share one small-sample factor,
+       (N_eff-1)/(N_eff-K-df_a) * G/(G-1) with G = min(G1, G2), which equals
+       combining the raw meats first (shat1 + shat2 - shat12) */
+    ST_double df_r = N_eff - K_total - df_a;
+    if (df_r <= 0) df_r = 1;
+    ST_double N_clust = (ST_double)((num_clusters1 < num_clusters2) ? num_clusters1 : num_clusters2);
+    ST_double dof_adj = ((ST_double)(N_eff - 1) / (ST_double)df_r) * (N_clust / (N_clust - 1.0));
+
+    if (!small) dof_adj = 1.0;
+
+    if (S && N_clust > 1) {
+        rc = ivvce_from_moments(temp_kiv_ktotal, S, XkX_inv, K_total, K_iv, dof_adj, V);
+        if (rc) return rc == 1 ? 0 : rc;
+    }
+
     ST_double *PzX = ivvce_project_x(Z, temp_kiv_ktotal, N, K_total, K_iv);
     ST_double *V_sum = (ST_double *)calloc(KK, sizeof(ST_double));
     ST_double *V_term = (ST_double *)calloc(KK, sizeof(ST_double));
@@ -118,16 +166,6 @@ ST_retcode ivvce_compute_twoway(
         rc = 920;
         goto twoway_done;
     }
-
-    /* As ivreg2: the three terms share one small-sample factor,
-       (N_eff-1)/(N_eff-K-df_a) * G/(G-1) with G = min(G1, G2), which equals
-       combining the raw meats first (shat1 + shat2 - shat12) */
-    ST_double df_r = N_eff - K_total - df_a;
-    if (df_r <= 0) df_r = 1;
-    ST_double N_clust = (ST_double)((num_clusters1 < num_clusters2) ? num_clusters1 : num_clusters2);
-    ST_double dof_adj = ((ST_double)(N_eff - 1) / (ST_double)df_r) * (N_clust / (N_clust - 1.0));
-
-    if (!small) dof_adj = 1.0;
 
     ctools_vce_data d;
     d.X_eff = PzX;
@@ -144,6 +182,7 @@ ST_retcode ivvce_compute_twoway(
         ST_int term_clusters = num_pairs;
         if (term < 2) {
             const ST_int *src = term == 0 ? cluster1_ids : cluster2_ids;
+            #pragma omp parallel for schedule(static) if(N > 200000)
             for (i = 0; i < N; i++) ids[i] = src[i] - 1;  /* 1-based on input */
             term_ids = ids;
             term_clusters = term == 0 ? num_clusters1 : num_clusters2;
@@ -198,11 +237,13 @@ ST_retcode ivvce_compute_full(
     ST_int df_a,
     ST_int nested_adj,
     ST_int dofminus, ST_int small,
+    const ST_double *S,
     ST_double *V
 )
 {
     ST_int i;
     ST_retcode rc = 0;
+    const int clustered = vce_type == CIVREGHDFE_VCE_CLUSTER && cluster_ids && num_clusters > 0;
 
     /* Residual sum of squares, sum (w * e) * e, over fixed blocks of rows
        added in a fixed order. (An OpenMP reduction adds its threads' partial
@@ -225,30 +266,38 @@ ST_retcode ivvce_compute_full(
         return 0;
     }
 
-    ST_double *PzX = ivvce_project_x(Z, temp_kiv_ktotal, N, K_total, K_iv);
-    if (!PzX) return 920;
-
-    if (vce_type == CIVREGHDFE_VCE_CLUSTER && cluster_ids && num_clusters > 0) {
-        /* Clustered VCE — delegate to shared VCE engine */
-        /* Convert 1-based cluster IDs to 0-based for shared function */
-        ST_int *cluster_ids_0 = (ST_int *)malloc(N * sizeof(ST_int));
-        if (!cluster_ids_0) {
-            free(PzX);
-            return 920;
-        }
-        for (i = 0; i < N; i++) {
-            cluster_ids_0[i] = cluster_ids[i] - 1;
-        }
-
-        /* DOF adjustment */
+    ST_double dof_adj = (ST_double)(N_eff - dofminus) / (ST_double)df_r;
+    if (clustered) {
         ST_int effective_df_a = df_a;
         if (df_a == 0 && nested_adj == 1) effective_df_a = 1;
         ST_double denom = (ST_double)(N_eff - K_total - effective_df_a);
         if (denom <= 0) denom = 1.0;
         ST_double G = (ST_double)num_clusters;
-        ST_double dof_adj = ((ST_double)(N_eff - 1) / denom) * (G / (G - 1.0));
+        dof_adj = ((ST_double)(N_eff - 1) / denom) * (G / (G - 1.0));
+    }
+    if (!small) dof_adj = 1.0;
 
-        if (!small) dof_adj = 1.0;
+    if (S && (!clustered || num_clusters > 1)) {
+        rc = ivvce_from_moments(temp_kiv_ktotal, S, XkX_inv, K_total, K_iv, dof_adj, V);
+        if (rc) return rc == 1 ? 0 : rc;
+    }
+
+    ST_double *PzX = ivvce_project_x(Z, temp_kiv_ktotal, N, K_total, K_iv);
+    if (!PzX) return 920;
+
+    if (clustered) {
+        /* Clustered VCE — delegate to shared VCE engine */
+        /* Convert 1-based cluster IDs to 0-based for shared function */
+        ST_int *cluster_ids_0 = (ST_int *)malloc((size_t)N * sizeof(ST_int));
+        if (!cluster_ids_0) {
+            free(PzX);
+            return 920;
+        }
+        #pragma omp parallel for schedule(static) if(N > 200000)
+        for (i = 0; i < N; i++) {
+            cluster_ids_0[i] = cluster_ids[i] - 1;
+        }
+
         ctools_vce_data d;
         d.X_eff = PzX;
         d.D = XkX_inv;
@@ -264,9 +313,6 @@ ST_retcode ivvce_compute_full(
 
     } else {
         /* Standard HC robust — delegate to shared VCE engine */
-        ST_double dof_adj = (ST_double)(N_eff - dofminus) / (ST_double)df_r;
-
-        if (!small) dof_adj = 1.0;
         ctools_vce_data d;
         d.X_eff = PzX;
         d.D = XkX_inv;

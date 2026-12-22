@@ -1143,11 +1143,32 @@ static ST_retcode do_iv_regression(void)
         }
     }
     const ST_int cl_pos[2] = {var_cluster_idx, var_cluster2_idx};
+    /* Likewise a regressor or instrument on the factor variable of an
+     * earlier one (__civreghdfe_fvsrc, its position): fv_share[c] > 0 for
+     * column c, which gets its indicator from that column below */
+    const ST_int n_fv = var_fe_start_idx - 1;
+    ST_int *fv_share = (ST_int *)calloc((size_t)(n_fv > 0 ? n_fv : 0) + 1, sizeof(ST_int));
+    if (!fv_share) {
+        free(var_indices);
+        SF_error("civreghdfe: Memory allocation failed\n");
+        return 920;
+    }
+    ST_double has_fv = 0;
+    const int fv_sources = n_fv > 1 && SF_scal_use("__civreghdfe_fvspec", &has_fv) == 0 && has_fv == 1 &&
+                           SF_col("__civreghdfe_fvsrc") == n_fv;
+    for (ST_int c = 2; c <= n_fv && fv_sources; c++) {
+        ST_double src = 0;
+        if (SF_mat_el("__civreghdfe_fvsrc", 1, c, &src) == 0 && src >= 1 && src < c && src == floor(src)) {
+            fv_share[c] = (ST_int)src;
+            n_cl_fe++;
+        }
+    }
 #define CIV_DUP_CLUSTER(i) (((i) == cl_pos[0] && cl_fe[0]) || ((i) == cl_pos[1] && cl_fe[1]))
+#define CIV_SHARES(i) (CIV_DUP_CLUSTER(i) || ((i) <= n_fv && fv_share[i] > 0))
     if (n_cl_fe) {
         ST_int out = 0;
         for (ST_int i = 0; i < total_vars; i++)
-            if (!CIV_DUP_CLUSTER(i)) var_indices[out++] = var_indices[i];
+            if (!CIV_SHARES(i)) var_indices[out++] = var_indices[i];
     }
 
     /* Load all variables in parallel with if/in filtering */
@@ -1169,13 +1190,14 @@ static ST_retcode do_iv_regression(void)
     t_load = ctools_timer_seconds() - t_load_start;
 
     if (load_rc != STATA_OK) {
+        free(fv_share);
         ctools_filtered_data_free(&filtered);
         SF_error("civreghdfe: Parallel data load failed\n");
         return ctools_stata_rc(load_rc);
     }
     if (marker_all == 2) {
         ST_retcode filled_rc = ctools_scal_save("__civreghdfe_marker_filled", 1.0);
-        if (filled_rc) { ctools_filtered_data_free(&filtered); return filled_rc; }
+        if (filled_rc) { free(fv_share); ctools_filtered_data_free(&filtered); return filled_rc; }
     }
 
     /* The loaded columns in the wrapper's layout again: a cluster dimension
@@ -1184,16 +1206,17 @@ static ST_retcode do_iv_regression(void)
         stata_variable *full =
             (stata_variable *)ctools_safe_cacheline_alloc2((size_t)total_vars, sizeof(stata_variable));
         if (!full) {
+            free(fv_share);
             ctools_filtered_data_free(&filtered);
             SF_error("civreghdfe: Memory allocation failed\n");
             return 920;
         }
         ST_int from = 0;
         for (ST_int i = 0; i < total_vars; i++) {
-            if (CIV_DUP_CLUSTER(i)) {
+            if (CIV_SHARES(i)) {
                 const ST_int g = (i == cl_pos[0] && cl_fe[0]) ? cl_fe[0] : cl_fe[1];
                 /* the effects come before the cluster variables */
-                full[i] = full[var_fe_start_idx + g - 1];
+                full[i] = i <= n_fv ? full[fv_share[i]] : full[var_fe_start_idx + g - 1];
                 full[i].buffer_storage = CTOOLS_BUFFER_BORROWED;
                 full[i].string_storage = CTOOLS_STRINGS_BORROWED;
                 full[i]._arena = NULL;
@@ -1205,7 +1228,9 @@ static ST_retcode do_iv_regression(void)
         filtered.data.vars = full;
         filtered.data.nvars = (size_t)total_vars;
     }
+#undef CIV_SHARES
 #undef CIV_DUP_CLUSTER
+    free(fv_share);
 
     /* Start extraction timer */
     double t_extract_start = ctools_timer_seconds();
@@ -1343,7 +1368,9 @@ static ST_retcode do_iv_regression(void)
         ST_double use_fv = 0;
         const ST_int n_x = var_fe_start_idx - 1;
         if (SF_scal_use("__civreghdfe_fvspec", &use_fv) == 0 && use_fv == 1 && n_x > 0) {
-            for (ST_int c = 1; c <= n_x; c++) {
+            /* from the last column: the ones that share a column are after
+               its owner, whose values they need, and get their own */
+            for (ST_int c = n_x; c >= 1; c--) {
                 ST_double level = -1;
                 if (SF_mat_el("__civreghdfe_fvlev", 1, c, &level) != 0 ||
                     !(level >= -1 && level == floor(level))) {
@@ -1352,10 +1379,22 @@ static ST_retcode do_iv_regression(void)
                     goto iv_cleanup;
                 }
                 if (level < 0) continue;
-                ST_double *col = filtered.data.vars[c].data.dbl;
+                stata_variable *var = &filtered.data.vars[c];
+                const ST_double *raw = var->data.dbl;
+                if (var->buffer_storage == CTOOLS_BUFFER_BORROWED) {
+                    ST_double *own = (ST_double *)ctools_safe_cacheline_alloc2((size_t)N_total, sizeof(ST_double));
+                    if (!own) {
+                        SF_error("civreghdfe: Memory allocation failed\n");
+                        iv_rc = 920;
+                        goto iv_cleanup;
+                    }
+                    var->data.dbl = own;
+                    var->buffer_storage = CTOOLS_BUFFER_ALIGNED;
+                }
+                ST_double *col = var->data.dbl;
                 ST_int r;
                 #pragma omp parallel for schedule(static) if (N_total > 100000)
-                for (r = 0; r < N_total; r++) col[r] = col[r] == level ? 1.0 : 0.0;
+                for (r = 0; r < N_total; r++) col[r] = raw[r] == level ? 1.0 : 0.0;
             }
             if ((iv_rc = ctools_scal_save("__civreghdfe_fvdone", 1.0))) goto iv_cleanup;
         }
@@ -3027,7 +3066,7 @@ static ST_retcode do_iv_regression(void)
         est_method, kclass_user, fuller_alpha, &lambda,
         kernel_type, bw, kiefer,
         ts_mode > 0 ? &ts_info : NULL,
-        (G > 0) ? (df_a_for_vce > 0 ? df_a_for_vce : 1) + sdof_extra : sdofminus_opt, center,
+        (G > 0) ? (df_a_for_vce > 0 ? df_a_for_vce : 1) + sdof_extra : sdof_extra, center,
         &test_cols,
         n_abs_x_exog + n_abs_x_endog, n_abs_x_exog + n_abs_z_excl, n_abs_exog_all,
         dofminus_vce, small, b0, K_excl_dropped, &xb.ex

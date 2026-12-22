@@ -2154,15 +2154,19 @@ ST_retcode cpsmatch_main(const char *args)
     /* psmatch2's radius without a caliper is uniform-kernel matching with a
      * missing bandwidth: every target spreads its weight over all _N
      * observations, so on support every _weight gains (number of targets)
-     * / _N (the ado file passes radall with an unreachable radius) */
+     * / _N (the ado file passes radall with an unreachable radius). The
+     * targets are the supported treated (with ate, also the controls);
+     * rows with other codes are no target and keep _weight = _treated as
+     * the base, where ate zeroes only the treated */
     if (opts.radius_all) {
         size_t n_targets = 0;
         for (size_t i = 0; i < n_rows; i++)
-            if (out.support[i] == 1.0 && (arm[i] == 1.0 || opts.ate)) n_targets++;
+            if (out.support[i] == 1.0 && (arm[i] == 1.0 || (opts.ate && arm[i] == 0.0)))
+                n_targets++;
         const double share = (double)n_targets / (double)SF_nobs();
         for (size_t i = 0; i < n_rows; i++) {
             if (out.support[i] != 1.0) continue;
-            double w = psm_add(opts.ate ? 0.0 : arm[i], share);
+            double w = psm_add((opts.ate && arm[i] == 1.0) ? 0.0 : arm[i], share);
             out.weight[i] = w == 0.0 ? SV_missval : w;
         }
     }

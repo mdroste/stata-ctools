@@ -384,6 +384,10 @@ hdfe_lap *hdfe_lap_factor_limited(ST_int n, ST_int m, ST_int *eu, ST_int *ev, ST
     ST_int ncol = 0;
     for (ST_int step = 0; step < n; step++)
     {
+        /* serial and up to seconds long: Break gives NULL, as no memory does
+         * (callers tell the two apart by ctools_cancel_requested()) */
+        if ((step & 1023) == 1023 && ctools_cancel_requested())
+            goto fail;
         const ST_int i = hcl_pop(&q);
         if (i < 0)
             break;

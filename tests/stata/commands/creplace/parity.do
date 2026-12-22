@@ -232,5 +232,39 @@ if c(stata_version) >= 18 {
     frame drop _cr_alias_source
 }
 
+* Accelerated writes mark the data changed, as replace does (float/str at 500k, double at 1M).
+forvalues k = 1/4 {
+    local n = cond(`k' == 4, 1000000, 600000)
+    if `k' == 1 local spec "y = y * 3"
+    if `k' == 2 local spec "y = 5 if y == 1"
+    if `k' == 3 local spec `"s = "bcd""'
+    if `k' == 4 local spec "d = d + 1"
+    local kind : word `k' of float float_if str double
+    clear
+    quietly set obs `n'
+    quietly gen y = 1
+    quietly gen str3 s = "abc"
+    quietly gen double d = _n
+    tempfile _cr_saved
+    quietly save `"`_cr_saved'"'
+    assert c(changed) == 0
+    capture noisily {
+        creplace `spec'
+        assert c(changed) == 1
+        capture use `"`_cr_saved'"'
+        assert _rc == 4
+    }
+    if _rc test_fail "c(changed) set after accelerated creplace (`kind')" "r(`=_rc')"
+    else test_pass "c(changed) set after accelerated creplace (`kind')"
+    quietly use `"`_cr_saved'"', clear
+    capture noisily {
+        creplace y = y if y == 1
+        assert c(changed) == 0
+    }
+    if _rc test_fail "c(changed) unset when accelerated creplace changes nothing (`kind')" "r(`=_rc')"
+    else test_pass "c(changed) unset when accelerated creplace changes nothing (`kind')"
+}
+clear
+
 print_summary "creplace parity"
 global CTOOLS_TEST_COMPLETE "checks"

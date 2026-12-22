@@ -18,7 +18,9 @@ int cio_metadata_cb(readstat_metadata_t *m, void *ctx)
         d->error = 103;
         return READSTAT_HANDLER_ABORT;
     }
-    if (d->nvar > limit)
+    /* With a namelist only the selected variables count (checked after the
+     * read, as native creates only those). */
+    if (d->nvar > limit && !d->select)
     {
         d->error = 900;
         return READSTAT_HANDLER_ABORT;
@@ -1009,6 +1011,13 @@ static int cio_scan_once(cio_dataset *dataset, const char *kind, int fast)
     if (err == READSTAT_OK && (!strcmp(kind, "sas") || !strcmp(kind, "spss")))
     {
         int rc = cio_select_finish(dataset);
+        if (!rc && dataset->select && dataset->nvar > (dataset->maxvar > 0 ? dataset->maxvar : 32767))
+        {
+            SF_error("no room to add more variables\n    Up to the current maxvar variables are "
+                     "allowed, although you could reset the\n    maximum using set maxvar; see "
+                     "help memory.\n");
+            rc = 900;
+        }
         if (rc)
         {
             cio_dataset_free(dataset);

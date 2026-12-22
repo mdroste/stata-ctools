@@ -75,5 +75,21 @@ capture noisily {
 if _rc test_fail "link handles embedded quotes, numeric equality and missing blocks" "r(`=_rc')"
 else test_pass "link handles embedded quotes, numeric equality and missing blocks"
 
+* link with string ids has no numeric column for the strL stand-in
+capture noisily {
+    clear
+    set obs 2
+    gen str3 uid = "u" + string(_n)
+    gen strL name = "a"*3000 + string(_n)
+    tempfile usingdata
+    save `usingdata'
+    rename uid mid
+    cfuzzyjoin link name using `usingdata', idmaster(mid) idusing(uid) gen(s)
+    assert _N==2 & mid==uid & s==1
+    assert Uname==name & strlen(name)==3001
+}
+if _rc test_fail "link with string ids reads strL text over 2045 bytes" "r(`=_rc')"
+else test_pass "link with string ids reads strL text over 2045 bytes"
+
 print_summary "long grouping and linkage"
 global CTOOLS_TEST_COMPLETE "checks"

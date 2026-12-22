@@ -367,7 +367,7 @@ ST_retcode creplace_main(const char *args)
                 ce_scratch_free(&scratch[w]);
             return 920;
         }
-    const ce_rows context = {NULL, 0, nobs, NULL, NULL, NULL};
+    const ce_rows context = {NULL, 0, nobs, NULL, NULL, NULL, NULL};
 #pragma omp parallel num_threads(workers) reduction(+ : changes, missing) reduction(max : error)
     {
         ce_scratch *slots = &scratch[cr_thread()];
@@ -474,7 +474,12 @@ ST_retcode creplace_main(const char *args)
     for (int w = 0; w < workers; w++)
         ce_scratch_free(&scratch[w]);
     if (error)
-        return error; /* Never retry native after any write. */
+    {
+        /* Never retry native after any write. Rows may already hold new
+         * values, so the ado marks the data changed before it exits. */
+        SF_macro_save("___cr_partial", "1");
+        return error;
+    }
     char text[32];
     snprintf(text, sizeof(text), "%lld", changes);
     int rc;

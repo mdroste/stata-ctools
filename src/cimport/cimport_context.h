@@ -125,6 +125,9 @@ typedef struct CImportContext {
     size_t file_size;
     char *mmap_data;      /* Original mmap pointer (for munmap) */
     size_t mmap_size;     /* Original mmap size (for munmap) */
+    /* The mapped file's identity when mapped: the load re-checks it. */
+    long long source_size, source_mtime;
+    unsigned long long source_ino;
     char *filename;
     CImportColumnInfo *columns;
     int num_columns;

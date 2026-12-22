@@ -105,10 +105,8 @@ static inline int cio_all_ascii(const char *s, size_t n)
         any |= (unsigned char)s[i];
     return !(any & 0x80);
 }
-static inline size_t cio_iconv(iconv_t c, char **in, size_t *inleft, char **out, size_t *outleft)
+static inline size_t cio_iconv_step(iconv_t c, char **in, size_t *inleft, char **out, size_t *outleft)
 {
-    if (!in || !*in)
-        return 0;
     if (*inleft > INT_MAX)
     {
         errno = E2BIG;
@@ -223,6 +221,46 @@ static inline size_t cio_iconv(iconv_t c, char **in, size_t *inleft, char **out,
         return (size_t)-1;
     }
     return 0;
+}
+/* The Windows converters count in int, so input over CIO_ICONV_CHUNK bytes
+   is converted in pieces. A piece of a single-byte code page may end
+   anywhere; a UTF-16 piece ends on a whole unit that is not a high
+   surrogate; any other piece ends after a '\n' byte, which no supported
+   multibyte code page uses inside a character. With no '\n' in the window
+   the call fails with E2BIG, as it did for all input over INT_MAX. */
+#define CIO_ICONV_CHUNK ((size_t)256 << 20)
+static inline size_t cio_iconv(iconv_t c, char **in, size_t *inleft, char **out, size_t *outleft)
+{
+    if (!in || !*in)
+        return 0;
+    while (*inleft > CIO_ICONV_CHUNK)
+    {
+        size_t take = CIO_ICONV_CHUNK;
+        CPINFO info;
+        if (c->source == 1200 || c->source == 1201)
+        {
+            const unsigned char *u = (const unsigned char *)*in + take - 2;
+            unsigned high = c->source == 1200 ? u[1] : u[0];
+            if (high >= 0xd8 && high <= 0xdb)
+                take -= 2;
+        }
+        else if (!GetCPInfo(c->source, &info) || info.MaxCharSize != 1)
+        {
+            while (take && (*in)[take - 1] != '\n')
+                take--;
+            if (!take)
+            {
+                errno = E2BIG;
+                return (size_t)-1;
+            }
+        }
+        size_t piece = take, rest = *inleft - take;
+        size_t r = cio_iconv_step(c, in, &piece, out, outleft);
+        *inleft = rest + piece;
+        if (r == (size_t)-1)
+            return r;
+    }
+    return cio_iconv_step(c, in, inleft, out, outleft);
 }
 #define iconv_open cio_iconv_open
 #define iconv_close cio_iconv_close

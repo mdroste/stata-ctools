@@ -469,9 +469,15 @@ static stata_retcode keys_fill(const cegen_job *job, size_t n, double *out)
     const size_t k = job->nlist;
     if (k < 2 || k > n)
         return STATA_ERR_INVALID_INPUT;
-    /* An integer type that cannot hold a value is promoted by the ado, so
-     * only float rounds the running values */
-    const int round_out = job->type == CEGEN_T_FLOAT;
+    /* An integer type that cannot hold a value is promoted by the ado. A
+     * fractional pattern value makes egen's replace widen byte and int to
+     * float (long to double), so the running values round to float then */
+    int fractional = 0;
+    for (size_t i = 0; i < k; i++)
+        fractional |= job->list[i] != trunc(job->list[i]);
+    const int round_out =
+        job->type == CEGEN_T_FLOAT ||
+        (fractional && (job->type == CEGEN_T_BYTE || job->type == CEGEN_T_INT));
     const int round_step = job->xfloat;
     double *step = (double *)ctools_safe_malloc2(n, sizeof(double));
     if (!step)

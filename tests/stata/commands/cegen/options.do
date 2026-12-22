@@ -275,6 +275,11 @@ _cegen_cmp extra : int NEW = group(id)
 _cegen_cmp extra : float NEW = group(id)
 _cegen_cmp extra : byte NEW = anycount(il bl), values(100)
 _cegen_cmp extra : int NEW = fill(0.5 1)
+* a fractional pattern widens byte and int to float, where egen's running
+* values round
+_cegen_cmp extra : byte NEW = fill(0.1 0.2)
+_cegen_cmp extra : int NEW = fill(0.3 0.7 1.3)
+_cegen_cmp extra : long NEW = fill(0.1 0.2)
 _cegen_cmp extra : long NEW = fill(2147483000 2147483300)
 _cegen_cmp extra : byte NEW = cut(il), group(5)
 _cegen_cmp extra : byte NEW = pctile(il), p(90)
@@ -367,6 +372,38 @@ _cegen_xall "concat(_all), punct(-)"
 _cegen_xall "rowmax(*)" fails
 restore
 
+* egen fallbacks get the user's variables, not cegen's tempvars: a result
+* over 2,045 bytes from non-integer numbers (string copies), and an if
+* (the touse marker)
+preserve
+clear
+set obs 2
+forvalues i = 1/400 {
+    gen double v`i' = `i' + .5
+}
+_cegen_xall "concat(_all), punct(-)"
+_cegen_xall "concat(*), punct(-) format(%9.3f)"
+clear
+set obs 4
+forvalues i = 1/300 {
+    gen str8 s`i' = cond(_n <= 2, "abcdefg", "")
+}
+capture drop e_out c_out
+capture cegen str5 c_out = rowfirst(_all) if s1 != ""
+local rc_c = _rc
+capture egen str5 e_out = rowfirst(s1-s300) if s1 != ""
+local rc_e = _rc
+if `rc_e' | `rc_c' test_fail "cegen_extra str5 rowfirst(_all) if" "rc egen=`rc_e' cegen=`rc_c'"
+else {
+    capture assert e_out == c_out
+    if _rc test_fail "cegen_extra str5 rowfirst(_all) if" "values differ"
+    else test_pass "cegen_extra str5 rowfirst(_all) if"
+}
+capture drop e_out c_out
+gen byte k = _n
+_cegen_xall "concat(_all) if k < 3, punct(-)"
+restore
+
 * version control
 _cegen_cmp extra : NEW = group(name h), label truncate(3)
 version 16: _cegen_cmp extra : NEW = group(name h), label
@@ -424,6 +461,9 @@ foreach spec in "mean(y)" "total(y), missing" "count(y)" "median(y)" "rank(y)" "
     local f = cond("`spec'" == "cut(y), group(3)", "fails", "")
     _cegen_cmp extra `f' : NEW = `fn' if h == 99 `opts'
 }
+* group(), label attaches no value label when no group was labeled
+_cegen_cmp extra : NEW = group(g) if h == 99, label
+_cegen_cmp extra : NEW = group(), label
 
 * one and two observations
 foreach n in 1 2 {

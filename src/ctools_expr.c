@@ -2,6 +2,8 @@
  * Parsing runs on the calling thread (it reads bound scalars and variable
  * types); ce_eval_tile may run on any worker with its own ce_scratch. */
 #include "ctools_expr.h"
+#include "ctools_fastmath.h"
+#include "ctools_stata_rng.h"
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,11 +51,22 @@ static int ce_add_node(ce_parser *p, int op, int a, int b, double value)
     node->value = value;
     node->is_str = op >= CE_SCONST && op <= CE_SCOND;
     if (op == CE_SUM)
+    {
         node->has_sum = 1;
+        node->has_rand = p->nodes[a].has_rand;
+    }
+    else if (op == CE_RAND)
+        node->has_rand = 1; /* its arguments have neither sum() nor draws */
     else if (op == CE_LAG || op == CE_SLAG)
+    {
         node->has_sum = p->nodes[b].has_sum; /* a is a variable, b the index */
+        node->has_rand = p->nodes[b].has_rand;
+    }
     else if (op > CE_N && op != CE_SVAR && op != CE_SCONST)
+    {
         node->has_sum = p->nodes[a].has_sum | p->nodes[b].has_sum;
+        node->has_rand = p->nodes[a].has_rand | p->nodes[b].has_rand;
+    }
     if (op == CE_ROW || op == CE_N || op == CE_LAG || op == CE_SLAG || op == CE_SUM)
         p->uses_rows = 1;
     if (node->is_str)
@@ -68,6 +81,7 @@ static int ce_set3(ce_parser *p, int n, int c, int d)
     p->nodes[n].c = c;
     p->nodes[n].d = d;
     p->nodes[n].has_sum |= p->nodes[c].has_sum | (d >= 0 ? p->nodes[d].has_sum : 0);
+    p->nodes[n].has_rand |= p->nodes[c].has_rand | (d >= 0 ? p->nodes[d].has_rand : 0);
     return n;
 }
 
@@ -97,15 +111,34 @@ static int ce_lookup(const char *list, const char *name, size_t len)
 
 static int ce_expression(ce_parser *p, int level);
 
+/* Stata evaluates a function's arguments last to first (operators left to
+ * right), so the random-number calls of arguments starts[i]..starts[i + 1]
+ * draw in reverse order of the arguments. Renumber them so. */
+static void ce_reverse_draws(ce_parser *p, const int *starts, int count)
+{
+    int order[CE_MAX_RANDS], n = 0;
+    if (starts[count] - starts[0] < 2)
+        return;
+    for (int i = count - 1; i >= 0; i--)
+        for (int k = starts[i]; k < starts[i + 1]; k++)
+            order[n++] = p->rands[k];
+    for (int k = 0; k < n; k++)
+    {
+        p->rands[starts[0] + k] = order[k];
+        p->nodes[order[k]].value = starts[0] + k;
+    }
+}
+
 /* Parse "(arg, arg, ...)" after a function name; returns the count. */
 static int ce_arguments(ce_parser *p, int *args, int max)
 {
-    int count = 0;
+    int count = 0, starts[65];
     p->p++; /* opening parenthesis */
     do
     {
-        if (count == max)
+        if (count == max || count == 64)
             return ce_fail(p);
+        starts[count] = p->nrand;
         args[count++] = ce_expression(p, 0);
         ce_space(p);
         if (*p->p != ',')
@@ -115,23 +148,128 @@ static int ce_arguments(ce_parser *p, int *args, int max)
     if (p->failed || *p->p != ')')
         return ce_fail(p);
     p->p++;
+    starts[count] = p->nrand;
+    ce_reverse_draws(p, starts, count);
     return count;
 }
 
-/* exp, ln, log10, logit, invlogit and powers other than integer constants up
- * to 64 call the C library's exp and log. They agree with Stata bit for bit
- * on macOS arm64 (tests/stata/commands/cgenerate/numerics.do); other
- * platforms' C libraries have not been compared with Stata, so there these
- * expressions run native generate. */
-#if defined(__APPLE__) && defined(__aarch64__)
-#define CE_LIBM_VERIFIED 1
+/* exp, ln, log10, logit, invlogit, powers other than integer constants up
+ * to 64, the trigonometric and hyperbolic functions, ln1p, ln1m, expm1,
+ * invcloglog, rnormal(), rexponential() and rlogistic() call the C library
+ * functions Stata calls (ctools_stata_math.h): on macOS the system library
+ * (checked against Stata on arm64 and on x86_64 under Rosetta 2), on Linux
+ * and Windows the functions Stata's executable imports, found at run time.
+ * Where one is not found, the expression is outside the grammar and runs
+ * native generate. A test build may define CE_LIBM_VERIFIED (0 or 1) to
+ * decide for every platform. */
+static int ce_libm(unsigned mask)
+{
+    if (!mask)
+        return 1;
+#ifdef CE_LIBM_VERIFIED
+    return CE_LIBM_VERIFIED;
 #else
-#define CE_LIBM_VERIFIED 0
+    return ctools_stata_math_have(mask);
 #endif
+}
+
+static unsigned ce_op_libm(int op);
+
+/* A function of the generate grammar: fast mode has its own kernels for
+ * all but powers and invcloglog(), which stay exact (ctools_fastmath.h). */
+static int ce_math(const ce_parser *p, int op)
+{
+    return (p->fast && op != CE_POW && op != CE_INVCLOGLOG) || ce_libm(ce_op_libm(op));
+}
 
 static int ce_name_is(const char *name, size_t len, const char *want)
 {
     return strlen(want) == len && !memcmp(want, name, len);
+}
+
+/* The random-number functions: -2 when name is none of them. Each call is a
+ * node of its own, never shared, numbered in the order Stata draws within
+ * an observation (ce_reverse_draws). Arguments may not draw or contain
+ * sum(). rnormal(),
+ * rexponential() and rlogistic() call the C library (ctools_stata_rng.h). */
+static int ce_random(ce_parser *p, const char *name, size_t len)
+{
+    static const struct
+    {
+        const char *name;
+        int kinds[3]; /* by argument count; -1: not allowed */
+    } fn[] = {
+        {"runiform", {CTOOLS_SRNG_UNIFORM, -1, CTOOLS_SRNG_UNIFORM2}},
+        {"runiformint", {-1, -1, CTOOLS_SRNG_UNIFORMINT}},
+        {"rnormal", {CTOOLS_SRNG_NORMAL, CTOOLS_SRNG_NORMAL1, CTOOLS_SRNG_NORMAL2}},
+        {"rexponential", {-1, CTOOLS_SRNG_EXPONENTIAL, -1}},
+        {"rlogistic", {CTOOLS_SRNG_LOGISTIC, CTOOLS_SRNG_LOGISTIC1, CTOOLS_SRNG_LOGISTIC2}},
+    };
+    size_t f = 0;
+    while (f < sizeof(fn) / sizeof(*fn) && !ce_name_is(name, len, fn[f].name))
+        f++;
+    if (f == sizeof(fn) / sizeof(*fn))
+        return -2;
+    static const unsigned libm[] = {0, 0, CTOOLS_M_LOG | CTOOLS_M_EXPM1, CTOOLS_M_LOG, CTOOLS_M_LOG};
+    if (!ce_libm(libm[f]))
+        return ce_fail(p);
+    int args[3] = {0, 0, 0}, count = 0;
+    const char *open = p->p + 1;
+    while (isspace((unsigned char)*open))
+        open++;
+    if (*open == ')')
+        p->p = open + 1;
+    else
+        count = ce_arguments(p, args, 3);
+    if (p->failed || count > 2 || fn[f].kinds[count] < 0 || p->nrand == CE_MAX_RANDS)
+        return ce_fail(p);
+    for (int i = 0; i < count; i++)
+        if (ce_is_str(p, args[i]) || p->nodes[args[i]].has_sum || p->nodes[args[i]].has_rand)
+            return ce_fail(p);
+    int n = ce_add_node(p, CE_RAND, args[0], count > 1 ? args[1] : args[0], p->nrand);
+    if (p->failed)
+        return 0;
+    p->nodes[n].c = fn[f].kinds[count];
+    p->nodes[n].d = count;
+    p->rands[p->nrand++] = n;
+    return n;
+}
+
+/* The C library functions an operation calls. */
+static unsigned ce_op_libm(int op)
+{
+    switch (op)
+    {
+    case CE_EXP:
+    case CE_INVLOGIT:
+    case CE_INVCLOGLOG:
+        return CTOOLS_M_EXP;
+    case CE_LN:
+    case CE_LOG10:
+    case CE_LOGIT:
+        return CTOOLS_M_LOG;
+    case CE_POW:
+        return CTOOLS_M_EXP | CTOOLS_M_LOG;
+    case CE_SIN:
+        return CTOOLS_M_SIN;
+    case CE_COS:
+        return CTOOLS_M_COS;
+    case CE_ATAN:
+        return CTOOLS_M_ATAN;
+    case CE_ATAN2:
+        return CTOOLS_M_ATAN2;
+    case CE_SINH:
+        return CTOOLS_M_SINH;
+    case CE_COSH:
+        return CTOOLS_M_COSH;
+    case CE_LN1P:
+    case CE_LN1M:
+        return CTOOLS_M_LOG1P;
+    case CE_EXPM1:
+        return CTOOLS_M_EXPM1;
+    default:
+        return 0;
+    }
 }
 
 static int ce_function(ce_parser *p, const char *name, size_t len)
@@ -144,6 +282,10 @@ static int ce_function(ce_parser *p, const char *name, size_t len)
                  {"ceil", CE_CEIL},   {"int", CE_INT},         {"sign", CE_SIGN},
                  {"exp", CE_EXP},     {"ln", CE_LN},           {"log", CE_LN},
                  {"log10", CE_LOG10}, {"logit", CE_LOGIT},     {"invlogit", CE_INVLOGIT},
+                 {"sin", CE_SIN},     {"cos", CE_COS},         {"atan", CE_ATAN},
+                 {"sinh", CE_SINH},   {"cosh", CE_COSH},       {"ln1p", CE_LN1P},
+                 {"log1p", CE_LN1P},  {"ln1m", CE_LN1M},       {"log1m", CE_LN1M},
+                 {"expm1", CE_EXPM1}, {"invcloglog", CE_INVCLOGLOG},
                  {"upper", CE_UPPER}, {"strupper", CE_UPPER},  {"lower", CE_LOWER},
                  {"strlower", CE_LOWER}, {"trim", CE_TRIM},    {"strtrim", CE_TRIM},
                  {"ltrim", CE_LTRIM}, {"strltrim", CE_LTRIM},  {"rtrim", CE_RTRIM},
@@ -157,8 +299,7 @@ static int ce_function(ce_parser *p, const char *name, size_t len)
         int op = unary[i].op;
         if (replace && op > CE_SIGN)
             return ce_fail(p);
-        if (!CE_LIBM_VERIFIED && (op == CE_EXP || op == CE_LN || op == CE_LOG10 ||
-                                  op == CE_LOGIT || op == CE_INVLOGIT))
+        if (!ce_math(p, op))
             return ce_fail(p);
         count = ce_arguments(p, args, 2);
         if (p->failed || count != 1)
@@ -168,6 +309,12 @@ static int ce_function(ce_parser *p, const char *name, size_t len)
         if (ce_is_str(p, args[0]) != want_str)
             return ce_fail(p);
         return ce_add_node(p, op, args[0], args[0], 0);
+    }
+    if (!replace)
+    {
+        int r = ce_random(p, name, len);
+        if (r != -2)
+            return r;
     }
     if (ce_name_is(name, len, "missing"))
     {
@@ -233,6 +380,14 @@ static int ce_function(ce_parser *p, const char *name, size_t len)
             return ce_fail(p);
         return count == 1 ? ce_add_node(p, CE_ROUND, args[0], args[0], 0)
                           : ce_add_node(p, CE_ROUND2, args[0], args[1], 0);
+    }
+    if (ce_name_is(name, len, "atan2"))
+    {
+        count = ce_arguments(p, args, 3);
+        if (p->failed || count != 2 || ce_is_str(p, args[0]) || ce_is_str(p, args[1]) ||
+            !ce_math(p, CE_ATAN2))
+            return ce_fail(p);
+        return ce_add_node(p, CE_ATAN2, args[0], args[1], 0);
     }
     if (ce_name_is(name, len, "mod"))
     {
@@ -506,7 +661,7 @@ static int ce_power(ce_parser *p)
         int right = ce_power_operand(p);
         if (ce_is_str(p, left) || ce_is_str(p, right))
             return ce_fail(p);
-        if (!CE_LIBM_VERIFIED &&
+        if (!ce_math(p, CE_POW) &&
             !(p->nodes[right].op == CE_CONST && p->nodes[right].value == floor(p->nodes[right].value) &&
               fabs(p->nodes[right].value) <= 64))
             return ce_fail(p);
@@ -643,7 +798,7 @@ void ce_mark_needed(const ce_parser *p, int root, unsigned char *need, int stop_
     need[root] = 1;
     const ce_node *n = &p->nodes[root];
     int op = n->op;
-    if (op <= CE_N || op == CE_SVAR || op == CE_SCONST)
+    if (op <= CE_N || op == CE_SVAR || op == CE_SCONST || op == CE_RAND)
         return;
     if (op == CE_SUM)
     {
@@ -741,6 +896,34 @@ static char *ce_alloc(ce_scratch *s, size_t n)
     return out;
 }
 
+/* The length of a string whose buffer holds whole 8-byte words up to and
+ * including its terminator (ce_alloc of ce_padded): word by word, as a
+ * library call costs more than the scan for the short values of most
+ * string variables. Bytes after the terminator may be anything; the lowest
+ * zero byte flagged is the terminator. */
+static CTOOLS_INLINE size_t ce_padded(size_t width) { return (width + 8) & ~(size_t)7; }
+static CTOOLS_INLINE size_t ce_length(const char *p)
+{
+    for (size_t k = 0;; k += 8)
+    {
+        uint64_t v;
+        memcpy(&v, p + k, sizeof(v));
+        uint64_t zero = (v - 0x0101010101010101ULL) & ~v & 0x8080808080808080ULL;
+        if (zero)
+            return k + (size_t)(__builtin_ctzll(zero) >> 3); /* little-endian */
+    }
+}
+
+/* Copies of a few bytes inline, longer ones by the library. */
+static CTOOLS_INLINE void ce_copy(char *to, const char *from, size_t n)
+{
+    if (n > 16)
+        memcpy(to, from, n);
+    else
+        for (size_t i = 0; i < n; i++)
+            to[i] = from[i];
+}
+
 /* Give back the unused tail of the latest allocation. */
 static void ce_trim(ce_scratch *s, const char *start, size_t used)
 {
@@ -794,6 +977,15 @@ int ce_eval_tile(const ce_parser *p, const unsigned char *need, const ce_rows *r
     {                                                                                              \
         for (int i = 0; i < count; i++)                                                            \
             out[i] = (expression);                                                                 \
+    } while (0)
+/* fast mode: a whole-tile kernel call; exact mode: the scalar expression */
+#define CE_FAST(call, expression)                                                                  \
+    do                                                                                             \
+    {                                                                                              \
+        if (p->fast)                                                                               \
+            call;                                                                                  \
+        else                                                                                       \
+            CE_MAP(expression);                                                                    \
     } while (0)
         switch (n->op)
         {
@@ -905,13 +1097,13 @@ int ce_eval_tile(const ce_parser *p, const unsigned char *need, const ce_rows *r
             CE_MAP(ce_pow(a[i], b[i], missing));
             break;
         case CE_EXP:
-            CE_MAP(ce_exp(a[i], missing));
+            CE_FAST(ctools_fm_exp_n(out, a, count, missing), ce_exp(a[i], missing));
             break;
         case CE_LN:
-            CE_MAP(ce_ln(a[i], missing));
+            CE_FAST(ctools_fm_ln_n(out, a, count, missing), ce_ln(a[i], missing));
             break;
         case CE_LOG10:
-            CE_MAP(ce_log10(a[i], missing));
+            CE_FAST(ctools_fm_log10_n(out, a, count, missing), ce_log10(a[i], missing));
             break;
         case CE_ROUND:
             CE_MAP(ce_round1(a[i], missing));
@@ -923,10 +1115,40 @@ int ce_eval_tile(const ce_parser *p, const unsigned char *need, const ce_rows *r
             CE_MAP(ce_mod(a[i], b[i], missing));
             break;
         case CE_LOGIT:
-            CE_MAP(ce_logit(a[i], missing));
+            CE_FAST(ctools_fm_logit_n(out, a, count, missing), ce_logit(a[i], missing));
             break;
         case CE_INVLOGIT:
-            CE_MAP(ce_invlogit(a[i], missing));
+            CE_FAST(ctools_fm_invlogit_n(out, a, count, missing), ce_invlogit(a[i], missing));
+            break;
+        case CE_SIN:
+            CE_FAST(ctools_fm_sin_n(out, a, count, missing), ce_sin(a[i], missing));
+            break;
+        case CE_COS:
+            CE_FAST(ctools_fm_cos_n(out, a, count, missing), ce_cos(a[i], missing));
+            break;
+        case CE_ATAN:
+            CE_FAST(ctools_fm_atan_n(out, a, count, missing), ce_atan(a[i], missing));
+            break;
+        case CE_ATAN2:
+            CE_FAST(ctools_fm_atan2_n(out, a, b, count, missing), ce_atan2(a[i], b[i], missing));
+            break;
+        case CE_SINH:
+            CE_FAST(ctools_fm_sinh_n(out, a, count, missing), ce_sinh(a[i], missing));
+            break;
+        case CE_COSH:
+            CE_FAST(ctools_fm_cosh_n(out, a, count, missing), ce_cosh(a[i], missing));
+            break;
+        case CE_LN1P:
+            CE_FAST(ctools_fm_ln1p_n(out, a, count, missing), ce_ln1p(a[i], missing));
+            break;
+        case CE_LN1M:
+            CE_FAST(ctools_fm_ln1m_n(out, a, count, missing), ce_ln1m(a[i], missing));
+            break;
+        case CE_EXPM1:
+            CE_FAST(ctools_fm_expm1_n(out, a, count, missing), ce_expm1(a[i], missing));
+            break;
+        case CE_INVCLOGLOG:
+            CE_MAP(ce_invcloglog(a[i], missing));
             break;
         case CE_LAG:
             for (int i = 0; i < count; i++)
@@ -945,6 +1167,12 @@ int ce_eval_tile(const ce_parser *p, const unsigned char *need, const ce_rows *r
         {
             const double *sum = r->sums[(int)n->value];
             CE_MAP(sum[i]);
+            break;
+        }
+        case CE_RAND:
+        {
+            const double *draw = r->draws[(int)n->value];
+            CE_MAP(draw[rows[i] - 1]);
             break;
         }
         /* ---- strings ---- */
@@ -968,14 +1196,14 @@ int ce_eval_tile(const ce_parser *p, const unsigned char *need, const ce_rows *r
                     so[i] = (ce_str){"", 0};
                     continue;
                 }
-                char *buf = ce_alloc(s, (size_t)width + 1);
+                char *buf = ce_alloc(s, ce_padded((size_t)width));
                 if (!buf)
                     return 920;
                 buf[0] = 0;
                 int rc = SF_sdata(n->a, target, buf);
                 if (rc)
                     return rc;
-                size_t len = strlen(buf);
+                size_t len = ce_length(buf);
                 ce_trim(s, buf, len);
                 so[i] = (ce_str){buf, (int)len};
             }
@@ -996,8 +1224,8 @@ int ce_eval_tile(const ce_parser *p, const unsigned char *need, const ce_rows *r
                 char *buf = ce_alloc(s, len);
                 if (!buf)
                     return 920;
-                memcpy(buf, sa[i].s, (size_t)sa[i].len);
-                memcpy(buf + sa[i].len, sb[i].s, (size_t)sb[i].len);
+                ce_copy(buf, sa[i].s, (size_t)sa[i].len);
+                ce_copy(buf + sa[i].len, sb[i].s, (size_t)sb[i].len);
                 so[i] = (ce_str){buf, (int)len};
             }
             break;

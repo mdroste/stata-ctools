@@ -255,7 +255,10 @@ int cio_scan_xlsx(cio_dataset *dataset, const char *path)
     int r0 = x.cell_range.start_row < 0 ? x.min_row : x.cell_range.start_row,
         r1 = x.cell_range.end_row < 0 ? x.max_row : x.cell_range.end_row;
     int c0 = x.cell_range.start_col < 0 ? 0 : x.cell_range.start_col,
-        c1 = x.cell_range.end_col < 0 ? x.max_col : x.cell_range.end_col;
+        c1 = x.cell_range.end_col >= 0 ? x.cell_range.end_col
+             /* cellrange(<start>): to the sheet's last column, as native and
+                the XLS reader, not the last column of rows in the range */
+             : x.cell_range.start_col >= 0 ? x.area_max_col : x.max_col;
     /* A used range starts at the first column holding a cell element (with
        or without a value), not necessarily A. */
     if (x.cell_range.start_col < 0)

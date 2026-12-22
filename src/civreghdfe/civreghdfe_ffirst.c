@@ -32,6 +32,7 @@
 #include <math.h>
 
 #include "civreghdfe_ffirst.h"
+#include "civreghdfe_tests.h"
 #include "../ctools_matrix.h"
 #include "../ctools_spi.h"
 #include "../ctools_config.h"
@@ -101,20 +102,10 @@ static void civ_resid_on_z(const ST_double *v, const ST_double *Z, ST_int L, con
         for (ST_int j = 0; j < L; j++) s += Zi[(size_t)j * L + i] * zv[j];
         coef[i] = s;
     }
-    memcpy(r, v, (size_t)N * sizeof(ST_double));
-    for (ST_int j = 0; j < L; j++) {
-        const ST_double *zj = Z + (size_t)j * N;
-        ST_double c = coef[j];
-        if (c == 0.0) continue;
-        for (ST_int i = 0; i < N; i++) r[i] -= zj[i] * c;
-    }
-}
-
-static ST_double civ_wss1(const ST_double *e, const ST_double *w, ST_int N)
-{
-    ST_double s = 0.0;
-    for (ST_int i = 0; i < N; i++) s += (w ? w[i] : 1.0) * e[i] * e[i];
-    return s;
+    ctools_matmul_xb(Z, N, L, coef, 1, r);
+    ST_int i;
+    #pragma omp parallel for schedule(static) if(N > 200000)
+    for (i = 0; i < N; i++) r[i] = v[i] - r[i];
 }
 
 /* ivreg2's F scaling of a Wald statistic with df1 numerator dof */
@@ -175,8 +166,8 @@ ST_retcode civ_ffirst(const ST_double *y, const ST_double *X1, ST_int K1,
     if (!Yall || !E || !ZZ || !Zi || !ZY || !B || !ee || !S || !Vr || !T || !blk || !zv ||
         !coef || !Rb || !S1 || !firstmat || !e1 || !e2) { rc = 920; goto done; }
 
-    memcpy(Yall, y, (size_t)N * sizeof(ST_double));
-    memcpy(Yall + N, X1, (size_t)N * K1 * sizeof(ST_double));
+    ctools_copy_doubles(Yall, y, (size_t)N);
+    ctools_copy_doubles(Yall + N, X1, (size_t)N * K1);
 
     if (pre) {
         /* Z'WZ, and Z'W[y X1] from Z'Wy and the X1 columns of Z'WX (each an
@@ -262,21 +253,21 @@ ST_retcode civ_ffirst(const ST_double *y, const ST_double *X1, ST_int K1,
                 ctools_matmul_atdb(Z, y, w, N, K2, 1, Xy);
             }
             ST_int irc = civ_sym_inverse(XtX, K2, Xi);
-            memcpy(e1, y, (size_t)N * sizeof(ST_double));
             if (!irc) {
                 for (ST_int j = 0; j < K2; j++) {
                     ST_double c = 0.0;
                     for (ST_int k = 0; k < K2; k++) c += Xi[(size_t)k * K2 + j] * Xy[k];
-                    const ST_double *zj = Z + (size_t)j * N;
-                    ST_int i;
-                    #pragma omp parallel for schedule(static) if(N > 200000)
-                    for (i = 0; i < N; i++) e1[i] -= zj[i] * c;
+                    coef[j] = c;
                 }
+                ctools_matmul_xb(Z, N, K2, coef, 1, e1);
+                ST_int i;
+                #pragma omp parallel for schedule(static) if(N > 200000)
+                for (i = 0; i < N; i++) e1[i] = y[i] - e1[i];
             }
             free(XtX); free(Xi); free(Xy);
             if (irc) { rc = 920; goto done; }
         } else {
-            memcpy(e1, y, (size_t)N * sizeof(ST_double));
+            ctools_copy_doubles(e1, y, (size_t)N);
         }
         if (civ_omega_build(om, e1, 1, Z, L, S1) != 0) { rc = 920; goto done; }
         for (size_t j = 0; j < (size_t)L * L; j++) S1[j] *= f;
@@ -298,11 +289,11 @@ ST_retcode civ_ffirst(const ST_double *y, const ST_double *X1, ST_int K1,
     Hh = (ST_double *)calloc((size_t)K * K, sizeof(ST_double));
     Hx = (ST_double *)calloc((size_t)K * K1, sizeof(ST_double));
     if (!XX || !XXi || !ZX || !XPZX || !XPZXi || !Xact || !Xhat || !Hh || !Hx) { rc = 920; goto done; }
-    memcpy(Xact, X1, (size_t)N * K1 * sizeof(ST_double));
-    if (K2 > 0) memcpy(Xact + (size_t)N * K1, Z, (size_t)N * K2 * sizeof(ST_double));
+    ctools_copy_doubles(Xact, X1, (size_t)N * K1);
+    if (K2 > 0) ctools_copy_doubles(Xact + (size_t)N * K1, Z, (size_t)N * K2);
     /* fitted X1 = Z B[:, 1..K1], then X2 */
     ctools_matmul_xb(Z, N, L, B + L, K1, Xhat);
-    if (K2 > 0) memcpy(Xhat + (size_t)N * K1, Z, (size_t)N * K2 * sizeof(ST_double));
+    if (K2 > 0) ctools_copy_doubles(Xhat + (size_t)N * K1, Z, (size_t)N * K2);
     ctools_matmul_atdb(Xact, Xact, w, N, K, K, XX);
     if (pre && !w) {
         /* Z'[X1 X2]: the X1 columns of Z'X, then the leading columns of
@@ -386,23 +377,25 @@ ST_retcode civ_ffirst(const ST_double *y, const ST_double *X1, ST_int K1,
             free(Hm); free(Hmi); free(hx);
             if (hrc) { rc = 920; goto done; }
             ST_double stat[2][3];  /* [AP, SW] x [Wald, r2, robust Wald] */
+            /* the coefficients in the place of their regressors, 0 for i
+               itself */
+            ST_double *bi_all = (ST_double *)calloc((size_t)K, sizeof(ST_double));
+            if (!bi_all) { rc = 920; goto done; }
+            for (ST_int c = 0, cc = 0; c < K; c++) if (c != i) bi_all[c] = b1[cc++];
             for (int which = 0; which < 2; which++) {
                 const ST_double *Xs = which == 0 ? Xhat : Xact;
                 const ST_double *xi = X1 + (size_t)i * N;
-                memcpy(e1, xi, (size_t)N * sizeof(ST_double));
-                for (ST_int c = 0, cc = 0; c < K; c++) {
-                    if (c == i) continue;
-                    const ST_double *xc = Xs + (size_t)c * N;
-                    ST_double bc = b1[cc++];
-                    for (ST_int r = 0; r < N; r++) e1[r] -= xc[r] * bc;
-                }
+                ctools_matmul_xb(Xs, N, K, bi_all, 1, e1);
+                ST_int r;
+                #pragma omp parallel for schedule(static) if(N > 200000)
+                for (r = 0; r < N; r++) e1[r] = xi[r] - e1[r];
                 ST_double *b2 = Rb;  /* reuse: L entries */
                 ST_double *b2full = (ST_double *)calloc((size_t)L, sizeof(ST_double));
-                if (!b2full) { rc = 920; goto done; }
+                if (!b2full) { free(bi_all); rc = 920; goto done; }
                 civ_resid_on_z(e1, Z, L, w, N, Zi, zv, b2full, e2);
                 for (ST_int a = 0; a < L1; a++) b2[a] = b2full[K2 + a];
                 free(b2full);
-                ST_double s2 = civ_wss1(e2, w, N) / Nd;
+                ST_double s2 = civ_block_dot(e2, e2, w, N) / Nd;
                 for (ST_int b = 0; b < L1; b++)
                     for (ST_int a = 0; a < L1; a++)
                         T[(size_t)b * L1 + a] = s2 * Zi[(size_t)(K2 + b) * L + (K2 + a)];
@@ -411,15 +404,16 @@ ST_retcode civ_ffirst(const ST_double *y, const ST_double *X1, ST_int K1,
                 stat[which][1] = (wd / Nd) / (1.0 + wd / Nd);
                 stat[which][2] = wd;
                 if (dof->robust) {
-                    if (civ_omega_build(om, e2, 1, Z, L, S1) != 0) { rc = 920; goto done; }
+                    if (civ_omega_build(om, e2, 1, Z, L, S1) != 0) { free(bi_all); rc = 920; goto done; }
                     ST_double *Tt = (ST_double *)calloc((size_t)L * L1, sizeof(ST_double));
                     ST_double *Vb = (ST_double *)calloc((size_t)L1 * L1, sizeof(ST_double));
-                    if (!Tt || !Vb) { free(Tt); free(Vb); rc = 920; goto done; }
+                    if (!Tt || !Vb) { free(Tt); free(Vb); free(bi_all); rc = 920; goto done; }
                     civ_excl_sandwich(Zi, S1, L, K2, f, Tt, Vb);
                     stat[which][2] = civ_quad(Vb, L1, b2);
                     free(Tt); free(Vb);
                 }
             }
+            free(bi_all);
             ST_int fdf1 = L1 - K1 + 1;
             swdf1 = fdf1;
             civ_fstat(dof, stat[0][2], fdf1, &apF, &swdf2);

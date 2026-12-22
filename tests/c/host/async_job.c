@@ -55,7 +55,8 @@ static ST_retcode vdata(ST_int i, ST_int j, double *value)
     *value = j;
     return 0;
 }
-static int poll_host(void) { return 0; }
+static atomic_int break_pressed;
+static int poll_host(void) { return atomic_load(&break_pressed); }
 static void nap(void)
 {
     struct timespec t = {0, 20000000L};
@@ -100,6 +101,17 @@ static ST_retcode job_drop(void *arg)
     ctools_async_detach();
     assert(SF_scal_save("dropped", 1) == 0);
     assert(SF_display("dropped") == 0);
+    while (!ctools_cancel_requested()) nap();
+    return 1;
+}
+
+/* Break pressed while the job runs, before its detach */
+static ST_retcode job_break(void *arg)
+{
+    (void)arg;
+    atomic_store(&break_pressed, 1);
+    ctools_async_detach();
+    assert(SF_scal_save("broken", 1) == 0);
     while (!ctools_cancel_requested()) nap();
     return 1;
 }
@@ -157,6 +169,14 @@ int main(void)
     ctools_async_drop();
     assert(nlog == 0 && !ctools_async_active() && _stata_ == &host);
     ctools_async_drop(); /* no job: nothing */
+
+    /* a Break latched before the detach: the job is dropped and the call
+     * reports r(1) instead of leaving the job running */
+    ctools_cancel_begin(poll_host);
+    nlog = 0;
+    started = 1;
+    assert(ctools_async_run(job_break, NULL, &started) == 1 && !started);
+    assert(nlog == 0 && !ctools_async_active() && _stata_ == &host);
 
     assert(atomic_load(&off_thread) == 0);
     ctools_cancel_end();

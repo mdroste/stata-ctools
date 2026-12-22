@@ -437,5 +437,53 @@ if !`rc' & _N == 3 {
 if `rc' == 0 & _N == 3 & `worst' <= 1e-11 test_pass "results dataset with S-Gini and quantile groups"
 else test_fail "results dataset with S-Gini and quantile groups" "rc `rc' N `=_N' worst reldif `worst'"
 
+* seed(): forms the ado accepts reach the plugin as digits
+sysuse auto, clear
+quietly cineq price, stats(gini) reps(20) seed(5) noprint
+scalar __cx_se5 = r(se_gini)
+capture noisily cineq price, stats(gini) reps(20) seed(+5) noprint
+local rc1 = _rc
+local ok = !`rc1' & r(se_gini) == scalar(__cx_se5) & "`r(seed)'" == "5"
+scalar drop __cx_se5
+capture noisily cineq price, stats(gini) reps(20) seed(18446744073709551615) noprint
+if _rc local ok 0
+capture cineq price, stats(gini) reps(20) seed(99999999999999999999) noprint
+if _rc != 198 local ok 0
+if `ok' test_pass "seed(+5) and seed(2^64-1) accepted, larger seeds refused"
+else test_fail "seed(+5) and seed(2^64-1) accepted, larger seeds refused" "rc `rc1'"
+
+* a result name too long for a variable is refused before the data in
+* memory or an existing frame are replaced
+sysuse auto, clear
+capture cineq price, stats(p12.34567890123p87.65432109876) reps(5) seed(1) clear
+local rc1 = _rc
+local ok = `rc1' == 198 & _N == 74 & c(k) == 12
+if c(stata_version) >= 16 {
+    capture frame drop __cx_keep
+    frame create __cx_keep
+    frame __cx_keep: quietly set obs 3
+    frame __cx_keep: quietly generate z = _n
+    capture cineq price, stats(p12.34567890123p87.65432109876) reps(5) seed(1) frame(__cx_keep, replace)
+    if _rc != 198 local ok 0
+    frame __cx_keep: if _N != 3 | c(k) != 1 local ok 0
+    capture frame drop __cx_keep
+}
+quietly cineq price, stats(gini) noprint
+if r(gini) >= . local ok 0
+if `ok' test_pass "long derived result names refused before data or frame change"
+else test_fail "long derived result names refused before data or frame change" "rc `rc1' N `=_N'"
+
+* a by()/bygroup() key stored as -0 is named and listed as 0
+clear
+set obs 100
+set seed 1
+generate double y = 1 + runiform()
+generate double g = cond(_n <= 50, 0, 1)
+mata: st_store(1, "g", -1e-300*1e-300)
+capture noisily cineq y, bygroup(g) noprint
+local rc1 = _rc
+if !`rc1' & "`r(levels)'" == "0 1" & r(gini_0) < . test_pass "negative-zero bygroup key named 0"
+else test_fail "negative-zero bygroup key named 0" "rc `rc1' levels `r(levels)'"
+
 print_summary "cineq_extensions"
 global CTOOLS_TEST_COMPLETE "checks"

@@ -1,6 +1,8 @@
 do "tests/stata/lib/validate_setup.do"
 do "tests/stata/lib/logged_output.do"
 do "tests/stata/lib/cgenerate_compare.do"
+* Exact mode: generate's bits (fastmath.do covers the default, fast mode).
+global CTOOLS_EXACT on
 set seed 902117
 
 * Every function against generate over wide ranges, bit for bit: magnitudes
@@ -41,6 +43,34 @@ foreach type in byte int long float {
     }
 }
 
+* The trigonometric and hyperbolic functions, ln1p(), ln1m(), expm1() and
+* invcloglog(): the C library's values inside Stata's domains (|x| <= 1e18
+* for sin() and cos(), x >= -709 for sinh() and cosh(), x > -1 for ln1p(),
+* x < 1 for ln1m(), x <= 709 for invcloglog()) and missing for results that
+* overflow, at the thresholds and both signs of zero.
+foreach f in "sin(x)" "cos(x)" "atan(x)" "atan2(x, y)" "atan2(y, x)" "atan2(x, -0)" "sinh(x)" "cosh(x)" "sinh(y * 40)" "cosh(y * 71)" "ln1p(x)" "ln1m(x)" "log1p(p - 1)" "log1m(p)" "expm1(x)" "expm1(y * 71)" "invcloglog(x)" "invcloglog(y)" {
+    _cg_compare "double v = `f'" "" "" c
+}
+preserve
+clear
+quietly set obs 40
+quietly gen double x = .
+local i 0
+foreach v in 1e18 -1e18 2e18 -709 709 709.78 709.79 710 -1 1 -.9999999999999999 .9999999999999999 0 -0 1e-310 -1e-310 . .a {
+    local ++i
+    quietly replace x = `v' in `i'
+}
+quietly replace x = 1e18 * (1 + 2^-52) in 25
+quietly replace x = -709 - 2^-43 in 26
+quietly replace x = 709 + 2^-43 in 27
+quietly replace x = -1 + 2^-53 in 28
+quietly replace x = 1 - 2^-53 in 29
+quietly gen double y = -x
+foreach f in "sin(x)" "cos(x)" "atan(x)" "atan2(x, y)" "atan2(y, x)" "sinh(x)" "cosh(x)" "ln1p(x)" "ln1m(x)" "expm1(x)" "invcloglog(x)" {
+    _cg_compare "double v = `f'" "" "" c
+}
+restore
+
 * Decimal literals keep Stata's own conversion.
 foreach lit in 0.1 .1 1. 0.10000000000000001 1.0000000000000002 1.9999999999999998 9007199254740993 1e-300 1e300 1e309 1e-400 01.250 .1e+2 {
     _cg_compare "double v = x * `lit'" "" "" c
@@ -74,5 +104,6 @@ foreach expr in "cond(k==0, a, cond(k==1, c, cond(k==2, a*c, cond(k==3, -a, .)))
     _cg_compare "v = `expr' if k" "" "" c
 }
 
+global CTOOLS_EXACT
 print_summary "cgenerate numerics"
 global CTOOLS_TEST_COMPLETE "checks"

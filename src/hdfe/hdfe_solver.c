@@ -1143,6 +1143,15 @@ static HDFE_SolveResult partial_out_columns_impl(HDFE_State *S, ST_double *data,
                 return solved;
             oom_fallback = 1;
         }
+        else if (hdfe_coef_slopes_apply(S))
+        {
+            /* heterogeneous slopes on many rows; the iteration below takes
+             * what this one leaves (198: sums too large; 920) */
+            const HDFE_SolveResult solved = hdfe_coef_slope_partial_out(S, data, N, K);
+            if (solved.status != 920 && solved.status != 198)
+                return solved;
+            oom_fallback = 1;
+        }
     }
     if (need_rows && need_rows(need_ctx))
         return (HDFE_SolveResult){920, 0, 0};

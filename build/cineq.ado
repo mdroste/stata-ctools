@@ -213,6 +213,11 @@ program define _cineq_impl, rclass
         local cineq_hidden mean Var sd sumw N min max p5 p10 p25 p50 p75 p90 p95 ///
             p90p10 p75p25 p90p50 p10p50 p25p50 p75p50 gini gem1 ge0 ge1 ge2 ahalf a1 a2
         if "`welfare'" != "" local cineq_hidden `cineq_hidden' `welfstats'
+        * ineqdeco returns the overall equally distributed equivalent
+        * incomes with bygroup(), with or without welfare (ineqdec0 does not)
+        else if "`bygroup'" != "" & "`nonpositive'" == "" {
+            local cineq_hidden `cineq_hidden' edehalf ede1 ede2
+        }
         * ineqdec0 returns Sen's index with or without welfare
         if "`nonpositive'" != "" local cineq_hidden `cineq_hidden' wgini
     }
@@ -374,6 +379,17 @@ program define _cineq_impl, rclass
             di as error "the result {bf:`: word 1 of `dups''} is named twice"
             exit 198
         }
+        * every result must be a valid variable name (a derived _se, _lb,
+        * _ub or decomposition name can exceed 32 characters): check before
+        * the data in memory or an existing frame are replaced
+        foreach v of local kept {
+            capture confirm name `v'
+            if _rc | strlen("`v'") > 32 {
+                di as error "the result {bf:`v'} is not a valid variable name; " ///
+                    "a dataset of results needs names of at most 32 characters"
+                exit 198
+            }
+        }
     }
 
     * ---------------------------------------------------------------------
@@ -427,6 +443,22 @@ program define _cineq_impl, rclass
                 di as error "seed() must be a nonnegative integer"
                 exit 198
             }
+            * the plugin reads plain decimal digits up to 2^64-1: write
+            * forms such as +5, 1e6 or 1.0 as digits
+            local s = ustrregexrf(`"`seed'"', "^[+]?0*", "")
+            if !ustrregexm(`"`s'"', "^[0-9]*$") {
+                if real(`"`seed'"') >= 2^53 {
+                    di as error "seed() must be a nonnegative integer written in digits"
+                    exit 198
+                }
+                local s = strofreal(real(`"`seed'"'), "%20.0f")
+            }
+            if `"`s'"' == "" local s 0
+            if strlen(`"`s'"') > 20 | (strlen(`"`s'"') == 20 & `"`s'"' > "18446744073709551615") {
+                di as error "seed() must be at most 18446744073709551615"
+                exit 198
+            }
+            local seed `s'
         }
         local z = strtrim(string(invnormal(1 - (1 - `level'/100)/2), "%21.17g"))
         local bootopt reps=`reps' seed=`seed' level=`level' z=`z'
@@ -978,9 +1010,18 @@ program define _cineq_impl, rclass
         }
         if `nby' == 0 {
             * every statistic as a scalar, ineqdeco's names included
+            * and the globals both Jenkins commands still set for their
+            * pre-2006 versions (ineqdec0 sets four of them)
+            local legacy p90p10 9010 p75p25 7525 gini gini gem1 im1 ge0 i0 ///
+                ge1 i1 ge2 i2 ahalf ahalf a1 a1 a2 a2
+            if "`nonpositive'" != "" local legacy p90p10 9010 p75p25 7525 gini gini ge2 i2
             forvalues j = 1/`K' {
                 foreach nm of local cineq_a`j' {
                     return scalar `nm' = `R'[1, `j']
+                    local at : list posof "`nm'" in legacy
+                    if `at' & mod(`at', 2) {
+                        global S_`: word `=`at'+1' of `legacy'' = `R'[1, `j']
+                    }
                 }
             }
             * a name holds 32 characters: a longer one is only in the

@@ -1036,7 +1036,7 @@ static void hc2_context_free(hc2_context *X)
 
 /* hdfe_coef_pcg_problem.escalate of the probe: the Laplacian factor, within
  * the budget that the iterations the plain run is expected to need pay for;
- * stops the run when there is one (or memory ran out, in rc). declined: the
+ * stops the run when there is one (or Break came, in rc). declined: the
  * largest budget the graph did not fit so far (it fits no smaller one). */
 typedef struct
 {
@@ -1061,13 +1061,19 @@ static int hc2_probe_escalate(void *ctx, ST_double need)
         return 0;
     int oversize = 0;
     E->X->lap = hc2_laplacian(M, (size_t)most, &oversize);
-    if (!E->X->lap && !oversize)
-    {
-        E->rc = 920;
-        return 1;
-    }
     if (!E->X->lap)
-        E->declined = most;
+    {
+        if (!oversize && ctools_cancel_requested())
+        {
+            E->rc = 1; /* Break during the factorization */
+            return 1;
+        }
+        /* the factor is optional: when memory runs out for it, the plain
+         * iteration, which needs no more, carries on, and no later review
+         * tries a factor again */
+        E->declined = oversize ? most : HUGE_VAL;
+        return 0;
+    }
     return E->X->lap != NULL;
 }
 
@@ -1196,7 +1202,7 @@ static ST_retcode hc2_setup(hc2_context *X, const HDFE_State *S, hdfe_coef_plan 
             int oversize = 0;
             X->lap = hc2_laplacian(M, 0, &oversize);
             if (!X->lap)
-                return oversize ? 198 : 920;
+                return oversize ? 198 : ctools_cancel_requested() ? 1 : 920;
         }
     }
     return ctools_cancel_requested() ? 1 : 0;
@@ -1592,3 +1598,5 @@ void hdfe_coef_plan_free(hdfe_coef_plan *plan)
         plan->kept_free(plan->kept);
     free(plan);
 }
+
+#include "hdfe_coef_slope.inc"

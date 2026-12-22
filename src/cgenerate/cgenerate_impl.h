@@ -28,6 +28,13 @@
         Writes the kept values into the new variable (str# results cut to
         its width in bytes, as generate cuts them).
 
+    plugin call ctools_plugin <sources...> [<by...>], "cgenerate probe"
+
+        Parses the statement and reports __cg_kind (num or str), or leaves it
+        empty when the statement is not for the plugin. Nothing is drawn or
+        kept: the ado file then fills a numeric result in one pass, even of
+        string inputs, and evaluates a string result before storing it.
+
     plugin call ctools_plugin, "cgenerate discard"
 
         Frees kept values that will not be stored.
@@ -35,10 +42,13 @@
     Locals read: __cg_expr, __cg_if, __cg_vars, __cg_scalars (bound literal
     scalars), __cg_bypos (plugin positions of the by variables), __cg_in1,
     __cg_in2 (the in range; every other row gets missing), __cg_type (storage
-    type of the new variable), __ctools_strw (string widths, _ctools_strw).
+    type of the new variable), __cg_exact (1: exact mode, the C library
+    functions as Stata calls them; otherwise ctools_fastmath.h), __ctools_strw
+    (string widths, _ctools_strw).
     Locals written: __cg_done, __cg_nmiss (missing results, as generate
     counts them: before storage, including unselected rows), __cg_kind,
-    __cg_width, and the step times __cg_t_groups, __cg_t_sums, __cg_t_main.
+    __cg_width, the step times __cg_t_groups, __cg_t_sums, __cg_t_main, and
+    __cg_lanes (the fast kernels' lane width).
 
     License: MIT
 */

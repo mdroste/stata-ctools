@@ -576,6 +576,60 @@ static void allocation_failures(const design *d, int K, hdfe_coef_method method)
     free(got);
 }
 
+/* The Laplacian factor that the automatic method escalates to on a chain of
+ * firms is an accelerator: when memory runs out for it, the plain iteration
+ * finishes the solve instead of stopping with r(920). Every allocation fails
+ * in turn; each run gives r(920) (a mandatory buffer) or the residuals within
+ * the tolerance, and some runs must be such declines. */
+static void escalation_allocation_failures(int G, const int *nlev)
+{
+    const int K = 2;
+    design d;
+    design_make(&d, 20000, G, nlev, 5, 1);
+    double *X = columns_make(&d, K);
+    const size_t bytes = (size_t)d.N * K * sizeof(double);
+    double *want = malloc(bytes), *got = malloc(bytes), *ref = malloc(bytes);
+    assert(want && got && ref);
+    HDFE_State S;
+    state_open(&S, &d, K, 1e-10, 100000);
+    /* the reference: the plain iteration (too many levels for the dummies) */
+    memcpy(ref, X, bytes);
+    assert(!hdfe_coef_partial_out(&S, ref, d.N, K, HDFE_COEF_PCG).status);
+    memcpy(want, X, bytes);
+    assert(!hdfe_coef_partial_out(&S, want, d.N, K, HDFE_COEF_AUTO).status);
+    assert(distance(&d, want, ref, X, K) < 1e-6);
+    const int base = live;
+    int declines = 0;
+    for (int n = 1;; n++)
+    {
+        memcpy(got, X, bytes);
+        allocations = 0;
+        fail_alloc = n;
+        const HDFE_SolveResult r = hdfe_coef_partial_out(&S, got, d.N, K, HDFE_COEF_AUTO);
+        const int reached = allocations >= n;
+        fail_alloc = 0;
+        assert(live == base);
+        if (!reached)
+        {
+            assert(!r.status);
+            break;
+        }
+        assert(r.status == 920 || !r.status);
+        if (!r.status)
+        {
+            assert(r.converged && distance(&d, got, ref, X, K) < 1e-6);
+            declines += memcmp(got, want, bytes) != 0;
+        }
+    }
+    assert(declines > 0);
+    state_close(&S);
+    free(X);
+    free(want);
+    free(got);
+    free(ref);
+    design_free(&d);
+}
+
 static void allocation_sweeps(void)
 {
     static const int shapes[][1 + MAXG] = {{2, 30, 6, 0, 0}, {3, 25, 6, 4, 0}, {4, 20, 6, 4, 2}};
@@ -1097,6 +1151,10 @@ int main(void)
         iteration_limit();
         cancellation();
         allocation_sweeps();
+        {
+            const int two[] = {2000, 200};
+            escalation_allocation_failures(2, two);
+        }
         kept_plans();
         plan_cancellation();
         plan_allocation_sweeps();

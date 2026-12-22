@@ -49,6 +49,8 @@ typedef struct {
     const ST_int *cl1; ST_int ncl1;   /* 1-based cluster ids */
     const ST_int *cl2; ST_int ncl2;
     ST_int *cl12; ST_int ncl12;       /* intersection clusters (owned) */
+    ST_int *pair1, *pair2;      /* cl1 and cl2 of every intersection cluster (owned) */
+    ST_int runs1, runs2;        /* 1 if cl1 (cl2) never decreases along the rows */
     const ST_int *tidx;         /* time index (kernels, Driscoll-Kraay periods) */
     ST_int tmax_idx;
     ST_double tdelta;

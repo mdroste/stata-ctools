@@ -118,7 +118,12 @@ program define csplit, rclass
         forvalues j = 1/`k' {
             local newvars `newvars' `generate'`j'
         }
-        confirm new variable `newvars'
+        capture confirm new variable `newvars'
+        if _rc {
+            local rc = _rc
+            di as error "cannot generate new variables using stub `generate'"
+            exit `rc'
+        }
         local staged
         foreach width of local csplit_widths {
             tempvar part

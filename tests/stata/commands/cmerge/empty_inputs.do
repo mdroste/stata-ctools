@@ -27,5 +27,37 @@ foreach nogenerate in "" "nogenerate" {
     if _rc test_fail "empty master or using with keep(match), keep(master), keep(using): `name'" "r(`=_rc')"
     else test_pass "empty master or using with keep(match), keep(master), keep(using): `name'"
 }
+* an empty using file whose types widen the master's: the storage-type
+* notes print once, as merge prints them
+capture noisily {
+    clear
+    set obs 0
+    generate int id = .
+    generate int x = .
+    tempfile u0 notes_log
+    save `u0'
+    clear
+    set obs 3
+    generate byte id = _n
+    generate byte x = 1
+    quietly log using `notes_log', text replace name(_cmerge_notes)
+    noisily cmerge 1:1 id using `u0', noreport
+    quietly log close _cmerge_notes
+    local n_notes 0
+    tempname fh
+    file open `fh' using `notes_log', read text
+    file read `fh' line
+    while r(eof) == 0 {
+        if strpos(`"`macval(line)'"', "(variable x was byte, now int") local ++n_notes
+        file read `fh' line
+    }
+    file close `fh'
+    assert `n_notes' == 1
+}
+if _rc {
+    capture log close _cmerge_notes
+    test_fail "empty using file prints each storage-type note once" "r(`=_rc')"
+}
+else test_pass "empty using file prints each storage-type note once"
 print_summary "cmerge empty inputs"
 global CTOOLS_TEST_COMPLETE "checks"

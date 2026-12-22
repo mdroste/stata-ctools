@@ -324,8 +324,14 @@ int cio_scan_xls(cio_dataset *dataset, const char *path)
                                     sizeof(date));
                 cio_copy_text(c->label, sizeof(c->label), date);
             }
-            else if (kind == XLS_NUMBER && h->str && *h->str)
-                cio_copy_text(c->label, sizeof(c->label), h->str);
+            else if (kind == XLS_NUMBER)
+            {
+                /* As the XLSX reader: the label is native's number text, not
+                 * libxls's "%lf" spelling (formula results included). */
+                snprintf(c->label, sizeof(c->label), "%.16g", h->d);
+                c->label_numeric = 1;
+                c->label_number = h->d;
+            }
         }
         cio_excel_column numeric = {0};
         for (int r = start; r <= r1; r++)

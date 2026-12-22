@@ -30,6 +30,38 @@ sysuse auto, clear
 * by-groups: the last group's results, and each group's output
 _cr_prefix "by foreign, sort: regress price mpg weight" "by foreign, sort: cregress price mpg weight" "by:"
 _cr_prefix "by foreign, sort: regress price mpg weight" "by foreign, sort: creg price mpg weight" "by: with creg"
+* no regressors: regress's fit, with the covariance asked for
+_cr_prefix "regress price, noconstant vce(robust)" "cregress price, noconstant vce(robust)" ///
+    "no regressors with vce(robust)"
+_cr_prefix "regress price, noconstant vce(cluster rep78)" "cregress price, noconstant vce(cluster rep78)" ///
+    "no regressors with vce(cluster)"
+* by: on the routes away from the plugin: each group's own fit
+_cr_prefix "by foreign, sort: regress price mpg weight" ///
+    "by foreign, sort: cregress price mpg weight, compat(regress)" "by: with compat(regress)"
+_cr_prefix "by foreign, sort: regress price mpg weight if rep78 > 2" ///
+    "by foreign, sort: cregress price mpg weight if rep78 > 2, compat(regress)" "by: with if and compat(regress)"
+_cr_prefix "by foreign, sort: regress price mpg weight, vce(hc2 rep78, dfadjust)" ///
+    "by foreign, sort: cregress price mpg weight, vce(hc2 rep78, dfadjust)" "by: refuses vce(hc2 clustvar, dfadjust)"
+_cr_prefix "by foreign, sort: regress price mpg weight, vce(cluster rep78 turn)" ///
+    "by foreign, sort: cregress price mpg weight, vce(cluster rep78 turn)" "by: refuses multiway clusters"
+_cr_prefix "by foreign, sort: regress price mpg weight, dfci" ///
+    "by foreign, sort: cregress price mpg weight, dfci" "by: with dfci"
+_cr_prefix "by foreign, sort: areg price mpg weight, absorb(rep78) vce(hc2)" ///
+    "by foreign, sort: cregress price mpg weight, absorb(rep78) vce(hc2)" "by: with absorb() and vce(hc2)"
+_cr_prefix "by foreign, sort: regress price, noconstant" ///
+    "by foreign, sort: cregress price, noconstant" "by: with no regressors"
+_cr_prefix "cregress price mpg weight if foreign == 1, absorb(rep78 headroom)" ///
+    "by foreign, sort: cregress price mpg weight, absorb(rep78 headroom)" "by: with two absorbed effects"
+_cr_prefix "by foreign, sort: regress price mpg weight, vce(bootstrap, reps(5) seed(1))" ///
+    "by foreign, sort: cregress price mpg weight, vce(bootstrap, reps(5) seed(1))" "by: refuses vce(bootstrap)"
+_cr_prefix "by foreign, sort: regress price mpg weight, vce(jackknife)" ///
+    "by foreign, sort: cregress price mpg weight, vce(jackknife)" "by: refuses vce(jackknife)"
+_cr_prefix "by foreign, sort: regress price mpg weight, vce(bstrap)" ///
+    "by foreign, sort: cregress price mpg weight, vce(bstrap)" "by: refuses vce(bstrap)"
+_cr_prefix "by foreign, sort: regress price mpg weight, vce(jacknife)" ///
+    "by foreign, sort: cregress price mpg weight, vce(jacknife)" "by: refuses vce(jacknife)"
+_cr_prefix "by foreign, sort: regress price mpg weight, vce(jknife)" ///
+    "by foreign, sort: cregress price mpg weight, vce(jknife)" "by: refuses vce(jknife)"
 _cr_prefix "regress price mpg weight foreign" "creg price mpg weight foreign" "creg"
 quietly creg price mpg weight
 if "`e(cmd)'" == "cregress" test_pass "creg posts cregress results"
