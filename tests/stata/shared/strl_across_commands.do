@@ -280,7 +280,11 @@ foreach by in "g" "g s" "h g" {
         else test_pass "RSTAT-07 crangestat by(`by') `xs'"
     }
 }
-* the flexible statistics (Mata) group by the strL variable itself
+* The multivariate statistics group by the strL key as rangestat does. The
+* plugin takes the covariance from moments it updates as the window moves and
+* rangestat from Mata's variance(), so the two round differently in the last
+* bits and are compared as in crangestat's own tests; everything else, the
+* number of observations included, is identical.
 capture noisily {
     use `base', clear
     rangestat (cov) x y, interval(x -5 5) by(g)
@@ -289,10 +293,30 @@ capture noisily {
     use `base', clear
     crangestat (cov) x y (sum) y, interval(x -5 5) by(g)
     drop y_sum
-    cf _all using `expected'
+    unab same : _all
+    local rounded cov_x
+    local same : list same - rounded
+    cf `same' using `expected'
+    rename cov_x got_cov
+    quietly merge 1:1 id using `expected', keepusing(cov_x) nogenerate
+    assert missing(got_cov) == missing(cov_x)
+    assert reldif(got_cov, cov_x) < 1e-9
 }
 if _rc test_fail "RSTAT-07 crangestat (cov) with (sum) by(long strL)" "r(`=_rc')"
 else test_pass "RSTAT-07 crangestat (cov) with (sum) by(long strL)"
+* the same groups under a numeric key give the same bits
+capture noisily {
+    use `base', clear
+    egen long group = group(g), missing
+    crangestat (cov) x y, interval(x -5 5) by(group)
+    rename (cov_nobs cov_x) want_=
+    crangestat (cov) x y, interval(x -5 5) by(g)
+    assert cov_nobs == want_cov_nobs & cov_x == want_cov_x
+    quietly count if !missing(cov_x)
+    assert r(N) > 0
+}
+if _rc test_fail "RSTAT-07 crangestat (cov) by(long strL) is by(its numeric group)" "r(`=_rc')"
+else test_pass "RSTAT-07 crangestat (cov) by(long strL) is by(its numeric group)"
 * rollback: a failure after the outputs exist drops them (stand-ins too)
 use `base', clear
 _ctools_rb_case, cmd(crangestat (sum) y, interval(x -2 2) by(g)) ///

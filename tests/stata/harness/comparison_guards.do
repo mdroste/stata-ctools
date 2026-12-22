@@ -239,6 +239,32 @@ foreach pair in "qreg cqreg" "reghdfe creghdfe" "ivreghdfe civreghdfe" "ppmlhdfe
 program drop audit_estimator
 macro drop AUDIT_REFERENCE
 
+* _ase_fit used directly, one fit after the other, as command tests do: a
+* candidate that posts nothing must not be compared with the reference's e().
+program audit_noop, eclass
+    exit
+end
+program audit_two_fits
+    args candidate
+    global ASE_DIFFS
+    _ase_fit first "N rmse" "two fits" : regress y x
+    if `failed' exit
+    _ase_fit second "N rmse" "two fits" : `candidate'
+    if `failed' exit
+    _ase_scalars first second, minsf(7) exact(N) sigfigs(rmse)
+    _ase_names first_b second_b b
+    _ase_matrix first_b second_b 7 b
+    _ase_matrix first_V second_V 7 V
+    _ase_report "two fits"
+end
+clear
+set obs 8
+gen x = _n
+gen y = x + mod(_n, 3)
+audit_check, command(audit_two_fits "regress y x") reject(0)
+audit_check, command(audit_two_fits audit_noop) reject(1)
+program drop audit_noop audit_two_fits
+
 * A helper that reads a command's output back from a log captures nothing
 * when the call reaches it quietly, and then compares nothing with nothing.
 * _ct_loud must stop a quiet call, including one whose callee says noisily
