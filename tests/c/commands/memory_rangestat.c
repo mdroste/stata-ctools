@@ -118,10 +118,14 @@ int main(int argc, char **argv) {
     assert(crangestat_main(general_args) == 0);
     general_mode = 0;
     assert(alive == 0);
+    /* The timing scalars are published only for verbose. */
+    save_calls = 0; save_at = 1; save_rc = 459;
+    assert(crangestat_main("2 2 1 2 3 4 5 6 1 3 4 0 1 low=0 high=0") == 0);
+    assert(alive == 0 && save_calls == 0);
     /* Publication errors and Break must reach the ado rollback. */
     for (int code = 0; code < 2; code++) for (int fault = 1; fault <= 11; fault++) {
         save_calls = 0; save_at = fault; save_rc = code ? 1 : 459;
-        assert(crangestat_main("2 2 1 2 3 4 5 6 1 3 4 0 1 low=0 high=0") == save_rc);
+        assert(crangestat_main("2 2 1 2 3 4 5 6 1 3 4 0 1 low=0 high=0 verbose") == save_rc);
         assert(alive == 0 && save_calls == fault);
     }
     save_at = 0;

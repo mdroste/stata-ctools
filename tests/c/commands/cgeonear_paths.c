@@ -151,6 +151,17 @@ static int same_value(double a, double b)
 
 static size_t cases_run = 0;
 
+/* The long form in miles: geonear converts before it sorts, so neighbours at
+ * the same miles value come by identifier, whatever their distances in km */
+static const cgeo_cfg *order_cfg;
+static int by_reported(const void *a, const void *b)
+{
+    const cgeo_cand *x = a, *y = b;
+    const double dx = cgeo_report_value(order_cfg, x->key), dy = cgeo_report_value(order_cfg, y->key);
+    if (dx != dy) return dx < dy ? -1 : 1;
+    return (x->loc > y->loc) - (x->loc < y->loc);
+}
+
 static void check_case(const cgeo_cfg *c, int bkind, size_t nb, int nkind, size_t nn, int self_set)
 {
     double *blat = malloc(nb * sizeof(double)), *blon = malloc(nb * sizeof(double));
@@ -187,6 +198,11 @@ static void check_case(const cgeo_cfg *c, int bkind, size_t nb, int nkind, size_
     for (size_t b = 0; b < nb; b++)
     {
         size_t m = brute(c, blat[b], blon[b], nlat, nlon, nn, self ? self[b] : CGEO_NONE, all);
+        if (c->miles && !c->wide)
+        {
+            order_cfg = c;
+            qsort(all, m, sizeof(*all), by_reported);
+        }
         for (int pass = 0; pass < 2; pass++)
         {
             const cgeo_result *res = &r[pass];
