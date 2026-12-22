@@ -13,6 +13,7 @@
 #ifndef CTOOLS_HDFE_COEF_INTERNAL_H
 #define CTOOLS_HDFE_COEF_INTERNAL_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "hdfe_coef.h"

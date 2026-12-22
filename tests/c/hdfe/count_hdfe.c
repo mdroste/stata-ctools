@@ -72,6 +72,10 @@ void ctools_msg(const char *module, const char *fmt, ...)
     (void)module;
     (void)fmt;
 }
+void ctools_error_alloc(const char *module)
+{
+    (void)module;
+}
 void ctools_error(const char *module, const char *fmt, ...)
 {
     (void)module;

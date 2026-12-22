@@ -634,16 +634,29 @@ static double fm_unif(void)
  * 1.5e6 (the fast range of sin() and cos()). */
 static double fm_input(int i)
 {
+    /* one draw per statement: C leaves the order of a call's arguments and of
+     * an expression's operands to the compiler, and GCC's is not clang's */
+    const double u = fm_unif();
     switch (i % 4)
     {
     case 0:
-        return (fm_unif() + fm_unif() + fm_unif() + fm_unif() - 2) * 1.7320508075688772;
+    {
+        double sum = u;
+        sum += fm_unif();
+        sum += fm_unif();
+        sum += fm_unif();
+        return (sum - 2) * 1.7320508075688772;
+    }
     case 1:
-        return 40 * fm_unif() - 20;
+        return 40 * u - 20;
     case 2:
-        return (fm_unif() < .5 ? -1 : 1) * ldexp(fm_unif(), (int)(fm_unif() * 60) - 40);
+    {
+        const double fraction = fm_unif();
+        const double exponent = fm_unif();
+        return (u < .5 ? -1 : 1) * ldexp(fraction, (int)(exponent * 60) - 40);
+    }
     default:
-        return (fm_unif() - .5) * 3e6;
+        return (u - .5) * 3e6;
     }
 }
 static void fm_against_exact(fm_arr fast, double (*exact)(double, double), double scale, double shift)

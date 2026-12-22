@@ -59,7 +59,8 @@ def test_hdfe_coef_native(parallel):
     allocation failure, and, with OpenMP, that 300,000-row designs give the same bits on one
     thread and on four.
     """
-    run_program('ctools-hdfe-coef-', 'hdfe_coef', parallel)
+    # about a minute on the four cores of a hosted Linux runner
+    run_program('ctools-hdfe-coef-', 'hdfe_coef', parallel, timeout=240)
 
 
 @PARALLEL

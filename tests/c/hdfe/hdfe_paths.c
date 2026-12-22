@@ -1,6 +1,7 @@
 /* Analytic paired residuals are orthogonal to every supplied slope/category. */
 #include "../support/newcommands_mock.h"
 void ctools_msg(const char *m,const char *f,...){(void)m;(void)f;}
+void ctools_error_alloc(const char *m){(void)m;}
 /* No release session here: production frees at once too. */
 void ctools_filtered_data_release(ctools_filtered_data *fd){ctools_filtered_data_free(fd);}
 /* ctools_data_store.c's contract, one thread (see count_hdfe.c). */
