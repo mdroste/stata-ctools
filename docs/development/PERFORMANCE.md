@@ -177,7 +177,11 @@ compares values and the final state with `generate`.
 
 `cgenerate` creates the new variable without filling it (`st_addvar` with
 nofill costs microseconds) and writes every observation, missing outside the
-selection. Workers take segments of 32 tiles dynamically. By-groups come from
+selection. An `if` condition is evaluated for the whole tile and its rows are
+selected without a branch, as many conditions are unpredictable; a numeric
+variable it shares with the expression is read once (`cg_share_reads`).
+Together these save about 0.5 ms per million observations (Apple M4 Pro, 12
+threads). Workers take segments of 32 tiles dynamically. By-groups come from
 comparing each row's keys with the row above (Stata has checked the sort);
 with `sum()` the segments start at group boundaries so that one worker adds
 each group in order; without by-groups a parallel pass reads the terms, a

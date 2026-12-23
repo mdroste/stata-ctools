@@ -52,7 +52,7 @@ typedef struct
 
 typedef struct
 {
-    ce_scratch scr;
+    ce_scratch scr, fscr; /* the expression's values, the if condition's */
     int rows[CE_TILE], gstart[CE_TILE], gsize[CE_TILE];
     double sumv[CE_MAX_SUMS][CE_TILE];
     double *sump[CE_MAX_SUMS];
@@ -64,6 +64,9 @@ typedef struct
     ce_node pnodes[CE_MAX_NODES], qnodes[CE_MAX_NODES];
     unsigned char pneed[CE_MAX_NODES], qneed[CE_MAX_NODES], sneed[CE_MAX_NODES];
     int root, filter;
+    /* shared[k]: the filter's node that has read the variable of expression
+     * node share[k] already; nshare of them (cg_share_reads) */
+    int share[CE_MAX_NODES], shared[CE_MAX_NODES], nshare;
     int nobs, in1, in2;
     /* by-groups: zero-based first row of each group, ngroups + 1 entries */
     int *gfirst, ngroups, grouped;
@@ -373,26 +376,44 @@ static int cg_select(const cg_plan *g, cg_worker *w, ce_rows *r, int start, int 
         *nactive = n;
         return 0;
     }
-    for (int row = lo; row <= hi; row++)
-        w->rows[n++] = row;
+    n = hi - lo + 1;
+    for (int i = 0; i < n; i++)
+        w->rows[i] = lo + i;
     cg_tile_groups(g, w, n);
     if (g->filter >= 0)
     {
         r->count = n;
-        int rc = ce_eval_tile(&g->q, g->qneed, r, &w->scr);
+        int rc = ce_eval_tile(&g->q, g->qneed, r, &w->fscr);
         if (rc)
             return rc;
-        const double *keep = ce_slot(&w->scr, g->filter);
+        /* No branch on the condition: which rows it selects is often
+         * unpredictable. Every position up to i is written before k passes
+         * it, so the rows are compacted in place. */
+        const double *keep = ce_slot(&w->fscr, g->filter);
         int k = 0;
-        for (int i = 0; i < n; i++)
-            if (keep[i] != 0)
+        if (g->grouped)
+            for (int i = 0; i < n; i++)
             {
                 w->rows[k] = w->rows[i];
                 w->gstart[k] = w->gstart[i];
                 w->gsize[k] = w->gsize[i];
-                k++;
+                k += keep[i] != 0;
+            }
+        else
+            for (int i = 0; i < n; i++)
+            {
+                w->rows[k] = lo + i;
+                k += keep[i] != 0;
             }
         n = k;
+        /* Variables the condition has read, for the expression. */
+        for (int v = 0; v < g->nshare; v++)
+        {
+            const double *from = ce_slot(&w->fscr, g->shared[v]);
+            double *to = ce_slot(&w->scr, g->share[v]);
+            for (int i = 0; i < n; i++)
+                to[i] = from[w->rows[i] - lo];
+        }
     }
     *nactive = n;
     return 0;
@@ -449,10 +470,14 @@ static int cg_workers_init(cg_plan *g, cg_worker **out)
         return 920;
     for (int k = 0; k < g->workers; k++)
     {
-        if (ce_scratch_init(&w[k].scr, nodes, g->strings))
+        if (ce_scratch_init(&w[k].scr, nodes, g->strings) ||
+            (g->filter >= 0 && ce_scratch_init(&w[k].fscr, g->q.count, g->strings)))
         {
-            while (k-- > 0)
+            for (; k >= 0; k--)
+            {
                 ce_scratch_free(&w[k].scr);
+                ce_scratch_free(&w[k].fscr);
+            }
             free(w);
             return 920;
         }
@@ -468,7 +493,10 @@ static void cg_workers_free(cg_plan *g, cg_worker *w)
     if (!w)
         return;
     for (int k = 0; k < g->workers; k++)
+    {
         ce_scratch_free(&w[k].scr);
+        ce_scratch_free(&w[k].fscr);
+    }
     free(w);
 }
 
@@ -503,6 +531,7 @@ static ST_retcode cg_sum_prepass(cg_plan *g, cg_worker *workers)
                     count = CE_TILE;
                 int n = 0, rc;
                 ce_arena_rewind(&w->scr);
+                ce_arena_rewind(&w->fscr);
                 if ((rc = cg_select(g, w, &r, start, count, &n)) ||
                     (rc = cg_sum_terms(g, w, &r, n)))
                 {
@@ -573,6 +602,7 @@ static ST_retcode cg_draws(cg_plan *g, cg_worker *w)
     {
         int count = g->in2 - start + 1 < CE_TILE ? g->in2 - start + 1 : CE_TILE, n = 0;
         ce_arena_rewind(&w->scr);
+        ce_arena_rewind(&w->fscr);
         if (g->rand_filter)
         {
             for (int row = start; row < start + count; row++)
@@ -715,6 +745,7 @@ static ST_retcode cg_main(cg_plan *g, cg_worker *workers, int mode, long long *n
                 int count = last - start + 1 < CE_TILE ? last - start + 1 : CE_TILE;
                 int n = 0;
                 ce_arena_rewind(&w->scr);
+                ce_arena_rewind(&w->fscr);
                 if ((rc = cg_select(g, w, &r, start, count, &n)))
                     break;
                 if (g->fused)
@@ -733,24 +764,32 @@ static ST_retcode cg_main(cg_plan *g, cg_worker *workers, int mode, long long *n
                     if ((rc = ce_eval_tile(&g->p, g->pneed, &r, &w->scr)))
                         break;
                 }
-                int k = 0;
                 if (mode != CG_KEEP_STR)
                 {
-                    const double *values = n ? ce_slot(&w->scr, g->root) : NULL;
-                    for (int row = start; row < start + count; row++)
+                    /* every row of the tile: missing where not selected */
+                    const double *values = ce_slot(&w->scr, g->root);
+                    double all[CE_TILE];
+                    int blank = 0;
+                    if (n < count)
                     {
-                        double v = missing;
-                        if (k < n && w->rows[k] == row)
-                            v = values[k++];
-                        misses += v >= missing;
-                        if (mode == CG_KEEP_NUM)
-                            cg_kept.num[row - 1] = v;
-                        else if ((rc = SF_vstore(1, row, v)))
-                            break;
+                        for (int i = 0; i < count; i++)
+                            all[i] = missing;
+                        for (int i = 0; i < n; i++)
+                            all[w->rows[i] - start] = values[i];
+                        values = all;
                     }
+                    for (int i = 0; i < count; i++)
+                        blank += values[i] >= missing;
+                    misses += blank;
+                    if (mode == CG_KEEP_NUM)
+                        memcpy(cg_kept.num + start - 1, values, (size_t)count * sizeof(double));
+                    else
+                        for (int i = 0; i < count && !rc; i++)
+                            rc = SF_vstore(1, start + i, values[i]);
                 }
                 else
                 {
+                    int k = 0;
                     const ce_str *values = n ? ce_sslot(&w->scr, g->root) : NULL;
                     for (int row = start; row < start + count && !rc; row++)
                     {
@@ -784,6 +823,23 @@ static ST_retcode cg_main(cg_plan *g, cg_worker *workers, int mode, long long *n
 }
 
 /* ---- plan --------------------------------------------------------------- */
+
+/* Numeric variables both the if condition and the expression name: the
+ * condition has read them for every row of the tile, so cg_select passes the
+ * selected rows' values on instead of reading them again. */
+static void cg_share_reads(cg_plan *g)
+{
+    if (g->filter < 0 || g->active || g->p.nsum || g->p.nrand || g->q.nrand)
+        return;
+    for (int a = 0; a < g->p.count; a++)
+        for (int b = 0; g->pneed[a] && g->p.nodes[a].op == CE_VAR && b < g->q.count; b++)
+            if (g->qneed[b] && g->q.nodes[b].op == CE_VAR && g->q.nodes[b].a == g->p.nodes[a].a)
+            {
+                g->share[g->nshare] = a;
+                g->shared[g->nshare++] = b;
+                g->pneed[a] = 0;
+            }
+}
 
 /* keep: values kept for store (eval); probe: parse only (the caller
  * reports the result's kind), so no random state, groups or buffers. */
@@ -890,6 +946,7 @@ static ST_retcode cg_plan_build(cg_plan **out, int keep, int probe)
     ce_mark_needed(&g->p, g->root, g->pneed, 1);
     if (g->filter >= 0)
         ce_mark_needed(&g->q, g->filter, g->qneed, 1);
+    cg_share_reads(g);
     for (int k = 0; k < g->p.nsum; k++)
         ce_mark_needed(&g->p, g->p.nodes[g->p.sums[k]].a, g->sneed, 0);
     const ce_parser *rp = g->rand_filter ? &g->q : &g->p;

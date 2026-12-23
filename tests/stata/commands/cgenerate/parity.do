@@ -45,6 +45,15 @@ foreach n in 0 1 31 2000 200000 {
         _cg_compare "v = 0 in 0" "" "error" `route'
         _cg_compare "v = 0 in 2/1" "" "error" `route'
     }
+    * A variable the condition and the expression share is read once, also when
+    * in starts inside a block of rows.
+    if `n' > 1 {
+        local half = ceil(`n' / 2)
+        foreach expr in "y" "x * 2 + y" "y / x - z" "y[_n-1] + y" `"cond(y > 0, s, "none")"' {
+            _cg_compare `"v = `expr' if y < 5"' "" "" `route'
+            _cg_compare `"v = `expr' if y != .a & x > 0 in `half'/l"' "" "" `route'
+        }
+    }
     * Strings: literals, variables, concatenation and the string functions.
     foreach expr in `""abc""' `""""' `"s"' `"s + "!""' `"s + s"' `""a" + "b" + s"' `"substr(s, 2, 3)"' `"substr(s, -2, .)"' `"substr(s, 0, 2)"' `"substr(s, x, 2)"' `"substr(s, 2, y)"' `"upper(s)"' `"lower("ABC" + s)"' `"strupper(s)"' `"trim("  " + s + "  ")"' `"ltrim("  a ")"' `"rtrim("  a ")"' `"cond(z, s, "zero")"' `"cond(y, "a", "b", "missing")"' `"s[_n-1]"' `"s[_N]"' `""café 東京""' `"substr("東京", 2, 2)"' `"strupper("é" + s)"' {
         _cg_compare `"v = `expr'"' "" "" `route'
@@ -123,6 +132,7 @@ foreach n in 0 1 31 2000 200000 {
             _cg_compare `"v = `expr'"' "by group:" "" `route'
             _cg_compare `"double v = `expr' if z"' "by group:" "" `route'
         }
+        _cg_compare "double v = y - y[_n-1] if y > -15" "by group:" "" `route'
         _cg_compare `"v = s[_n-1]"' "by group:" "" `route'
         _cg_compare `"v = _n in 1/5"' "by group:" "error" `route'
         _cg_compare `"v = _n"' "bysort group z:" "" `route'
