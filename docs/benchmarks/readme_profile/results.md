@@ -49,6 +49,16 @@
 | `joinby` | `cjoinby` |  | 1,000,000 | 1.227 | 0.040 | 30.68× |
 | `joinby` | `cjoinby` |  | 10,000,000 | 20.679 | 0.318 | 65.03× |
 | `joinby` | `cjoinby` |  | 25,000,000 | 57.724 | 0.770 | 74.97× |
+| `append` | `cappend` |  | 1,000,000 | 0.149 | 0.016 | 9.31× |
+| `append` | `cappend` |  | 10,000,000 | 1.782 | 0.162 | 11.00× |
+| `append` | `cappend` |  | 25,000,000 | 3.879 | 0.373 | 10.40× |
+| `append` | `cappend` | many | 1,000,000 | 0.159 | 0.018 | 8.83× |
+| `append` | `cappend` | many | 10,000,000 | 1.544 | 0.159 | 9.71× |
+| `append` | `cappend` | many | 25,000,000 | 3.824 | 0.391 | 9.78× |
+| `append` | `cappend` | wide | 1,000,000 | 0.631 | 0.066 | 9.56× |
+| `append` | `cappend` | wide | 10,000,000 | 7.001 | 0.597 | 11.73× |
+| `append` | `cappend` | str | 1,000,000 | 0.469 | 0.102 | 4.60× |
+| `append` | `cappend` | str | 10,000,000 | 4.759 | 0.998 | 4.77× |
 | `reshape` | `creshape` | wide | 1,000,000 | 0.285 | 0.012 | 23.75× |
 | `reshape` | `creshape` | wide | 10,000,000 | 3.021 | 0.095 | 31.80× |
 | `reshape` | `creshape` | wide | 25,000,000 | 5.752 | 0.231 | 24.90× |
@@ -157,6 +167,27 @@
 | `replace` | `creplace` | str | 1,000,000 | 0.208 | 0.031 | 6.71× |
 | `replace` | `creplace` | str | 10,000,000 | 2.416 | 0.274 | 8.82× |
 | `replace` | `creplace` | str | 25,000,000 | 6.070 | 0.623 | 9.74× |
+| `generate` | `cgenerate` |  | 1,000,000 | 0.067 | 0.035 | 1.91× |
+| `generate` | `cgenerate` |  | 10,000,000 | 0.726 | 0.308 | 2.36× |
+| `generate` | `cgenerate` |  | 25,000,000 | 1.786 | 0.601 | 2.97× |
+| `generate` | `cgenerate` | if | 1,000,000 | 0.117 | 0.042 | 2.79× |
+| `generate` | `cgenerate` | if | 10,000,000 | 1.204 | 0.373 | 3.23× |
+| `generate` | `cgenerate` | if | 25,000,000 | 3.145 | 0.735 | 4.28× |
+| `generate` | `cgenerate` | float | 1,000,000 | 0.037 | 0.033 | 1.12× |
+| `generate` | `cgenerate` | float | 10,000,000 | 0.377 | 0.307 | 1.23× |
+| `generate` | `cgenerate` | float | 25,000,000 | 0.921 | 0.435 | 2.12× |
+| `generate` | `cgenerate` | fn | 1,000,000 | 0.076 | 0.039 | 1.95× |
+| `generate` | `cgenerate` | fn | 10,000,000 | 0.823 | 0.371 | 2.22× |
+| `generate` | `cgenerate` | fn | 25,000,000 | 1.962 | 0.651 | 3.01× |
+| `generate` | `cgenerate` | lag | 1,000,000 | 0.189 | 0.039 | 4.85× |
+| `generate` | `cgenerate` | lag | 10,000,000 | 2.025 | 0.345 | 5.87× |
+| `generate` | `cgenerate` | lag | 25,000,000 | 5.081 | 0.678 | 7.49× |
+| `generate` | `cgenerate` | str | 1,000,000 | 0.933 | 0.098 | 9.52× |
+| `generate` | `cgenerate` | str | 10,000,000 | 9.445 | 0.752 | 12.56× |
+| `generate` | `cgenerate` | str | 25,000,000 | 21.286 | 1.640 | 12.98× |
+| `generate` | `cgenerate` | random | 1,000,000 | 0.266 | 0.084 | 3.17× |
+| `generate` | `cgenerate` | random | 10,000,000 | 2.601 | 0.783 | 3.32× |
+| `generate` | `cgenerate` | random | 25,000,000 | 6.545 | 1.945 | 3.37× |
 | `distinct` | `cdistinct` |  | 1,000,000 | 0.714 | 0.048 | 14.87× |
 | `distinct` | `cdistinct` |  | 10,000,000 | 12.347 | 0.492 | 25.10× |
 | `distinct` | `cdistinct` |  | 25,000,000 | 33.366 | 1.235 | 27.02× |
@@ -363,3 +394,49 @@
 | `psmatch2` | `cpsmatch` | ate | 10,000,000 | 28.397 | 5.847 | 4.86× |
 | `qreg` | `cqreg` |  | 1,000,000 | 5.033 | 0.258 | 19.51× |
 | `qreg` | `cqreg` |  | 10,000,000 | 55.914 | 1.943 | 28.78× |
+| `statsby` | `cstatsby` |  | 1,000,000 | 0.906 | 0.025 | 36.24× |
+| `statsby` | `cstatsby` |  | 10,000,000 | 7.651 | 0.215 | 35.59× |
+| `statsby` | `cstatsby` |  | 25,000,000 | 17.391 | 0.940 | 18.50× |
+| `statsby` | `cstatsby` | sum | 1,000,000 | 0.157 | 0.010 | 15.70× |
+| `statsby` | `cstatsby` | sum | 10,000,000 | 2.629 | 0.078 | 33.71× |
+| `statsby` | `cstatsby` | sum | 25,000,000 | 6.775 | 0.215 | 31.51× |
+| `statsby` | `cstatsby` | many | 1,000,000 | 24.289 | 0.028 | 867.46× |
+| `statsby` | `cstatsby` | generic | 1,000,000 | 2.590 | 0.505 | 5.13× |
+| `statsby` | `cstatsby` | generic | 10,000,000 | 26.038 | 5.726 | 4.55× |
+| `statsby` | `cstatsby` | generic | 25,000,000 | 62.477 | 14.548 | 4.29× |
+| `regress` | `cregress` |  | 1,000,000 | 0.037 | 0.013 | 2.85× |
+| `regress` | `cregress` |  | 10,000,000 | 0.270 | 0.098 | 2.76× |
+| `regress` | `cregress` |  | 25,000,000 | 0.676 | 0.239 | 2.83× |
+| `regress` | `cregress` | robust | 1,000,000 | 0.048 | 0.013 | 3.69× |
+| `regress` | `cregress` | robust | 10,000,000 | 0.465 | 0.099 | 4.70× |
+| `regress` | `cregress` | robust | 25,000,000 | 1.156 | 0.236 | 4.90× |
+| `regress` | `cregress` | cluster | 1,000,000 | 0.241 | 0.013 | 18.54× |
+| `regress` | `cregress` | cluster | 10,000,000 | 3.214 | 0.104 | 30.90× |
+| `regress` | `cregress` | cluster | 25,000,000 | 8.799 | 0.248 | 35.48× |
+| `regress` | `cregress` | fe | 1,000,000 | 0.264 | 0.036 | 7.33× |
+| `regress` | `cregress` | fe | 10,000,000 | 2.538 | 0.186 | 13.65× |
+| `regress` | `cregress` | fe | 25,000,000 | 6.312 | 0.414 | 15.25× |
+| `areg` | `cregress, absorb()` |  | 1,000,000 | 0.356 | 0.015 | 23.73× |
+| `areg` | `cregress, absorb()` |  | 10,000,000 | 4.301 | 0.101 | 42.58× |
+| `areg` | `cregress, absorb()` |  | 25,000,000 | 11.518 | 0.252 | 45.71× |
+| `areg` | `cregress, absorb()` | cluster | 1,000,000 | 0.398 | 0.015 | 26.53× |
+| `areg` | `cregress, absorb()` | cluster | 10,000,000 | 4.912 | 0.104 | 47.23× |
+| `areg` | `cregress, absorb()` | cluster | 25,000,000 | 12.678 | 0.256 | 49.52× |
+| `logit` | `clogistic` |  | 1,000,000 | 0.591 | 0.041 | 14.41× |
+| `logit` | `clogistic` |  | 10,000,000 | 2.692 | 0.293 | 9.19× |
+| `logit` | `clogistic` |  | 25,000,000 | 6.076 | 0.706 | 8.61× |
+| `logit` | `clogistic` | robust | 1,000,000 | 0.349 | 0.038 | 9.18× |
+| `logit` | `clogistic` | robust | 10,000,000 | 3.186 | 0.302 | 10.55× |
+| `logit` | `clogistic` | robust | 25,000,000 | 7.799 | 0.729 | 10.70× |
+| `logit` | `clogistic` | cluster | 1,000,000 | 1.104 | 0.040 | 27.60× |
+| `logit` | `clogistic` | cluster | 10,000,000 | 16.171 | 0.316 | 51.17× |
+| `logit` | `clogistic` | cluster | 25,000,000 | 43.536 | 0.751 | 57.97× |
+| `logit` | `clogistic` | fe | 1,000,000 | 3.771 | 0.101 | 37.34× |
+| `logit` | `clogistic` | fe | 10,000,000 | 38.584 | 0.737 | 52.35× |
+| `logit` | `clogistic` | fe | 25,000,000 | 94.451 | 1.702 | 55.49× |
+| `probit` | `cprobit` |  | 1,000,000 | 0.224 | 0.039 | 5.74× |
+| `probit` | `cprobit` |  | 10,000,000 | 2.278 | 0.324 | 7.03× |
+| `probit` | `cprobit` |  | 25,000,000 | 5.445 | 0.770 | 7.07× |
+| `probit` | `cprobit` | cluster | 1,000,000 | 1.018 | 0.042 | 24.24× |
+| `probit` | `cprobit` | cluster | 10,000,000 | 15.596 | 0.333 | 46.83× |
+| `probit` | `cprobit` | cluster | 25,000,000 | 43.920 | 0.810 | 54.22× |
