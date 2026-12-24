@@ -889,10 +889,11 @@ foreach design in "unrelated 7" "unrelated 30" "fitted 8" {
 }
 
 * Low-mobility worker-firm panels: six periods, a few percent of moves.
-* Some zero outcomes head to a large negative eta without being separated;
-* the IRLS must still converge (it stalled in a deviance cycle when each
-* iteration re-projected the whole working response), and saved individual
-* effects must be recovered.
+* Some zero outcomes are separated by the worker and the firm between them
+* and head to a large negative eta; cppmlhdfe drops them, and where they are
+* kept (separation(fe simplex)) the IRLS must still converge (it stalled in a
+* deviance cycle when each iteration re-projected the whole working
+* response). Saved individual effects must be recovered.
 capture program drop ppml_mobility_panel
 program define ppml_mobility_panel
     args seed workers firms moves
@@ -910,15 +911,18 @@ program define ppml_mobility_panel
     gen x = rnormal()
     gen y = rpoisson(exp(1 + .3*x + .2*wa + mod(f,7)/7))
 end
-* The zero outcomes heading to a large negative eta are separated in the
-* limit: there the fit equals the fit without them. ppmlhdfe stops short in
-* that direction (its _cons differs from the limit by 6e-8 to 1.2e-7 and its
-* e(ll) by 4e-8 to 7e-8, at tolerance 1e-8 and 1e-12 alike), so the
-* reference is ppmlhdfe at a tight tolerance on the sample without those
-* rows: a y = 0 row whose fitted mean is below 1e-2, where every other fitted
-* mean is at least 100 times larger. cppmlhdfe keeps the rows and must reach
-* that limit (and e(N) of the full sample): its coefficients at the default
-* tolerance and at tolerance(1e-12), with e(ll) and e(r2_p).
+* The zero outcomes heading to a large negative eta are separated: the fit
+* is the fit without them. ppmlhdfe's ReLU check does not find them, keeps
+* them and stops short in that direction (its _cons differs from the limit
+* by 6e-8 to 1.2e-7 and its e(ll) by 4e-8 to 7e-8, at tolerance 1e-8 and
+* 1e-12 alike), so the reference is ppmlhdfe at a tight tolerance on the
+* sample without those rows: a y = 0 row whose fitted mean is below 1e-2,
+* where every other fitted mean is at least 100 times larger. cppmlhdfe
+* finds the rows (separation.do checks their certificate) and must give that
+* sample and fit: e(N), its coefficients at the default tolerance and at
+* tolerance(1e-12), e(V), e(ll) and e(r2_p). With separation(fe simplex)
+* the rows stay, as in ppmlhdfe, and the fit must reach the same limit on
+* the full sample.
 foreach design in "2 1000 100 .01" "3 2000 200 .01" "77 400 40 .02" {
     quietly ppml_mobility_panel `design'
     capture cppmlhdfe y x, absorb(w f)
@@ -937,6 +941,15 @@ foreach design in "2 1000 100 .01" "3 2000 200 .01" "77 400 40 .02" {
     local mobility_N = e(N)
     local mobility_ll = e(ll)
     local mobility_r2_p = e(r2_p)
+    capture cppmlhdfe y x, absorb(w f) tolerance(1e-12) separation(fe simplex)
+    if _rc {
+        test_fail "low-mobility panel `design', separation(fe simplex)" "rc=`=_rc'"
+        continue
+    }
+    matrix mobility_kept_b = e(b)
+    local mobility_kept_N = e(N)
+    local mobility_kept_ll = e(ll)
+    local mobility_kept_r2_p = e(r2_p)
     quietly ppmlhdfe y x, absorb(w f) d(mobility_d) tolerance(1e-12)
     local mobility_ref_N = e(N)
     local mobility_ll_0 = e(ll_0)
@@ -956,13 +969,12 @@ foreach design in "2 1000 100 .01" "3 2000 200 .01" "77 400 40 .02" {
     quietly ppmlhdfe y x if mobility_mu >= 1e-2, absorb(w f) tolerance(1e-12)
     matrix mobility_ref_b = e(b)
     matrix mobility_ref_V = e(V)
+    local mobility_ref_r2_p = e(r2_p)
     assert_matrix_equal mobility_default_b mobility_ref_b $DEFAULT_SIGFIGS "low-mobility panel `design': e(b) at the default tolerance"
     assert_matrix_equal mobility_b mobility_ref_b $DEFAULT_SIGFIGS "low-mobility panel `design': e(b)"
-    * The covariance depends on the fitted means to first order: the IRLS
-    * stops with the separated rows' means near 1e-6 (ppmlhdfe near 1e-4),
-    * which moves e(V) by up to 2e-7 relative from the limit. With
-    * separation(mu), ppmlhdfe's method for such rows, they are dropped once
-    * their means fall below mu_tol(), giving the limit's sample.
+    assert_matrix_equal mobility_V mobility_ref_V $DEFAULT_SIGFIGS "low-mobility panel `design': e(V)"
+    * separation(mu), ppmlhdfe's method for such rows, drops them once their
+    * means fall below mu_tol(), and gives the same sample.
     capture cppmlhdfe y x, absorb(w f) tolerance(1e-12) separation(fe simplex relu mu)
     if _rc test_fail "low-mobility panel `design', separation(mu)" "rc=`=_rc'"
     else {
@@ -974,9 +986,14 @@ foreach design in "2 1000 100 .01" "3 2000 200 .01" "77 400 40 .02" {
         else test_fail "low-mobility panel `design', separation(mu): e(N)" "`=e(N)'"
     }
     assert_scalar_equal `mobility_ll' `=e(ll)' $DEFAULT_SIGFIGS "low-mobility panel `design': e(ll)"
-    assert_scalar_equal `mobility_r2_p' `=1 - e(ll)/`mobility_ll_0'' $DEFAULT_SIGFIGS "low-mobility panel `design': e(r2_p)"
-    if `mobility_N' == `mobility_ref_N' test_pass "low-mobility panel `design': e(N)"
-    else test_fail "low-mobility panel `design': e(N)" "`mobility_N' vs `mobility_ref_N'"
+    assert_scalar_equal `mobility_r2_p' `mobility_ref_r2_p' $DEFAULT_SIGFIGS "low-mobility panel `design': e(r2_p)"
+    if `mobility_N' == `mobility_ref_N' - `mobility_limit' test_pass "low-mobility panel `design': e(N)"
+    else test_fail "low-mobility panel `design': e(N)" "`mobility_N' vs `=`mobility_ref_N' - `mobility_limit''"
+    assert_matrix_equal mobility_kept_b mobility_ref_b $DEFAULT_SIGFIGS "low-mobility panel `design', separation(fe simplex): e(b)"
+    assert_scalar_equal `mobility_kept_ll' `=e(ll)' $DEFAULT_SIGFIGS "low-mobility panel `design', separation(fe simplex): e(ll)"
+    assert_scalar_equal `mobility_kept_r2_p' `=1 - e(ll)/`mobility_ll_0'' $DEFAULT_SIGFIGS "low-mobility panel `design', separation(fe simplex): e(r2_p)"
+    if `mobility_kept_N' == `mobility_ref_N' test_pass "low-mobility panel `design', separation(fe simplex): e(N)"
+    else test_fail "low-mobility panel `design', separation(fe simplex): e(N)" "`mobility_kept_N' vs `mobility_ref_N'"
     drop mobility_d mobility_mu
 }
 * Saved individual effects on such a panel: recovered (they stopped with
