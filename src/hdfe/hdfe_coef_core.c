@@ -1142,6 +1142,142 @@ static void hcc_dots_total(const ST_double *part, ST_int nblk, int K, ST_double 
     }
 }
 
+/*
+ * The passes of an iteration over the levels j0..j1-1 of one block. K is a
+ * constant where they are called (HDFE_COEF_K_DISPATCH): with the columns'
+ * loops of a variable trip count the sums went through memory and a pass
+ * took about 1 ns an element on one thread, which is most of an iteration
+ * of a system too small for its vectors to be shared out (20,000 levels and
+ * four columns: 0.33 ms an iteration, 0.25 of it here). The terms and their
+ * order are the same, so the bits are.
+ */
+
+/* out[k] = sum over the block of a[j,k] * b[j,k] (* m[j] when m != NULL) */
+HDFE_COEF_KERNEL void hcc_dots_block(const ST_double *a, const ST_double *b, const ST_double *m,
+                                     ST_int j0, ST_int j1, ST_double *out, const int K)
+{
+    ST_double acc[HDFE_COEF_KMAX];
+    for (int k = 0; k < K; k++)
+        acc[k] = 0.0;
+    if (m)
+    {
+        for (ST_int j = j0; j < j1; j++)
+        {
+            const ST_double *aj = a + (size_t)j * K, *bj = b + (size_t)j * K;
+            const ST_double mj = m[j];
+            for (int k = 0; k < K; k++)
+                acc[k] += aj[k] * bj[k] * mj;
+        }
+    }
+    else
+    {
+        for (ST_int j = j0; j < j1; j++)
+        {
+            const ST_double *aj = a + (size_t)j * K, *bj = b + (size_t)j * K;
+            for (int k = 0; k < K; k++)
+                acc[k] += aj[k] * bj[k];
+        }
+    }
+    for (int k = 0; k < K; k++)
+        out[k] = acc[k];
+}
+
+/* x += alpha p, r -= alpha q, and out[k] = the block's sum of r[j,k]^2
+ * (* m[j] when m != NULL) of the updated r */
+HDFE_COEF_KERNEL void hcc_step_dots_block(ST_double *RESTRICT x, ST_double *RESTRICT r,
+                                          const ST_double *RESTRICT p,
+                                          const ST_double *RESTRICT q, const ST_double *alpha,
+                                          const ST_double *m, ST_int j0, ST_int j1,
+                                          ST_double *out, const int K)
+{
+    ST_double acc[HDFE_COEF_KMAX], al[HDFE_COEF_KMAX];
+    for (int k = 0; k < K; k++)
+    {
+        acc[k] = 0.0;
+        al[k] = alpha[k];
+    }
+    for (ST_int j = j0; j < j1; j++)
+    {
+        ST_double *RESTRICT xj = x + (size_t)j * K, *RESTRICT rj = r + (size_t)j * K;
+        const ST_double *RESTRICT pj = p + (size_t)j * K, *RESTRICT qj = q + (size_t)j * K;
+        const ST_double mj = m ? m[j] : 1.0;
+        for (int k = 0; k < K; k++)
+        {
+            xj[k] += al[k] * pj[k];
+            rj[k] -= al[k] * qj[k];
+        }
+        if (m)
+        {
+            for (int k = 0; k < K; k++)
+                acc[k] += rj[k] * rj[k] * mj;
+        }
+        else
+        {
+            for (int k = 0; k < K; k++)
+                acc[k] += rj[k] * rj[k];
+        }
+    }
+    for (int k = 0; k < K; k++)
+        out[k] = acc[k];
+}
+
+/* x += alpha p, r -= alpha q */
+HDFE_COEF_KERNEL void hcc_step_block(ST_double *RESTRICT x, ST_double *RESTRICT r,
+                                     const ST_double *RESTRICT p, const ST_double *RESTRICT q,
+                                     const ST_double *alpha, ST_int j0, ST_int j1, const int K)
+{
+    ST_double al[HDFE_COEF_KMAX];
+    for (int k = 0; k < K; k++)
+        al[k] = alpha[k];
+    for (ST_int j = j0; j < j1; j++)
+    {
+        ST_double *RESTRICT xj = x + (size_t)j * K, *RESTRICT rj = r + (size_t)j * K;
+        const ST_double *RESTRICT pj = p + (size_t)j * K, *RESTRICT qj = q + (size_t)j * K;
+        for (int k = 0; k < K; k++)
+        {
+            xj[k] += al[k] * pj[k];
+            rj[k] -= al[k] * qj[k];
+        }
+    }
+}
+
+/* p = z + beta p, with z = m r (m == NULL: z = r) when z is NULL; a finished
+ * column's direction is zeroed */
+HDFE_COEF_KERNEL void hcc_direction_block(ST_double *RESTRICT p, const ST_double *RESTRICT z,
+                                          const ST_double *RESTRICT r, const ST_double *m,
+                                          const ST_double *beta, const int *done, ST_int j0,
+                                          ST_int j1, const int K)
+{
+    ST_double be[HDFE_COEF_KMAX];
+    int off[HDFE_COEF_KMAX];
+    for (int k = 0; k < K; k++)
+    {
+        be[k] = beta[k];
+        off[k] = done[k];
+    }
+    if (z)
+    {
+        for (ST_int j = j0; j < j1; j++)
+        {
+            ST_double *RESTRICT pj = p + (size_t)j * K;
+            const ST_double *RESTRICT zj = z + (size_t)j * K;
+            for (int k = 0; k < K; k++)
+                pj[k] = off[k] ? 0.0 : zj[k] + be[k] * pj[k];
+        }
+    }
+    else
+    {
+        for (ST_int j = j0; j < j1; j++)
+        {
+            ST_double *RESTRICT pj = p + (size_t)j * K;
+            const ST_double *RESTRICT rj = r + (size_t)j * K;
+            const ST_double mj = m ? m[j] : 1.0;
+            for (int k = 0; k < K; k++)
+                pj[k] = off[k] ? 0.0 : mj * rj[k] + be[k] * pj[k];
+        }
+    }
+}
+
 /* s[k] = sum over j of a[j,k] * b[j,k] (* m[j] when m != NULL): fixed blocks
  * summed in order, so the result does not depend on the thread count */
 static void hcc_dots(const ST_double *a, const ST_double *b, const ST_double *m, ST_int n, int K,
@@ -1153,18 +1289,7 @@ static void hcc_dots(const ST_double *a, const ST_double *b, const ST_double *m,
     {
         const ST_int j0 = blk * HDFE_COEF_PCG_BLOCK;
         const ST_int j1 = n - j0 > HDFE_COEF_PCG_BLOCK ? j0 + HDFE_COEF_PCG_BLOCK : n;
-        ST_double acc[HDFE_COEF_KMAX];
-        for (int k = 0; k < K; k++)
-            acc[k] = 0.0;
-        for (ST_int j = j0; j < j1; j++)
-        {
-            const ST_double *aj = a + (size_t)j * K, *bj = b + (size_t)j * K;
-            const ST_double mj = m ? m[j] : 1.0;
-            for (int k = 0; k < K; k++)
-                acc[k] += aj[k] * bj[k] * mj;
-        }
-        for (int k = 0; k < K; k++)
-            part[(size_t)blk * K + k] = acc[k];
+        HDFE_COEF_K_DISPATCH(K, hcc_dots_block(a, b, m, j0, j1, part + (size_t)blk * K, KK))
     }
     hcc_dots_total(part, nblk, K, s);
 }
@@ -1183,22 +1308,8 @@ static void hcc_step_dots(ST_double *RESTRICT x, ST_double *RESTRICT r,
     {
         const ST_int j0 = blk * HDFE_COEF_PCG_BLOCK;
         const ST_int j1 = n - j0 > HDFE_COEF_PCG_BLOCK ? j0 + HDFE_COEF_PCG_BLOCK : n;
-        ST_double acc[HDFE_COEF_KMAX];
-        for (int k = 0; k < K; k++)
-            acc[k] = 0.0;
-        for (ST_int j = j0; j < j1; j++)
-        {
-            const ST_double mj = m ? m[j] : 1.0;
-            for (int k = 0; k < K; k++)
-            {
-                const size_t ix = (size_t)j * K + k;
-                x[ix] += alpha[k] * p[ix];
-                r[ix] -= alpha[k] * q[ix];
-                acc[k] += r[ix] * r[ix] * mj;
-            }
-        }
-        for (int k = 0; k < K; k++)
-            part[(size_t)blk * K + k] = acc[k];
+        HDFE_COEF_K_DISPATCH(
+            K, hcc_step_dots_block(x, r, p, q, alpha, m, j0, j1, part + (size_t)blk * K, KK))
     }
     hcc_dots_total(part, nblk, K, s);
 }
@@ -1383,15 +1494,7 @@ ST_retcode hdfe_coef_pcg(const hdfe_coef_pcg_problem *P, const ST_double *g, ST_
             {
                 const ST_int j0 = blk * HDFE_COEF_PCG_BLOCK;
                 const ST_int j1 = n - j0 > HDFE_COEF_PCG_BLOCK ? j0 + HDFE_COEF_PCG_BLOCK : n;
-                for (ST_int j = j0; j < j1; j++)
-                {
-                    for (int k = 0; k < K; k++)
-                    {
-                        const size_t ix = (size_t)j * K + k;
-                        x[ix] += alpha[k] * p[ix];
-                        r[ix] -= alpha[k] * q[ix];
-                    }
-                }
+                HDFE_COEF_K_DISPATCH(K, hcc_step_block(x, r, p, q, alpha, j0, j1, KK))
             }
             P->precond(P->precond_ctx, r, z);
             hcc_dots(r, z, NULL, n, K, part, next, par);
@@ -1457,16 +1560,8 @@ ST_retcode hdfe_coef_pcg(const hdfe_coef_pcg_problem *P, const ST_double *g, ST_
         {
             const ST_int j0 = blk * HDFE_COEF_PCG_BLOCK;
             const ST_int j1 = n - j0 > HDFE_COEF_PCG_BLOCK ? j0 + HDFE_COEF_PCG_BLOCK : n;
-            for (ST_int j = j0; j < j1; j++)
-            {
-                const ST_double mj = minv ? minv[j] : 1.0;
-                for (int k = 0; k < K; k++)
-                {
-                    const size_t ix = (size_t)j * K + k;
-                    const ST_double zz = P->precond ? z[ix] : mj * r[ix];
-                    p[ix] = done[k] ? 0.0 : zz + beta[k] * p[ix];
-                }
-            }
+            HDFE_COEF_K_DISPATCH(K, hcc_direction_block(p, P->precond ? z : NULL, r, minv, beta,
+                                                        done, j0, j1, KK))
         }
     }
     for (int k = 0; k < K; k++)
