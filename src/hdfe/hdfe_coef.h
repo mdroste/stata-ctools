@@ -62,7 +62,7 @@ typedef enum
      * would cost: for two effects the Laplacian preconditioner, judged at
      * HDFE_COEF_PROBE_EARLY, at HDFE_COEF_PROBE_ITERATIONS and at ever longer
      * intervals from then on (hdfe_coef.c); for three or more, judged after
-     * 20, the factor of S when the kept effects are few, or else the blocks
+     * 14, the factor of S when the kept effects are few, or else the blocks
      * (hdfe_coef_multi.c). */
     HDFE_COEF_AUTO = 0,
     HDFE_COEF_DENSE,  /* dense Cholesky of S */
@@ -90,9 +90,13 @@ typedef enum
  * converge in 3 to 50 (benchmarks/benchmark_hdfe_coef.c: random, panel and
  * regional worker-firm graphs at 10M rows need 3 to 41); data that need more
  * gain a factor of 10 or more from the preconditioner where the graph is
- * poorly connected, and its factor then costs about as much as
- * HDFE_COEF_PROBE_ITERATIONS iterations. */
-#define HDFE_COEF_PROBE_EARLY 20
+ * poorly connected. Where such a graph has parts its factor costs about as
+ * much as 2 to 9 iterations (hdfe_coef_lap.c), so the first judgement comes
+ * as early as the rates allow: after 14 iterations the designs that need the
+ * factor are told from the others (hdfe_coef.c), after 10 they are not
+ * (firms of twenty workers at 10M rows are then expected to need 41 more,
+ * and need 580). */
+#define HDFE_COEF_PROBE_EARLY 14
 #define HDFE_COEF_PROBE_ITERATIONS 60
 
 /* 1 when S can be projected here: two to HDFE_COEF_MAX_EFFECTS factors, all

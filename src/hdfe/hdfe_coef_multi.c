@@ -1300,15 +1300,21 @@ enum
  * HCM_PROBE_NEED more. If so, or if no factor fits the budget below, it goes
  * on to the end as the diagonal alone would (the same arithmetic, so the
  * same result); otherwise it goes on from there with the blocks. The rate
- * overstated what was left by up to 1.6 times (conjugate gradients speed
- * up), and escalating pays from some 40 iterations left, hence 60
- * (benchmarks/benchmark_hdfe_coef.c, worker-firm-year designs from 20 to 600
- * iterations). */
+ * overstates what is left (conjugate gradients speed up). After 14
+ * iterations the worker-firm-year designs of benchmarks/benchmark_hdfe_coef.c
+ * (2M and 10M rows) that finish in 36 to 42 are expected to need 25 to 30
+ * more, those that take hundreds 110 to 130, and the one between them, a
+ * third effect crossed at random over firms that move within regions (wfyr:
+ * 74 iterations on the diagonal, 28 when the blocks take over at 14, each
+ * of them a slow sweep) 42 to 46: hence 40. Weights move the expectations
+ * (36 to 44 for the first group at 2M rows, 41 for wfyr), so designs near
+ * the line fall on either side of it; what a needless factor costs is
+ * bounded by the budget below. */
 #ifndef HCM_PROBE_ITERATIONS
-#define HCM_PROBE_ITERATIONS 20
+#define HCM_PROBE_ITERATIONS 14
 #endif
 #ifndef HCM_PROBE_NEED
-#define HCM_PROBE_NEED 60
+#define HCM_PROBE_NEED 40
 #endif
 /* With few kept levels (HDFE_COEF_MULTI_DENSE_MAX) what the iteration may be
  * left for is the factor of S itself, which often costs a few sweeps: the
@@ -1322,23 +1328,26 @@ enum
  * random have about one edge per row; poorly connected ones a tenth of
  * that) */
 #define HCM_BLOCK_EDGES_PER_ROW 0.5
-/* The budget of the factors. A factor's entries cost about 150-300 ns each
- * to make on one thread and a few ns each per solve, against about 0.25 ns
- * per row and effect for a sweep of the data with 16 threads; with blocks a
- * design takes about HCM_BLOCK_ITERATIONS more iterations. So escalating
- * when the diagonal is expected to need `need` more pays while the factors
- * hold at most HCM_BLOCK_ENTRY_RATE * (need - HCM_BLOCK_ITERATIONS) entries
- * per row and effect, HCM_BLOCK_ENTRIES_PER_ROW at most. An effect whose
- * merged graph has more edges than what is left of that gets no factor, and
- * one whose factor grows past twice it is given up: an effect crossed at
- * random fills in to several entries per edge and gains nothing over the
- * diagonal, while firms that rarely move, or move along a chain, end with
- * 1.2-1.8 entries per edge, a few hundredths per row, and save hundreds of
- * iterations. Fewer threads make sweeps dearer and the rule more cautious
- * than it need be. */
+/* The budget of the factors. An entry of a factor made by parts
+ * (hdfe_coef_lap.c) costs 8 to 14 ns to make with 12 threads and about 2 ns
+ * per solve (the blocks of the effects are solved side by side, each by one
+ * thread), against about 0.25 ns per row and effect for a sweep of the data
+ * with 16 threads; with blocks a design takes about HCM_BLOCK_ITERATIONS
+ * more iterations. So escalating when the diagonal is expected to need
+ * `need` more pays while the factors hold at most HCM_BLOCK_ENTRY_RATE *
+ * (need - HCM_BLOCK_ITERATIONS) entries per row and effect,
+ * HCM_BLOCK_ENTRIES_PER_ROW at most. A graph without parts is factored in
+ * turn at 35 to 140 ns an entry, and hdfe_lap_factor_limited() holds it to
+ * a quarter of its limit. An effect whose merged graph has more edges than
+ * what is left of the budget gets no factor, and one whose factor grows
+ * past twice it is given up: an effect crossed at random fills in to
+ * several entries per edge and gains nothing over the diagonal, while firms
+ * that rarely move, or move along a chain, end with 1.2-1.8 entries per
+ * edge, a few hundredths per row, and save hundreds of iterations. Fewer
+ * threads make sweeps dearer and the rule more cautious than it need be. */
 #define HCM_BLOCK_ITERATIONS 20
-#define HCM_BLOCK_ENTRY_RATE 0.001
-#define HCM_BLOCK_ENTRIES_PER_ROW 1.0
+#define HCM_BLOCK_ENTRY_RATE 0.004
+#define HCM_BLOCK_ENTRIES_PER_ROW 4.0
 
 typedef struct
 {
@@ -2906,11 +2915,15 @@ static int hcm_probe_escalate(void *ctx, ST_double need)
         if (pays < most)
             most = pays;
     }
+    HDFE_TRACE_T0();
+    HDFE_TRACE("hcm probe: need %.0f, budget %.0f entries", need, most);
     if (!(most >= 1.0))
         return 0;
     /* the blocks are an accelerator: without memory for them the diagonal
      * goes on rather than stop a solvable model with r(920) */
     ST_retcode erc = hcm_escalate(E->X, (size_t)most);
+    HDFE_TRACE("hcm probe: blocks rc %d, factors %d", (int)erc,
+               !erc && E->X->blocks ? E->X->blocks->nlap : 0);
     if (erc == 920)
         return 0;
     if ((E->rc = erc))

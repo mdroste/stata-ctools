@@ -1162,6 +1162,10 @@ static HDFE_SolveResult partial_out_columns_impl(HDFE_State *S, ST_double *data,
         before_rows(before_ctx);
     if (hdfe_ensure_cg_buffers(S))
         return (HDFE_SolveResult){920, 0, 0};
+#ifdef HDFE_COEF_TRACE
+    fprintf(stderr, "  trace            rows path: G=%d K=%d weights=%d oom=%d\n", (int)S->G, (int)K,
+            (int)(S->has_weights && S->weights), oom_fallback);
+#endif
 
 /* General CG solve for G >= 2 */
 #pragma omp parallel num_threads(S->num_threads) reduction(max : max_iters)  \

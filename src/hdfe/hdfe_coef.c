@@ -934,32 +934,33 @@ void hc2_eliminated(const hc2_system *M, int K, ST_double *a0, const ST_double *
  * preconditioner, when a factor fits what those iterations would cost;
  * otherwise the plain iteration goes on (the same arithmetic as without a
  * probe, so the same result). Poorly connected worker-firm graphs are
- * predicted to need 100 to 1,200 more after 20 iterations and regional,
- * school and sparse random graphs 15 to 40 (benchmarks/benchmark_hdfe_coef.c,
- * 1M and 10M rows, with and without weights); the rate overstates what is
+ * predicted to need 120 to 540 more after 14 iterations and regional,
+ * school and sparse random graphs 18 to 53 (benchmarks/benchmark_hdfe_coef.c,
+ * 2M and 10M rows without weights, 2M with); the rate overstates what is
  * left of a run that converges by up to 1.6 times and understates what is
  * left of one that does not. */
 #define HDFE_COEF_PROBE_NEED 60
 /* The budget of the factor. With it a design takes about
- * HDFE_COEF_LAP_ITERATIONS more iterations (18 to 38), each of them a sweep
- * of the cells and a solve with the factor. An entry of the factor costs 60
- * to 240 ns to make on one thread and 3 to 6 ns per solve of three columns,
- * against 1.5 to 2.3 ns per cell of a sweep with 12 threads: a factor pays
- * while it holds at most HDFE_COEF_LAP_ENTRY_RATE entries per cell of the
- * sweep and iteration saved (and it never holds more than
- * HDFE_COEF_LAP_ENTRIES_PER_ROW per row of the data). The merged graph must
- * have half as many edges at most, and a factor that grows past the budget
- * is given up. The graphs of firms that workers rarely leave end with 1.2
- * to 1.7 entries per edge and fit; a sparse graph crossed at random has
- * about as many edges as the sweep has cells, fills in to five entries per
- * edge and costs more to factor than the hundreds of plain iterations it
- * needs: it is declined, and iterates on. A graph declined for a prediction
- * that was too low is taken at a later judgement, when more iterations are
- * expected (firms of twenty workers each at 10M rows: declined at 20
- * iterations, taken at 60). */
+ * HDFE_COEF_LAP_ITERATIONS more iterations (17 to 38), each of them a sweep
+ * of the cells and a solve with the factor. An entry of a factor made by
+ * parts (hdfe_coef_lap.c) costs 8 to 14 ns to make and 0.8 ns per solve of
+ * three columns with 12 threads, against 1.5 to 2.3 ns per cell of a sweep:
+ * such a factor pays while it holds at most HDFE_COEF_LAP_ENTRY_RATE entries
+ * per cell of the sweep and iteration saved (and it never holds more than
+ * HDFE_COEF_LAP_ENTRIES_PER_ROW per row of the data). A graph without parts
+ * is factored in turn, at 35 to 140 ns an entry and 2.4 to 3.2 ns per
+ * solve, and hdfe_lap_factor_limited() holds it to a quarter of the budget.
+ * The merged graph must have half as many edges at most, and a factor that
+ * grows past the budget is given up. The graphs of firms that workers
+ * rarely leave end with 1.2 to 1.7 entries per edge and fit; a sparse graph
+ * crossed at random has about as many edges as the sweep has cells, fills
+ * in to five entries per edge and costs more to factor than the hundreds of
+ * plain iterations it needs: it is declined, and iterates on. A graph
+ * declined for a prediction that was too low is taken at a later judgement,
+ * when more iterations are expected. */
 #define HDFE_COEF_LAP_ITERATIONS 20
-#define HDFE_COEF_LAP_ENTRY_RATE 0.008
-#define HDFE_COEF_LAP_ENTRIES_PER_ROW 4.0
+#define HDFE_COEF_LAP_ENTRY_RATE 0.032
+#define HDFE_COEF_LAP_ENTRIES_PER_ROW 16.0
 
 static hdfe_coef_method hc2_choose(const hc2_system *M, ST_int K, hdfe_coef_method method)
 {
@@ -1040,10 +1041,14 @@ static int hc2_probe_escalate(void *ctx, ST_double need)
         if (pays < most)
             most = pays;
     }
+    HDFE_TRACE_T0();
+    HDFE_TRACE("hc2 probe: need %.0f, budget %.0f entries (declined so far %.0f)", need, most,
+               E->declined);
     if (!(most >= 2.0) || most <= E->declined)
         return 0;
     int oversize = 0;
     E->X->lap = hc2_laplacian(M, (size_t)most, &oversize);
+    HDFE_TRACE("hc2 probe: factor %s", E->X->lap ? "made" : oversize ? "over the budget" : "failed");
     if (!E->X->lap)
     {
         if (!oversize && ctools_cancel_requested())

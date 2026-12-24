@@ -579,7 +579,10 @@ typedef struct hdfe_lap hdfe_lap;
  * merged graph has more than max_entries / 2 edges, or as it is made once it
  * holds more than max_entries entries: graphs of firms in regions or along
  * chains end with 1.2-1.8 entries per edge, well-connected graphs fill in to
- * 3-8, and their factors cost more to make and apply than they save */
+ * 3-8, and their factors cost more to make and apply than they save.
+ * max_entries is the limit of a factor made by parts, which several threads
+ * make and apply (hdfe_coef_lap.c); a graph without parts is factored in
+ * turn and held to a quarter of it. */
 hdfe_lap *hdfe_lap_factor_limited(ST_int n, ST_int m, ST_int *eu, ST_int *ev, ST_double *ew,
                                   size_t max_entries, int *over);
 void hdfe_lap_free(hdfe_lap *L);
