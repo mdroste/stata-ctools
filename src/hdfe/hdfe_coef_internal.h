@@ -185,6 +185,32 @@ HDFE_COEF_KERNEL void hdfe_coef_rows_add(ST_double *RESTRICT y, const ST_double 
 #define HDFE_COEF_AVX2 0
 #endif
 
+/* Phase times on stderr when compiled with -DHDFE_COEF_TRACE (benchmarks/
+ * benchmark_hdfe_coef.c); nothing otherwise */
+#ifdef HDFE_COEF_TRACE
+#include <stdio.h>
+#include <time.h>
+static inline double hdfe_coef_trace_now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + 1e-9 * (double)ts.tv_nsec;
+}
+#define HDFE_TRACE_T0() double trace_t_ = hdfe_coef_trace_now()
+#define HDFE_TRACE(...)                                                                            \
+    do                                                                                             \
+    {                                                                                              \
+        const double trace_now_ = hdfe_coef_trace_now();                                           \
+        fprintf(stderr, "  trace %8.4f  ", trace_now_ - trace_t_);                                 \
+        fprintf(stderr, __VA_ARGS__);                                                              \
+        fputc('\n', stderr);                                                                       \
+        trace_t_ = hdfe_coef_trace_now();                                                          \
+    } while (0)
+#else
+#define HDFE_TRACE_T0() ((void)0)
+#define HDFE_TRACE(...) ((void)0)
+#endif
+
 /* Threads a parallel region opened here would get */
 static inline int hdfe_coef_threads(void)
 {
@@ -576,6 +602,67 @@ typedef struct
 } hdfe_lap_leaf;
 ST_int hdfe_lap_sample_star(hdfe_lap_leaf *cs, ST_double *cum, ST_int len, uint64_t *state,
                             ST_int *eu, ST_int *ev, ST_double *ew);
+
+/* ------------------------------------------------------------------------
+ * The system of two effects (hdfe_coef.c): B eliminated, S kept,
+ * S = N_S - C' N_B^-1 C applied through the cells of their cross-tabulation
+ * ---------------------------------------------------------------------- */
+
+typedef struct
+{
+    ST_int N, nB, nS;
+    const ST_int *lvB, *lvS; /* 1-based levels of every row */
+    const ST_double *w;      /* row weights, NULL when unweighted */
+    hdfe_crosstab C;         /* rows B, columns S */
+    ST_double *invB;         /* nB: 1 / weighted count (0 for an empty level) */
+    ST_double *nSw;          /* nS: weighted counts */
+    ST_double *dS;           /* nS: nSw less the single-cell rows (fused sweep) */
+    ST_double *diag;         /* nS: diagonal of S */
+    ST_int nact, nnz_act;    /* rows of B with two or more cells */
+    ST_int *act;
+    int twopass; /* gather-only sweep through the cells by column */
+    int nch;     /* chunks of the fused sweep */
+    ST_int *ch_act, *ch_all;
+    ST_int *cptr, *crow; /* two-pass: cells grouped by level of S */
+    ST_double *cval;
+    hdfe_coef_rows D; /* the data rows, for the accumulating passes */
+} hc2_system;
+
+typedef struct
+{
+    const hc2_system *M;
+    int K;          /* columns in the batch */
+    ST_double *buf; /* fused sweep: nch * nS * K */
+    ST_double *tB;  /* two-pass sweep: nB * K */
+} hc2_sweep;
+
+typedef struct
+{
+    const hdfe_lap *L;
+    ST_int n;
+    int K;
+} hc2_lap_ctx;
+
+/* The system of the effects with levels lvB (eliminated; nB levels) and lvS
+ * (kept; nS) of the N rows with weights w (NULL: none), ready for hc2_apply():
+ * the cells, the level counts and the diagonal of S. allow_twopass: the sweep
+ * may gather twice instead of scattering (not for the dense path). The level
+ * arrays and w must outlive M. Returns 0, 198 or 920; free with
+ * hc2_system_free() either way. */
+ST_retcode hc2_system_build_levels(hc2_system *M, ST_int N, const ST_int *lvB, ST_int nB,
+                                   const ST_int *lvS, ST_int nS, const ST_double *w,
+                                   int allow_twopass);
+void hc2_system_free(hc2_system *M);
+/* Doubles of scratch a hc2_sweep of K columns needs (tB or buf, as M->twopass) */
+size_t hc2_sweep_doubles(const hc2_system *M, int K);
+/* q = S p (both nS x K interleaved); ctx is a hc2_sweep */
+void hc2_apply(void *ctx, const ST_double *p, ST_double *q);
+/* a = a0 - N_B^-1 C b, in place in a0 (nB x K) */
+void hc2_eliminated(const hc2_system *M, int K, ST_double *a0, const ST_double *b);
+/* The approximate Cholesky factor of S's graph (see hdfe_coef.c) and its use
+ * as a preconditioner; ctx is a hc2_lap_ctx */
+hdfe_lap *hc2_laplacian(const hc2_system *M, size_t most, int *oversize);
+void hc2_lap_apply(void *ctx, const ST_double *r, ST_double *z);
 
 /* ------------------------------------------------------------------------
  * Three or more effects (hdfe_coef_multi.c)

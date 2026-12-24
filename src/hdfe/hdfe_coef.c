@@ -42,35 +42,7 @@
 /* Cells per chunk below which more chunks only add overhead */
 #define HDFE_COEF_CHUNK_CELLS 16384
 
-typedef struct
-{
-    ST_int N, nB, nS;
-    const ST_int *lvB, *lvS; /* 1-based levels of every row */
-    const ST_double *w;      /* row weights, NULL when unweighted */
-    hdfe_crosstab C;         /* rows B, columns S */
-    ST_double *invB;         /* nB: 1 / weighted count (0 for an empty level) */
-    ST_double *nSw;          /* nS: weighted counts */
-    ST_double *dS;           /* nS: nSw less the single-cell rows (fused sweep) */
-    ST_double *diag;         /* nS: diagonal of S */
-    ST_int nact, nnz_act;    /* rows of B with two or more cells */
-    ST_int *act;
-    int twopass; /* gather-only sweep through the cells by column */
-    int nch;     /* chunks of the fused sweep */
-    ST_int *ch_act, *ch_all;
-    ST_int *cptr, *crow; /* two-pass: cells grouped by level of S */
-    ST_double *cval;
-    hdfe_coef_rows D; /* the data rows, for the accumulating passes */
-} hc2_system;
-
-typedef struct
-{
-    const hc2_system *M;
-    int K;          /* columns in the batch */
-    ST_double *buf; /* fused sweep: nch * nS * K */
-    ST_double *tB;  /* two-pass sweep: nB * K */
-} hc2_sweep;
-
-static void hc2_system_free(hc2_system *M)
+void hc2_system_free(hc2_system *M)
 {
     hdfe_crosstab_free(&M->C);
     free(M->invB);
@@ -236,7 +208,7 @@ HDFE_COEF_KERNEL void hc2_cols_gather(const hc2_system *M, ST_int j0, ST_int j1,
 }
 
 /* q = S p (both nS x K) */
-static void hc2_apply(void *ctx, const ST_double *p, ST_double *q)
+void hc2_apply(void *ctx, const ST_double *p, ST_double *q)
 {
     const hc2_sweep *W = (const hc2_sweep *)ctx;
     const hc2_system *M = W->M;
@@ -500,22 +472,40 @@ static ST_retcode hc2_system_values(hc2_system *M, const ST_double *w, const ST_
     return 0;
 }
 
-/* The system for one projection: nothing is kept */
-static ST_retcode hc2_system_build(hc2_system *M, const HDFE_State *S, int allow_twopass)
+ST_retcode hc2_system_build_levels(hc2_system *M, ST_int N, const ST_int *lvB, ST_int nB,
+                                   const ST_int *lvS, ST_int nS, const ST_double *w,
+                                   int allow_twopass)
 {
-    hc2_system_open(M, S);
-    ST_retcode rc =
-        hdfe_crosstab_build(&M->C, M->N, M->lvB, M->nB, M->lvS, M->nS, S->weights);
+    memset(M, 0, sizeof(*M));
+    M->N = N;
+    M->nB = nB;
+    M->nS = nS;
+    M->lvB = lvB;
+    M->lvS = lvS;
+    ST_retcode rc = hdfe_crosstab_build(&M->C, N, lvB, nB, lvS, nS, w);
     if (rc)
         return rc;
     ST_int *cdest = NULL;
     hdfe_coef_buf scratch = {NULL, 0};
     rc = hc2_system_structure(M, allow_twopass, M->C.val != NULL, &cdest);
     if (!rc)
-        rc = hc2_system_values(M, S->weights, cdest, &scratch);
+        rc = hc2_system_values(M, w, cdest, &scratch);
     free(cdest);
     hdfe_coef_buf_free(&scratch);
     return rc;
+}
+
+size_t hc2_sweep_doubles(const hc2_system *M, int K)
+{
+    return (M->twopass ? (size_t)M->nB : (size_t)M->nch * (size_t)M->nS) * (size_t)K;
+}
+
+/* The system for one projection: nothing is kept */
+static ST_retcode hc2_system_build(hc2_system *M, const HDFE_State *S, int allow_twopass)
+{
+    hc2_system_open(M, S);
+    return hc2_system_build_levels(M, M->N, M->lvB, M->nB, M->lvS, M->nS, S->weights,
+                                   allow_twopass);
 }
 
 /* ========================================================================
@@ -840,7 +830,7 @@ static ST_retcode hc2_dense_factor(const hc2_system *M, ST_double *Sd, unsigned 
  * the factorization can index, or (most > 0) when its merged graph has more
  * than most / 2 edges or its factor would hold more than most entries (the
  * plain iteration then carries on). */
-static hdfe_lap *hc2_laplacian(const hc2_system *M, size_t most, int *oversize)
+hdfe_lap *hc2_laplacian(const hc2_system *M, size_t most, int *oversize)
 {
     const ST_int *rowptr = M->C.rowptr, *col = M->C.col;
     const ST_double *val = M->C.val;
@@ -906,14 +896,7 @@ static hdfe_lap *hc2_laplacian(const hc2_system *M, size_t most, int *oversize)
     return L;
 }
 
-typedef struct
-{
-    const hdfe_lap *L;
-    ST_int n;
-    int K;
-} hc2_lap_ctx;
-
-static void hc2_lap_apply(void *ctx, const ST_double *r, ST_double *z)
+void hc2_lap_apply(void *ctx, const ST_double *r, ST_double *z)
 {
     const hc2_lap_ctx *P = (const hc2_lap_ctx *)ctx;
     memcpy(z, r, (size_t)P->n * (size_t)P->K * sizeof(ST_double));
@@ -925,7 +908,7 @@ static void hc2_lap_apply(void *ctx, const ST_double *r, ST_double *z)
  * ======================================================================== */
 
 /* a = a0 - N_B^-1 C b, in place in a0 */
-static void hc2_eliminated(const hc2_system *M, int K, ST_double *a0, const ST_double *b)
+void hc2_eliminated(const hc2_system *M, int K, ST_double *a0, const ST_double *b)
 {
     const ST_int nB = M->nB;
     const ST_int nbB = (nB + 4095) / 4096;
@@ -1091,6 +1074,7 @@ static ST_retcode hc2_setup(hc2_context *X, const HDFE_State *S, hdfe_coef_plan 
     X->method = method;
     X->K = K;
     hc2_system *M = &X->M;
+    HDFE_TRACE_T0();
 
     /* the dense path needs the fused bookkeeping, which is all it uses */
     const int allow_twopass = method != HDFE_COEF_DENSE;
@@ -1132,6 +1116,8 @@ static ST_retcode hc2_setup(hc2_context *X, const HDFE_State *S, hdfe_coef_plan 
     if (rc)
         return rc;
     const ST_int nB = M->nB, nS = M->nS;
+    HDFE_TRACE("hc2 system nB=%d nS=%d cells=%d active=%d cells_act=%d twopass=%d nch=%d", (int)nB,
+               (int)nS, (int)M->C.nnz, (int)M->nact, (int)M->nnz_act, M->twopass, M->nch);
     hdfe_coef_method chosen = hc2_choose(M, K, method);
     if (chosen == HDFE_COEF_DENSE && M->twopass)
         chosen = HDFE_COEF_PCG;
@@ -1205,6 +1191,7 @@ static ST_retcode hc2_setup(hc2_context *X, const HDFE_State *S, hdfe_coef_plan 
                 return oversize ? 198 : ctools_cancel_requested() ? 1 : 920;
         }
     }
+    HDFE_TRACE("hc2 setup rest, method %d", (int)chosen);
     return ctools_cancel_requested() ? 1 : 0;
 }
 
@@ -1238,7 +1225,9 @@ static HDFE_SolveResult hc2_solve(hc2_context *X, const HDFE_State *S, ST_double
             unsigned char state[HDFE_COEF_KMAX] = {0};
             ST_int iterations = 0;
             W->K = kb;
+            HDFE_TRACE_T0();
             hdfe_coef_rows_rhs(&M->D, R, col, kb, a0, g, f0, scale);
+            HDFE_TRACE("hc2 rhs round %d kb=%d", round, kb);
             if (ctools_cancel_requested())
             {
                 rc = 1;
@@ -1249,6 +1238,7 @@ static HDFE_SolveResult hc2_solve(hc2_context *X, const HDFE_State *S, ST_double
                 memcpy(b, g, (size_t)nS * (size_t)kb * sizeof(ST_double));
                 hdfe_coef_chol_solve(Sd, nS, dead, b, kb);
                 hdfe_coef_direct_state(nS, kb, g, b, f0, scale, S->tolerance, weakest, state);
+                HDFE_TRACE("hc2 dense solve");
             }
             else
             {
@@ -1278,6 +1268,8 @@ static HDFE_SolveResult hc2_solve(hc2_context *X, const HDFE_State *S, ST_double
                     }
                     solve = hdfe_coef_pcg(&P, g, b, f0, scale, pcg, state, &used);
                     iterations = used;
+                    HDFE_TRACE("hc2 pcg plain: %d iterations (rc %d, factor %s)", (int)used,
+                               (int)solve, X->lap ? "made" : "none");
                     P.extend = 0;
                     P.review = 0;
                     P.predict = 0;
@@ -1305,6 +1297,8 @@ static HDFE_SolveResult hc2_solve(hc2_context *X, const HDFE_State *S, ST_double
                     P.maxiter = S->maxiter - iterations > 0 ? S->maxiter - iterations : 1;
                     solve = hdfe_coef_pcg(&P, g, b, f0, scale, pcg, state, &used);
                     iterations += used;
+                    HDFE_TRACE("hc2 pcg factor: %d iterations, %zu entries", (int)used,
+                               hdfe_lap_entries(X->lap));
                 }
                 if (solve == 1)
                 {
@@ -1324,6 +1318,7 @@ static HDFE_SolveResult hc2_solve(hc2_context *X, const HDFE_State *S, ST_double
             }
             hc2_eliminated(M, kb, a0, b);
             hdfe_coef_rows_residual(&M->D, col, kb, a0, b);
+            HDFE_TRACE("hc2 residual");
             if (!hdfe_coef_refine_span(state, kb, &first, &kb))
                 break;
         }

@@ -2928,6 +2928,7 @@ static ST_retcode hcm_setup(hcm_context *X, const HDFE_State *S, hdfe_coef_plan 
     X->buf = X->buf_once;
     X->weakest = 1.0;
     hcm_system *M = &X->M;
+    HDFE_TRACE_T0();
 
     /* The diagonal of S serves the iteration only, and the layout of the
      * sweep the iteration and the right-hand side of rows that do not
@@ -2961,6 +2962,8 @@ static ST_retcode hcm_setup(hcm_context *X, const HDFE_State *S, hdfe_coef_plan 
     if (rc)
         return rc;
     const ST_int nB = home->D.nB, m = home->m;
+    HDFE_TRACE("hcm system nB=%d m=%d nk=%d active=%d rows_act=%d sorted=%d", (int)nB, (int)m,
+               home->nk, (int)home->nact, (int)home->nnz_act, home->D.sorted);
     if (method == HDFE_COEF_DENSE && m > 46340)
         return 198;
     if (!T)
@@ -3071,6 +3074,8 @@ static ST_retcode hcm_setup(hcm_context *X, const HDFE_State *S, hdfe_coef_plan 
         if (!X->pcg)
             return 920;
     }
+    HDFE_TRACE("hcm setup rest, method %d, tables %d, binned %d, chunks %d", (int)chosen, M->nct,
+               M->nbig, M->ench);
     return ctools_cancel_requested() ? 1 : 0;
 }
 
@@ -3101,10 +3106,12 @@ static HDFE_SolveResult hcm_solve(hcm_context *X, const HDFE_State *S, ST_double
             unsigned char state[HDFE_COEF_KMAX] = {0};
             ST_int iterations = 0;
             W->K = kb;
+            HDFE_TRACE_T0();
             if (X->grouped_rhs)
                 hcm_rhs(W, col, kb, a0, g, f0, scale, X->part);
             else
                 hdfe_coef_rows_rhs(&M->D, R, col, kb, a0, g, f0, scale);
+            HDFE_TRACE("hcm rhs round %d kb=%d", round, kb);
             if (ctools_cancel_requested())
             {
                 rc = 1;
@@ -3140,6 +3147,8 @@ static HDFE_SolveResult hcm_solve(hcm_context *X, const HDFE_State *S, ST_double
                     }
                     solve = hdfe_coef_pcg(&P, g, beta, f0, scale, pcg, state, &used);
                     iterations = used;
+                    HDFE_TRACE("hcm pcg plain: %d iterations (rc %d, blocks %s)", (int)used,
+                               (int)solve, X->blocks ? "made" : "none");
                     P.extend = 0;
                     P.predict = 0;
                     P.escalate = NULL;
@@ -3193,6 +3202,8 @@ static HDFE_SolveResult hcm_solve(hcm_context *X, const HDFE_State *S, ST_double
                     P.maxiter = S->maxiter - iterations > 0 ? S->maxiter - iterations : 1;
                     solve = hdfe_coef_pcg(&P, g, beta, f0, scale, pcg, state, &used);
                     iterations += used;
+                    HDFE_TRACE("hcm pcg blocks: %d iterations, %d factors", (int)used,
+                               X->blocks->nlap);
                 }
                 if (solve == 1)
                 {
@@ -3209,6 +3220,7 @@ static HDFE_SolveResult hcm_solve(hcm_context *X, const HDFE_State *S, ST_double
                 hdfe_coef_chol_solve(X->Sd, m, X->dead, beta, kb);
                 hdfe_coef_direct_state(m, kb, g, beta, f0, scale, S->tolerance, X->weakest, state);
                 iterations++;
+                HDFE_TRACE("hcm dense solve");
             }
             /* a round counts as one iteration even when nothing was left
              * for the kept effects to explain */
@@ -3220,6 +3232,7 @@ static HDFE_SolveResult hcm_solve(hcm_context *X, const HDFE_State *S, ST_double
             }
             hcm_eliminated(W, kb, a0, beta);
             hdfe_coef_rows_residual(&M->D, col, kb, a0, beta);
+            HDFE_TRACE("hcm residual");
             if (!hdfe_coef_refine_span(state, kb, &first, &kb))
                 break;
         }
