@@ -89,6 +89,18 @@ HDFE_SolveResult partial_out_columns_plan(HDFE_State *S, ST_double *data, ST_int
                                           ST_int num_threads, struct hdfe_coef_plan *plan,
                                           void (*before_rows)(void *ctx), void *ctx);
 
+/* partial_out_columns_plan() (plan may be NULL: then partial_out_columns())
+ * for a caller whose weights may span any range, as the IRLS weights of a
+ * Poisson fit do. Weights the other entries solve the coefficients with give
+ * the same residuals here, to the last bit. Two categorical effects whose
+ * positive weights span more than HDFE_COEF_WEIGHT_SPAN, on which the others
+ * iterate on the rows, are solved for their coefficients by
+ * hdfe_coef_partial_out_wide() (hdfe_coef.h); three or more effects with
+ * such weights iterate on the rows as before. */
+HDFE_SolveResult partial_out_columns_wide(HDFE_State *S, ST_double *data, ST_int N, ST_int K,
+                                          ST_int num_threads, struct hdfe_coef_plan *plan,
+                                          void (*before_rows)(void *ctx), void *ctx);
+
 /* partial_out_columns() in two steps, for a caller that has S before it has
  * the columns and builds them meanwhile. partial_out_prepare() does what
  * partial_out_columns() would do before reading a column (the structure the

@@ -24,6 +24,8 @@
  * than the within variation cost no digits.
  */
 
+#include <float.h>
+
 #include "hdfe_coef_internal.h"
 
 /* Largest kept effect solved by dense Cholesky: the factorization is n^3/3
@@ -1126,8 +1128,33 @@ enum
     HC2_BUF_MINV,
     HC2_BUF_SUMS, /* hc2_dense_sum()'s chunk matrices */
     HC2_BUF_ROWS, /* and dense rows */
+    HC2_BUF_CELLS, /* weights of any range: the cells' sums of a batch */
+    HC2_BUF_AFTER, /* and every thread's sums over the later cells of a row of B */
     HC2_BUFS
 };
+
+/* What a kept system holds besides for weights of any range ("Weights of any
+ * range" below): the cells in the order by level of S, every cell's rest,
+ * and S written out where that pays and the kept system does not hold it. */
+typedef struct
+{
+    int state; /* 0: not asked for yet; 1: S is written out; 2: the sweep takes the cells */
+    int own;   /* the kept system does not hold S written out: the cells by level and, in
+                  state 1, the entries are the arrays below */
+    ST_int *cptr, *crow; /* own: cells by level of S, rows of B ascending within a level */
+    ST_int *sptr, *scol; /* own, state 1: as hc2_system's */
+    ST_double *sval;
+    ST_int *sblk;
+    int nsblk;
+    ST_double *sdiag; /* own: nS, the diagonal of S as a sum (of the level's entries in state
+                         1, of its cells' c rest / n in state 2) */
+    ST_int *ccell;    /* nnz: the cell at each place of the order by level of S */
+    ST_double *rest;  /* nnz: the summed weight of the other cells of the cell's row of B */
+    ST_int longest;   /* the most cells of a row of B (at least 1) */
+    /* the weights (hdfe_coef_plan_weights_id) sval, sdiag and rest are of; 0: unidentified */
+    unsigned long long values_id;
+    const ST_double *values_w;
+} hc2_wide;
 
 typedef struct
 {
@@ -1142,6 +1169,7 @@ typedef struct
     unsigned long long values_id, factor_id;
     const ST_double *values_w;
     ST_double weakest; /* of the dense factor */
+    hc2_wide wide;
 } hc2_kept;
 
 static void hc2_kept_free(void *kept)
@@ -1153,6 +1181,15 @@ static void hc2_kept_free(void *kept)
     hc2_system_free(&T->M);
     hdfe_crossplan_free(&T->X);
     free(T->cdest);
+    free(T->wide.cptr);
+    free(T->wide.crow);
+    free(T->wide.sptr);
+    free(T->wide.scol);
+    free(T->wide.sval);
+    free(T->wide.sdiag);
+    free(T->wide.sblk);
+    free(T->wide.ccell);
+    free(T->wide.rest);
     hdfe_coef_rowplan_free(&T->R);
     for (int i = 0; i < HC2_BUFS; i++)
         hdfe_coef_buf_free(&T->buf[i]);
@@ -1191,6 +1228,450 @@ static ST_retcode hc2_kept_values(hc2_kept *T, const HDFE_State *S)
     hdfe_crossplan_values(&T->X, S->weights);
     T->M.C.val = T->X.C.val;
     return hc2_system_values(&T->M, S->weights, T->cdest, &T->buf[HC2_BUF_COUNTS]);
+}
+
+/* ========================================================================
+ * Weights of any range
+ *
+ * Three subtractions above lose the light cells of a row of B once one of
+ * its cells holds nearly all of its weight (a worker whose other spells
+ * weigh 1e-13 of the main one): the diagonal count - single - square, the
+ * sweep N_S p - C' N_B^-1 C p, and the right-hand side, the sum over a
+ * level's rows of w (x - mean of the row of B), which within the heavy cell
+ * is the rounding of that cell's own sum. A level of S that such cells alone
+ * tie to the others keeps a diagonal and a right-hand side of rounding, and
+ * its coefficient is then anything.
+ *
+ * None of the three is needed. With c the cells of a row of B and n their
+ * sum:
+ *   - the entry (j, i) of S is minus the sum of c_j c_i / n over the rows of
+ *     B that meet both levels, and the diagonal is the sum of the level's
+ *     entries. That is S written out (above), swept with M->sdiag for the
+ *     diagonal; the preconditioner divides by the same sum, and a level is
+ *     linked exactly when it is positive.
+ *   - what a cell adds to the right-hand side, c (the mean of its rows less
+ *     the mean of the row of B), is (rest V - c Vrest) / n: V the cell's sum
+ *     of w (x - a0), rest and Vrest the sums of c and of V over the row's
+ *     other cells, each taken as the cells before plus the cells after,
+ *     never as the total less the cell's own. Any a0 gives that value. With
+ *     the mean of the row of B for it, the rounding of V is relative to the
+ *     variation within the row, and the heavy cell's, the largest, meets
+ *     the light rest.
+ * Only products of weights are added, and the differences that remain are
+ * between the means of cells, which the data decide. Everything else (the
+ * iteration, its stopping rule, the Laplacian factor, whose edges are such
+ * products already, the eliminated effect, the residuals) is as above.
+ *
+ * S is written out by the rule of hc2_system_structure(), here whatever the
+ * number of its levels. Where that rule says no (many cells to a row of B
+ * that merge into few entries only at a price: a dense panel), the sweep
+ * takes the cells the way the right-hand side does, with c p in place of V:
+ * three passes over the cells instead of one gather per entry, and no
+ * system these weights are declined for.
+ * ======================================================================== */
+
+/* The cells' sums of a batch may take this much memory: more cells, fewer
+ * columns in a batch (one at least) */
+#define HC2_WIDE_CELL_BYTES ((size_t)256 << 20)
+
+/* The levels' part, once for a kept system. Returns 0, 1 or 920. */
+static ST_retcode hc2_wide_structure(hc2_kept *T)
+{
+    hc2_wide *W = &T->wide;
+    const hc2_system *M = &T->M;
+    const ST_int nnz = M->C.nnz, nB = M->nB, nS = M->nS;
+    const ST_int *rowptr = M->C.rowptr, *col = M->C.col;
+    const size_t cells = (size_t)(nnz > 0 ? nnz : 1);
+    ST_retcode rc = 0;
+    int state = 0;
+
+    long long pairs = 0;
+    ST_int longest = 1;
+    for (ST_int f = 0; f < nB; f++)
+    {
+        const ST_int here = rowptr[f + 1] - rowptr[f];
+        pairs += (long long)here * (here - 1);
+        if (here > longest)
+            longest = here;
+    }
+    W->longest = longest;
+    W->own = !M->merged;
+
+    /* the cells by level of S, rows of B ascending within a level: where the
+     * kept system has that order, the same places */
+    ST_int *at = (ST_int *)malloc(((size_t)nS + 1) * sizeof(ST_int));
+    W->ccell = (ST_int *)malloc(cells * sizeof(ST_int));
+    W->rest = (ST_double *)malloc(cells * sizeof(ST_double));
+    if (W->own)
+    {
+        W->cptr = (ST_int *)calloc((size_t)nS + 1, sizeof(ST_int));
+        W->crow = (ST_int *)malloc(cells * sizeof(ST_int));
+        W->sdiag = (ST_double *)malloc((size_t)nS * sizeof(ST_double));
+    }
+    if (!at || !W->ccell || !W->rest || (W->own && (!W->cptr || !W->crow || !W->sdiag)))
+    {
+        rc = 920;
+        goto done;
+    }
+    if (W->own)
+    {
+        for (ST_int e = 0; e < nnz; e++)
+            W->cptr[col[e]]++;
+        for (ST_int j = 0; j < nS; j++)
+            W->cptr[j + 1] += W->cptr[j];
+    }
+    memcpy(at, W->own ? W->cptr : M->cptr, (size_t)nS * sizeof(ST_int));
+    for (ST_int f = 0; f < nB; f++)
+    {
+        for (ST_int e = rowptr[f]; e < rowptr[f + 1]; e++)
+        {
+            const ST_int to = at[col[e] - 1]++;
+            W->ccell[to] = e;
+            if (W->own)
+                W->crow[to] = f;
+        }
+    }
+    if (ctools_cancel_requested())
+    {
+        rc = 1;
+        goto done;
+    }
+    state = M->merged ? 1 : 2;
+    /* S written out here, by the rule of hc2_system_structure() without its
+     * floor on the levels of S (the dense path, which that floor leaves the
+     * cells to, is not taken for these weights). Where that rule was asked
+     * and said no, the sweep takes the cells. */
+    if (W->own && M->nact > 0 && !(T->allow_twopass && nS > HC2_MERGED_MIN_LEVELS) &&
+        (ST_double)pairs <= HC2_MERGED_PAIRS * (ST_double)M->nnz_act && pairs <= 2147483647LL)
+    {
+        /* a view for hc2_merged_build(): the cells by level, and nothing of S yet */
+        hc2_system V = *M;
+        V.cptr = W->cptr;
+        V.crow = W->crow;
+        V.sptr = V.scol = V.sblk = NULL;
+        V.sval = V.sdiag = NULL;
+        V.merged = V.svalued = V.nsblk = 0;
+        HDFE_TRACE_T0();
+        rc = hc2_merged_build(&V, pairs, (long long)(HC2_MERGED_KEEP * (ST_double)M->nnz_act), 0);
+        HDFE_TRACE("hc2 wide: S written out, pairs=%lld kept=%d entries=%d", pairs, V.merged,
+                   V.merged ? (int)V.sptr[nS] : 0);
+        if (!rc && V.merged)
+        {
+            W->sptr = V.sptr;
+            W->scol = V.scol;
+            W->sval = V.sval;
+            W->sblk = V.sblk;
+            W->nsblk = V.nsblk;
+            V.sptr = V.scol = V.sblk = NULL;
+            V.sval = NULL;
+            state = 1;
+        }
+        /* the sums of the entries go where the diagonal already is */
+        free(V.sptr);
+        free(V.scol);
+        free(V.sval);
+        free(V.sdiag);
+        free(V.sblk);
+    }
+
+done:
+    free(at);
+    if (rc)
+    {
+        /* nothing is kept of a structure that failed */
+        free(W->cptr);
+        free(W->crow);
+        free(W->sdiag);
+        free(W->ccell);
+        free(W->rest);
+        W->cptr = W->crow = W->ccell = NULL;
+        W->sdiag = W->rest = NULL;
+        return rc;
+    }
+    W->state = state;
+    return 0;
+}
+
+/* The system that the path for weights of any range works on: T's, with S
+ * written out where T or hc2_wide_structure() wrote it, and the diagonal
+ * that is a sum */
+static void hc2_wide_view(const hc2_kept *T, hc2_system *V)
+{
+    const hc2_wide *W = &T->wide;
+    *V = T->M;
+    if (W->own)
+    {
+        V->cptr = W->cptr;
+        V->crow = W->crow;
+        V->sptr = W->sptr;
+        V->scol = W->scol;
+        V->sval = W->sval;
+        V->sdiag = W->sdiag;
+        V->sblk = W->sblk;
+        V->nsblk = W->nsblk;
+    }
+    V->merged = W->state == 1;
+    V->svalued = 0;
+    V->twopass = 0;
+    V->sdiag_sweep = 1;
+}
+
+/* The weights' part, after hc2_kept_values(): every cell's rest and, where
+ * T's system does not hold them, the entries of S and the diagonal. Returns
+ * 0 or 920. */
+static ST_retcode hc2_wide_values(hc2_kept *T)
+{
+    hc2_wide *W = &T->wide;
+    const hc2_system *M = &T->M;
+    const ST_int nS = M->nS;
+    const ST_int *RESTRICT rowptr = M->C.rowptr;
+    const ST_double *RESTRICT val = M->C.val, *RESTRICT invB = M->invB;
+    ST_double *RESTRICT rest = W->rest;
+    const ST_int *chunk = T->X.chunk;
+    const int nchunk = T->X.nchunk;
+    const int par = M->C.nnz > HDFE_COEF_PARALLEL_MIN;
+#pragma omp parallel for schedule(dynamic, 1) if (par && nchunk > 1)
+    for (int c = 0; c < nchunk; c++)
+    {
+        for (ST_int f = chunk[c]; f < chunk[c + 1]; f++)
+        {
+            /* the cells after, then the cells before: each in their order */
+            const ST_int x0 = rowptr[f], x1 = rowptr[f + 1];
+            ST_double acc = 0.0;
+            for (ST_int x = x1 - 1; x >= x0; x--)
+            {
+                rest[x] = acc;
+                acc += val[x];
+            }
+            acc = 0.0;
+            for (ST_int x = x0; x < x1; x++)
+            {
+                rest[x] += acc;
+                acc += val[x];
+            }
+        }
+    }
+    if (!W->own)
+        return 0;
+    if (W->state == 1)
+    {
+        hc2_system V;
+        hc2_wide_view(T, &V);
+        HDFE_TRACE_T0();
+        const ST_retcode rc = hc2_merged_values(&V);
+        HDFE_TRACE("hc2 wide values");
+        return rc;
+    }
+    /* the diagonal through the cells: a level's c rest / n, rows of B ascending */
+    const ST_int *RESTRICT cptr = W->cptr, *RESTRICT crow = W->crow, *RESTRICT ccell = W->ccell;
+    ST_double *RESTRICT sdiag = W->sdiag;
+    const ST_int nblk = (nS + 1023) / 1024;
+#pragma omp parallel for schedule(dynamic, 4) if (par)
+    for (ST_int blk = 0; blk < nblk; blk++)
+    {
+        const ST_int j0 = blk * 1024, j1 = nS - j0 > 1024 ? j0 + 1024 : nS;
+        for (ST_int j = j0; j < j1; j++)
+        {
+            ST_double total = 0.0;
+            for (ST_int e = cptr[j]; e < cptr[j + 1]; e++)
+                total += val[ccell[e]] * rest[ccell[e]] * invB[crow[e]];
+            sdiag[j] = total;
+        }
+    }
+    return 0;
+}
+
+/* V[cell] = the sum over the cell's rows of w (x - a0[row of B]), a cell's
+ * rows in their order, for the rows r0..r1-1 of B */
+HDFE_COEF_KERNEL void hc2_wide_cells(const hdfe_crossplan *P, const ST_double *RESTRICT w,
+                                     const ST_double *RESTRICT X, ST_int r0, ST_int r1,
+                                     const ST_double *RESTRICT a0, ST_double *RESTRICT V,
+                                     const int K)
+{
+    const ST_int *RESTRICT grouprow = P->grouprow, *RESTRICT order = P->order;
+    const ST_int *RESTRICT cell = P->cell, *RESTRICT cellptr = P->C.rowptr;
+    const size_t N = (size_t)P->N;
+    if (cell)
+        memset(V + (size_t)cellptr[r0] * K, 0,
+               (size_t)(cellptr[r1] - cellptr[r0]) * K * sizeof(ST_double));
+    for (ST_int r = r0; r < r1; r++)
+    {
+        const ST_double *af = a0 + (size_t)r * K;
+        const ST_int end = grouprow[r + 1];
+        for (ST_int e = grouprow[r]; e < end; e++)
+        {
+            const ST_int i = order ? order[e] : e;
+            const ST_double wi = w[i];
+            if (cell)
+            {
+                ST_double *v = V + (size_t)cell[e] * K;
+                for (int k = 0; k < K; k++)
+                    v[k] += wi * (X[(size_t)k * N + i] - af[k]);
+            }
+            else
+            {
+                ST_double *v = V + (size_t)e * K;
+                for (int k = 0; k < K; k++)
+                    v[k] = wi * (X[(size_t)k * N + i] - af[k]);
+            }
+        }
+    }
+}
+
+/* The cells' sums V of the rows f0..f1-1 of B become what the cells add to
+ * the right-hand side: (rest V - c Vrest) / n, Vrest the cells of the row
+ * before plus those after. A row of one cell adds nothing, and the two cells
+ * of a row add opposite values, to the bit. after (the longest row's cells
+ * x K) is scratch. */
+HDFE_COEF_KERNEL void hc2_wide_rows(const hc2_system *M, const ST_double *RESTRICT rest, ST_int f0,
+                                    ST_int f1, ST_double *RESTRICT V, ST_double *RESTRICT after,
+                                    const int K)
+{
+    const ST_int *RESTRICT rowptr = M->C.rowptr;
+    const ST_double *RESTRICT val = M->C.val, *RESTRICT invB = M->invB;
+    ST_double before[HDFE_COEF_KMAX];
+    for (ST_int f = f0; f < f1; f++)
+    {
+        const ST_int x0 = rowptr[f], cells = rowptr[f + 1] - x0;
+        ST_double *RESTRICT v = V + (size_t)x0 * K;
+        if (cells < 2)
+        {
+            for (int k = 0; k < K * cells; k++)
+                v[k] = 0.0;
+            continue;
+        }
+        const ST_double ib = invB[f];
+        for (int k = 0; k < K; k++)
+        {
+            after[(size_t)(cells - 1) * K + k] = 0.0;
+            before[k] = 0.0;
+        }
+        for (ST_int y = cells - 1; y > 0; y--)
+        {
+            for (int k = 0; k < K; k++)
+                after[(size_t)(y - 1) * K + k] = after[(size_t)y * K + k] + v[(size_t)y * K + k];
+        }
+        for (ST_int y = 0; y < cells; y++)
+        {
+            const ST_double cy = val[x0 + y], ry = rest[x0 + y];
+            for (int k = 0; k < K; k++)
+            {
+                const ST_double own = v[(size_t)y * K + k];
+                v[(size_t)y * K + k] =
+                    (ry * own - cy * (before[k] + after[(size_t)y * K + k])) * ib;
+                before[k] += own;
+            }
+        }
+    }
+}
+
+/* g[j] = the sum of V over the cells of level j, rows of B ascending, for
+ * the levels j0..j1-1 */
+HDFE_COEF_KERNEL void hc2_wide_gather(const ST_int *RESTRICT cptr, const ST_int *RESTRICT ccell,
+                                      ST_int j0, ST_int j1, const ST_double *RESTRICT V,
+                                      ST_double *RESTRICT g, const int K)
+{
+    ST_double s[HDFE_COEF_KMAX];
+    for (ST_int j = j0; j < j1; j++)
+    {
+        for (int k = 0; k < K; k++)
+            s[k] = 0.0;
+        for (ST_int e = cptr[j]; e < cptr[j + 1]; e++)
+        {
+            const ST_double *v = V + (size_t)ccell[e] * K;
+            for (int k = 0; k < K; k++)
+                s[k] += v[k];
+        }
+        for (int k = 0; k < K; k++)
+            g[(size_t)j * K + k] = s[k];
+    }
+}
+
+/* V[cell] = c p[level of S of the cell], for the rows f0..f1-1 of B */
+HDFE_COEF_KERNEL void hc2_wide_spread(const hc2_system *M, ST_int f0, ST_int f1,
+                                      const ST_double *RESTRICT p, ST_double *RESTRICT V,
+                                      const int K)
+{
+    const ST_int *RESTRICT col = M->C.col;
+    const ST_double *RESTRICT val = M->C.val;
+    for (ST_int e = M->C.rowptr[f0]; e < M->C.rowptr[f1]; e++)
+    {
+        const ST_double *pj = p + (size_t)(col[e] - 1) * K;
+        const ST_double c = val[e];
+        for (int k = 0; k < K; k++)
+            V[(size_t)e * K + k] = c * pj[k];
+    }
+}
+
+/* What the two uses below share. From the cells' sums V, of w (x - a0) over
+ * the cells' rows for the K columns X (p == NULL) or of c p (p != NULL):
+ * out[j] (nS x K) = the sum over the cells of level j of (rest V - c Vrest)
+ * / n. V (cells x K) and after (threads x T->wide.longest x K) are scratch.
+ * Every sum is one cell's, one row's of B or one level's of S, in a fixed
+ * order: the threads decide nothing. */
+static void hc2_wide_sums(const hc2_kept *T, const hc2_system *M, int K, const ST_double *X,
+                          const ST_double *a0, const ST_double *p, ST_double *out, ST_double *V,
+                          ST_double *after, int threads)
+{
+    const hc2_wide *W = &T->wide;
+    const hdfe_crossplan *P = &T->X;
+    const ST_int nS = M->nS;
+    const ST_int *chunk = P->chunk;
+    const int nchunk = P->nchunk;
+    const size_t stride = (size_t)W->longest * (size_t)K;
+    const int par =
+        (size_t)(p ? M->C.nnz : M->N) * (size_t)K > HDFE_COEF_PARALLEL_MIN && threads > 1;
+#pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if (par && nchunk > 1)
+    for (int c = 0; c < nchunk; c++)
+    {
+        ST_double *mine = after + (size_t)hc2_merged_thread() * stride;
+        if (p)
+        {
+            HDFE_COEF_K_DISPATCH(K, hc2_wide_spread(M, chunk[c], chunk[c + 1], p, V, KK))
+        }
+        else
+        {
+            HDFE_COEF_K_DISPATCH(K, hc2_wide_cells(P, M->w, X, chunk[c], chunk[c + 1], a0, V, KK))
+        }
+        HDFE_COEF_K_DISPATCH(K, hc2_wide_rows(M, W->rest, chunk[c], chunk[c + 1], V, mine, KK))
+    }
+    const ST_int *cptr = W->own ? W->cptr : M->cptr;
+    const ST_int nblk = (nS + 1023) / 1024;
+#pragma omp parallel for schedule(dynamic, 4) num_threads(threads) if (par)
+    for (ST_int blk = 0; blk < nblk; blk++)
+    {
+        const ST_int j0 = blk * 1024, j1 = nS - j0 > 1024 ? j0 + 1024 : nS;
+        HDFE_COEF_K_DISPATCH(K, hc2_wide_gather(cptr, W->ccell, j0, j1, V, out, KK))
+    }
+}
+
+/* g (nS x K) = D_S' W (x - D_B a0) for the K columns X and the level means
+ * a0 of B: the value hdfe_coef_rows_rhs() means, with every cell's part
+ * taken against the rest of its row of B (see above) */
+static void hc2_wide_rhs(const hc2_kept *T, const hc2_system *M, const ST_double *X, int K,
+                         const ST_double *a0, ST_double *g, ST_double *V, ST_double *after,
+                         int threads)
+{
+    hc2_wide_sums(T, M, K, X, a0, NULL, g, V, after, threads);
+}
+
+/* q = S p through the cells, for a system whose S is not written out: c p of
+ * every cell against the rest of its row of B. The products that leave a
+ * constant p are sums of the same weights in the same order, so what is
+ * left of it is the rounding of the level's own links, as with S written
+ * out. ctx is a hc2_wide_sweep. */
+typedef struct
+{
+    const hc2_kept *T;
+    const hc2_system *M;
+    int K, threads;
+    ST_double *V, *after;
+} hc2_wide_sweep;
+
+static void hc2_wide_apply(void *ctx, const ST_double *p, ST_double *q)
+{
+    const hc2_wide_sweep *W = (const hc2_wide_sweep *)ctx;
+    hc2_wide_sums(W->T, W->M, W->K, NULL, NULL, p, q, W->V, W->after, W->threads);
 }
 
 /* ========================================================================
@@ -1672,6 +2153,11 @@ typedef struct
     hdfe_coef_method method, chosen;
     ST_int K; /* columns the choice and the scratch were made for */
     int KB;
+    /* weights of any range: T->wide.state. M is then hc2_wide_view()'s, the
+     * right-hand side hc2_wide_rhs()'s and, in state 2, the sweep
+     * hc2_wide_apply(), with the cells' sums and the threads' scratch here */
+    int wide, threads;
+    ST_double *cells, *after;
 } hc2_context;
 
 static void hc2_context_free(hc2_context *X)
@@ -1737,9 +2223,10 @@ static int hc2_probe_escalate(void *ctx, ST_double need)
 
 /* plan: NULL (nothing is kept: the system is built for this context and
  * freed with it), or the plan that holds, or will hold, the system of S's
- * two effects. Returns 0, 1, 198 or 920. */
+ * two effects. wide (with a plan and weights): the path for weights of any
+ * range. Returns 0, 1, 198 or 920. */
 static ST_retcode hc2_setup(hc2_context *X, const HDFE_State *S, hdfe_coef_plan *plan, ST_int K,
-                            hdfe_coef_method method)
+                            hdfe_coef_method method, int wide)
 {
     memset(X, 0, sizeof(*X));
     X->R = &X->R_once;
@@ -1790,19 +2277,51 @@ static ST_retcode hc2_setup(hc2_context *X, const HDFE_State *S, hdfe_coef_plan 
         rc = hc2_system_build(M, S, allow_twopass);
     if (rc)
         return rc;
+    if (wide)
+    {
+        hc2_kept *T = X->T;
+        if (!T->wide.state && (rc = hc2_wide_structure(T)))
+            return rc;
+        if (!(plan->weights_id && T->wide.values_id == plan->weights_id &&
+              T->wide.values_w == S->weights))
+        {
+            T->wide.values_id = 0;
+            if ((rc = hc2_wide_values(T)))
+                return rc;
+            T->wide.values_id = plan->weights_id;
+            T->wide.values_w = S->weights;
+        }
+        hc2_wide_view(T, M);
+        X->wide = T->wide.state;
+        X->threads = hdfe_coef_threads();
+    }
     const ST_int nB = M->nB, nS = M->nS;
-    HDFE_TRACE("hc2 system nB=%d nS=%d cells=%d active=%d cells_act=%d twopass=%d merged=%d nch=%d",
+    HDFE_TRACE("hc2 system nB=%d nS=%d cells=%d active=%d cells_act=%d twopass=%d merged=%d nch=%d"
+               " wide=%d",
                (int)nB, (int)nS, (int)M->C.nnz, (int)M->nact, (int)M->nnz_act, M->twopass,
-               M->merged, M->nch);
+               M->merged, M->nch, wide);
     hdfe_coef_method chosen = hc2_choose(M, K, method);
-    if (chosen == HDFE_COEF_DENSE && M->twopass)
+    /* the dense factor is of the diagonal that cancels: weights of any range iterate */
+    if (chosen == HDFE_COEF_DENSE && (M->twopass || wide))
         chosen = HDFE_COEF_PCG;
     X->chosen = chosen;
     if (ctools_cancel_requested())
         return 1;
 
     hdfe_coef_buf *buf = X->buf;
-    const int KB = K < HDFE_COEF_KMAX ? (int)K : HDFE_COEF_KMAX;
+    int KB = K < HDFE_COEF_KMAX ? (int)K : HDFE_COEF_KMAX;
+    if (wide)
+    {
+        const size_t per_column = (size_t)(M->C.nnz > 0 ? M->C.nnz : 1) * sizeof(ST_double);
+        while (KB > 1 && (size_t)KB * per_column > HC2_WIDE_CELL_BYTES)
+            KB--;
+        X->cells = (ST_double *)hdfe_coef_buf_get(&buf[HC2_BUF_CELLS], (size_t)KB * per_column);
+        X->after = (ST_double *)hdfe_coef_buf_get(&buf[HC2_BUF_AFTER],
+                                                  (size_t)X->threads * (size_t)X->T->wide.longest *
+                                                      (size_t)KB * sizeof(ST_double));
+        if (!X->cells || !X->after)
+            return 920;
+    }
     const size_t per_s = (size_t)nS * (size_t)KB * sizeof(ST_double);
     X->KB = KB;
     X->a0 = (ST_double *)hdfe_coef_buf_get(&buf[HC2_BUF_A0],
@@ -1838,8 +2357,10 @@ static ST_retcode hc2_setup(hc2_context *X, const HDFE_State *S, hdfe_coef_plan 
     }
     else
     {
+        /* the sweep through the cells of weights of any range has its scratch */
         ST_double *sweep = (ST_double *)hdfe_coef_buf_get(
-            &buf[HC2_BUF_SWEEP], hc2_sweep_doubles(M, KB) * sizeof(ST_double));
+            &buf[HC2_BUF_SWEEP],
+            (X->wide == 2 ? (size_t)1 : hc2_sweep_doubles(M, KB)) * sizeof(ST_double));
         if (M->twopass)
             X->W.tB = sweep;
         else
@@ -1856,8 +2377,20 @@ static ST_retcode hc2_setup(hc2_context *X, const HDFE_State *S, hdfe_coef_plan 
          * level whose diagonal is rounding is not linked to any other. */
         const ST_double *scale = (M->twopass || M->merged) ? M->nSw : M->dS;
         ST_double *minv = X->minv;
-        for (ST_int j = 0; j < nS; j++)
-            minv[j] = (M->diag[j] > 1e-12 * scale[j] && M->diag[j] > 0.0) ? 1.0 / M->diag[j] : 0.0;
+        if (wide)
+        {
+            /* the sum of the level's entries: positive exactly when the
+             * level is linked, however lightly (one that is not normal has
+             * no inverse to speak of, and the level is left out) */
+            for (ST_int j = 0; j < nS; j++)
+                minv[j] = M->sdiag[j] >= DBL_MIN ? 1.0 / M->sdiag[j] : 0.0;
+        }
+        else
+        {
+            for (ST_int j = 0; j < nS; j++)
+                minv[j] =
+                    (M->diag[j] > 1e-12 * scale[j] && M->diag[j] > 0.0) ? 1.0 / M->diag[j] : 0.0;
+        }
         if (chosen == HDFE_COEF_PCG_LAP)
         {
             int oversize = 0;
@@ -1902,6 +2435,8 @@ static HDFE_SolveResult hc2_solve(hc2_context *X, const HDFE_State *S, ST_double
             W->K = kb;
             HDFE_TRACE_T0();
             hdfe_coef_rows_rhs(&M->D, R, col, kb, a0, g, f0, scale);
+            if (X->wide)
+                hc2_wide_rhs(X->T, M, col, kb, a0, g, X->cells, X->after, X->threads);
             HDFE_TRACE("hc2 rhs round %d kb=%d", round, kb);
             if (ctools_cancel_requested())
             {
@@ -1923,6 +2458,12 @@ static HDFE_SolveResult hc2_solve(hc2_context *X, const HDFE_State *S, ST_double
                                            0,    NULL};
                 if (M->merged && nS >= HC2_MERGED_DOT_LEVELS)
                     P.apply_dot = hc2_apply_dot;
+                hc2_wide_sweep cells = {X->T, M, kb, X->threads, X->cells, X->after};
+                if (X->wide == 2)
+                {
+                    P.apply = hc2_wide_apply;
+                    P.apply_ctx = &cells;
+                }
                 ST_retcode solve = 430;
                 ST_int used = 0;
                 int resume = X->lap != NULL;
@@ -2015,19 +2556,27 @@ done:
 }
 
 /* plan: NULL (nothing is kept: the system is built for this call and freed),
- * or the plan that holds, or will hold, the system of S's two effects */
+ * or the plan that holds, or will hold, the system of S's two effects.
+ * wide: the path for weights of any range (S has weights). */
 static HDFE_SolveResult hc2_partial_out(const HDFE_State *S, hdfe_coef_plan *plan,
                                         ST_double *data, ST_int N, ST_int K,
-                                        hdfe_coef_method method)
+                                        hdfe_coef_method method, int wide)
 {
     hc2_context X;
     HDFE_SolveResult result = {0, 0, 0};
-    const ST_retcode rc = hc2_setup(&X, S, plan, K, method);
+    /* that path works on a kept system: without a plan, one of this call */
+    hdfe_coef_plan once;
+    memset(&once, 0, sizeof(once));
+    if (wide && !plan)
+        plan = &once;
+    const ST_retcode rc = hc2_setup(&X, S, plan, K, method, wide);
     if (rc)
         result.status = rc;
     else
         result = hc2_solve(&X, S, data, N, K);
     hc2_context_free(&X);
+    if (once.kept && once.kept_free)
+        once.kept_free(once.kept);
     return result;
 }
 
@@ -2092,10 +2641,11 @@ int hdfe_coef_applies(const HDFE_State *S)
     return hdfe_coef_factors_apply(S) && hdfe_coef_weights_apply(S);
 }
 
-/* S passed hdfe_coef_applies(); plan may be NULL */
+/* S passed hdfe_coef_applies(), or has two effects, weights and wide set (the
+ * path for weights of any range); plan may be NULL */
 static HDFE_SolveResult hdfe_coef_solve(const HDFE_State *S, hdfe_coef_plan *plan,
                                         ST_double *data, ST_int N, ST_int K,
-                                        hdfe_coef_method method)
+                                        hdfe_coef_method method, int wide)
 {
     if (!data || N != S->N || K < 1 || S->maxiter < 1 || !isfinite(S->tolerance) ||
         S->tolerance <= 0)
@@ -2115,7 +2665,7 @@ static HDFE_SolveResult hdfe_coef_solve(const HDFE_State *S, hdfe_coef_plan *pla
     }
     if (S->G > 2)
         return hdfe_coef_multi_partial_out(S, plan, data, N, K, method);
-    return hc2_partial_out(S, plan, data, N, K, method);
+    return hc2_partial_out(S, plan, data, N, K, method, wide);
 }
 
 HDFE_SolveResult hdfe_coef_partial_out(const HDFE_State *S, ST_double *data, ST_int N, ST_int K,
@@ -2123,7 +2673,24 @@ HDFE_SolveResult hdfe_coef_partial_out(const HDFE_State *S, ST_double *data, ST_
 {
     if (!hdfe_coef_applies(S))
         return (HDFE_SolveResult){198, 0, 0};
-    return hdfe_coef_solve(S, NULL, data, N, K, method);
+    return hdfe_coef_solve(S, NULL, data, N, K, method, 0);
+}
+
+/* hdfe_coef_weights_apply() for a state whose factors apply, from what the
+ * plan (may be NULL) knows of the weights' range when it knows it */
+static int hdfe_coef_plan_weights_apply(const HDFE_State *S, hdfe_coef_plan *plan)
+{
+    if (plan && plan->weights_id && plan->range_id == plan->weights_id &&
+        plan->range_w == S->weights && S->has_weights)
+        return plan->range_ok;
+    const int applies = hdfe_coef_weights_apply(S);
+    if (plan && plan->weights_id && S->has_weights && S->weights)
+    {
+        plan->range_id = plan->weights_id;
+        plan->range_w = S->weights;
+        plan->range_ok = applies;
+    }
+    return applies;
 }
 
 HDFE_SolveResult hdfe_coef_partial_out_plan(const HDFE_State *S, hdfe_coef_plan *plan,
@@ -2131,27 +2698,38 @@ HDFE_SolveResult hdfe_coef_partial_out_plan(const HDFE_State *S, hdfe_coef_plan 
                                             hdfe_coef_method method, int *declined)
 {
     *declined = 0;
-    int applies = hdfe_coef_factors_apply(S);
-    if (applies && plan && plan->weights_id && plan->range_id == plan->weights_id &&
-        plan->range_w == S->weights && S->has_weights)
-        applies = plan->range_ok;
-    else if (applies)
-    {
-        applies = hdfe_coef_weights_apply(S);
-        if (plan && plan->weights_id && S->has_weights && S->weights)
-        {
-            plan->range_id = plan->weights_id;
-            plan->range_w = S->weights;
-            plan->range_ok = applies;
-        }
-    }
-    if (!applies)
+    if (!(hdfe_coef_factors_apply(S) && hdfe_coef_plan_weights_apply(S, plan)))
     {
         *declined = 1;
         return (HDFE_SolveResult){0, 0, 0};
     }
     /* the kept structure is the weighted one */
-    return hdfe_coef_solve(S, S->weights ? plan : NULL, data, N, K, method);
+    return hdfe_coef_solve(S, S->weights ? plan : NULL, data, N, K, method, 0);
+}
+
+int hdfe_coef_applies_wide(const HDFE_State *S)
+{
+    return hdfe_coef_factors_apply(S) && (S->G == 2 || hdfe_coef_weights_apply(S));
+}
+
+HDFE_SolveResult hdfe_coef_partial_out_wide(const HDFE_State *S, hdfe_coef_plan *plan,
+                                            ST_double *data, ST_int N, ST_int K, int *declined)
+{
+    *declined = 0;
+    if (!hdfe_coef_factors_apply(S))
+    {
+        *declined = 1;
+        return (HDFE_SolveResult){0, 0, 0};
+    }
+    /* weights the module takes anyway: the same call, the same bits */
+    if (hdfe_coef_plan_weights_apply(S, plan))
+        return hdfe_coef_solve(S, S->weights ? plan : NULL, data, N, K, HDFE_COEF_AUTO, 0);
+    if (S->G != 2)
+    {
+        *declined = 1;
+        return (HDFE_SolveResult){0, 0, 0};
+    }
+    return hdfe_coef_solve(S, plan, data, N, K, HDFE_COEF_AUTO, 1);
 }
 
 /* ========================================================================
@@ -2185,7 +2763,7 @@ hdfe_coef_prepared *hdfe_coef_prepare(const HDFE_State *S, ST_int K, hdfe_coef_m
     if (S->G > 2)
         P->multi = hdfe_coef_multi_prepare(S, K, method, &rc);
     else
-        rc = hc2_setup(&P->two, S, NULL, K, method);
+        rc = hc2_setup(&P->two, S, NULL, K, method, 0);
     if (rc)
     {
         hdfe_coef_prepared_free(P);

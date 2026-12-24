@@ -37,16 +37,20 @@
  * the calling context (the command's threads, or a bootstrap replicate's
  * share).
  *
- * Not for weights that fall without bound, as the IRLS weights of a Poisson
- * fit do for zero outcomes whose mean heads to zero. An effect tied to the
- * others only through rows that weigh 1e-11 of its other rows has a pivot
- * below rounding: the factorization holds it at zero and the iteration never
- * moves it, where the row-space iteration still carries those rows along.
- * The weighted fit is the same to the tolerance, but the residuals of those
- * rows are not, and cppmlhdfe needs them (cppmlhdfe_solvers.c).
- * hdfe_coef_applies() therefore declines weights whose positive values span
- * more than HDFE_COEF_WEIGHT_SPAN; partial_out_columns() then iterates on
- * the rows. Weights of exactly zero take their rows out and are fine.
+ * Weights that fall without bound, as the IRLS weights of a Poisson fit do
+ * for zero outcomes whose mean heads to zero, need a path of their own. With
+ * the sums above, an effect tied to the others only through rows that weigh
+ * 1e-11 of its other rows has a pivot below rounding: the factorization
+ * holds it at zero and the iteration never moves it, where the row-space
+ * iteration still carries those rows along. The weighted fit is the same to
+ * the tolerance, but the residuals of those rows are not, and cppmlhdfe
+ * needs them (cppmlhdfe_solvers.c). hdfe_coef_applies() therefore declines
+ * weights whose positive values span more than HDFE_COEF_WEIGHT_SPAN, and
+ * partial_out_columns() then iterates on the rows. A caller with such
+ * weights asks for hdfe_coef_partial_out_wide() (partial_out_columns_wide()),
+ * which solves two effects from sums that lose nothing to a heavy cell
+ * (hdfe_coef.c, "Weights of any range"); three or more are still declined.
+ * Weights of exactly zero take their rows out and are fine everywhere.
  */
 
 #ifndef CTOOLS_HDFE_COEF_H
@@ -200,6 +204,62 @@ void hdfe_coef_plan_weights_range(hdfe_coef_plan *plan, const ST_double *w, unsi
 HDFE_SolveResult hdfe_coef_partial_out_plan(const HDFE_State *S, hdfe_coef_plan *plan,
                                             ST_double *data, ST_int N, ST_int K,
                                             hdfe_coef_method method, int *declined);
+
+/*
+ * hdfe_coef_partial_out_plan() with the automatic method (plan may be NULL:
+ * nothing is kept) for a caller whose weights may span any range.
+ *
+ * A state hdfe_coef_applies() accepts is solved exactly as there: the same
+ * residuals, to the last bit. Two effects whose positive weights span more
+ * than HDFE_COEF_WEIGHT_SPAN, which every other entry declines, are solved
+ * by the path for weights of any range (hdfe_coef.c): the same iteration on
+ * a system whose diagonal is the sum of each level's links and whose
+ * right-hand side takes every cell against the rest of its level of the
+ * eliminated effect, so that neither loses a light cell beside a heavy one.
+ * A level of the kept effect tied to the others through rows 1e-13 as heavy
+ * as its own has a pivot and a right-hand side with all their digits, and
+ * is solved to the tolerance like any other. Against residuals known
+ * exactly, every row is right to 4e-12 at a tolerance of 1e-11 with ties of
+ * 1e-13, 1e-25 and 1e-40 (tests/c/hdfe/hdfe_coef_wide.c); against a solve
+ * in double-double arithmetic on 200,000 rows, the light rows are off by
+ * 8e-7 at a tolerance of 1e-8 and by 2e-11 at 1e-12, where the iteration on
+ * the rows leaves 0.65 at both (benchmarks/benchmark_hdfe_coef.c, design
+ * tied).
+ *
+ * What stays as it is: the iteration and its stopping rule, on the weighted
+ * norm, in which light rows count for little. Two or more levels of the
+ * kept effect tied to each other by heavy rows (the firms of one worker,
+ * with the workers eliminated, among them) and to the rest by light rows
+ * alone move together along a direction whose eigenvalue is those rows'
+ * share of the weight. Conjugate gradients preconditioned by the diagonal
+ * stop before they find it, and the Laplacian factor places it only
+ * roughly (it holds what a pivot leaves to the later neighbours as 1 - f,
+ * and of a share of 1e-13 that keeps three digits). The group's common
+ * shift then stays near where the iteration started it, as the iteration
+ * on the rows leaves it: the light rows that cross are off by the shift,
+ * and the weighted distance from the projection by the shift times the
+ * root of those rows' share of the weight, which a tight tolerance does not
+ * bound (design tiedc: rows off by 0.35 here and on the rows, also when
+ * what is left is projected once more; in tests/c/hdfe/hdfe_coef_wide.c,
+ * 2e-9 at a tolerance of 1e-11). Products of two weights over a level's
+ * weight that underflow (weights near 1e-154 of the heaviest) leave their
+ * cells unlinked.
+ *
+ * *declined is set, data left as it is and status 0 returned (the caller
+ * iterates on the rows) only where hdfe_coef_partial_out_plan() declines
+ * for another reason than the span of two effects' weights: three or more
+ * effects under such weights, or factors the module does not solve for.
+ * Beside the plan's structure that path keeps 12 bytes a cell, 16 where the
+ * plan's system does not hold S written out, and 12 an entry where the path
+ * writes S out itself; its scratch holds 8 bytes a cell and column of a
+ * batch.
+ */
+HDFE_SolveResult hdfe_coef_partial_out_wide(const HDFE_State *S, hdfe_coef_plan *plan,
+                                            ST_double *data, ST_int N, ST_int K, int *declined);
+
+/* 1 when hdfe_coef_partial_out_wide() solves S: the states of
+ * hdfe_coef_applies(), and two effects whatever their weights */
+int hdfe_coef_applies_wide(const HDFE_State *S);
 
 /*
  * Effects with heterogeneous slopes (hdfe_coef_slope.inc): whether S, with at

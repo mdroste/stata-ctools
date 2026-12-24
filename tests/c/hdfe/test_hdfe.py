@@ -78,6 +78,22 @@ def test_hdfe_coef_merged_native(parallel):
 
 
 @PARALLEL
+def test_hdfe_coef_wide_native(parallel):
+    """Two effects whose weights span any range, against exact residuals.
+
+    Columns made of level effects plus four-row cycles that no effect explains have known
+    residuals whatever the weights. Firms tied to the others only by rows 1e-13, 1e-25 and
+    1e-40 as heavy as their own are solved to the tolerance at every row; weights spread over
+    fourteen orders of magnitude are solved in the weighted norm, with S written out by the
+    kept system, by the path itself, or swept through the cells. Weights the other entries
+    take, and three effects, give those entries' bits; a plan over changing weights gives the
+    bits of a call without one; every allocation fails in turn without a leak; Break at every
+    poll returns 1; and, with OpenMP, large designs give the same bits on one thread and four.
+    """
+    run_program('ctools-hdfe-coef-wide-', 'hdfe_coef_wide', parallel, timeout=240)
+
+
+@PARALLEL
 def test_hdfe_slopes_native(parallel):
     """The projection on effects with heterogeneous slopes, against its definition.
 

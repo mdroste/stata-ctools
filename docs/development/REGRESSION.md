@@ -221,7 +221,10 @@ The first two also need
   `iterate(2) abort(0)`.
 - **positive weights that span at most `HDFE_COEF_WEIGHT_SPAN` (1e8).** An
   effect linked to the others only through far lighter rows has a pivot below
-  rounding, which a solve for coefficients cannot place.
+  rounding, which a solve for coefficients cannot place. `cppmlhdfe`'s IRLS
+  and final projections of two effects are the exception: they call
+  `partial_out_columns_wide()`, which forms the system from sums that keep
+  that pivot's digits (`hdfe_coef.h` states what it does not solve).
 
 When a coefficient solver runs out of memory, or the slope solver's level sums
 would take too much of it, the row iteration takes over. What the first solver

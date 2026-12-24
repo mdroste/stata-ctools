@@ -759,22 +759,20 @@ HDFE_SolveResult ppml_partial_kept(const PPML_Options *options, HDFE_State *S,
          * K is; the iteration on the rows runs one column per thread. The
          * IRLS weights of zero outcomes whose mean heads to zero fall
          * without bound, and an effect tied to the others only through such
-         * rows then has a pivot below rounding that a solve for the
-         * coefficients cannot place (the refit of eta after the last
+         * rows then has a pivot below rounding in the sums that solve takes
+         * for weights of narrow range (the refit of eta after the last
          * iteration threw those rows back by several units on low-mobility
          * two-way panels at tolerance(1e-12), tests/stata/commands/cppmlhdfe/).
-         * hdfe_coef_applies() therefore declines weights that span more than
-         * HDFE_COEF_WEIGHT_SPAN, and those iterations run on the rows, which
-         * never divide by that pivot. */
+         * partial_out_columns_wide() therefore: weights that span more than
+         * HDFE_COEF_WEIGHT_SPAN are solved for two effects from sums that
+         * keep that pivot's digits, and iterated on the rows, which never
+         * divide by it, for three or more. */
         /* With kept, the solve's structure stays in its plan between calls,
          * and the level counts, which only the iteration on the rows reads,
          * are brought up to date when that iteration is about to run. */
-        HDFE_SolveResult part =
-            kept ? partial_out_columns_plan(S, data + (size_t)k * N, N,
-                                            K - k < pool ? K - k : pool, threads, kept->plan,
-                                            ppml_before_rows, &sync)
-                 : partial_out_columns(S, data + (size_t)k * N, N, K - k < pool ? K - k : pool,
-                                       threads);
+        HDFE_SolveResult part = partial_out_columns_wide(
+            S, data + (size_t)k * N, N, K - k < pool ? K - k : pool, threads,
+            kept ? kept->plan : NULL, kept ? ppml_before_rows : NULL, kept ? &sync : NULL);
         if (part.status)
             return part;
         if (part.iterations > out.iterations)

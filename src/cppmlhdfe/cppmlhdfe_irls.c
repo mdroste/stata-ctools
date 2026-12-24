@@ -73,6 +73,11 @@ static double ppml_fe_column(const FE_Factor *f, int i)
     return f->slope[i] - (f->slope_center ? f->slope_center[f->levels[i] - 1] : 0);
 }
 
+/* Heaviest over lightest positive weight above which the refit of the fixed
+ * effects projects its residual a second time, and the recovery of the saved
+ * effects fits what its first fit left */
+#define PPML_REFIT_SPAN 1e4
+
 /* Recover raw per-level intercept/slope coefficients from the saved sum.
  * All factors participate even when only some outputs were requested.
  * The coefficients are the IRLS-weighted least-squares fit of the saved sum
@@ -87,8 +92,21 @@ static double ppml_fe_column(const FE_Factor *f, int i)
  * that the rule does not depend on the units of the effects. (A bound on the
  * remaining sum itself cannot be met: rows whose IRLS weight is tiny are
  * barely fitted, and there the sum is only as accurate as the IRLS
- * projection.) Fails with 430 after iterate() iterations. alpha[g] holds
- * num_levels zeros on entry; d is overwritten. Messages only with report. */
+ * projection.) A row far lighter than the others that alone ties two groups
+ * of levels (a zero outcome whose mean heads to zero) counts for nothing in
+ * that rule, and the fit can leave all of its sum: the shift between the two
+ * groups, which no other row fixes. So when the weights span more than
+ * PPML_REFIT_SPAN and the rows lighter than the heaviest by that span hold
+ * most of what is left, in the weighted norm where they should hold next to
+ * nothing, what is left is fitted once more: those rows dominate it, and the
+ * rule is relative to it, as in the second pass of
+ * ppml_refit_fixed_effects(). Both fits move within the coefficients that
+ * the data identify, so their sum is still the minimum-norm one. A step of
+ * CGLS never raises the weighted remainder, so the second fit is capped
+ * (four times the steps of the first, 200 at least) and its last iterate is
+ * taken as it is. Fails with 430 when the first fit takes iterate()
+ * iterations. alpha[g] holds num_levels zeros on entry; d is overwritten.
+ * Messages only with report. */
 int ppml_fe_minnorm(HDFE_State *S,double *d,double **alpha,int report)
 {
     int rc=0;
@@ -101,19 +119,37 @@ int ppml_fe_minnorm(HDFE_State *S,double *d,double **alpha,int report)
         gradient[g]=calloc(n,sizeof(double));
         if(!direction[g]||!gradient[g]){rc=920;goto done;}
     }
-    double scale=0,sum_w=0;
-    for(int i=0;i<S->N;i++){scale+=S->weights[i]*d[i]*d[i];sum_w+=S->weights[i];}
+    double scale=0,sum_w=0,lightest=INFINITY,heaviest=0;
+    for(int i=0;i<S->N;i++) {
+        const double w=S->weights[i];
+        scale+=w*d[i]*d[i];sum_w+=w;
+        if(w>0){if(w<lightest)lightest=w;if(w>heaviest)heaviest=w;}
+    }
+    const int fits=heaviest>0 && !(lightest*PPML_REFIT_SPAN>=heaviest)?2:1;
+    int most=S->maxiter;
+    for(int fit=0;fit<fits;fit++) {
+    if(fit) {
+        double light=0;
+        scale=0;
+        for(int i=0;i<S->N;i++) {
+            const double w=S->weights[i],part=w*d[i]*d[i];
+            scale+=part;
+            if(w*PPML_REFIT_SPAN<heaviest)light+=part;
+        }
+        if(!(light>0.5*scale))break;
+    }
     scale=sum_w>0?sqrt(scale/sum_w):0;
-    if(!(scale>0))scale=1;
+    if(!(scale>0)){if(fit)break;scale=1;}
     /* d is the remaining sum; gradient = D'W d, direction = gradient */
     double gamma=0;
     for(int g=0;g<S->G;g++) {
         FE_Factor *f=&S->factors[g];
+        if(fit)memset(gradient[g],0,(size_t)f->num_levels*sizeof(double));
         for(int i=0;i<S->N;i++)gradient[g][f->levels[i]-1]+=ppml_fe_column(f,i)*S->weights[i]*d[i];
         for(int l=0;l<f->num_levels;l++){direction[g][l]=gradient[g][l];gamma+=gradient[g][l]*gradient[g][l];}
     }
     int iteration,converged=!(gamma>0);
-    for(iteration=0;iteration<S->maxiter && !converged;iteration++) {
+    for(iteration=0;iteration<most && !converged;iteration++) {
         double delta=0;
         for(int i=0;i<S->N;i++) {
             double q=0;
@@ -142,9 +178,12 @@ int ppml_fe_minnorm(HDFE_State *S,double *d,double **alpha,int report)
         gamma=gamma_new;
         if(!(gamma>0))converged=1;
     }
-    if(!converged) {
+    if(!converged && !fit) {
         if(report)SF_error("cppmlhdfe: the individual fixed effects did not converge; try a larger iterate()\n");
         rc=430;goto done;
+    }
+    most=4*iteration<200?200:4*iteration;
+    if(most>S->maxiter)most=S->maxiter;
     }
     /* Raw coefficients: a centered slope moves its level's intercept */
     for(int g=0;g<S->G;g++) {
@@ -364,10 +403,6 @@ static ST_retcode ppml_column_scale(const ST_double *x, ST_int N, ST_double *mea
     return 0;
 }
 
-/* Heaviest over lightest positive weight above which the refit of the fixed
- * effects projects its residual a second time */
-#define PPML_REFIT_SPAN 1e4
-
 /* Whether the positive weights of S span more than ratio (a minimum and a
  * maximum: the same at every thread count). kept, when not NULL, may hold
  * the extremes of S->weights already. */
@@ -425,7 +460,7 @@ static ST_retcode ppml_refit_fixed_effects(const PPML_Options *options, HDFE_Sta
      * first pass. */
     if (!projection.status && ppml_weights_span_exceeds(S, kept, N, PPML_REFIT_SPAN)) {
         const ST_int saved_maxiter = S->maxiter;
-        if (!(S->maxiter >= HDFE_COEF_MIN_MAXITER && hdfe_coef_applies(S))) {
+        if (!(S->maxiter >= HDFE_COEF_MIN_MAXITER && hdfe_coef_applies_wide(S))) {
             ST_int cap = 4 * projection.iterations;
             if (cap < 200) cap = 200;
             if (cap < S->maxiter) S->maxiter = cap;
@@ -671,8 +706,9 @@ ST_retcode ppml_irls_loop(ppml_irls_io *io)
             /* The warm-started column is z less the effects fitted before.
              * After an exact solve those are fitted to rounding, so near
              * convergence that column can already be at the arithmetic floor,
-             * where the iteration on the rows (which takes over once the
-             * weights span too wide a range for the solve) can certify
+             * where the iteration on the rows (which takes over, for three
+             * or more effects, once the weights span too wide a range for
+             * the solve) can certify
              * nothing. It takes that floor as converged (floor_any_weight_span)
              * unless the user's weights alone span a range that could hide an
              * effect; then it reports a breakdown. Projected from z itself

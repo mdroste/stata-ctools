@@ -12,9 +12,12 @@
  *
  * design   one effect: one onefirm onefew (rows grouped by it) onecyc onernd;
  *          two: readme fy panel wy rr sparse sparse5 akmchain akmrand akmreg
- *          akmhard akmsmall school school6 (sparse5, school6: five and six
- *          cells to a level of the larger effect, whose pairs are counted
- *          before S is written out); three: wfy wfyh wfyc wfym wfyx rry fgy pyg trade
+ *          akmhard akmsmall school school6 tied tiedc (sparse5, school6: five
+ *          and six cells to a level of the larger effect, whose pairs are
+ *          counted before S is written out; tied: akmreg and a firm whose
+ *          own workers each have one row at another firm that weighs
+ *          BENCH_TIE, default 1e-13, of their other rows; tiedc: three such
+ *          firms that share their workers); three: wfy wfyh wfyc wfym wfyx rry fgy pyg trade
  *          u3 readme3 binrows occ occr wsy (wfyx: worker, firm and year with
  *          the share of moves from BENCH_MOVE and the years from BENCH_YEARS;
  *          readme3: the README design with 20
@@ -41,12 +44,24 @@
  * as in a panel sorted by its unit
  * BENCH_FIRMS sets the rows to a firm (default 200) of the designs with firms
  * weights  0 none, 1 uniform(0.5, 1.5), 2 lognormal, 3 one or 2^26, 4 a
- *          third of the rows weigh nothing
+ *          third of the rows weigh nothing, 5 a tenth of the rows weigh
+ *          BENCH_LIGHT (default 1e-13) of the others, 6 log-uniform over
+ *          1e-14..1
  * methods  comma-separated: map (the rows), default (partial_out_columns),
  *          prepared (partial_out_prepare, then partial_out_columns_prepared:
  *          the same residuals as default; a second line gives the fastest
  *          time of each step), auto dense pcg lap (hdfe_coef_method; two or
- *          more effects)
+ *          more effects), wide (partial_out_columns_wide: weights of any
+ *          range for two effects), wideplan (the same with a plan kept
+ *          over the repeats), map2 and wide2 (map and wide, and then once
+ *          more from their residuals, as a caller that starts warm projects)
+ *
+ * Two effects with weights 5 or 6, or a tied design: the reference is a
+ * solve in double-double arithmetic (unless BENCH_NOREF), the iteration on
+ * the rows takes its rounding floor as converged (floor_any_weight_span, as
+ * cppmlhdfe sets it), and a second line per method gives the largest and
+ * the root mean square error of the residuals of the light rows (those
+ * below 1e-6 of the heaviest) and the largest error of the others.
  *
  * Every third column has level means a thousand times its noise. Each line
  * reports the status, the fastest and the median time, the iterations, the
@@ -177,6 +192,7 @@ typedef struct
     int N, G;
     int *id[8]; /* 0-based levels */
     int nlev[8];
+    double *w; /* weights the design sets itself; NULL: none */
 } design;
 
 /* Levels renumbered 0..n-1 in ascending order of their codes */
@@ -326,6 +342,35 @@ static int design_make(design *P, const char *name, int N)
         workers_firms(P, 10, firms, 0.05, 20, 0.01, 0);
     else if (!strcmp(name, "akmsmall"))
         workers_firms(P, 10, N / 20 > 1 ? N / 20 : 2, 0.10, 50, 0.02, 0);
+    else if (!strcmp(name, "tied") || !strcmp(name, "tiedc"))
+    {
+        /* akmreg, and in its last rows twenty workers of a firm of their own
+         * (tiedc: of three firms they move among): nine rows there, and one
+         * row at another firm that weighs BENCH_TIE of the others. The firm
+         * is tied to the rest through those rows alone. */
+        const char *pt = getenv("BENCH_TIE");
+        const double tie = pt ? atof(pt) : 1e-13;
+        const int cluster = name[4] == 'c';
+        workers_firms(P, 10, firms, 0.10, 20, 0.05, 0);
+        P->w = (double *)malloc((size_t)N * sizeof(double));
+        for (int i = 0; i < N; i++)
+            P->w[i] = 1.0;
+        const int W = N / 10, own = W / 2 < 20 ? W / 2 : 20;
+        for (int x = 0; x < own; x++)
+        {
+            const int i0 = (W - own + x) * 10;
+            for (int r = 0; r < 10; r++)
+            {
+                if (r == 4)
+                {
+                    b[i0 + r] = below(firms);
+                    P->w[i0 + r] = tie;
+                }
+                else
+                    b[i0 + r] = firms + (cluster ? (x + (r > 4)) % 3 : 0);
+            }
+        }
+    }
     else if (!strcmp(name, "school") || !strcmp(name, "school6"))
     {
         /* students with three rows (school6: six), teachers in schools of 30 */
@@ -737,6 +782,447 @@ static int by_value(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
+/* ------------------------------------------------------------------------
+ * Reference for two effects in double-double arithmetic
+ *
+ * The cells' weights and weighted sums, the level means of the eliminated
+ * effect, the system of the kept one and its right-hand side are formed in
+ * double-double (about 32 digits, so that a level tied through rows 1e-14 as
+ * heavy as its own still has 18), the system is solved by conjugate gradients
+ * in double-double, preconditioned with the approximate Cholesky factor of
+ * its graph, and the residuals are rounded once at the end.
+ * ---------------------------------------------------------------------- */
+
+typedef struct
+{
+    double hi, lo;
+} dd;
+static inline dd dd_two_sum(double a, double b)
+{
+    const double s = a + b, bb = s - a;
+    return (dd){s, (a - (s - bb)) + (b - bb)};
+}
+static inline dd dd_quick(double a, double b)
+{
+    const double s = a + b;
+    return (dd){s, b - (s - a)};
+}
+static inline dd dd_from(double a)
+{
+    return (dd){a, 0.0};
+}
+static inline dd dd_add(dd a, dd b)
+{
+    dd s = dd_two_sum(a.hi, b.hi);
+    const dd t = dd_two_sum(a.lo, b.lo);
+    s.lo += t.hi;
+    s = dd_quick(s.hi, s.lo);
+    s.lo += t.lo;
+    return dd_quick(s.hi, s.lo);
+}
+static inline dd dd_sub(dd a, dd b)
+{
+    return dd_add(a, (dd){-b.hi, -b.lo});
+}
+static inline dd dd_mul(dd a, dd b)
+{
+    const double p = a.hi * b.hi;
+    const double e = fma(a.hi, b.hi, -p) + (a.hi * b.lo + a.lo * b.hi);
+    return dd_quick(p, e);
+}
+static inline dd dd_div(dd a, dd b)
+{
+    const double q1 = a.hi / b.hi;
+    dd r = dd_sub(a, dd_mul(b, dd_from(q1)));
+    const double q2 = r.hi / b.hi;
+    r = dd_sub(r, dd_mul(b, dd_from(q2)));
+    const double q3 = r.hi / b.hi;
+    return dd_add(dd_quick(q1, q2), dd_from(q3));
+}
+
+typedef struct
+{
+    int col;
+    dd v;
+} ref_entry;
+static int ref_by_col(const void *a, const void *b)
+{
+    const int x = ((const ref_entry *)a)->col, y = ((const ref_entry *)b)->col;
+    return (x > y) - (x < y);
+}
+static const int *ref_key;
+static int ref_by_key(const void *a, const void *b)
+{
+    const int x = *(const int *)a, y = *(const int *)b;
+    if (ref_key[x] != ref_key[y])
+        return ref_key[x] < ref_key[y] ? -1 : 1;
+    return (x > y) - (x < y);
+}
+
+/* q = S p: diag p less the entries' products */
+static void ref_apply(int nS, const int *sptr, const ref_entry *ent, const dd *diag, const dd *p,
+                      dd *q)
+{
+#pragma omp parallel for schedule(dynamic, 256)
+    for (int s = 0; s < nS; s++)
+    {
+        dd acc = dd_mul(diag[s], p[s]);
+        for (int e = sptr[s]; e < sptr[s + 1]; e++)
+            acc = dd_sub(acc, dd_mul(ent[e].v, p[ent[e].col]));
+        q[s] = acc;
+    }
+}
+static dd ref_dot(int n, const dd *a, const dd *b)
+{
+    dd acc = {0.0, 0.0};
+    for (int s = 0; s < n; s++)
+        acc = dd_add(acc, dd_mul(a[s], b[s]));
+    return acc;
+}
+/* z = M^-1 r: the factor's solve of r rounded to double, or r over the diagonal */
+static void ref_precond(int nS, const hdfe_lap *L, const dd *diag, const dd *r, dd *z, double *zd)
+{
+    if (L)
+    {
+        for (int s = 0; s < nS; s++)
+            zd[s] = r[s].hi + r[s].lo;
+        hdfe_lap_solve(L, zd, 1);
+        for (int s = 0; s < nS; s++)
+            z[s] = dd_from(zd[s]);
+        return;
+    }
+    for (int s = 0; s < nS; s++)
+        z[s] = diag[s].hi > 0 ? dd_div(r[s], diag[s]) : dd_from(0.0);
+}
+
+/* R = the residuals of X0 (N x K) for the two effects of P with weights w
+ * (NULL: ones). *iters: the most iterations a column took; *defect: the
+ * largest, over the levels and columns, of what is left of a level's
+ * equation over its diagonal, relative to the largest coefficient. Returns
+ * 0, or 1 when memory runs out. */
+static int reference_dd(const design *P, const double *w, const double *X0, int K, double *R,
+                        int *iters, double *defect)
+{
+    const int N = P->N;
+    const int eb = P->nlev[1] > P->nlev[0] ? 1 : 0;
+    const int *lb = P->id[eb], *ls = P->id[1 - eb];
+    const int nB = P->nlev[eb], nS = P->nlev[1 - eb];
+    *iters = 0;
+    *defect = 0.0;
+
+    /* rows by level of B, then by level of S; the cells */
+    int *start = (int *)calloc((size_t)nB + 2, sizeof(int));
+    int *rows = (int *)malloc((size_t)N * sizeof(int));
+    int *cptr = (int *)malloc(((size_t)nB + 1) * sizeof(int));
+    if (!start || !rows || !cptr)
+        return 1;
+    for (int i = 0; i < N; i++)
+        start[lb[i] + 2]++;
+    for (int f = 0; f < nB; f++)
+        start[f + 2] += start[f + 1];
+    for (int i = 0; i < N; i++)
+        rows[start[lb[i] + 1]++] = i;
+    ref_key = ls;
+    int ncell = 0;
+    for (int f = 0; f < nB; f++)
+    {
+        qsort(rows + start[f], (size_t)(start[f + 1] - start[f]), sizeof(int), ref_by_key);
+        cptr[f] = ncell;
+        for (int x = start[f]; x < start[f + 1]; x++)
+            ncell += x == start[f] || ls[rows[x]] != ls[rows[x - 1]];
+    }
+    cptr[nB] = ncell;
+    int *ccol = (int *)malloc((size_t)(ncell + 1) * sizeof(int));
+    dd *cw = (dd *)calloc((size_t)ncell + 1, sizeof(dd));
+    dd *cx = (dd *)calloc(((size_t)ncell + 1) * K, sizeof(dd));
+    dd *nb = (dd *)calloc((size_t)nB, sizeof(dd));
+    dd *mean = (dd *)calloc((size_t)nB * K, sizeof(dd));
+    dd *g = (dd *)calloc((size_t)nS * K, sizeof(dd));
+    dd *diag = (dd *)calloc((size_t)nS, sizeof(dd));
+    int *sptr = (int *)calloc((size_t)nS + 2, sizeof(int));
+    if (!ccol || !cw || !cx || !nb || !mean || !g || !diag || !sptr)
+        return 1;
+    for (int f = 0; f < nB; f++)
+    {
+        int e = cptr[f] - 1;
+        for (int x = start[f]; x < start[f + 1]; x++)
+        {
+            const int i = rows[x];
+            if (x == start[f] || ls[i] != ls[rows[x - 1]])
+                ccol[++e] = ls[i];
+            const double wi = w ? w[i] : 1.0;
+            cw[e] = dd_add(cw[e], dd_from(wi));
+            for (int k = 0; k < K; k++)
+                cx[(size_t)e * K + k] =
+                    dd_add(cx[(size_t)e * K + k], dd_mul(dd_from(wi), dd_from(X0[(size_t)k * N + i])));
+        }
+        for (e = cptr[f]; e < cptr[f + 1]; e++)
+        {
+            nb[f] = dd_add(nb[f], cw[e]);
+            for (int k = 0; k < K; k++)
+                mean[(size_t)f * K + k] = dd_add(mean[(size_t)f * K + k], cx[(size_t)e * K + k]);
+        }
+        for (int k = 0; k < K; k++)
+            mean[(size_t)f * K + k] =
+                nb[f].hi > 0 ? dd_div(mean[(size_t)f * K + k], nb[f]) : dd_from(0.0);
+        for (e = cptr[f]; e < cptr[f + 1]; e++)
+        {
+            for (int k = 0; k < K; k++)
+                g[(size_t)ccol[e] * K + k] =
+                    dd_add(g[(size_t)ccol[e] * K + k],
+                           dd_sub(cx[(size_t)e * K + k], dd_mul(cw[e], mean[(size_t)f * K + k])));
+        }
+    }
+
+    /* the entries of S off its diagonal: c c' / n over the rows of B */
+    ref_entry *ent = NULL;
+    if (nS <= 2048)
+    {
+        dd *D = (dd *)calloc((size_t)nS * nS, sizeof(dd));
+        if (!D)
+            return 1;
+        for (int f = 0; f < nB; f++)
+        {
+            if (!(nb[f].hi > 0))
+                continue;
+            for (int x = cptr[f]; x < cptr[f + 1]; x++)
+            {
+                const dd share = dd_div(cw[x], nb[f]);
+                for (int y = cptr[f]; y < cptr[f + 1]; y++)
+                {
+                    if (y != x)
+                        D[(size_t)ccol[x] * nS + ccol[y]] =
+                            dd_add(D[(size_t)ccol[x] * nS + ccol[y]], dd_mul(share, cw[y]));
+                }
+            }
+        }
+        int total = 0;
+        for (size_t x = 0; x < (size_t)nS * nS; x++)
+            total += D[x].hi > 0;
+        ent = (ref_entry *)malloc(((size_t)total + 1) * sizeof(ref_entry));
+        if (!ent)
+            return 1;
+        total = 0;
+        for (int s = 0; s < nS; s++)
+        {
+            sptr[s] = total;
+            for (int t = 0; t < nS; t++)
+            {
+                if (D[(size_t)s * nS + t].hi > 0)
+                {
+                    ent[total].col = t;
+                    ent[total++].v = D[(size_t)s * nS + t];
+                }
+            }
+        }
+        sptr[nS] = total;
+        free(D);
+    }
+    else
+    {
+        long long pairs = 0;
+        for (int f = 0; f < nB; f++)
+        {
+            const int c = cptr[f + 1] - cptr[f];
+            for (int x = cptr[f]; x < cptr[f + 1]; x++)
+                sptr[ccol[x] + 2] += c - 1;
+            pairs += (long long)c * (c - 1);
+        }
+        if (pairs > 2000000000LL)
+            return 1;
+        for (int s = 0; s < nS; s++)
+            sptr[s + 2] += sptr[s + 1];
+        ent = (ref_entry *)malloc(((size_t)pairs + 1) * sizeof(ref_entry));
+        if (!ent)
+            return 1;
+        for (int f = 0; f < nB; f++)
+        {
+            if (!(nb[f].hi > 0))
+                continue;
+            for (int x = cptr[f]; x < cptr[f + 1]; x++)
+            {
+                const dd share = dd_div(cw[x], nb[f]);
+                for (int y = cptr[f]; y < cptr[f + 1]; y++)
+                {
+                    if (y == x)
+                        continue;
+                    ref_entry *at = &ent[sptr[ccol[x] + 1]++];
+                    at->col = ccol[y];
+                    at->v = dd_mul(share, cw[y]);
+                }
+            }
+        }
+        /* sptr[s + 1] is now the end of level s's pairs: merge them */
+        int total = 0, from = 0;
+        for (int s = 0; s < nS; s++)
+        {
+            const int end = sptr[s + 1];
+            qsort(ent + from, (size_t)(end - from), sizeof(ref_entry), ref_by_col);
+            const int first = total;
+            for (int x = from; x < end; x++)
+            {
+                if (total > first && ent[total - 1].col == ent[x].col)
+                    ent[total - 1].v = dd_add(ent[total - 1].v, ent[x].v);
+                else
+                    ent[total++] = ent[x];
+            }
+            from = end;
+            sptr[s] = first;
+        }
+        sptr[nS] = total;
+    }
+    long long nedge = 0;
+    for (int s = 0; s < nS; s++)
+    {
+        for (int e = sptr[s]; e < sptr[s + 1]; e++)
+        {
+            diag[s] = dd_add(diag[s], ent[e].v);
+            nedge += ent[e].col > s && ent[e].v.hi > 0;
+        }
+    }
+
+    /* the preconditioner: the factor of the graph with the entries rounded */
+    hdfe_lap *L = NULL;
+    if (nedge > 0 && nedge < 1000000000LL)
+    {
+        int *eu = (int *)malloc((size_t)nedge * sizeof(int));
+        int *ev = (int *)malloc((size_t)nedge * sizeof(int));
+        double *ew = (double *)malloc((size_t)nedge * sizeof(double));
+        if (!eu || !ev || !ew)
+            return 1;
+        int m = 0;
+        for (int s = 0; s < nS; s++)
+        {
+            for (int e = sptr[s]; e < sptr[s + 1]; e++)
+            {
+                if (ent[e].col > s && ent[e].v.hi > 0)
+                {
+                    eu[m] = s;
+                    ev[m] = ent[e].col;
+                    ew[m++] = ent[e].v.hi;
+                }
+            }
+        }
+        int over = 0;
+        L = hdfe_lap_factor_limited(nS, m, eu, ev, ew, 0, &over);
+        free(eu);
+        free(ev);
+        free(ew);
+    }
+
+    dd *beta = (dd *)calloc((size_t)nS * K, sizeof(dd));
+    dd *r = (dd *)malloc((size_t)nS * sizeof(dd)), *p = (dd *)malloc((size_t)nS * sizeof(dd));
+    dd *q = (dd *)malloc((size_t)nS * sizeof(dd)), *z = (dd *)malloc((size_t)nS * sizeof(dd));
+    dd *x = (dd *)malloc((size_t)nS * sizeof(dd));
+    double *zd = (double *)malloc((size_t)nS * sizeof(double));
+    if (!beta || !r || !p || !q || !z || !x || !zd)
+        return 1;
+    for (int k = 0; k < K; k++)
+    {
+        for (int s = 0; s < nS; s++)
+        {
+            x[s] = dd_from(0.0);
+            r[s] = g[(size_t)s * K + k];
+        }
+        ref_precond(nS, L, diag, r, z, zd);
+        memcpy(p, z, (size_t)nS * sizeof(dd));
+        dd rz = ref_dot(nS, r, z);
+        const double rz0 = rz.hi;
+        double best = rz0;
+        int it = 0, since = 0;
+        while (rz.hi > 1e-58 * rz0 && it < 20000 && since < 200)
+        {
+            it++;
+            ref_apply(nS, sptr, ent, diag, p, q);
+            const dd pq = ref_dot(nS, p, q);
+            if (!(pq.hi > 0))
+                break;
+            const dd alpha = dd_div(rz, pq);
+            for (int s = 0; s < nS; s++)
+            {
+                x[s] = dd_add(x[s], dd_mul(alpha, p[s]));
+                r[s] = dd_sub(r[s], dd_mul(alpha, q[s]));
+            }
+            ref_precond(nS, L, diag, r, z, zd);
+            const dd next = ref_dot(nS, r, z);
+            if (!(next.hi > 0))
+                break;
+            const dd ratio = dd_div(next, rz);
+            for (int s = 0; s < nS; s++)
+                p[s] = dd_add(z[s], dd_mul(ratio, p[s]));
+            rz = next;
+            if (rz.hi < 0.25 * best)
+            {
+                best = rz.hi;
+                since = 0;
+            }
+            else
+                since++;
+        }
+        if (it > *iters)
+            *iters = it;
+        /* what is left of every level's equation */
+        ref_apply(nS, sptr, ent, diag, x, q);
+        double worst = 0.0, largest = 0.0;
+        for (int s = 0; s < nS; s++)
+        {
+            if (fabs(x[s].hi) > largest)
+                largest = fabs(x[s].hi);
+            if (diag[s].hi > 0)
+            {
+                const double left = fabs(dd_sub(g[(size_t)s * K + k], q[s]).hi) / diag[s].hi;
+                if (left > worst)
+                    worst = left;
+            }
+            beta[(size_t)s * K + k] = x[s];
+        }
+        if (largest > 0 && worst / largest > *defect)
+            *defect = worst / largest;
+    }
+
+    /* a = mean of B less the weighted mean of beta over the level's cells;
+     * the residual of a row is x - a - beta */
+    for (int f = 0; f < nB; f++)
+    {
+        for (int k = 0; k < K; k++)
+        {
+            dd fitted = {0.0, 0.0};
+            for (int e = cptr[f]; e < cptr[f + 1]; e++)
+                fitted = dd_add(fitted, dd_mul(cw[e], beta[(size_t)ccol[e] * K + k]));
+            const dd a = nb[f].hi > 0 ? dd_sub(mean[(size_t)f * K + k], dd_div(fitted, nb[f]))
+                                      : dd_from(0.0);
+            for (int xr = start[f]; xr < start[f + 1]; xr++)
+            {
+                const int i = rows[xr];
+                const dd left = dd_sub(dd_sub(dd_from(X0[(size_t)k * N + i]), a),
+                                       beta[(size_t)ls[i] * K + k]);
+                R[(size_t)k * N + i] = left.hi + left.lo;
+            }
+        }
+    }
+    hdfe_lap_free(L);
+    free(start);
+    free(rows);
+    free(cptr);
+    free(ccol);
+    free(cw);
+    free(cx);
+    free(nb);
+    free(mean);
+    free(g);
+    free(diag);
+    free(sptr);
+    free(ent);
+    free(beta);
+    free(r);
+    free(p);
+    free(q);
+    free(z);
+    free(x);
+    free(zd);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 9)
@@ -773,15 +1259,30 @@ int main(int argc, char **argv)
     }
     N = P.N;
     double *w = NULL;
-    if (weights)
+    /* weights of any range: the double-double reference and the light rows' errors */
+    const int wide = P.G == 2 && (weights >= 5 || P.w != NULL);
+    if (weights || P.w)
     {
+        const char *pl = getenv("BENCH_LIGHT");
+        const double light = pl ? atof(pl) : 1e-13;
         w = (double *)malloc((size_t)N * sizeof(double));
         for (int i = 0; i < N; i++)
         {
-            w[i] = weights == 1   ? 0.5 + uniform()
-                   : weights == 2 ? exp(1.5 * normal())
-                   : weights == 3 ? (uniform() < 0.6 ? 67108864.0 : 1.0)
-                                  : (uniform() < 0.3 ? 0.0 : 1.0 + below(3));
+            if (weights == 5)
+            {
+                const double share = uniform() < 0.1 ? light : 1.0;
+                w[i] = share * (0.5 + uniform());
+            }
+            else if (weights == 6)
+                w[i] = exp(-32.23619130191664 * uniform());
+            else
+                w[i] = !weights       ? 1.0
+                       : weights == 1 ? 0.5 + uniform()
+                       : weights == 2 ? exp(1.5 * normal())
+                       : weights == 3 ? (uniform() < 0.6 ? 67108864.0 : 1.0)
+                                      : (uniform() < 0.3 ? 0.0 : 1.0 + below(3));
+            if (P.w)
+                w[i] *= P.w[i];
         }
     }
     const size_t len = (size_t)N * K;
@@ -872,6 +1373,18 @@ int main(int argc, char **argv)
     }
     else if (getenv("BENCH_NOREF"))
         memcpy(R, X0, len * sizeof(double));
+    else if (wide)
+    {
+        int iters = 0;
+        double defect = 0.0;
+        if (reference_dd(&P, w, X0, K, R, &iters, &defect))
+        {
+            fprintf(stderr, "out of memory (reference)\n");
+            return 1;
+        }
+        printf("# reference: double-double, iters=%d defect=%.1e orth=%.2e\n", iters, defect,
+               orthogonality(&P, R, K, w));
+    }
     else
     {
         /* reference: the strongest coefficient-space method at a tight tolerance */
@@ -892,18 +1405,32 @@ int main(int argc, char **argv)
         state_close(&S);
     }
     state_open(&S, &P, w, K, tolerance, maxiter, threads);
+    S.floor_any_weight_span = wide;
 
     for (char *m = strtok(methods, ","); m; m = strtok(NULL, ","))
     {
         double times[64];
         double ahead = 1e30, columns = 1e30;
         HDFE_SolveResult r = {0, 0, 0};
+        hdfe_coef_plan *plan = !strcmp(m, "wideplan") ? hdfe_coef_plan_create() : NULL;
         for (int rep = 0; rep < repeats; rep++)
         {
             memcpy(X, X0, len * sizeof(double));
             const double t0 = now();
             if (!strcmp(m, "map"))
                 r = partial_out_columns_options(&S, X, N, K, 0, 1);
+            else if (!strcmp(m, "map2"))
+            {
+                r = partial_out_columns_options(&S, X, N, K, 0, 1);
+                if (!r.status)
+                    r = partial_out_columns_options(&S, X, N, K, 0, 1);
+            }
+            else if (!strcmp(m, "wide2"))
+            {
+                r = partial_out_columns_wide(&S, X, N, K, threads, NULL, NULL, NULL);
+                if (!r.status)
+                    r = partial_out_columns_wide(&S, X, N, K, threads, NULL, NULL, NULL);
+            }
             else if (!strcmp(m, "default"))
                 r = partial_out_columns(&S, X, N, K, threads);
             else if (!strcmp(m, "prepared"))
@@ -918,6 +1445,8 @@ int main(int argc, char **argv)
                 if (t2 - t1 < columns)
                     columns = t2 - t1;
             }
+            else if (!strcmp(m, "wide") || !strcmp(m, "wideplan"))
+                r = partial_out_columns_wide(&S, X, N, K, threads, plan, NULL, NULL);
             else if (!strcmp(m, "auto"))
                 r = hdfe_coef_partial_out(&S, X, N, K, HDFE_COEF_AUTO);
             else if (!strcmp(m, "dense"))
@@ -954,10 +1483,43 @@ int main(int argc, char **argv)
                (unsigned long long)hash);
         if (ahead < 1e30)
             printf("        ahead=%8.4f columns=%8.4f\n", ahead, columns);
+        if (wide && !getenv("BENCH_NOREF"))
+        {
+            /* the rows below 1e-6 of the heaviest, and the others */
+            double heaviest = 0.0, worst = 0.0, sq = 0.0, size = 0.0, others = 0.0;
+            long long light = 0;
+            for (int i = 0; i < N; i++)
+            {
+                if (w[i] > heaviest)
+                    heaviest = w[i];
+            }
+            for (size_t x = 0; x < len; x++)
+            {
+                const double wi = w[x % (size_t)N], e = fabs(X[x] - R[x]);
+                if (!(wi > 0))
+                    continue;
+                if (wi < 1e-6 * heaviest)
+                {
+                    light++;
+                    sq += e * e;
+                    size += R[x] * R[x];
+                    if (e > worst)
+                        worst = e;
+                }
+                else if (e > others)
+                    others = e;
+            }
+            printf("        light rows=%lld max|err|=%.1e rms|err|=%.1e (rms residual %.1e); "
+                   "other rows max|err|=%.1e\n",
+                   light / K, worst, light ? sqrt(sq / (double)light) : 0.0,
+                   light ? sqrt(size / (double)light) : 0.0, others);
+        }
+        hdfe_coef_plan_free(plan);
         fflush(stdout);
     }
     state_close(&S);
     free(w);
+    free(P.w);
     free(X0);
     free(X);
     free(R);

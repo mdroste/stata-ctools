@@ -469,8 +469,9 @@ By default, {cmd:cppmlhdfe} solves for the coefficients of two to eight
 categorical effects instead of iterating on the observations, and
 {cmd:e(ic2)} counts the steps of that solver. It runs conjugate gradients on
 the symmetric Kaczmarz sweep with heterogeneous slopes, more than eight
-effects or {opt iterate()} below 1000, and when the weights of an IRLS
-iteration differ by a factor of more than 1e8. {cmd:acceleration(cg)} and
+effects or {opt iterate()} below 1000, and, with three or more effects, when
+the weights of an IRLS iteration differ by a factor of more than 1e8.
+{cmd:acceleration(cg)} and
 {cmd:transform(symmetric_kaczmarz)} do not change this choice; any other value
 runs the iteration it names.
 
