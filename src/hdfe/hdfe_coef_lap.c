@@ -191,41 +191,100 @@ static inline ST_double hcl_uniform(uint64_t *state)
     return (ST_double)(x >> 11) * (1.0 / 9007199254740992.0);
 }
 
-static int hcl_by_row(const void *a, const void *b)
-{
-    const hdfe_lap_leaf *x = (const hdfe_lap_leaf *)a, *y = (const hdfe_lap_leaf *)b;
-    if (x->row != y->row)
-        return (x->row > y->row) - (x->row < y->row);
-    return (x->entry > y->entry) - (x->entry < y->entry);
-}
-
-static int hcl_by_weight(const void *a, const void *b)
-{
-    const hdfe_lap_leaf *x = (const hdfe_lap_leaf *)a, *y = (const hdfe_lap_leaf *)b;
-    if (x->val != y->val)
-        return (x->val > y->val) - (x->val < y->val);
-    return (x->row > y->row) - (x->row < y->row);
-}
-
-static void hcl_sort(hdfe_lap_leaf *c, ST_int len, int by_weight)
-{
-    int (*cmp)(const void *, const void *) = by_weight ? hcl_by_weight : hcl_by_row;
-    if (len > 24)
-    {
-        qsort(c, (size_t)len, sizeof(*c), cmp);
-        return;
+/* The leaves of a vertex in order: by row and then entry, or by weight and
+ * then row. Both orders are total where they are used (a leaf has an entry
+ * of its own; the rows are distinct once parallel edges are merged), so the
+ * result does not depend on the method. Insertion for short lists; longer
+ * ones are first split around the median of three until every piece is
+ * short, the larger piece waiting each time. The comparisons are compiled
+ * into the loops, where the library's qsort calls a function for every
+ * pair: 20,000 firms with 141,144 merged edges are factored in 15.6 ms
+ * instead of 17.3, and 3,000 counties with 56,160, whose columns are longer,
+ * in 16.7 instead of 21.4 (p_yoc of benchmarks/benchmark_hdfe_coef.c at
+ * 2,000,000 rows with BENCH_FIRMS=100 BENCH_SCRAMBLE=2, built with
+ * -DHDFE_COEF_TRACE). */
+#define HCL_SORT_SHORT 24
+#define HCL_ROW_LESS(x, y) ((x).row != (y).row ? (x).row < (y).row : (x).entry < (y).entry)
+#define HCL_WEIGHT_LESS(x, y) ((x).val != (y).val ? (x).val < (y).val : (x).row < (y).row)
+#define HCL_SORT_DEFINE(NAME, LESS)                                                             \
+    static void NAME(hdfe_lap_leaf *RESTRICT c, ST_int len)                                     \
+    {                                                                                           \
+        hdfe_lap_leaf t;                                                                        \
+        if (len > HCL_SORT_SHORT)                                                               \
+        {                                                                                       \
+            /* the piece in hand halves at least each time one waits */                         \
+            ST_int los[32], his[32];                                                            \
+            int top = 0;                                                                        \
+            ST_int lo = 0, hi = len - 1;                                                        \
+            for (;;)                                                                            \
+            {                                                                                   \
+                if (hi - lo < HCL_SORT_SHORT)                                                   \
+                {                                                                               \
+                    if (!top)                                                                   \
+                        break;                                                                  \
+                    top--;                                                                      \
+                    lo = los[top];                                                              \
+                    hi = his[top];                                                              \
+                    continue;                                                                   \
+                }                                                                               \
+                const ST_int mid = lo + (hi - lo) / 2;                                          \
+                if (LESS(c[mid], c[lo]))                                                        \
+                    t = c[mid], c[mid] = c[lo], c[lo] = t;                                      \
+                if (LESS(c[hi], c[lo]))                                                         \
+                    t = c[hi], c[hi] = c[lo], c[lo] = t;                                        \
+                if (LESS(c[hi], c[mid]))                                                        \
+                    t = c[hi], c[hi] = c[mid], c[mid] = t;                                      \
+                /* c[lo] and c[hi] stay and stop the two scans */                               \
+                const hdfe_lap_leaf pivot = c[mid];                                             \
+                ST_int i = lo, j = hi;                                                          \
+                for (;;)                                                                        \
+                {                                                                               \
+                    do                                                                          \
+                        i++;                                                                    \
+                    while (LESS(c[i], pivot));                                                  \
+                    do                                                                          \
+                        j--;                                                                    \
+                    while (LESS(pivot, c[j]));                                                  \
+                    if (i >= j)                                                                 \
+                        break;                                                                  \
+                    t = c[i], c[i] = c[j], c[j] = t;                                            \
+                }                                                                               \
+                /* lo..j is at most the pivot and j+1..hi at least */                           \
+                if (j - lo < hi - j - 1)                                                        \
+                {                                                                               \
+                    los[top] = j + 1;                                                           \
+                    his[top++] = hi;                                                            \
+                    hi = j;                                                                     \
+                }                                                                               \
+                else                                                                            \
+                {                                                                               \
+                    los[top] = lo;                                                              \
+                    his[top++] = j;                                                             \
+                    lo = j + 1;                                                                 \
+                }                                                                               \
+            }                                                                                   \
+        }                                                                                       \
+        for (ST_int i = 1; i < len; i++)                                                        \
+        {                                                                                       \
+            t = c[i];                                                                           \
+            ST_int j = i - 1;                                                                   \
+            while (j >= 0 && LESS(t, c[j]))                                                     \
+            {                                                                                   \
+                c[j + 1] = c[j];                                                                \
+                j--;                                                                            \
+            }                                                                                   \
+            c[j + 1] = t;                                                                       \
+        }                                                                                       \
     }
-    for (ST_int i = 1; i < len; i++)
-    {
-        const hdfe_lap_leaf x = c[i];
-        ST_int j = i - 1;
-        while (j >= 0 && cmp(&c[j], &x) > 0)
-        {
-            c[j + 1] = c[j];
-            j--;
-        }
-        c[j + 1] = x;
-    }
+HCL_SORT_DEFINE(hcl_sort_rows, HCL_ROW_LESS)
+HCL_SORT_DEFINE(hcl_sort_weights, HCL_WEIGHT_LESS)
+
+static inline void hcl_sort(hdfe_lap_leaf *c, ST_int len, int by_weight)
+{
+    if (by_weight)
+        hcl_sort_weights(c, len);
+    else
+        hcl_sort_rows(c, len);
 }
 
 /* First leaf after `from` whose cumulative weight reaches a uniform draw on
