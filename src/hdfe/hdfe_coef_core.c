@@ -1549,10 +1549,21 @@ ST_retcode hdfe_coef_pcg(const hdfe_coef_pcg_problem *P, const ST_double *g, ST_
             rz[k] = next[k];
         }
         /* the end of the probe: a column will not finish in time; the caller
-         * may rather let it go on than have it stop */
-        if (P->predict && (it == P->maxiter || again) && !closing && active > 0 && P->escalate &&
-            !P->escalate(P->escalate_ctx, worst))
-            closing = 1;
+         * may rather let it go on than have it stop. The rate of a few steps
+         * says little about a run that does not converge at a rate (a graph
+         * of firms that workers rarely leave was given 80 to 150 more
+         * iterations at every judgement of a run of 3,700): a run that is
+         * not about to end is expected to take at least as long again as it
+         * has taken, which bounds what the plain iterations can cost beyond
+         * the alternative by what they have cost so far. */
+        if (P->predict && (it == P->maxiter || again) && active > 0 && P->escalate)
+        {
+            ST_double need = worst;
+            if (worst > 0.0 && (ST_double)it > need)
+                need = (ST_double)it;
+            if (!closing || need > (ST_double)P->predict)
+                closing = !P->escalate(P->escalate_ctx, need);
+        }
 
         /* p = z + beta p; a finished column's direction is zeroed */
 #pragma omp parallel for schedule(HDFE_COEF_PCG_SCHEDULE) if (par)
