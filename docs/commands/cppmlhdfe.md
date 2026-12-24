@@ -94,6 +94,19 @@ shown not to be separated, and drops nothing when it reaches `relu_maxiter()`.
 not separated, mostly when nearly all outcomes are zero (three-way gravity
 panels, for example); the sample and the estimates then differ.
 
+With `relu` in `separation()`, observations that two absorbed effects separate
+between them are found first, from the data alone: a worker's zero outcomes at
+a firm, for example, when no other observation links that worker's group of
+workers and firms to the firm's the other way round. All of them are found,
+with a certificate of whole numbers, and reported as
+`(dropped # observations separated by two fixed effects)`; they count in
+`e(num_separated)`, and `tagsep()` and `zvarname()` include them. `ppmlhdfe`'s
+ReLU check often misses these observations and keeps them, with fitted means
+that fall toward zero as it iterates: its coefficients are then the same to
+its tolerance, and its `e(N)` larger. The ReLU check then looks for what is
+left, observations that a regressor or three or more effects separate
+together, and is skipped when the data show that there can be none.
+
 A dot in `maxiterations(.)` or `irlsmaxiter(.)` sets the outer
 IRLS limit to 2,147,483,646. `iterate(.)` or `absorb(id, maxiterations(.))`
 sets the projection limit independently. Positive integer limits up to the

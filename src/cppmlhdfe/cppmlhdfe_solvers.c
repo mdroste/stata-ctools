@@ -296,12 +296,10 @@ HDFE_SolveResult ppml_reference_partial(HDFE_State *S, double *data, int N, int 
         return partial_out_columns(S, data, N, K, 1);
     if (hdfe_ensure_cg_buffers(S))
         return (HDFE_SolveResult){920, 0, 0};
-    /* This stays the iteration on the rows, stopped at its tolerance: the
-     * ReLU separation check reads the residuals of rows a million times
-     * lighter than the others, and what it concludes on quasi-separated
-     * panels follows that iteration's (and ppmlhdfe's) inexactness there. An
-     * exact solve for the coefficients flagged one more observation on the
-     * low-mobility panels of tests/stata/commands/cppmlhdfe/.
+    /* The iteration on the rows, stopped at its tolerance. It stops by the
+     * weighted residual, so rows far lighter than the others may be left
+     * unsolved; a caller that reads such rows (the ReLU separation check)
+     * solves for the coefficients where it can and comes here otherwise.
      *
      * With columns to spare the columns run in parallel, each on its own
      * thread. With few columns (the single column of each ReLU step, the two

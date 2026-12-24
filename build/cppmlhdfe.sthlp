@@ -399,6 +399,20 @@ that is positive for these observations and zero for all others, up to
 that are not separated, mostly when nearly all outcomes are zero; the sample
 and the estimates then differ.
 
+{pmore}
+With {cmd:relu} in {cmd:separation()}, observations that two absorbed effects
+separate between them are found first, from the data alone: a worker's zero
+outcomes at a firm, for example, when no other observation links that
+worker's group of workers and firms to the firm's the other way round. All of
+them are found and reported as
+{res:(dropped # observations separated by two fixed effects)}; they count in
+{cmd:e(num_separated)}, and {cmd:tagsep()} and {cmd:zvarname()} include them.
+{cmd:ppmlhdfe}'s ReLU check often misses these observations and keeps them,
+with fitted means that fall toward zero as it iterates: its coefficients are
+then the same to its tolerance, and its {cmd:e(N)} larger. The ReLU check
+then looks for what is left, observations that a regressor or three or more
+effects separate together.
+
 {phang}
 {opt septolerance(#)} is accepted for compatibility and has no effect on
 separation. Use {opt mu_tol()} with {cmd:separation(mu)} to control

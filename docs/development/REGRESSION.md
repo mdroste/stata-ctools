@@ -350,22 +350,50 @@ rows. The rules below follow from such rows. The low-mobility panels in
 
 ### Separation checks
 
-The simplex and ReLU checks give the reference's answer only with the row
-iteration's residuals: on quasi-separated panels the answer depends on how
-inexact that iteration is on rows a million times lighter, and an exact solve
-flags one more observation. Each check therefore first asks the coefficient
-solver whether there is anything to do, and runs the row iteration
-(`ppml_reference_partial()`) only if there may be:
+Rows that two fixed effects separate between them are found before either
+check, exactly, by `ppml_pairs_separated()` (cppmlhdfe_separation.c), which the
+sample selection calls with `separation(relu)` until it and the singleton screen
+drop nothing more. For two effects, `a + b` that is zero on every positive
+outcome is constant on each connected component of the positive rows, so a zero
+row between two components is `c[p] - c[q]`; such rows can all be made positive,
+with none negative, exactly when they join different strongly connected
+components of the graph that the zero rows draw between components. That takes
+one pass of unions and one search, with no regression, and finds every such
+row; the certificate is the rows' depth in that graph, a whole number. A level
+without a positive outcome is left to the one-effect screen.
+
+The simplex and ReLU checks then ask the coefficient solver first:
 
 - **Simplex.** `ppml_simplex_clear()` returns 1 when no regressor, on the rows
   with a positive outcome, comes near the span of the effects and the regressors
   before it. The projection is unique on those rows, so any solver can answer.
-- **ReLU.** `ppml_relu_screen()` takes the first step from one solve of the
-  regressors and the indicator and their weighted cross products. It ends the
-  check when every fitted value of the zero outcomes lies inside the band that
-  counts as zero, with the margin `PPML_RELU_SCREEN_MARGIN`. When the cross
-  products cannot tell which regressors count, the step is taken again with an
-  orthogonal basis. Later steps always use the row iteration.
+  The tableau reads residuals on rows without weight, which depend on the
+  solution picked: it keeps the row iteration (`ppml_reference_partial()`).
+- **ReLU.** With two effects the check is not run when nothing is left for it:
+  `ppml_simplex_clear()` says no certificate can hold a regressor, and
+  `ppml_effects_settled()` that the effects alone separate nothing more (every
+  level has a positive outcome). With three or more effects
+  `ppml_relu_screen()` first takes one step from one solve of the regressors
+  and the indicator and their weighted cross products, and ends the check when
+  every fitted value of the zero outcomes lies inside the band that counts as
+  zero, with the margin `PPML_RELU_SCREEN_MARGIN` (when the cross products
+  cannot tell which regressors count, the step is taken again with an
+  orthogonal basis); when it does not pass, the same question is asked, with
+  the other effects tied through the cells of the two largest
+  (`ppml_effects_settled()`). Otherwise the iteration runs, and each step's
+  residual and the certificate's projection come from the coefficient solver
+  (`ppml_relu_partial()`), with the row iteration where it does not apply. The
+  row iteration stops by the weighted residual, which the zero rows, weighted
+  2^-26 of the others, hardly enter: it took a step that had not touched them
+  for a step that found nothing, or never settled.
+
+`tests/stata/commands/cppmlhdfe/separation.do` has the cases: panels of few
+moves, three effects that separate what no two do, and a 20,000-row panel of
+five effects where the pairs give 161 rows and the iteration 28 more in 8 steps,
+each with a certificate that `reghdfe` confirms, and where the iteration on the
+rows (and `ppmlhdfe`'s) stops at its 100 steps and keeps all 189.
+`tests/c/estimators/ppml_pair_separation.c` checks the pairs against a search
+written independently, on 4,000 random designs.
 
 With few columns `ppml_reference_partial()` runs the loops over the rows in
 parallel instead of one column per thread, with the same sums in the same order.

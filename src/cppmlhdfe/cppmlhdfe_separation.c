@@ -373,3 +373,354 @@ cleanup:
     free(counts); free(removed);
     return rc;
 }
+
+/*
+ * Separation by two fixed effects.
+ *
+ * a + b that is zero on every row with a positive outcome is constant on the
+ * levels those rows connect: a = c and b = -c throughout a connected
+ * component of the graph that has the levels of both effects for nodes and
+ * the rows with a positive outcome for edges. On a row with a zero outcome
+ * that has its first level in component p and its second in q it is
+ * c[p] - c[q]. So the rows such an a + b can make positive, with none
+ * negative, are those of a system of differences: draw an arc from q to p
+ * for every such row (c[p] >= c[q]); arcs on a cycle force equality, so the
+ * strongly connected components of that graph share one c, and numbering
+ * them along the arcs makes every row between two of them positive. Those
+ * are all the rows the two effects separate, and c is the certificate.
+ *
+ * A level without a positive outcome is a component of its own with arcs
+ * one way only, which is the one-effect rule of the selection above.
+ */
+static ST_int ppml_pair_root(ST_int *parent, ST_int node)
+{
+    while (parent[node] != node) {
+        parent[node] = parent[parent[node]];
+        node = parent[node];
+    }
+    return node;
+}
+
+ST_int ppml_pair_separated(const ST_double *y, const ST_int *first, ST_int first_levels,
+    const ST_int *second, ST_int second_levels, ST_int N, ST_int *mask, int take,
+    ST_double *certificate)
+{
+    const size_t nodes = (size_t)first_levels + (size_t)second_levels;
+    ST_int rc = -1, found = 0, components = 0, i;
+    /* joins left before the rows with a positive outcome connect every
+     * level: nothing is separated then, whatever the rest of the rows */
+    size_t apart = nodes ? nodes - 1 : 0;
+    ST_int *parent = malloc((nodes ? nodes : 1) * sizeof(*parent));
+    /* positive[n]: node n has a row with a positive outcome */
+    unsigned char *positive = calloc(nodes ? nodes : 1, 1);
+    ST_int *start = NULL, *arc = NULL, *order = NULL, *low = NULL, *group = NULL, *stack = NULL,
+           *path = NULL, *next = NULL, *depth = NULL;
+    if (!parent || !positive) goto done;
+    for (size_t n = 0; n < nodes; n++) parent[n] = (ST_int)n;
+    for (i = 0; i < N; i++) {
+        if (!(y[i] > 0) || (mask && !mask[i])) continue;
+        positive[first[i] - 1] = positive[first_levels + second[i] - 1] = 1;
+        ST_int a = ppml_pair_root(parent, first[i] - 1);
+        ST_int b = ppml_pair_root(parent, first_levels + second[i] - 1);
+        if (a == b) continue;
+        if (a < b) parent[b] = a;
+        else parent[a] = b;
+        if (--apart == 0) {
+            rc = 0;
+            goto done;
+        }
+    }
+    /* the components, numbered from 0 in the order of their lowest node */
+    for (size_t n = 0; n < nodes; n++)
+        if (parent[n] == (ST_int)n) parent[n] = -(++components);
+    for (size_t n = 0; n < nodes; n++)
+        if (parent[n] >= 0) {
+            ST_int root = (ST_int)n;
+            while (parent[root] >= 0) root = parent[root];
+            /* the path's nodes all take the root's number */
+            ST_int node = (ST_int)n;
+            while (parent[node] >= 0) {
+                const ST_int up = parent[node];
+                parent[node] = parent[root];
+                node = up;
+            }
+        }
+    for (size_t n = 0; n < nodes; n++) parent[n] = -parent[n] - 1;
+    if (components < 2) {
+        rc = 0;
+        goto done;
+    }
+
+    /* arcs from the second level's component to the first's */
+    start = calloc((size_t)components + 2, sizeof(*start));
+    if (!start) goto done;
+    ST_int arcs = 0;
+    for (i = 0; i < N; i++) {
+        if (y[i] > 0 || (mask && !mask[i])) continue;
+        if (!positive[first[i] - 1] || !positive[first_levels + second[i] - 1]) continue;
+        const ST_int p = parent[first[i] - 1], q = parent[first_levels + second[i] - 1];
+        if (p != q) {
+            start[q + 2]++;
+            arcs++;
+        }
+    }
+    if (!arcs) {
+        rc = 0;
+        goto done;
+    }
+    for (ST_int c = 0; c < components; c++) start[c + 2] += start[c + 1];
+    arc = malloc((size_t)arcs * sizeof(*arc));
+    order = malloc((size_t)components * 6 * sizeof(*order));
+    if (!arc || !order) goto done;
+    low = order + components;
+    group = low + components;
+    stack = group + components;
+    path = stack + components;
+    next = path + components;
+    for (i = 0; i < N; i++) {
+        if (y[i] > 0 || (mask && !mask[i])) continue;
+        if (!positive[first[i] - 1] || !positive[first_levels + second[i] - 1]) continue;
+        const ST_int p = parent[first[i] - 1], q = parent[first_levels + second[i] - 1];
+        if (p != q) arc[start[q + 1]++] = p;
+    }
+    /* start[c] .. start[c + 1]: the arcs out of component c */
+
+    /* Strongly connected components (Tarjan, without recursion). A group is
+     * complete only after every group its arcs lead to, so depth, one more
+     * than the deepest of those, is known when it completes. */
+    depth = calloc((size_t)components, sizeof(*depth));
+    if (!depth) goto done;
+    ST_int visited = 0, groups = 0, held = 0;
+    for (ST_int c = 0; c < components; c++) order[c] = group[c] = -1;
+    for (ST_int root = 0; root < components; root++) {
+        if (order[root] >= 0) continue;
+        ST_int top = 0;
+        path[0] = root;
+        order[root] = low[root] = visited++;
+        next[root] = start[root];
+        stack[held++] = root;
+        while (top >= 0) {
+            const ST_int node = path[top];
+            if (next[node] < start[node + 1]) {
+                const ST_int to = arc[next[node]++];
+                if (order[to] < 0) {
+                    order[to] = low[to] = visited++;
+                    next[to] = start[to];
+                    stack[held++] = to;
+                    path[++top] = to;
+                } else if (group[to] < 0 && order[to] < low[node])
+                    low[node] = order[to];
+                continue;
+            }
+            if (low[node] == order[node]) {
+                /* the group's members are the stack down to node; its depth
+                 * from the groups their arcs reach, all complete */
+                ST_int deepest = 0, member = held;
+                do {
+                    const ST_int m = stack[--member];
+                    group[m] = groups;
+                } while (stack[member] != node);
+                for (ST_int k = member; k < held; k++) {
+                    const ST_int m = stack[k];
+                    for (ST_int e = start[m]; e < start[m + 1]; e++) {
+                        const ST_int g = group[arc[e]];
+                        if (g != groups && depth[g] + 1 > deepest) deepest = depth[g] + 1;
+                    }
+                }
+                depth[groups++] = deepest;
+                held = member;
+            }
+            top--;
+            if (top >= 0 && low[node] < low[path[top]]) low[path[top]] = low[node];
+        }
+    }
+    /* c = -depth: a row from q to p between two groups has c[p] - c[q] =
+     * depth[q's] - depth[p's], 1 or more */
+    for (i = 0; i < N; i++) {
+        if (y[i] > 0 || (mask && !mask[i])) continue;
+        if (!positive[first[i] - 1] || !positive[first_levels + second[i] - 1]) continue;
+        const ST_int p = parent[first[i] - 1], q = parent[first_levels + second[i] - 1];
+        if (p == q || group[p] == group[q]) continue;
+        if (!take) {
+            found = 1;
+            break;
+        }
+        mask[i] = 0;
+        if (certificate) certificate[i] = (ST_double)(depth[group[q]] - depth[group[p]]);
+        found++;
+    }
+    rc = found;
+done:
+    free(parent);
+    free(positive);
+    free(start);
+    free(arc);
+    free(order);
+    free(depth);
+    return rc;
+}
+
+ST_int ppml_pairs_separated(const ST_double *y, ST_int *const *levels,
+    const ST_int *num_levels, const ST_int *skip, ST_int G, ST_int N, ST_int *mask,
+    ST_double *certificate)
+{
+    ST_int first[45], second[45], has[45], pairs = 0, found = 0;
+    for (ST_int g = 0; g < G && g < 10; g++)
+        for (ST_int h = g + 1; h < G && h < 10; h++) {
+            if (skip && (skip[g] || skip[h])) continue;
+            first[pairs] = g;
+            second[pairs++] = h;
+        }
+    ST_int p;
+    #pragma omp parallel for schedule(dynamic, 1) if (pairs > 1 && N > 20000)
+    for (p = 0; p < pairs; p++)
+        has[p] = ppml_pair_separated(y, levels[first[p]], num_levels[first[p]],
+            levels[second[p]], num_levels[second[p]], N, mask, 0, NULL);
+    for (p = 0; p < pairs; p++) {
+        if (has[p] < 0) return -1;
+        if (!has[p]) continue;
+        if (!mask) return 1;
+        const ST_int taken = ppml_pair_separated(y, levels[first[p]], num_levels[first[p]],
+            levels[second[p]], num_levels[second[p]], N, mask, 1, certificate);
+        if (taken < 0) return -1;
+        found += taken;
+    }
+    return found;
+}
+
+ST_int ppml_effects_settled(const ST_double *y, ST_int *const *levels,
+    const ST_int *num_levels, ST_int G, ST_int N)
+{
+    if (G < 2 || N < 1) return 0;
+    ST_int rc = -1, g, i;
+    /* first[g]: where effect g's levels start in one numbering of them all */
+    size_t first[11];
+    first[0] = 0;
+    for (g = 0; g < G; g++) first[g + 1] = first[g] + (size_t)num_levels[g];
+    const size_t nodes = first[G];
+    ST_int *parent = malloc((nodes ? nodes : 1) * sizeof(*parent));
+    ST_int *rows = NULL, *start = NULL, *seen = NULL, *last = NULL, *lead = NULL, *nest = NULL;
+    if (!parent) goto done;
+
+    /* every level has a positive outcome: parent doubles as the marks */
+    memset(parent, 0, nodes * sizeof(*parent));
+    for (g = 0; g < G; g++) {
+        const ST_int *lev = levels[g];
+        ST_int *mark = parent + first[g];
+        for (i = 0; i < N; i++)
+            if (y[i] > 0) mark[lev[i] - 1] = 1;
+    }
+    for (size_t n = 0; n < nodes; n++)
+        if (!parent[n]) {
+            rc = 0;
+            goto done;
+        }
+    if (G == 2) {
+        rc = 1;
+        goto done;
+    }
+
+    /* B and F: the two effects with the most levels (the first of equals) */
+    ST_int B = 0, F = -1;
+    for (g = 1; g < G; g++)
+        if (num_levels[g] > num_levels[B]) B = g;
+    for (g = 0; g < G; g++)
+        if (g != B && (F < 0 || num_levels[g] > num_levels[F])) F = g;
+    const ST_int LB = num_levels[B], LF = num_levels[F];
+
+    /* the rows by level of B, in their order */
+    rows = malloc((size_t)N * sizeof(*rows));
+    start = calloc((size_t)LB + 2, sizeof(*start));
+    /* seen[f]: the level of B whose rows last met level f of F; last[f] and
+     * lead[f]: the latest and the first of that level's rows with a positive
+     * outcome that did */
+    seen = calloc((size_t)LF * 3, sizeof(*seen));
+    if (!rows || !start || !seen) goto done;
+    last = seen + LF;
+    lead = last + LF;
+    for (i = 0; i < N; i++) start[levels[B][i] + 1]++;
+    for (ST_int b = 0; b < LB; b++) start[b + 2] += start[b + 1];
+    for (i = 0; i < N; i++) rows[start[levels[B][i]]++] = i;
+    /* start[b] .. start[b + 1]: the rows of level b + 1 */
+
+    /* Ties: two rows with a positive outcome in one cell of B and F whose
+     * other effects differ in one coefficient only tie that one. A tie can
+     * make another pair differ in one only, so the passes repeat until one
+     * ties nothing. */
+    for (size_t n = 0; n < nodes; n++) parent[n] = (ST_int)n;
+    for (;;) {
+        ST_int tied = 0;
+        memset(seen, 0, (size_t)LF * sizeof(*seen));
+        for (ST_int b = 0; b < LB; b++) {
+            for (ST_int k = start[b]; k < start[b + 1]; k++) {
+                const ST_int r = rows[k];
+                if (!(y[r] > 0)) continue;
+                const ST_int f = levels[F][r] - 1;
+                if (seen[f] != b + 1) {
+                    seen[f] = b + 1;
+                    last[f] = lead[f] = r;
+                    continue;
+                }
+                for (int which = 0; which < 2; which++) {
+                    const ST_int q = which ? lead[f] : last[f];
+                    if (which && lead[f] == last[f]) break;
+                    ST_int differing = 0, one = 0, mine = 0;
+                    for (g = 0; g < G && differing < 2; g++) {
+                        if (g == B || g == F) continue;
+                        const ST_int u = ppml_pair_root(parent, (ST_int)first[g] + levels[g][r] - 1);
+                        const ST_int v = ppml_pair_root(parent, (ST_int)first[g] + levels[g][q] - 1);
+                        if (u != v) {
+                            differing++;
+                            one = u;
+                            mine = v;
+                        }
+                    }
+                    if (differing == 1) {
+                        if (one < mine) parent[mine] = one;
+                        else parent[one] = mine;
+                        tied++;
+                    }
+                }
+                last[f] = r;
+            }
+        }
+        if (!tied) break;
+    }
+
+    /* Each other effect: one group, or groups that B or F nests */
+    nest = malloc(((size_t)(LB > LF ? LB : LF) + 1) * sizeof(*nest));
+    if (!nest) goto done;
+    rc = 1;
+    for (g = 0; g < G && rc == 1; g++) {
+        if (g == B || g == F) continue;
+        const ST_int *lev = levels[g];
+        const ST_int base = (ST_int)first[g];
+        ST_int groups = 0;
+        for (ST_int l = 0; l < num_levels[g]; l++) groups += parent[base + l] == base + l;
+        if (groups == 1) continue;
+        int nested = 0;
+        for (int side = 0; side < 2 && !nested; side++) {
+            const ST_int *outer = levels[side ? F : B];
+            const ST_int L = side ? LF : LB;
+            for (ST_int l = 0; l < L; l++) nest[l] = -1;
+            nested = 1;
+            for (i = 0; i < N; i++) {
+                const ST_int group = ppml_pair_root(parent, base + lev[i] - 1);
+                ST_int *slot = &nest[outer[i] - 1];
+                if (*slot < 0) *slot = group;
+                else if (*slot != group) {
+                    nested = 0;
+                    break;
+                }
+            }
+        }
+        if (!nested) rc = 0;
+    }
+done:
+    free(parent);
+    free(rows);
+    free(start);
+    free(seen);
+    free(nest);
+    return rc;
+}

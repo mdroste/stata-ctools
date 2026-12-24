@@ -146,6 +146,20 @@ def test_cluster_ids_ppml_selection_native():
     )
 
 
+def test_ppml_pair_separation_native():
+    """Rows that two fixed effects separate (ppml_pair_separated, ppml_pairs_separated).
+
+    Compares the rows found on 4,000 small random designs with a reference that passes labels
+    along the positive rows and closes the reachability of the zero rows, checks that the
+    returned certificate is a + b for some numbers per level, that asking writes nothing, that
+    rows outside the mask and levels without a positive outcome are left alone, and that what
+    is left has no such row. Checks ppml_effects_settled on designs where the effects can and
+    cannot separate more (three effects that separate a row no two of them do, years tied by
+    stayers, a nested effect, an effect that moves with the year), and fails every allocation.
+    """
+    run_asan("ctools-ppml-pairs-", "ppml_pair_separation.c")
+
+
 @PARALLEL
 def test_iv_moments_native(parallel):
     """Intersection cluster ids and civreghdfe's moment covariances against plain references.

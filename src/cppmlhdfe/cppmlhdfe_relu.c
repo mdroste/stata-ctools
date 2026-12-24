@@ -1,6 +1,7 @@
 #include "cppmlhdfe_internal.h"
 #include <math.h>
 #include <stdio.h>
+#include "cppmlhdfe_separation.h"
 
 /* Iterated rectifier separation uses equality-constrained weighted least squares
  * (Correia, Guimaraes and Zylkin). Positive-y rows receive the Van Loan penalty
@@ -8,16 +9,32 @@
  * orthogonalized QR avoids squaring the condition number. Small positive fitted
  * means alone are never evidence of separation, and no row is dropped without a
  * certificate that is verified in the span of the regressors and the effects;
- * ppmlhdfe takes the iteration's last fit for one, unverified. */
+ * ppmlhdfe takes the iteration's last fit for one, unverified.
+ *
+ * The rows that two fixed effects separate between them are found before
+ * this check, exactly and without a regression (ppml_pairs_separated, called
+ * by the fit's sample selection); the iteration is for what is left: rows
+ * that a regressor, or three or more effects together, separate. */
 
-/* The regressors less the fixed effects, for the basis the ReLU residual is
- * orthogonalized against. Solved for the coefficients of the effects when
- * that applies (every thread on the rows), with the absorbed-column rule of
+/* K columns less the fixed effects, for every projection of the ReLU check:
+ * the regressors of its basis, the residual of each step and the candidate
+ * certificate. Solved for the coefficients of the effects when that applies
+ * (every thread on the rows), with the absorbed-column rule of
  * ppml_reference_partial(); otherwise, and when that solve runs out of
- * iterations, the iteration on the rows. (The residual of each ReLU step
- * itself always comes from the row iteration: see ppml_reference_partial.) */
-static HDFE_SolveResult ppml_relu_partial_basis(HDFE_State *S, double *q, int N, int K,
-                                                int nthreads, hdfe_coef_plan *plan)
+ * iterations, the iteration on the rows.
+ *
+ * The steps weigh a row with a positive outcome 2^26 times a row with a zero
+ * one, and it is the zero rows the check reads. The iteration on the rows
+ * stops by the weighted residual, which those rows hardly enter, so it can
+ * leave them unsolved: on worker-firm panels of few moves it took a step
+ * that had done nothing to them for a step that found nothing, or ran to the
+ * limit of steps. The solve for the coefficients ends by the coefficients,
+ * light rows included: on the panel of five effects of
+ * tests/stata/commands/cppmlhdfe/separation.do (20,000 rows) the iteration
+ * ends in 8 steps with 28 rows and a certificate that holds, where on the
+ * rows it stops at 100 steps without one, as ppmlhdfe's does. */
+static HDFE_SolveResult ppml_relu_partial(HDFE_State *S, double *q, int N, int K, int nthreads,
+                                          hdfe_coef_plan *plan)
 {
     if (S->G >= 2 && S->maxiter >= HDFE_COEF_MIN_MAXITER && hdfe_coef_applies(S))
     {
@@ -58,7 +75,7 @@ int ppml_relu_basis(HDFE_State *S, const double *X, int N, int K, double *q, int
     int rank = 0;
 
     memcpy(q, X, (size_t)N * K * sizeof(*q));
-    HDFE_SolveResult projection = ppml_relu_partial_basis(S, q, N, K, nthreads, plan);
+    HDFE_SolveResult projection = ppml_relu_partial(S, q, N, K, nthreads, plan);
     if (projection.status)
         return -projection.status;
     ST_int col;
@@ -174,10 +191,8 @@ int ppml_relu_basis(HDFE_State *S, const double *X, int N, int K, double *q, int
  * Returns 1 when every fitted value is inside the band by
  * PPML_RELU_SCREEN_MARGIN: nothing is separated and the basis is never
  * built. Otherwise nothing computed here is used. 2: a fitted value is near
- * or outside the band (as on quasi-separated panels, where what the
- * iteration on the rows concludes follows its own inexactness on rows far
- * lighter than the others: ppml_reference_partial), or the solve does not
- * apply or did not converge; the iteration decides. 0: the cross products
+ * or outside the band, or the solve does not apply or did not converge; the
+ * iteration decides. 0: the cross products
  * cannot tell which regressors count (one sits at a threshold of the basis,
  * or is nearly a combination of the others); the basis can, and the step is
  * taken again with it. Negative: minus the status of a failure.
@@ -405,7 +420,7 @@ static ST_int ppml_relu_gap(HDFE_State *S, const ST_double *X, ST_int N, ST_int 
      * hides no gap that counts */
     const ST_double tolerance = S->tolerance;
     S->tolerance = 1e-12;
-    const HDFE_SolveResult projection = ppml_reference_partial(S, z, N, 1, nthreads);
+    const HDFE_SolveResult projection = ppml_relu_partial(S, z, N, 1, nthreads, plan);
     S->tolerance = tolerance;
     /* 430: the last iterate, like any, differs from z by an element of the span */
     if (projection.status && projection.status != 430)
@@ -450,6 +465,49 @@ ST_int ppml_relu_ex3(const PPML_Options *options, HDFE_State *S, const ST_double
                      ST_double *certificate, ST_int *iterations, hdfe_coef_plan *plan,
                      ST_double *scratch)
 {
+    return ppml_relu_ex4(options, S, y, X, N, K, separated, nthreads, certificate, iterations,
+                         plan, scratch, NULL);
+}
+
+/* Whether nothing is left for the ReLU iteration to find in a sample in
+ * which no two effects separate a row: 1 when no certificate can have a
+ * regressor in it (ppml_simplex_clear) and the effects alone separate no
+ * row (ppml_effects_settled); 0 when that is not shown; negative: minus the
+ * status of a failure. q: N x K scratch. *reset is set when S->weights and
+ * S->tolerance were changed (the simplex screen sets its own). */
+static ST_int ppml_relu_nothing_left(const PPML_Options *options, HDFE_State *S,
+                                     const ST_double *y, const ST_double *X, ST_int N, ST_int K,
+                                     hdfe_coef_plan *plan, const ppml_relu_known *known,
+                                     ST_double *q, int *reset)
+{
+    ST_int *levels[10];
+    ST_int counts[10];
+    if (S->G < 2 || S->G > 10)
+        return 0;
+    for (ST_int g = 0; g < S->G; g++)
+    {
+        if (S->factors[g].slope)
+            return 0;
+        levels[g] = S->factors[g].levels;
+        counts[g] = S->factors[g].num_levels;
+    }
+    const ST_int settled = ppml_effects_settled(y, levels, counts, S->G, N);
+    if (settled < 0)
+        return -920;
+    if (!settled)
+        return 0;
+    if (K == 0 || known->clear)
+        return 1;
+    *reset = 1;
+    return ppml_simplex_clear(options, S, y, X, known->w_user, known->weight_type, NULL, N, K, q,
+                              plan);
+}
+
+ST_int ppml_relu_ex4(const PPML_Options *options, HDFE_State *S, const ST_double *y,
+                     const ST_double *X, ST_int N, ST_int K, ST_int *separated, ST_int nthreads,
+                     ST_double *certificate, ST_int *iterations, hdfe_coef_plan *plan,
+                     ST_double *scratch, const ppml_relu_known *known)
+{
     ST_int zeros = 0, rank = 0, rc = 0;
     if (iterations)
         *iterations = 0;
@@ -471,6 +529,19 @@ ST_int ppml_relu_ex3(const PPML_Options *options, HDFE_State *S, const ST_double
     {
         rc = -920;
         goto done;
+    }
+    /* Two effects: whether anything is left to find costs less to ask than
+     * the screen below (ppml_relu_nothing_left) */
+    if (known && known->pairs && S->G == 2)
+    {
+        int reset = 0;
+        const ST_int nothing = ppml_relu_nothing_left(options, S, y, X, N, K, plan, known, q, &reset);
+        if (nothing)
+        {
+            if (nothing < 0)
+                rc = nothing;
+            goto done;
+        }
     }
     /* The loops over the rows below that are marked parallel compute each
      * row from that row alone (minima and counts are exact in any order),
@@ -529,7 +600,30 @@ ST_int ppml_relu_ex3(const PPML_Options *options, HDFE_State *S, const ST_double
             *iterations = 1;
         goto done;
     }
-    /* the iteration on the rows reads the level counts */
+    /* Three or more effects whose screen did not pass: the same question
+     * before the iteration */
+    if (known && known->pairs && S->G > 2)
+    {
+        int reset = 0;
+        const ST_int nothing = ppml_relu_nothing_left(options, S, y, X, N, K, plan, known, q, &reset);
+        if (nothing)
+        {
+            if (nothing < 0)
+                rc = nothing;
+            else if (iterations)
+                *iterations = 1;
+            goto done;
+        }
+        if (reset)
+        {
+#pragma omp parallel for schedule(static) if (N > 100000)
+            for (ST_int i = 0; i < N; i++)
+                S->weights[i] = y[i] == 0 ? 1.0 : penalty;
+            S->tolerance = fmax(1e-13, options->relu_tol * options->relu_tol);
+        }
+    }
+    /* the iteration on the rows, where a projection falls back to it, reads
+     * the level counts */
     if (S->G > 1)
         ppml_update_fe_weights(S, S->weights, N);
     r = malloc((size_t)N * sizeof(*r));
@@ -550,7 +644,7 @@ ST_int ppml_relu_ex3(const PPML_Options *options, HDFE_State *S, const ST_double
      * with the basis, which can: u less the fixed effects from the solve for
      * their coefficients, orthogonalized against the basis. Inside the band
      * by PPML_RELU_SCREEN_MARGIN there is nothing to do; otherwise nothing
-     * of it is used and the iteration on the rows decides as before. */
+     * of it is used and the iteration decides. */
     if (!screened && S->G >= 2 && S->maxiter >= HDFE_COEF_MIN_MAXITER && hdfe_coef_applies(S))
     {
         ST_int i;
@@ -624,7 +718,7 @@ ST_int ppml_relu_ex3(const PPML_Options *options, HDFE_State *S, const ST_double
             r[i] = u[i] + last[i] - last[(size_t)N + i];
             last[(size_t)N + i] = u[i];
         }
-        HDFE_SolveResult projection = ppml_reference_partial(S, r, N, 1, nthreads);
+        HDFE_SolveResult projection = ppml_relu_partial(S, r, N, 1, nthreads, plan);
         memcpy(last, r, (size_t)N * sizeof(*r));
         if (projection.status)
         {

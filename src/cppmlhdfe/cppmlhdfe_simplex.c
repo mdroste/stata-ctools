@@ -165,7 +165,7 @@ done:
  *
  * data is the caller's N x K scratch; S->weights and S->tolerance are left
  * for the caller to set again. plan: the fit's, or NULL. */
-static int ppml_simplex_clear(const PPML_Options *options, HDFE_State *S, const double *y,
+int ppml_simplex_clear(const PPML_Options *options, HDFE_State *S, const double *y,
                               const double *X, const double *w_user, int weight_type,
                               const double *w_pos, int N, int K, double *data,
                               hdfe_coef_plan *plan)
@@ -243,6 +243,16 @@ int ppml_simplex_ex(const PPML_Options *options, HDFE_State *S, const double *y,
                     const double *w_user, int weight_type, const double *w_pos, int N, int K,
                     int *separated, hdfe_coef_plan *plan, double *scratch)
 {
+    return ppml_simplex_ex2(options, S, y, X, w_user, weight_type, w_pos, N, K, separated, plan,
+                            scratch, NULL);
+}
+
+int ppml_simplex_ex2(const PPML_Options *options, HDFE_State *S, const double *y, const double *X,
+                     const double *w_user, int weight_type, const double *w_pos, int N, int K,
+                     int *separated, hdfe_coef_plan *plan, double *scratch, int *clear)
+{
+    if (clear)
+        *clear = 0;
     double *data = scratch ? scratch : malloc((size_t)N * K * sizeof(double));
     double *full = NULL, *tableau = NULL;
     int *suspect = NULL, *rows = NULL, *mask = NULL;
@@ -261,7 +271,11 @@ int ppml_simplex_ex(const PPML_Options *options, HDFE_State *S, const double *y,
         goto done;
     /* Nothing to do when no regressor comes near being a suspect */
     if (ppml_simplex_clear(options, S, y, X, w_user, weight_type, w_pos, N, K, data, plan))
+    {
+        if (clear)
+            *clear = 1;
         goto done;
+    }
     if (ctools_cancel_requested())
     {
         rc = -1;

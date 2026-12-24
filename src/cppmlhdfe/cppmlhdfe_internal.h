@@ -91,6 +91,19 @@ int ppml_simplex(const PPML_Options *options, HDFE_State *S, const double *y, co
 int ppml_simplex_ex(const PPML_Options *options, HDFE_State *S, const double *y, const double *X,
                     const double *w_user, int weight_type, const double *w_pos, int N, int K,
                     int *separated, hdfe_coef_plan *plan, double *scratch);
+/* ppml_simplex_ex(), also saying in *clear (may be NULL) whether no
+ * regressor came near being a suspect (ppml_simplex_clear) */
+int ppml_simplex_ex2(const PPML_Options *options, HDFE_State *S, const double *y, const double *X,
+                     const double *w_user, int weight_type, const double *w_pos, int N, int K,
+                     int *separated, hdfe_coef_plan *plan, double *scratch, int *clear);
+/* Whether, on the rows with a positive outcome, no regressor comes near the
+ * span of the fixed effects and of the regressors before it: 1 only when
+ * that is certain (cppmlhdfe_simplex.c). No certificate of separation then
+ * has a regressor in it. data: N x K scratch; S->weights and S->tolerance
+ * are left for the caller to set again. */
+int ppml_simplex_clear(const PPML_Options *options, HDFE_State *S, const double *y,
+                       const double *X, const double *w_user, int weight_type,
+                       const double *w_pos, int N, int K, double *data, hdfe_coef_plan *plan);
 int ppml_relu_basis(HDFE_State *S, const double *X, int N, int K, double *q, int nthreads,
                     hdfe_coef_plan *plan);
 ST_int ppml_relu_ex(const PPML_Options *options, HDFE_State *S, const ST_double *y,
@@ -107,6 +120,28 @@ ST_int ppml_relu_ex3(const PPML_Options *options, HDFE_State *S, const ST_double
                      const ST_double *X, ST_int N, ST_int K, ST_int *separated, ST_int nthreads,
                      ST_double *certificate, ST_int *iterations, hdfe_coef_plan *plan,
                      ST_double *scratch);
+/* What a caller of the ReLU check knows about its sample. pairs: no two of
+ * the effects separate a row of it (ppml_pairs_separated found nothing, with
+ * no effect left out). clear: ppml_simplex_clear() returned 1 on it (0: not
+ * asked, or not clear). w_user, weight_type: the user's weights (or NULL),
+ * for that screen. */
+typedef struct
+{
+    int pairs;
+    int clear;
+    const double *w_user;
+    int weight_type;
+} ppml_relu_known;
+/* ppml_relu_ex3() for a caller that knows the above (known may be NULL:
+ * then exactly ppml_relu_ex3). With known->pairs the iteration is not run
+ * when nothing is left for it to find: no certificate has a regressor in it
+ * (ppml_simplex_clear) and the effects alone separate no row
+ * (ppml_effects_settled). Two effects are asked that first; three or more
+ * after the one-solve screen, which costs less than asking when it passes. */
+ST_int ppml_relu_ex4(const PPML_Options *options, HDFE_State *S, const ST_double *y,
+                     const ST_double *X, ST_int N, ST_int K, ST_int *separated, ST_int nthreads,
+                     ST_double *certificate, ST_int *iterations, hdfe_coef_plan *plan,
+                     ST_double *scratch, const ppml_relu_known *known);
 /* ppmlhdfe's messages (Mata %g of a small positive number: d.dddde-XX) */
 void ppml_format_small_g(char *buffer, size_t size, double value);
 ST_int ppml_relu(const PPML_Options *options, HDFE_State *S, const double *y, const double *X,

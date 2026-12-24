@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "cppmlhdfe_fit.h"
+#include "cppmlhdfe_separation.h"
 #include "hdfe/hdfe_boot.h"
 #include "hdfe/hdfe_boot_stata.h"
 #include "hdfe/hdfe_sample.h"
@@ -846,7 +847,41 @@ static ST_retcode fit_rows(const ppml_boot_model *m, const ST_int *rows, const S
     }
     if (m->check_relu)
     {
-        ST_int nsep = ppml_relu_ex(&options, &S, y, X, N2, K_x, sep_m, 1, cert);
+        /* as the full fit's selection: the rows two effects separate, which
+         * leave the replicate before the iteration looks for others */
+        ppml_relu_known known = {0, 0, w, 2};
+        if (G >= 2)
+        {
+            ST_int *pair_levels[10], pair_counts[10], pair_skip[10];
+            known.pairs = 1;
+            for (ST_int g = 0; g < G; g++)
+            {
+                pair_levels[g] = S.factors[g].levels;
+                pair_counts[g] = S.factors[g].num_levels;
+                pair_skip[g] = S.factors[g].slope != NULL;
+                if (pair_skip[g])
+                    known.pairs = 0;
+            }
+            for (ST_int k = 0; k < N2; k++)
+                sep_m[k] = 1;
+            const ST_int pairs = ppml_pairs_separated(y, pair_levels, pair_counts, pair_skip, G,
+                                                      N2, sep_m, NULL);
+            if (pairs < 0)
+            {
+                rc = 920;
+                goto done;
+            }
+            if (pairs)
+            {
+                for (ST_int k = 0; k < N2; k++)
+                    if (!sep_m[k])
+                        alive[row2[k]] = 0;
+                *dropped = pairs;
+                goto done;
+            }
+        }
+        ST_int nsep = ppml_relu_ex4(&options, &S, y, X, N2, K_x, sep_m, 1, cert, NULL, NULL, NULL,
+                                    &known);
         if (nsep < 0)
         {
             /* A projection that did not converge (430) or relu_strict()'s

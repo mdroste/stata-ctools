@@ -1994,10 +1994,74 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
             }
         }
     }
+    /* Separation by two fixed effects between them (ppml_pair_separated):
+     * the rows the ReLU check is for, found exactly and before it, so it
+     * runs with separation(relu). Every pair of effects with an intercept,
+     * each on the rows the others left; the rows found leave the sample, so
+     * the screen above runs again on what is left (with fweights it then
+     * counts singletons in them, as after any separation drop), until a
+     * round of pairs finds nothing. */
+    ST_int pair_separated = 0;
+    /* every effect has an intercept and no slope, and the pairs were run */
+    int pairs_checked = 0;
+    if (!selection_rc && check_relu && G >= 2 && N > 0) {
+        pairs_checked = 1;
+        for (g = 0; g < G; g++)
+            if (slope_only[g]) pairs_checked = 0;
+        /* tagsep() and zvarname() take these rows too: the certificate is
+         * a + b on them (a whole number), and zero on the rows left when the
+         * ReLU check finds no more */
+        const int tagged = options->tag_idx || options->certificate_idx;
+        ST_double *pair_z = tagged ? (ST_double *)calloc((size_t)N_orig, sizeof(ST_double)) : NULL;
+        if (tagged && !pair_z) selection_rc = -1;
+        while (!selection_rc) {
+            ST_int round = ppml_pairs_separated(data, selection_levels, selection_nlevels,
+                                                slope_only, G, N_orig, mask, pair_z);
+            if (round > 0 && !mask) {
+                /* the first rows to leave the sample: it needs its mask */
+                mask = (ST_int *)malloc((size_t)N_orig * sizeof(ST_int));
+                if (!mask) {
+                    selection_rc = -1;
+                    break;
+                }
+                #pragma omp parallel for schedule(static) if (N_orig > 200000)
+                for (i = 0; i < N_orig; i++) mask[i] = 1;
+                round = ppml_pairs_separated(data, selection_levels, selection_nlevels,
+                                             slope_only, G, N_orig, mask, pair_z);
+            }
+            if (round < 0) selection_rc = -1;
+            if (selection_rc || !round) break;
+            pair_separated += round;
+            if (selection_left) hdfe_singletons_counted(NULL, selection_left, G);  /* frees them */
+            selection_left = NULL;
+            ST_int more_singletons = 0, more_separated = 0;
+            selection_rc = ppml_select_fe_sample_counted_fw(data, selection_levels,
+                selection_nlevels, G, N_orig, mask, &more_singletons, &more_separated,
+                slope_only, keep_singletons, check_fe && !keep_singletons,
+                (has_weights && weight_type == 2) ? weights : NULL, &selection_left);
+            num_singletons += more_singletons;
+            num_separated += more_separated;
+        }
+        if (pair_separated && !selection_rc) {
+            N = 0;
+            #pragma omp parallel for schedule(static) reduction(+ : N) if (N_orig > 200000)
+            for (i = 0; i < N_orig; i++) N += mask[i] != 0;
+            for (i = 0; i < N_orig && tagged && !output_rc; i++) {
+                if (!(pair_z[i] > 0)) continue;
+                if (options->tag_idx)
+                    output_rc = SF_vstore(options->tag_idx, (ST_int)obs_map[i], 1.0);
+                if (!output_rc && options->certificate_idx)
+                    output_rc = SF_vstore(options->certificate_idx, (ST_int)obs_map[i], pair_z[i]);
+            }
+        }
+        free(pair_z);
+        if (output_rc) goto ppml_cleanup;
+    }
     /* ppmlhdfe counts the initial FE screen as singleton removal. Explicit
-     * regressor/rectifier separation is reported separately. */
+     * regressor/rectifier separation is reported separately, and with it
+     * the rows two effects separate. */
     num_singletons += num_separated;
-    num_separated = 0;
+    num_separated = pair_separated;
     if (selection_rc || N == 0 || ((vcetype == 2 || vcetype == 4) && !cluster_raw_values)) {
         if (selection_rc || N > 0) {
             SF_error("cppmlhdfe: sample selection allocation failed\n");
@@ -2024,6 +2088,12 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
                          "separated by a fixed effect)\n", (int)num_singletons);
             else
                 snprintf(msg, sizeof(msg), "(dropped %d singleton observations)\n", (int)num_singletons);
+            SF_display(msg);
+        }
+        if (pair_separated > 0 && verbose > -1) {
+            char msg[200];
+            snprintf(msg, sizeof(msg), "(dropped %d observation%s separated by two fixed effects)\n",
+                     (int)pair_separated, pair_separated > 1 ? "s" : "");
             SF_display(msg);
         }
     }
@@ -2359,10 +2429,11 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
      * plan's work every time). */
     kept.plan = hdfe_coef_plan_create();
     t_setup = get_time_sec();
+    int simplex_clear = 0;
     if(options->check_simplex) {
         /* aug_copy is free until the pre-pass: the screen's columns are there */
-        int nsep=ppml_simplex_ex(options, g_ppml_state,y,X,w_user_compact,weight_type,NULL,N,K_x,sep_m,
-                                 kept.plan, aug_copy);
+        int nsep=ppml_simplex_ex2(options, g_ppml_state,y,X,w_user_compact,weight_type,NULL,N,K_x,sep_m,
+                                  kept.plan, aug_copy, &simplex_clear);
         if(nsep<0){SF_error("cppmlhdfe: simplex separation detection failed\n");output_rc=-nsep;goto ppml_cleanup;}
         if(nsep) {
             if (verbose > -1) {
@@ -2384,7 +2455,10 @@ ST_retcode do_ppml_regression(int argc, char *argv[])
     }
     t_simplex = get_time_sec();
     ST_int relu_iterations = 0;
-    ST_int relu_separated = check_relu ? ppml_relu_ex3(options, g_ppml_state, y, X, N, K_x, sep_m, num_threads,separation_certificate, &relu_iterations, kept.plan, aug_copy) : 0;
+    /* what the ReLU check may go by: the pairs of the selection were run on
+     * this sample, and whether the simplex screen cleared the regressors */
+    const ppml_relu_known relu_known = {pairs_checked, simplex_clear, w_user_compact, weight_type};
+    ST_int relu_separated = check_relu ? ppml_relu_ex4(options, g_ppml_state, y, X, N, K_x, sep_m, num_threads,separation_certificate, &relu_iterations, kept.plan, aug_copy, &relu_known) : 0;
     t_relu = get_time_sec();
     if (relu_separated < 0) { SF_error("cppmlhdfe: ReLU separation detection failed\n"); output_rc = -relu_separated; goto ppml_cleanup; }
     /* the limit stopped the check (non-strict): ppmlhdfe's message, which it

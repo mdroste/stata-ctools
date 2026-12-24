@@ -240,5 +240,152 @@ foreach fit in "1029 1e-6 y x z, absorb(g t id) separation(mu)" ///
     else test_pass "rows of negligible weight: seed `fit'"
 }
 
+* Worker-firm panels of few moves: a worker's rows at a firm where every
+* outcome of theirs is zero are separated by the two effects between them
+* when no other row links the two groups of workers and firms the other way.
+* cppmlhdfe finds those rows from the graph of the positive outcomes
+* (ppml_pair_separated) and drops them. ppmlhdfe's ReLU check misses them
+* (its regression leaves rows of negligible weight unsolved) and its fit
+* then sends their means toward zero: they are its rows with a fitted mean
+* below 1e-2 at a tight tolerance, where every other mean is 100 times
+* larger. The check here is independent of both: the certificate that
+* tagsep() and zvarname() return is zero on every other row, positive on
+* these, and reghdfe leaves nothing of it on the two effects.
+capture program drop _sep_moves
+program define _sep_moves
+    args seed workers firms moves
+    clear
+    set seed `seed'
+    quietly set obs `workers'
+    gen w = _n
+    quietly expand 6
+    bysort w: gen t = _n
+    gen long f = 1 + mod(w, `firms')
+    bysort w (t): gen byte mv = runiform() < `moves'
+    bysort w (t): replace f = cond(mv, 1 + floor(runiform()*`firms'), f[_n-1]) if _n > 1
+    bysort w (t): gen wa = rnormal() if _n == 1
+    bysort w (t): replace wa = wa[_n-1] if _n > 1
+    gen x = rnormal()
+    gen y = rpoisson(exp(1 + .3*x + .2*wa + mod(f,7)/7))
+end
+foreach design in "2 1000 100 .01" "3 2000 200 .01" "77 400 40 .02" {
+    capture noisily {
+        quietly _sep_moves `design'
+        quietly ppmlhdfe y x, absorb(w f) d(ref_d) tolerance(1e-12)
+        local ref_N = e(N)
+        quietly predict double ref_mu, mu
+        gen byte limit = ref_mu < 1e-2 if e(sample)
+        quietly count if limit == 1
+        local limit_rows = r(N)
+        assert `limit_rows' > 0
+        quietly count if limit == 1 & y != 0
+        assert r(N) == 0
+        quietly cppmlhdfe y x, absorb(w f) tagsep(sep) zvarname(z)
+        assert sep == limit if limit < .
+        assert z > 0 if sep == 1
+        assert z == 0 if sep == 0
+        quietly reghdfe z, absorb(w f) resid(z_left) keepsingletons tolerance(1e-12)
+        quietly summarize z_left
+        * (reghdfe's own residual on this panel is 1.5e-8 at any tolerance;
+        * the certificate's values are whole numbers of 1 or more)
+        assert max(abs(r(min)), abs(r(max))) < 1e-6
+        quietly cppmlhdfe y x, absorb(w f)
+        assert e(N) == `ref_N' - `limit_rows' & e(num_separated) == `limit_rows'
+        matrix moves_b = e(b)
+        quietly ppmlhdfe y x if limit == 0, absorb(w f) tolerance(1e-12)
+        assert e(N) == `ref_N' - `limit_rows'
+        assert mreldif(moves_b, e(b)) < 1e-7
+    }
+    if _rc test_fail "rows two effects separate: panel `design'" "r(`=_rc')"
+    else test_pass "rows two effects separate: panel `design'"
+}
+
+* Three effects that separate rows which no two of them do: positive
+* outcomes in the cells (1,1,1), (1,2,2) and (2,1,2), zeros in (1,1,2). The
+* ReLU check finds them; ppmlhdfe is the reference.
+capture noisily {
+    clear
+    set seed 4127
+    set obs 400
+    gen byte cell = 1 + mod(_n, 4)
+    gen byte a = cond(cell == 3, 2, 1)
+    gen byte b = cond(cell == 2, 2, 1)
+    gen byte c = cond(cell == 1, 1, 2)
+    gen double x = rnormal()
+    gen double y = cond(cell == 4, 0, 1 + rpoisson(exp(.3*x)))
+    quietly ppmlhdfe y x, absorb(a b c)
+    local ref_N = e(N)
+    local ref_sep = e(num_separated)
+    matrix three_b = e(b)
+    assert `ref_N' == 300
+    quietly cppmlhdfe y x, absorb(a b c)
+    assert e(N) == `ref_N' & e(num_separated) == `ref_sep'
+    assert mreldif(three_b, e(b)) < $PPML_SEP_TOL
+}
+if _rc test_fail "rows three effects separate together" "r(`=_rc')"
+else test_pass "rows three effects separate together"
+
+* A worker-firm panel with year, occupation and county effects, where the
+* county changes only with some of the moves: rows are separated by two
+* effects and by more than two together. Every row dropped has a certificate
+* that reghdfe confirms: zero where the outcome is positive, positive on the
+* rows dropped, and with nothing left of it on the regressors and the
+* effects. ppmlhdfe's ReLU check stops at its limit of iterations on this
+* panel and keeps the rows; without them it gives the same sample and fit.
+capture noisily {
+    clear
+    set seed 20261224
+    set obs 20000
+    gen long worker = ceil(_n/10)
+    gen byte t = mod(_n-1, 10)
+    gen long firm = ceil(runiform()*1000) if t == 0
+    gen double u1 = runiform()
+    gen double u2 = runiform()
+    gen double u3 = runiform()
+    replace firm = cond(u1 >= .05, firm[_n-1], cond(u2 < .01, ceil(u3*1000), ///
+        floor((firm[_n-1]-1)/20)*20 + ceil(u3*20))) if t > 0
+    gen byte s0 = ceil(runiform()*11) if t == 0
+    replace s0 = s0[_n-1] if t > 0
+    gen int year = s0 + t
+    gen double wfe = rnormal() if t == 0
+    replace wfe = wfe[_n-1] if t > 0
+    gen double ffe = invnormal(mod(firm*0.6180339887498949,1)*0.998+0.001)
+    gen double x1 = rnormal() + 0.5*wfe + 0.5*ffe
+    gen double x2 = rnormal() + 0.3*wfe
+    gen double y = rpoisson(exp(0.3*x1 + 0.2*x2 + 0.5*wfe + 0.5*ffe + 0.05*year))
+    gen int occ = ceil(runiform()*300) if t == 0
+    replace u1 = runiform()
+    replace u2 = runiform()
+    replace occ = cond(u1 < .03, min(300, max(1, occ[_n-1] + ceil(u2*11) - 6)), occ[_n-1]) if t > 0
+    gen int county = ceil(runiform()*3000) if t == 0
+    replace u1 = runiform()
+    replace u2 = runiform()
+    replace county = cond(firm != firm[_n-1] & u1 < .3, ceil(u2*3000), county[_n-1]) if t > 0
+    local effects worker firm year occ county
+    quietly cppmlhdfe y x1 x2, absorb(`effects') tagsep(sep) zvarname(z)
+    quietly count if sep == 1
+    local tagged = r(N)
+    assert `tagged' > 300
+    assert y == 0 & z > 0 if sep == 1
+    assert z == 0 if sep == 0
+    quietly reghdfe z x1 x2 if sep < ., absorb(`effects') resid(z_left) keepsingletons tolerance(1e-12)
+    quietly summarize z_left
+    assert max(abs(r(min)), abs(r(max))) < 1e-6
+    quietly cppmlhdfe y x1 x2, absorb(`effects')
+    local five_N = e(N)
+    matrix five_b = e(b)
+    assert e(num_separated) > 150
+    quietly ppmlhdfe y x1 x2 if sep == 0, absorb(`effects')
+    assert e(N) == `five_N' & e(num_separated) == 0
+    assert mreldif(five_b, e(b)) < 1e-7
+    * nothing more in what is left
+    quietly keep if sep == 0
+    drop sep z
+    quietly cppmlhdfe y x1 x2, absorb(`effects') tagsep(sep)
+    assert sep == 0
+}
+if _rc test_fail "rows several effects separate: certificate and sample" "r(`=_rc')"
+else test_pass "rows several effects separate: certificate and sample"
+
 print_summary "separation"
     global CTOOLS_TEST_COMPLETE "checks"
