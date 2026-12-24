@@ -590,12 +590,17 @@ typedef struct hdfe_lap hdfe_lap;
  * 3-8, and their factors cost more to make and apply than they save.
  * max_entries is the limit of a factor made by parts, which several threads
  * make and apply (hdfe_coef_lap.c); a graph without parts is factored in
- * turn and held to a quarter of it. */
+ * turn and held to a quarter of it, or half when it is too small for
+ * parts and has few edges to a vertex, and is not started with more than
+ * 1 / 1.2 of that in merged edges. */
 hdfe_lap *hdfe_lap_factor_limited(ST_int n, ST_int m, ST_int *eu, ST_int *ev, ST_double *ew,
                                   size_t max_entries, int *over);
 void hdfe_lap_free(hdfe_lap *L);
 /* The entries a factor holds */
 size_t hdfe_lap_entries(const hdfe_lap *L);
+/* The parts whose columns a solve runs side by side when it may open a team;
+ * 0: the factor was made in turn and a solve is one thread's */
+int hdfe_lap_parts(const hdfe_lap *L);
 
 /* y = (approximate) pseudo-inverse of the Laplacian times y, in place, for K
  * interleaved columns. One vertex of each component is held at zero. */
@@ -613,6 +618,13 @@ typedef struct
 } hdfe_lap_leaf;
 ST_int hdfe_lap_sample_star(hdfe_lap_leaf *cs, ST_double *cum, ST_int len, uint64_t *state,
                             ST_int *eu, ST_int *ev, ST_double *ew);
+
+/* The generator's state before each of n chunks of stars sampled in turn
+ * from the state `first`, when the stars of chunk c have draws[c] edges
+ * between them (a star of len leaves draws len - 1 times): state[c] is
+ * `first` after draws[0] + ... + draws[c - 1] draws. Chunks sampled side by
+ * side from these states give the edges that one thread gives in turn. */
+void hdfe_lap_skip_states(uint64_t first, const long long *draws, ST_int n, uint64_t *state);
 
 /* ------------------------------------------------------------------------
  * The system of two effects (hdfe_coef.c): B eliminated, S kept,

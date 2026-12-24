@@ -1428,72 +1428,138 @@ static ST_retcode hc2_dense_factor(const hc2_system *M, ST_double *Sd, unsigned 
  * links all pairs of its cells; stars of up to four cells are eliminated
  * exactly and larger ones by the factorization's own sampling. NULL when
  * memory runs out, or with *oversize set when the graph has more edges than
- * the factorization can index, or (most > 0) when its merged graph has more
- * than most / 2 edges or its factor would hold more than most entries (the
- * plain iteration then carries on). */
+ * the factorization can index, or (most > 0) when its merged graph or its
+ * factor is over the limit that hdfe_lap_factor_limited() holds it to
+ * (the plain iteration then carries on). */
 hdfe_lap *hc2_laplacian(const hc2_system *M, size_t most, int *oversize)
 {
     const ST_int *rowptr = M->C.rowptr, *col = M->C.col;
     const ST_double *val = M->C.val;
+    const ST_int nact = M->nact;
+    /* The rows are taken 4096 at a time. A chunk of them writes its edges
+     * where those of the chunks before it end and starts its draws where
+     * theirs end, so a team shares the chunks and the edges are those that
+     * one thread writes in turn. */
+    const ST_int rows = 4096;
+    const ST_int nchunk = nact / rows + (nact % rows != 0);
     long long m = 0;
     ST_int longest = 0;
     *oversize = 0;
-    for (ST_int a = 0; a < M->nact; a++)
+    /* of every chunk: the edges before it, its draws, the generator's state
+     * before them and its longest row */
+    long long *at = (long long *)malloc(((size_t)nchunk + 1) * sizeof(long long));
+    long long *draws = (long long *)malloc(((size_t)nchunk + 1) * sizeof(long long));
+    uint64_t *state = (uint64_t *)malloc(((size_t)nchunk + 1) * sizeof(uint64_t));
+    ST_int *len = (ST_int *)malloc(((size_t)nchunk + 1) * sizeof(ST_int));
+    ST_int *eu = NULL, *ev = NULL;
+    ST_double *ew = NULL;
+    hdfe_lap *L = NULL;
+    if (!at || !draws || !state || !len)
+        goto done;
+    at[0] = 0;
+#pragma omp parallel for schedule(static) if (nact > HDFE_COEF_PARALLEL_MIN && omp_get_level() == 0)
+    for (ST_int c = 0; c < nchunk; c++)
     {
-        const ST_int cells = rowptr[M->act[a] + 1] - rowptr[M->act[a]];
-        m += cells <= 4 ? (long long)cells * (cells - 1) / 2 : cells - 1;
-        if (cells > longest)
-            longest = cells;
+        const ST_int a0 = c * rows, a1 = nact - a0 < rows ? nact : a0 + rows;
+        long long mc = 0, dc = 0;
+        ST_int lc = 0;
+        for (ST_int a = a0; a < a1; a++)
+        {
+            const ST_int cells = rowptr[M->act[a] + 1] - rowptr[M->act[a]];
+            if (cells <= 4)
+                mc += (long long)cells * (cells - 1) / 2;
+            else
+                dc += cells - 1;
+            if (cells > lc)
+                lc = cells;
+        }
+        at[c + 1] = mc + dc;
+        draws[c] = dc;
+        len[c] = lc;
     }
+    for (ST_int c = 0; c < nchunk; c++)
+    {
+        at[c + 1] += at[c];
+        if (len[c] > longest)
+            longest = len[c];
+    }
+    m = at[nchunk];
     if (m > 2147483647LL / 2)
     {
         *oversize = 1;
-        return NULL;
+        goto done;
     }
-    const size_t mm = (size_t)(m > 0 ? m : 1);
-    ST_int *eu = (ST_int *)malloc(mm * sizeof(ST_int));
-    ST_int *ev = (ST_int *)malloc(mm * sizeof(ST_int));
-    ST_double *ew = (ST_double *)malloc(mm * sizeof(ST_double));
-    hdfe_lap_leaf *cs = (hdfe_lap_leaf *)malloc((size_t)(longest > 0 ? longest : 1) * sizeof(*cs));
-    ST_double *cum = (ST_double *)malloc((size_t)(longest > 0 ? longest : 1) * sizeof(ST_double));
-    hdfe_lap *L = NULL;
-    if (eu && ev && ew && cs && cum)
+    hdfe_lap_skip_states(UINT64_C(0xD1B54A32D192ED03), draws, nchunk, state);
     {
-        uint64_t state = UINT64_C(0xD1B54A32D192ED03);
-        ST_int ne = 0;
-        for (ST_int a = 0; a < M->nact; a++)
-        {
-            const ST_int f = M->act[a], e0 = rowptr[f], cells = rowptr[f + 1] - e0;
-            if (cells <= 4)
-            {
-                const ST_double ib = M->invB[f];
-                for (ST_int x = 0; x < cells; x++)
-                {
-                    for (ST_int y = x + 1; y < cells; y++)
-                    {
-                        eu[ne] = col[e0 + x] - 1;
-                        ev[ne] = col[e0 + y] - 1;
-                        ew[ne] = (val ? val[e0 + x] * val[e0 + y] : 1.0) * ib;
-                        ne++;
-                    }
-                }
-                continue;
-            }
-            for (ST_int x = 0; x < cells; x++)
-            {
-                cs[x].entry = x;
-                cs[x].row = col[e0 + x] - 1;
-                cs[x].val = val ? val[e0 + x] : 1.0;
-            }
-            ne += hdfe_lap_sample_star(cs, cum, cells, &state, eu + ne, ev + ne, ew + ne);
-        }
-        L = hdfe_lap_factor_limited(M->nS, ne, eu, ev, ew, most, oversize);
+        const size_t mm = (size_t)(m > 0 ? m : 1);
+        eu = (ST_int *)malloc(mm * sizeof(ST_int));
+        ev = (ST_int *)malloc(mm * sizeof(ST_int));
+        ew = (ST_double *)malloc(mm * sizeof(ST_double));
     }
+    if (eu && ev && ew)
+    {
+        int failed = 0;
+#pragma omp parallel if (nact > HDFE_COEF_PARALLEL_MIN && omp_get_level() == 0)
+        {
+            /* a thread's own room for the cells of a row that is sampled */
+            hdfe_lap_leaf *cs =
+                (hdfe_lap_leaf *)malloc((size_t)(longest > 0 ? longest : 1) * sizeof(*cs));
+            ST_double *cum =
+                (ST_double *)malloc((size_t)(longest > 0 ? longest : 1) * sizeof(ST_double));
+            if (!cs || !cum)
+            {
+#pragma omp atomic write
+                failed = 1;
+            }
+#pragma omp for schedule(dynamic, 1)
+            for (ST_int c = 0; c < nchunk; c++)
+            {
+                if (!cs || !cum)
+                    continue;
+                const ST_int a0 = c * rows, a1 = nact - a0 < rows ? nact : a0 + rows;
+                uint64_t st = state[c];
+                ST_int ne = (ST_int)at[c];
+                for (ST_int a = a0; a < a1; a++)
+                {
+                    const ST_int f = M->act[a], e0 = rowptr[f], cells = rowptr[f + 1] - e0;
+                    if (cells <= 4)
+                    {
+                        const ST_double ib = M->invB[f];
+                        for (ST_int x = 0; x < cells; x++)
+                        {
+                            for (ST_int y = x + 1; y < cells; y++)
+                            {
+                                eu[ne] = col[e0 + x] - 1;
+                                ev[ne] = col[e0 + y] - 1;
+                                ew[ne] = (val ? val[e0 + x] * val[e0 + y] : 1.0) * ib;
+                                ne++;
+                            }
+                        }
+                        continue;
+                    }
+                    for (ST_int x = 0; x < cells; x++)
+                    {
+                        cs[x].entry = x;
+                        cs[x].row = col[e0 + x] - 1;
+                        cs[x].val = val ? val[e0 + x] : 1.0;
+                    }
+                    ne += hdfe_lap_sample_star(cs, cum, cells, &st, eu + ne, ev + ne, ew + ne);
+                }
+            }
+            free(cs);
+            free(cum);
+        }
+        if (!failed)
+            L = hdfe_lap_factor_limited(M->nS, (ST_int)m, eu, ev, ew, most, oversize);
+    }
+done:
+    free(at);
+    free(draws);
+    free(state);
+    free(len);
     free(eu);
     free(ev);
     free(ew);
-    free(cs);
-    free(cum);
     return L;
 }
 
@@ -1550,9 +1616,12 @@ void hc2_eliminated(const hc2_system *M, int K, ST_double *a0, const ST_double *
  * per cell of the sweep and iteration saved (and it never holds more than
  * HDFE_COEF_LAP_ENTRIES_PER_ROW per row of the data). A graph without parts
  * is factored in turn, at 35 to 140 ns an entry and 2.4 to 3.2 ns per
- * solve, and hdfe_lap_factor_limited() holds it to a quarter of the budget.
- * The merged graph must have half as many edges at most, and a factor that
- * grows past the budget is given up. The graphs of firms that workers
+ * solve, and hdfe_lap_factor_limited() holds it to a quarter of the budget
+ * (half for a graph too small for parts with few edges to a vertex). A
+ * factor by parts is not started when the merged graph has more edges than
+ * half the budget, one in turn when it has more than 1 / 1.2 of its share,
+ * and a factor that grows past its limit is given up. The graphs of firms
+ * that workers
  * rarely leave end with 1.2 to 1.7 entries per edge and fit; a sparse graph
  * crossed at random has about as many edges as the sweep has cells, fills
  * in to five entries per edge and costs more to factor than the hundreds of

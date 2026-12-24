@@ -16,8 +16,7 @@
  *          cells to a level of the larger effect, whose pairs are counted
  *          before S is written out); three: wfy wfyh wfyc wfym wfyx rry fgy pyg trade
  *          u3 readme3 binrows occ occr wsy (wfyx: worker, firm and year with
- *          the share of moves from BENCH_MOVE, the years from BENCH_YEARS
- *          and the rows per firm from BENCH_FIRMROWS;
+ *          the share of moves from BENCH_MOVE and the years from BENCH_YEARS;
  *          readme3: the README design with 20
  *          years in blocks; binrows: units of 64 rows and a random effect
  *          large enough for the bins; few kept levels: firms that meet three
@@ -36,6 +35,11 @@
  *
  * BENCH_NOREF set in the environment skips the tight-tolerance reference
  * solve (err is then the distance from the input)
+ * BENCH_SCRAMBLE set in the environment numbers the levels of every effect
+ * by a fixed random permutation (the same projection: columns and weights
+ * are drawn before it); BENCH_SCRAMBLE=2 leaves the first effect's numbers,
+ * as in a panel sorted by its unit
+ * BENCH_FIRMS sets the rows to a firm (default 200) of the designs with firms
  * weights  0 none, 1 uniform(0.5, 1.5), 2 lognormal, 3 one or 2^26, 4 a
  *          third of the rows weigh nothing
  * methods  comma-separated: map (the rows), default (partial_out_columns),
@@ -238,7 +242,8 @@ static int design_make(design *P, const char *name, int N)
     for (int g = 0; g < 8; g++)
         P->id[g] = (int *)malloc((size_t)N * sizeof(int));
     int *a = P->id[0], *b = P->id[1], *c = P->id[2];
-    const int firms = N / 200 > 1 ? N / 200 : 2;
+    const int per = getenv("BENCH_FIRMS") && atoi(getenv("BENCH_FIRMS")) > 0 ? atoi(getenv("BENCH_FIRMS")) : 200;
+    const int firms = N / per > 1 ? N / per : 2;
     if (!strcmp(name, "readme"))
     {
         /* the README benchmark: N / 200 firms in turn, 100 random groups */
@@ -424,17 +429,14 @@ static int design_make(design *P, const char *name, int N)
     }
     else if (!strcmp(name, "wfyx"))
     {
-        /* worker-firm-year with the share of moves, the number of years and
-         * the rows per firm taken from the environment (BENCH_MOVE, default
-         * 0.75; BENCH_YEARS, default 20, at least 10; BENCH_FIRMROWS, default
-         * 200, at least 2): where the reduced system of
+        /* worker-firm-year with the share of moves and the number of years
+         * taken from the environment (BENCH_MOVE, default 0.75; BENCH_YEARS,
+         * default 20, at least 10): where the reduced system of
          * hdfe_coef_reduced.inc stops paying */
         const char *pm = getenv("BENCH_MOVE"), *py = getenv("BENCH_YEARS");
-        const char *pf = getenv("BENCH_FIRMROWS");
         const double pmove = pm ? atof(pm) : 0.75;
         const int years = py && atoi(py) >= 10 ? atoi(py) : 20;
-        const int per = pf && atoi(pf) >= 2 ? atoi(pf) : 200;
-        workers_firms(P, 10, N / per > 1 ? N / per : 2, pmove, 20, 0.01, 0);
+        workers_firms(P, 10, firms, pmove, 20, 0.01, 0);
         int s = 0;
         for (int i = 0; i < N; i++)
         {
@@ -803,6 +805,37 @@ int main(int argc, char **argv)
             for (int g = 3; g < P.G; g++)
                 v += 0.4 * cos(c2 * (g + 1) * P.id[g][i]);
             X0[(size_t)k * N + i] = v + shift * (1 + P.id[0][i] % 7);
+        }
+    }
+    if (getenv("BENCH_SCRAMBLE"))
+    {
+        /* the same design with the levels of every effect numbered by a fixed
+         * random permutation: identifiers whose order says nothing about who
+         * is connected to whom */
+        uint64_t s = UINT64_C(0x2545F4914F6CDD1D);
+        const int keep = atoi(getenv("BENCH_SCRAMBLE")) == 2;
+        for (int g = 0; g < P.G; g++)
+        {
+            int *perm = (int *)malloc((size_t)P.nlev[g] * sizeof(int));
+            if (!perm)
+            {
+                fprintf(stderr, "out of memory\n");
+                return 1;
+            }
+            for (int l = 0; l < P.nlev[g]; l++)
+                perm[l] = l;
+            for (int l = P.nlev[g] - 1; l > 0; l--)
+            {
+                s ^= s << 13;
+                s ^= s >> 7;
+                s ^= s << 17;
+                const int j = (int)(s % (uint64_t)(l + 1)), t = perm[l];
+                perm[l] = perm[j];
+                perm[j] = t;
+            }
+            for (int i = 0; i < N && !(keep && g == 0); i++)
+                P.id[g][i] = perm[P.id[g][i]];
+            free(perm);
         }
     }
     printf("# %s N=%d K=%d G=%d levels=", name, N, K, P.G);

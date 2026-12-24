@@ -36,11 +36,20 @@
  * at most HCL_BOUNDARY_MOST of its vertices have a neighbor in another part;
  * otherwise (a graph crossed at random has no parts to speak of) it is
  * factored in turn, as a graph of few vertices is.
+ *
+ * The parts are ranges of the vertices' numbers when those split the graph,
+ * which costs nothing to find out: levels numbered in the order of the data
+ * often keep neighbors close. Numbers that say nothing about who is
+ * connected to whom (identifiers in sorted order) leave nearly every edge
+ * across; the parts are then grown from the graph, one after the other,
+ * each taking the vertices best connected to what it already has
+ * (hcl_grow), and are ranges of the order in which the vertices were taken.
  */
 
 #include "hdfe_coef_internal.h"
 
-/* Vertices of a part: 2^HCL_PART_SHIFT consecutive numbers. Smaller parts
+/* Vertices of a part: 2^HCL_PART_SHIFT consecutive numbers, or consecutive
+ * places of the order that the parts were grown in. Smaller parts
  * leave more vertices on a boundary, larger ones leave a team less to
  * share: with parts of 256, 512, 1,024, 2,048 and 4,096 the firms of twenty
  * workers at 10M rows (488,187 vertices) take 38, 39, 31, 31 and 33
@@ -65,8 +74,47 @@
  * ns and 0.8 ns with 12 threads (the same benchmark at 10M rows). Whether a
  * graph has parts is known only here, so the limit of
  * hdfe_lap_factor_limited() is stated for a factor made by parts, and one
- * made in turn may hold this fraction of it */
+ * made in turn may hold this fraction of it.
+ *
+ * A graph too small for parts (fewer than HCL_PART_MIN) with at most
+ * HCL_TURN_SPARSE merged edges a vertex, firms that few workers leave, may
+ * hold the larger share. It stays in the cache while it is factored: 51 to
+ * 56 ns an entry and 0.5 ns per entry and column of a solve, a third of the
+ * limit by the costs. And on these graphs the callers' forecast of the
+ * iterations a factor saves, which sets the limit, runs low: 77 to 153
+ * forecast at the fourteenth iteration, 224 to 724 taken, and a factor
+ * refused costs 46 more plain iterations before it is asked for again
+ * (akmhard with BENCH_FIRMS=100 and BENCH_SCRAMBLE=2 at 500,000 rows, four
+ * columns: 43 iterations and 0.009 s with the larger share, 86 and 0.013 s
+ * without). Denser small graphs cost 74 to 250 ns an entry and converge in
+ * 5 to 41 plain iterations (rr, akmrand, akmreg at 2M rows). A larger graph
+ * that is factored in turn is one whose grown parts did not split it: it
+ * is crossed, its forecast holds, and with the larger share it takes
+ * factors that do not pay (20,000 firms with 7 merged edges each, forecast
+ * 94 to 120 and 160 taken: a factor of 243,403 entries takes 15.8 ms to
+ * make and 0.5 ms an iteration, the plain iterations it replaces 19 ms).
+ * Both keep the quarter. */
 #define HCL_TURN_SHARE 0.25
+#define HCL_TURN_SHARE_SMALL 0.5
+#define HCL_TURN_SPARSE 8
+/* The fewest entries per edge of its merged graph that a factor has been
+ * seen to hold (1.22 to 1.92 for graphs of firms, 4.5 for a sparse graph
+ * crossed at random; it is never below one): a graph with more edges than
+ * its limit allows at this rate is not started in turn */
+#define HCL_FILL_LEAST 1.2
+/* An edge costs a factorization 50 to 140 ns, some sixteen of the units
+ * that HDFE_COEF_PARALLEL_MIN counts: a team pays from about 6,000 edges */
+#define HCL_EDGE_WORK 16
+
+/* Parts grown from the graph (hcl_grow): a vertex next to the part being
+ * grown waits in the bucket of the share of its neighbors that are in it */
+#define HCL_GROW_BUCKETS 9
+/* The growth is given up once 1 / HCL_GROW_JUDGE of the vertices are placed
+ * with more than HCL_BOUNDARY_MOST of them next to another part */
+#define HCL_GROW_JUDGE 8
+#if HCL_PART_SHIFT > 16
+#error "hcl_grow_neighbors() keeps a vertex's number within its range in 16 bits"
+#endif
 
 /* The columns of the vertices eliminated one after the other by one thread */
 typedef struct
@@ -221,6 +269,49 @@ ST_int hdfe_lap_sample_star(hdfe_lap_leaf *cs, ST_double *cum, ST_int len, uint6
         wdeg *= (1.0 - f) * (1.0 - f);
     }
     return ne;
+}
+
+/* A step of the generator is linear in the bits of its state, so any number
+ * of steps is too: col[b] is the state that follows the one with bit b
+ * alone, and what follows any state is the sum (exclusive or) over its bits */
+static inline uint64_t hcl_skip_apply(const uint64_t *col, uint64_t x)
+{
+    uint64_t r = 0;
+    for (int b = 0; b < 64; b++)
+        r ^= col[b] & (0 - ((x >> b) & 1));
+    return r;
+}
+
+void hdfe_lap_skip_states(uint64_t first, const long long *draws, ST_int n, uint64_t *state)
+{
+    /* pw[j]: 2^j steps, built as far as the longest chunk needs */
+    uint64_t pw[63][64];
+    int have = 0;
+    uint64_t x = first;
+    for (ST_int c = 0; c < n; c++)
+    {
+        state[c] = x;
+        const uint64_t k = draws[c] > 0 ? (uint64_t)draws[c] : 0;
+        for (int j = 0; j < 63 && (k >> j) != 0; j++)
+        {
+            for (; have <= j; have++)
+            {
+                for (int b = 0; b < 64; b++)
+                {
+                    if (have == 0)
+                    {
+                        uint64_t one = UINT64_C(1) << b;
+                        (void)hcl_uniform(&one);
+                        pw[0][b] = one;
+                    }
+                    else
+                        pw[have][b] = hcl_skip_apply(pw[have - 1], pw[have - 1][b]);
+                }
+            }
+            if ((k >> j) & 1)
+                x = hcl_skip_apply(pw[j], x);
+        }
+    }
 }
 
 /* Bucket queue on the vertex degrees (Laplacians.jl's ApproxCholPQ): degrees
@@ -675,15 +766,25 @@ HDFE_COEF_KERNEL int hcl_eliminate(const hcl_lists *G, hcl_queue *q, hcl_star *S
 #define HCL_SEED UINT64_C(0x9E3779B97F4A7C15)
 #define HCL_SEED_PART UINT64_C(0xD1B54A32D192ED03)
 
+/* Whether the factor in turn of a merged graph of m edges is bound to pass
+ * max_entries: every edge is eliminated once and leaves an entry, and the
+ * edges that the eliminations add leave more */
+static inline int hcl_edges_over(long long m, size_t max_entries)
+{
+    return HCL_FILL_LEAST * (double)m > (double)max_entries;
+}
+
 /*
  * The factor, into B, of the graph with the m edges (eu, ev, ew; rewritten)
  * on the vertices 0..n-1, eliminated in turn. limited: B may hold
- * max_entries entries at most (so 0 allows none), and with precheck a merged
- * graph of more than max_entries / 2 edges is not started. Returns HCL_OK or
- * the reason; B's arrays are the caller's to free either way.
+ * max_entries entries at most (so 0 allows none). whole: the graph is one
+ * that has no parts, max_entries is the limit of a factor made by parts, of
+ * which this one may hold its share (HCL_TURN_SHARE), and a merged graph
+ * with too many edges for that (hcl_edges_over) is not started. Returns
+ * HCL_OK or the reason; B's arrays are the caller's to free either way.
  */
 static int hcl_factor_serial(ST_int n, ST_int m, ST_int *eu, ST_int *ev, ST_double *ew,
-                             int limited, size_t max_entries, int precheck, hcl_block *B)
+                             int limited, size_t max_entries, int whole, hcl_block *B)
 {
     HDFE_TRACE_T0();
     const ST_int m_in = m;
@@ -692,9 +793,16 @@ static int hcl_factor_serial(ST_int n, ST_int m, ST_int *eu, ST_int *ev, ST_doub
         return HCL_NOMEM;
     HDFE_TRACE("lap merge n=%d edges %d -> %d", (int)n, (int)m_in, (int)m);
     (void)m_in;
-    /* every edge is eliminated once, so the factor holds about as many
-     * entries as the merged graph has edges, or more */
-    if (limited && ((precheck && (size_t)m > max_entries / 2) || (m > 0 && !max_entries)))
+    if (limited && whole)
+    {
+        const ST_int psize = (ST_int)1 << HCL_PART_SHIFT;
+        const int small = ((long long)n + psize - 1) / psize < HCL_PART_MIN &&
+                          (long long)m <= (long long)HCL_TURN_SPARSE * n;
+        max_entries = (size_t)((small ? HCL_TURN_SHARE_SMALL : HCL_TURN_SHARE) * (double)max_entries);
+        if (hcl_edges_over(m, max_entries))
+            return HCL_OVER;
+    }
+    if (limited && m > 0 && !max_entries)
         return HCL_OVER;
 
     const size_t entries = (size_t)2 * (size_t)(m > 0 ? m : 1);
@@ -821,6 +929,417 @@ static inline int hcl_team(size_t work)
     (void)work;
     return 0;
 #endif
+}
+
+/* ------------------------------------------------------------------------
+ * Parts grown from the graph
+ * ---------------------------------------------------------------------- */
+
+/* A vertex while the parts are grown */
+typedef struct
+{
+    ST_int start; /* its neighbors, in the list of them all */
+    ST_int deg;   /* how many */
+    ST_int cnt;   /* without a place: those in the part being grown; with one:
+                   * those not in its part */
+    ST_int place; /* its number in the new order; -1: none yet */
+} hcl_grow_vertex;
+
+/* A vertex waiting in a bucket, and what is below it in the bucket's stack */
+typedef struct
+{
+    ST_int vertex, below;
+} hcl_grow_wait;
+
+/* The len numbers of a, each kept once (in the order of their first places,
+ * or sorted); returns how many are left. scratch: room for `room` numbers,
+ * len at least. n: every number is below it. */
+static ST_int hcl_grow_unique(ST_int *a, ST_int len, ST_int *scratch, ST_int room, ST_int n)
+{
+    ST_int kept = 1;
+    if (len <= 8)
+    {
+        for (ST_int i = 1; i < len; i++)
+        {
+            const ST_int x = a[i];
+            ST_int j = 0;
+            while (j < kept && a[j] != x)
+                j++;
+            if (j == kept)
+                a[kept++] = x;
+        }
+        return len < 1 ? len : kept;
+    }
+    int bits = 4;
+    while (((ST_int)1 << bits) < 2 * (long long)len && bits < 30)
+        bits++;
+    if (((long long)1 << bits) <= room && ((long long)1 << bits) >= 2 * (long long)len)
+    {
+        /* a table at most half full of the numbers seen (the stars of a
+         * block's rows repeat every pair: lists of 77 and 141 numbers of
+         * which 6 and 22 differ, benchmarks/benchmark_hdfe_coef.c designs
+         * akmchain and wfyr); a third of the time of sorting them */
+        const uint32_t mask = ((uint32_t)1 << bits) - 1;
+        memset(scratch, 0xFF, ((size_t)1 << bits) * sizeof(ST_int));
+        kept = 0;
+        for (ST_int i = 0; i < len; i++)
+        {
+            const ST_int x = a[i];
+            uint32_t h = ((uint32_t)x * UINT32_C(2654435761)) >> (32 - bits);
+            while (scratch[h] >= 0 && scratch[h] != x)
+                h = (h + 1) & mask;
+            if (scratch[h] < 0)
+            {
+                scratch[h] = x;
+                a[kept++] = x;
+            }
+        }
+        return kept;
+    }
+    /* a list that takes most of its range's room (a hub's): sorted by
+     * counting, eleven bits of the numbers at a time */
+    ST_int count[2048];
+    ST_int *from = a, *to = scratch;
+    for (int shift = 0; shift < 31 && ((n - 1) >> shift) != 0; shift += 11)
+    {
+        memset(count, 0, sizeof(count));
+        for (ST_int i = 0; i < len; i++)
+            count[(from[i] >> shift) & 2047]++;
+        ST_int at = 0;
+        for (int d = 0; d < 2048; d++)
+        {
+            const ST_int k = count[d];
+            count[d] = at;
+            at += k;
+        }
+        for (ST_int i = 0; i < len; i++)
+            to[count[(from[i] >> shift) & 2047]++] = from[i];
+        ST_int *t = from;
+        from = to;
+        to = t;
+    }
+    if (from != a)
+        memcpy(a, from, (size_t)len * sizeof(ST_int));
+    for (ST_int i = 1; i < len; i++)
+    {
+        if (a[i] != a[kept - 1])
+            a[kept++] = a[i];
+    }
+    return kept;
+}
+
+/* The bucket of a vertex with cnt of its deg neighbors in the part */
+static inline int hcl_grow_bucket(ST_int cnt, ST_int deg)
+{
+    /* a division of 32 bits costs a third of one of 64 on many processors */
+    if (deg < ((ST_int)1 << 27))
+        return (int)((uint32_t)(HCL_GROW_BUCKETS - 1) * (uint32_t)cnt / (uint32_t)deg);
+    return (int)(((long long)(HCL_GROW_BUCKETS - 1) * cnt) / deg);
+}
+
+/*
+ * Every vertex's distinct neighbors: V[v].start and V[v].deg, the lists
+ * themselves in adj (room for 2 m); *neighbors is the sum of the deg.
+ * The ends of the edges are dealt to ranges of 2^HCL_PART_SHIFT vertices,
+ * chunk of the edge list after chunk (as hcl_factor_parts() deals its
+ * edges), and every range then puts what it got in order of its vertices
+ * and drops the neighbors that repeat: three passes that a team shares, the
+ * same lists whatever the threads. Returns HCL_OK or HCL_NOMEM.
+ */
+static int hcl_grow_neighbors(ST_int n, ST_int m, const ST_int *eu, const ST_int *ev,
+                              hcl_grow_vertex *V, ST_int *adj, long long *neighbors, int team)
+{
+    const int shift = HCL_PART_SHIFT;
+    const ST_int psize = (ST_int)1 << shift, pmask = psize - 1;
+    const int P = (int)(((long long)n + psize - 1) >> shift);
+    int nchunk = (int)(m / HCL_EDGE_CHUNK_MIN);
+    nchunk = nchunk < 1 ? 1 : nchunk > HCL_EDGE_CHUNKS ? HCL_EDGE_CHUNKS : nchunk;
+    int rc = HCL_NOMEM;
+    long long total = 0;
+    (void)team;
+    ST_int *cnt = (ST_int *)calloc((size_t)nchunk * (size_t)P, sizeof(ST_int));
+    ST_int *base = (ST_int *)malloc(((size_t)P + 1) * sizeof(ST_int));
+    unsigned short *own = (unsigned short *)malloc((size_t)2 * (size_t)m * sizeof(unsigned short));
+    ST_int *other = (ST_int *)malloc((size_t)2 * (size_t)m * sizeof(ST_int));
+    if (!cnt || !base || !own || !other)
+        goto done;
+#pragma omp parallel for schedule(dynamic, 1) if (team)
+    for (int c = 0; c < nchunk; c++)
+    {
+        ST_int *RESTRICT cc = cnt + (size_t)c * (size_t)P;
+        const ST_int e0 = (ST_int)((long long)m * c / nchunk);
+        const ST_int e1 = (ST_int)((long long)m * (c + 1) / nchunk);
+        for (ST_int e = e0; e < e1; e++)
+        {
+            const ST_int u = eu[e], v = ev[e];
+            if (u == v)
+                continue;
+            cc[u >> shift]++;
+            cc[v >> shift]++;
+        }
+    }
+    {
+        ST_int at = 0;
+        for (int p = 0; p < P; p++)
+        {
+            base[p] = at;
+            for (int c = 0; c < nchunk; c++)
+            {
+                const ST_int k = cnt[(size_t)c * (size_t)P + (size_t)p];
+                cnt[(size_t)c * (size_t)P + (size_t)p] = at;
+                at += k;
+            }
+        }
+        base[P] = at;
+    }
+#pragma omp parallel for schedule(dynamic, 1) if (team)
+    for (int c = 0; c < nchunk; c++)
+    {
+        ST_int *RESTRICT cc = cnt + (size_t)c * (size_t)P;
+        const ST_int e0 = (ST_int)((long long)m * c / nchunk);
+        const ST_int e1 = (ST_int)((long long)m * (c + 1) / nchunk);
+        for (ST_int e = e0; e < e1; e++)
+        {
+            const ST_int u = eu[e], v = ev[e];
+            if (u == v)
+                continue;
+            const ST_int a = cc[u >> shift]++, b = cc[v >> shift]++;
+            own[a] = (unsigned short)(u & pmask);
+            other[a] = v;
+            own[b] = (unsigned short)(v & pmask);
+            other[b] = u;
+        }
+    }
+#pragma omp parallel for schedule(dynamic, 1) reduction(+ : total) if (team)
+    for (int p = 0; p < P; p++)
+    {
+        const ST_int first = (ST_int)p << shift, np = n - first < psize ? n - first : psize;
+        const ST_int b0 = base[p], b1 = base[p + 1];
+        ST_int at[((ST_int)1 << HCL_PART_SHIFT) + 1];
+        for (ST_int v = 0; v <= np; v++)
+            at[v] = 0;
+        for (ST_int x = b0; x < b1; x++)
+            at[own[x] + 1]++;
+        for (ST_int v = 0; v < np; v++)
+            at[v + 1] += at[v];
+        for (ST_int v = 0; v < np; v++)
+            V[first + v].start = b0 + at[v];
+        for (ST_int x = b0; x < b1; x++)
+            adj[b0 + at[own[x]]++] = other[x];
+        /* at[v] is now where v's list ends */
+        for (ST_int v = 0; v < np; v++)
+        {
+            hcl_grow_vertex *T = &V[first + v];
+            /* what was dealt to the range has been copied: free room */
+            T->deg = hcl_grow_unique(adj + T->start, b0 + at[v] - T->start, other + b0, b1 - b0,
+                                     n);
+            T->cnt = 0;
+            T->place = -1;
+            total += T->deg;
+        }
+    }
+    *neighbors = total;
+    rc = HCL_OK;
+done:
+    free(cnt);
+    free(base);
+    free(own);
+    free(other);
+    return rc;
+}
+
+/*
+ * An order of the vertices whose ranges of 2^HCL_PART_SHIFT are parts with
+ * few neighbors elsewhere, for a graph whose own numbers say nothing about
+ * who is connected to whom (identifiers in sorted order). A part grows from
+ * the first vertex without one by taking, again and again, the vertex next
+ * to it with the largest share of its neighbors inside (the latest to reach
+ * that share among equals), until it is full; a vertex all of whose
+ * neighbors are in its part costs the factorization by parts nothing.
+ * Parallel edges count once and weights are not read.
+ *
+ * A vertex next to the part waits in the stack of its share's bucket. It is
+ * pushed again when its share reaches a higher bucket and never taken out:
+ * what a pop finds is checked against the vertex's share now, which only
+ * grows while the part does. Every part fills the stacks' array from its
+ * start, so that stays in the cache.
+ *
+ * Returns HCL_OK with *order set (order[place] = vertex; the caller frees
+ * it) and the edges renumbered by place when at most HCL_BOUNDARY_MOST of
+ * the vertices have a neighbor in another part; HCL_OK with *order NULL and
+ * the edges as they were when the graph has too few vertices for parts or
+ * does not split (the growth stops early once that shows); or the reason it
+ * stopped for, HCL_OVER when the graph has more edges than a factor within
+ * max_entries allows (0: no limit). The order depends on the graph alone:
+ * the neighbors are listed by a team, the same lists whatever the threads,
+ * and one thread grows the parts.
+ *
+ * Growing takes 50 to 80 ns a vertex and listing the neighbors 3 ns an edge
+ * with 12 threads: 27 ms and 3 ms for 488,187 vertices and 1.17 million
+ * edges, where factoring by parts instead of in turn saves 200 ms and 4.7
+ * of the 6.4 ms of every solve of three columns
+ * (benchmarks/benchmark_hdfe_coef.c with BENCH_SCRAMBLE=1: akmsmall at 10M
+ * rows, method lap, 12 threads; 6 ms for the 50,000 vertices of akmhard,
+ * saving 21 ms and 0.6 of 1.0 ms a solve). The vertices on a boundary are
+ * 6.5% and 11.6% there, against 10.9% and 18.9% for the ranges of the same
+ * designs numbered in the order of the data. A graph that does not split
+ * (the same benchmark: akmreg, school, wfyr, 77% to 98% on a boundary after
+ * an eighth of the vertices) is given up at that point, 4 ms into 50,000
+ * vertices and half a million edges. The smallest graphs with parts gain
+ * with a team and lose a little without: 10,000 vertices in 5 parts (akmhard
+ * at 2M rows, four columns) take 0.0216 s instead of 0.0240 s with 12
+ * threads and 0.0540 s instead of 0.0523 s with one.
+ */
+static int hcl_grow(ST_int n, ST_int m, ST_int *eu, ST_int *ev, size_t max_entries,
+                    ST_int **order_out)
+{
+    *order_out = NULL;
+    const ST_int psize = (ST_int)1 << HCL_PART_SHIFT;
+    if (((long long)n + psize - 1) / psize < HCL_PART_MIN || m < 1)
+        return HCL_OK;
+    HDFE_TRACE_T0();
+    const int team = hcl_team((size_t)m * HCL_EDGE_WORK);
+    int rc = HCL_NOMEM;
+    hcl_grow_wait *wait = NULL;
+    long long neighbors = 0;
+    ST_int *adj = (ST_int *)malloc((size_t)2 * (size_t)m * sizeof(ST_int));
+    ST_int *order = (ST_int *)malloc((size_t)n * sizeof(ST_int));
+    hcl_grow_vertex *V = (hcl_grow_vertex *)malloc((size_t)n * sizeof(hcl_grow_vertex));
+    if (!adj || !order || !V)
+        goto done;
+    rc = hcl_grow_neighbors(n, m, eu, ev, V, adj, &neighbors, team);
+    if (rc != HCL_OK)
+        goto done;
+    rc = HCL_NOMEM;
+    HDFE_TRACE("lap grow: %lld neighbors of %d vertices, %d edges%s", neighbors, (int)n, (int)m,
+               team ? "" : " (one thread)");
+    /* a graph of more distinct edges than half the limit is not factored by
+     * parts (hcl_factor_parts) and, its limit being lower, not in turn
+     * either: the neighbors count them, which saves the growing */
+    if (max_entries && (size_t)(neighbors / 2) > max_entries / 2)
+    {
+        rc = HCL_OVER;
+        goto done;
+    }
+    /* a part pushes once per neighbor of its vertices at most */
+    wait = (hcl_grow_wait *)malloc((size_t)(neighbors > 0 ? neighbors : 1) * sizeof(*wait));
+    if (!wait)
+        goto done;
+    {
+        ST_int top[HCL_GROW_BUCKETS];
+        for (int b = 0; b < HCL_GROW_BUCKETS; b++)
+            top[b] = -1;
+        /* inside: placed vertices with every neighbor in their own part */
+        ST_int placed = 0, first = 0, cursor = 0, nwait = 0, inside = 0;
+        const ST_int judge = n / HCL_GROW_JUDGE;
+        while (placed < n)
+        {
+            ST_int v = -1;
+            for (int b = HCL_GROW_BUCKETS - 1; b >= 0 && v < 0; b--)
+            {
+                while (top[b] >= 0)
+                {
+                    const hcl_grow_wait t = wait[top[b]];
+                    top[b] = t.below;
+                    const hcl_grow_vertex *T = &V[t.vertex];
+                    if (T->place < 0 && hcl_grow_bucket(T->cnt, T->deg) == b)
+                    {
+                        v = t.vertex;
+                        break;
+                    }
+                }
+            }
+            if (v < 0)
+            {
+                while (V[cursor].place >= 0)
+                    cursor++;
+                v = cursor;
+            }
+            hcl_grow_vertex *T = &V[v];
+            const ST_int *nb = adj + T->start;
+            const ST_int deg = T->deg;
+            T->place = placed;
+            order[placed++] = v;
+            const int full = placed - first == psize || placed == n;
+            /* its neighbors: those of its part have one neighbor fewer
+             * elsewhere, the others wait for the part unless it is full */
+            ST_int mine = 0;
+            for (ST_int a = 0; a < deg; a++)
+            {
+                const ST_int w = nb[a];
+                hcl_grow_vertex *W = &V[w];
+                if (W->place >= 0)
+                {
+                    if (W->place >= first)
+                    {
+                        mine++;
+                        inside += --W->cnt == 0;
+                    }
+                    continue;
+                }
+                if (full)
+                    continue;
+                const int was = W->cnt ? hcl_grow_bucket(W->cnt, W->deg) : -1;
+                W->cnt++;
+                const int b = hcl_grow_bucket(W->cnt, W->deg);
+                if (b != was)
+                {
+                    wait[nwait].vertex = w;
+                    wait[nwait].below = top[b];
+                    top[b] = nwait++;
+                }
+            }
+            T->cnt = deg - mine;
+            inside += T->cnt == 0;
+            if (!full)
+                continue;
+            /* the part is full: the vertices next to it wait for another */
+            for (ST_int x = 0; x < nwait; x++)
+            {
+                hcl_grow_vertex *W = &V[wait[x].vertex];
+                if (W->place < 0)
+                    W->cnt = 0;
+            }
+            nwait = 0;
+            for (int b = 0; b < HCL_GROW_BUCKETS; b++)
+                top[b] = -1;
+            first = placed;
+            if (ctools_cancel_requested())
+            {
+                rc = HCL_CANCELLED;
+                goto done;
+            }
+            if (placed >= judge && placed < n &&
+                (double)(placed - inside) > HCL_BOUNDARY_MOST * (double)placed)
+            {
+                HDFE_TRACE("lap grow: given up, %d of %d placed vertices on a boundary",
+                           (int)(placed - inside), (int)placed);
+                rc = HCL_OK;
+                goto done;
+            }
+        }
+        HDFE_TRACE("lap grow: %d of %d vertices on a boundary", (int)(n - inside), (int)n);
+        if ((double)(n - inside) > HCL_BOUNDARY_MOST * (double)n)
+        {
+            rc = HCL_OK;
+            goto done;
+        }
+    }
+#pragma omp parallel for schedule(static) if (team)
+    for (ST_int e = 0; e < m; e++)
+    {
+        eu[e] = V[eu[e]].place;
+        ev[e] = V[ev[e]].place;
+    }
+    *order_out = order;
+    order = NULL;
+    rc = HCL_OK;
+done:
+    free(adj);
+    free(order);
+    free(V);
+    free(wait);
+    return rc;
 }
 
 /* The edges across of one part (mc of them, in input order) put in order of
@@ -1010,10 +1529,13 @@ static int hcl_part_factor(hdfe_lap *L, hcl_parts_work *W, hcl_shared *H, hcl_st
  * on the vertices 0..n-1. Returns HCL_OK with *made set and the factor in L,
  * HCL_OK with *made clear when the graph does not split (it is to be
  * factored in turn), or the reason it stopped for. L is the caller's to
- * free either way.
+ * free either way. order: NULL, or the order of hcl_grow() that the edges
+ * are numbered by (order[place] = vertex): the parts are ranges of that
+ * order, and the factor is handed back in the vertices' own numbers.
  */
 static int hcl_factor_parts(hdfe_lap *L, ST_int n, ST_int m, const ST_int *eu, const ST_int *ev,
-                            const ST_double *ew, size_t max_entries, int *made)
+                            const ST_double *ew, const ST_int *order, size_t max_entries,
+                            int *made)
 {
     *made = 0;
     const int shift = HCL_PART_SHIFT;
@@ -1024,7 +1546,7 @@ static int hcl_factor_parts(hdfe_lap *L, ST_int n, ST_int m, const ST_int *eu, c
     HDFE_TRACE_T0();
     int nchunk = (int)(m / HCL_EDGE_CHUNK_MIN);
     nchunk = nchunk < 1 ? 1 : nchunk > HCL_EDGE_CHUNKS ? HCL_EDGE_CHUNKS : nchunk;
-    const int team = hcl_team((size_t)m);
+    const int team = hcl_team((size_t)m * HCL_EDGE_WORK);
     hcl_parts_work W;
     memset(&W, 0, sizeof(W));
     hcl_shared H;
@@ -1078,8 +1600,9 @@ static int hcl_factor_parts(hdfe_lap *L, ST_int n, ST_int m, const ST_int *eu, c
     W.ibase[P] = (ST_int)inside;
     W.cbase[P] = (ST_int)across;
     /* an edge across gives two vertices a neighbor elsewhere, at most: with
-     * more of them than half the vertices, hardly any vertex has none */
-    if (across / 2 > (long long)(n / 2))
+     * more of them than half the vertices, hardly any vertex has none (for
+     * grown parts the vertices were counted) */
+    if (!order && across / 2 > (long long)(n / 2))
     {
         HDFE_TRACE("lap parts: %d parts, %lld edges inside, %lld across: in turn", P, inside,
                    across / 2);
@@ -1192,8 +1715,8 @@ static int hcl_factor_parts(hdfe_lap *L, ST_int n, ST_int m, const ST_int *eu, c
         rc = HCL_OK;
         goto done;
     }
-    /* from here on the factor is made by parts or not at all: as in turn, a
-     * merged graph of more than max_entries / 2 edges is not started */
+    /* from here on the factor is made by parts or not at all: a merged graph
+     * of more than max_entries / 2 edges is not started */
     if (max_entries && (size_t)(merged_in + merged_own) > max_entries / 2)
     {
         rc = HCL_OVER;
@@ -1303,6 +1826,26 @@ static int hcl_factor_parts(hdfe_lap *L, ST_int n, ST_int m, const ST_int *eu, c
             goto done;
         }
         L->nnz = entries;
+        if (order)
+        {
+            /* the columns are in the grown order: back to the vertices' own
+             * numbers, which is where a solve finds their values. A part's
+             * vertices then lie anywhere among the others; no two parts
+             * share one, so the parts still run side by side. */
+#pragma omp parallel for schedule(dynamic, 1) if (team)
+            for (int p = 0; p < P; p++)
+            {
+                hcl_block *B = &L->part[p];
+                for (ST_int c = 0; c < B->ncol; c++)
+                    B->col[c] = order[B->col[c]];
+                for (ST_int z = 0; z < B->nzero; z++)
+                    B->zero[z] = order[B->zero[z]];
+                for (size_t x = 0; x < B->nnz; x++)
+                    B->rowval[x] = order[B->rowval[x]];
+            }
+            for (ST_int b = 0; b < (ST_int)nbound; b++)
+                W.bglob[b] = order[W.bglob[b]];
+        }
         if (nbound > 0)
         {
             rc = hcl_factor_serial((ST_int)nbound, mr, W.ru, W.rv, W.rw, max_entries != 0,
@@ -1343,11 +1886,30 @@ hdfe_lap *hdfe_lap_factor_limited(ST_int n, ST_int m, ST_int *eu, ST_int *ev, ST
         return NULL;
     L->n = n;
     int made = 0;
-    int rc = hcl_factor_parts(L, n, m, eu, ev, ew, max_entries, &made);
+    int rc = hcl_factor_parts(L, n, m, eu, ev, ew, NULL, max_entries, &made);
     if (rc == HCL_OK && !made)
     {
-        const size_t most = (size_t)(HCL_TURN_SHARE * (double)max_entries);
-        rc = hcl_factor_serial(n, m, eu, ev, ew, max_entries != 0, most, 1, &L->rest);
+        /* no parts among the vertices as they are numbered: in an order
+         * grown from the graph, if that has some */
+        ST_int *order = NULL;
+        rc = hcl_grow(n, m, eu, ev, max_entries, &order);
+        if (rc == HCL_OK && order)
+        {
+            rc = hcl_factor_parts(L, n, m, eu, ev, ew, order, max_entries, &made);
+            if (rc == HCL_OK && !made)
+            {
+                for (ST_int e = 0; e < m; e++)
+                {
+                    eu[e] = order[eu[e]];
+                    ev[e] = order[ev[e]];
+                }
+            }
+        }
+        free(order);
+    }
+    if (rc == HCL_OK && !made)
+    {
+        rc = hcl_factor_serial(n, m, eu, ev, ew, max_entries != 0, max_entries, 1, &L->rest);
         L->nnz = L->rest.nnz;
     }
     if (rc != HCL_OK)
@@ -1444,6 +2006,11 @@ static void hcl_backward(const hcl_block *B, ST_double *y, int K)
 size_t hdfe_lap_entries(const hdfe_lap *L)
 {
     return L ? L->nnz : 0;
+}
+
+int hdfe_lap_parts(const hdfe_lap *L)
+{
+    return L ? L->nparts : 0;
 }
 
 void hdfe_lap_solve(const hdfe_lap *L, ST_double *y, int K)
