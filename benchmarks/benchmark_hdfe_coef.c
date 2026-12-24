@@ -12,8 +12,10 @@
  *
  * design   one effect: one onefirm onefew (rows grouped by it) onecyc onernd;
  *          two: readme fy panel wy rr sparse akmchain akmrand akmreg akmhard
- *          akmsmall school; three: wfy wfyh wfyc wfym rry fgy pyg trade u3
- *          readme3 binrows occ occr wsy (readme3: the README design with 20
+ *          akmsmall school; three: wfy wfyh wfyc wfym wfyx rry fgy pyg trade
+ *          u3 readme3 binrows occ occr wsy (wfyx: worker, firm and year with
+ *          the share of moves from BENCH_MOVE and the years from BENCH_YEARS;
+ *          readme3: the README design with 20
  *          years in blocks; binrows: units of 64 rows and a random effect
  *          large enough for the bins; few kept levels: firms that meet three
  *          of 500 occupations, workers in sectors they rarely leave); four:
@@ -406,6 +408,25 @@ static int design_make(design *P, const char *name, int N)
                 P->id[3][i] = below(N / 10 > 1 ? N / 10 : 2);
         }
         P->G = name[3] == 'r' ? 4 : 3;
+    }
+    else if (!strcmp(name, "wfyx"))
+    {
+        /* worker-firm-year with the share of moves and the number of years
+         * taken from the environment (BENCH_MOVE, default 0.75; BENCH_YEARS,
+         * default 20, at least 10): where the reduced system of
+         * hdfe_coef_reduced.inc stops paying */
+        const char *pm = getenv("BENCH_MOVE"), *py = getenv("BENCH_YEARS");
+        const double pmove = pm ? atof(pm) : 0.75;
+        const int years = py && atoi(py) >= 10 ? atoi(py) : 20;
+        workers_firms(P, 10, firms, pmove, 20, 0.01, 0);
+        int s = 0;
+        for (int i = 0; i < N; i++)
+        {
+            if (i % 10 == 0)
+                s = below(years - 9);
+            c[i] = s + i % 10;
+        }
+        P->G = 3;
     }
     else if (!strcmp(name, "wfy"))
     {

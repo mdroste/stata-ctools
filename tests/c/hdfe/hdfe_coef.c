@@ -56,7 +56,8 @@ static void design_free(design *d)
  * 1: effects 0 and 1 in two blocks that share no level (two components);
  * 2: rows grouped by effect 0, the levels of effect 1 increasing within it
  *    (no repeated cell), one to four rows per level;
- * 3: as 0 with the last effect nested in the one before it.
+ * 3: as 0 with the last effect nested in the one before it;
+ * 5, 6: workers of ten rows and their firms (below).
  * weights 0: none, 1: positive, 2: a third of the rows weigh nothing. */
 static void design_make(design *d, int N, int G, const int *nlev, int layout, int weights)
 {
@@ -120,6 +121,29 @@ static void design_make(design *d, int N, int G, const int *nlev, int layout, in
             else if (uniform() < 0.15 && firm + 1 < nlev[1])
                 firm++;
             d->lv[0][i] = wk;
+            d->lv[1][i] = firm;
+            for (int g = 2; g < G; g++)
+                d->lv[g][i] = below(nlev[g]);
+        }
+    }
+    else if (layout == 6)
+    {
+        /* workers of ten rows (effect 0) who move to a firm drawn at random
+         * (effect 1) with probability 0.15: rows grouped by worker, few of
+         * them a move, and firms the diagonal preconditioner settles in tens
+         * of steps */
+        d->nlev[0] = (N + 9) / 10;
+        for (int g = 0; g < G; g++)
+        {
+            d->lv[g] = malloc((size_t)N * sizeof(int));
+            assert(d->lv[g]);
+        }
+        int firm = 0;
+        for (int i = 0; i < N; i++)
+        {
+            if (i % 10 == 0 || uniform() < 0.15)
+                firm = below(nlev[1]);
+            d->lv[0][i] = i / 10;
             d->lv[1][i] = firm;
             for (int g = 2; g < G; g++)
                 d->lv[g][i] = below(nlev[g]);
@@ -999,6 +1023,182 @@ static void plan_cancellation(void)
     }
 }
 
+/* The reduced system of three or more effects (hdfe_coef_reduced.inc): the
+ * automatic method takes it when one kept effect is large, the others are
+ * small and few rows are cells of the first two effects. Whether the setup
+ * of S takes it. */
+static int reduced_taken(const HDFE_State *S, int K)
+{
+    hcm_context C;
+    const ST_retcode rc = hcm_setup(&C, S, NULL, K, HDFE_COEF_AUTO);
+    const int taken = C.reduced;
+    hcm_context_free(&C);
+    assert(!rc);
+    return taken;
+}
+
+/* Break at every poll of a call of the automatic method, without a plan and
+ * with one: status 1, nothing asked afterwards, nothing left allocated, and
+ * a plan that gives the right residuals on the next call */
+static void reduced_cancellation(const design *d, const double *X, int K)
+{
+    const size_t bytes = (size_t)d->N * K * sizeof(double);
+    double *got = malloc(bytes);
+    assert(got);
+    HDFE_State S;
+    state_open(&S, d, K, 1e-10, 100000);
+    const int base = live;
+    for (int planned = 0; planned < 2; planned++)
+    {
+        hdfe_coef_plan *plan = planned ? hdfe_coef_plan_create() : NULL;
+        assert(!planned || plan);
+        int finished = 0;
+        for (int after = 1; !finished; after++)
+        {
+            int declined = 0;
+            memcpy(got, X, bytes);
+            polls = 0;
+            cancel_after = after;
+            ctools_cancel_begin(poll_host);
+            const HDFE_SolveResult r =
+                planned
+                    ? hdfe_coef_partial_out_plan(&S, plan, got, d->N, K, HDFE_COEF_AUTO, &declined)
+                    : hdfe_coef_partial_out(&S, got, d->N, K, HDFE_COEF_AUTO);
+            ctools_cancel_end();
+            if (polls < after)
+            {
+                assert(!r.status && r.converged && after > 3);
+                finished = 1;
+            }
+            else
+                assert(r.status == 1 && !r.converged && polls == after);
+            if (planned)
+                plan_agrees(&S, plan, d, X, K, HDFE_COEF_AUTO);
+            else
+                assert(live == base);
+        }
+        hdfe_coef_plan_free(plan);
+        assert(live == base);
+    }
+    state_close(&S);
+    free(got);
+}
+
+static void reduced_systems(void)
+{
+    static const struct
+    {
+        int N, G, nlev[MAXG], layout, weights, shuffled, K, taken;
+    } cases[] = {
+        /* workers who move between firms at random, and years; then with
+         * weights and more columns than a batch, with rows that weigh
+         * nothing and in no order, and with two small effects */
+        {60000, 3, {6000, 1200, 10, 0}, 6, 0, 0, 3, 1},
+        {60000, 3, {6000, 1200, 10, 0}, 6, 1, 0, 19, 1},
+        {60000, 3, {6000, 1200, 10, 0}, 6, 2, 1, 3, 1},
+        {60000, 4, {6000, 1100, 8, 3}, 6, 1, 0, 4, 1},
+        /* rows in no order and too many levels of the first effect for the
+         * passes over the rows as they come: the right-hand side is formed
+         * by the sweep's chunks of the grouped rows */
+        {300000, 3, {30000, 3000, 20, 0}, 6, 1, 1, 18, 1},
+        /* a chain of firms, which sends the iteration to the factor of the
+         * firms' graph */
+        {60000, 3, {6000, 1200, 10, 0}, 5, 1, 0, 3, 1},
+        /* every row a cell of its own: the sweep of the rows stays */
+        {60000, 3, {6000, 1200, 10, 0}, 0, 1, 0, 3, 0},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++)
+    {
+        design d;
+        design_make(&d, cases[c].N, cases[c].G, cases[c].nlev, cases[c].layout, cases[c].weights);
+        if (cases[c].shuffled)
+            design_shuffle(&d);
+        const int K = cases[c].K;
+        const size_t bytes = (size_t)d.N * K * sizeof(double);
+        double *X = columns_make(&d, K);
+        double *want = malloc(bytes), *got = malloc(bytes), *again = malloc(bytes);
+        assert(want && got && again);
+        HDFE_State S;
+        state_open(&S, &d, K, 1e-11, 100000);
+        assert(hdfe_coef_applies(&S) && reduced_taken(&S, K) == cases[c].taken);
+        if (cases[c].N > 60000)
+        {
+            hcm_context C;
+            assert(!hcm_setup(&C, &S, NULL, K, HDFE_COEF_AUTO) && C.reduced && C.grouped_rhs);
+            hcm_context_free(&C);
+        }
+        if (!cases[c].taken)
+        {
+            state_close(&S);
+            free(X);
+            free(want);
+            free(got);
+            free(again);
+            design_free(&d);
+            continue;
+        }
+        /* the yardstick: the factor of all kept levels */
+        memcpy(want, X, bytes);
+        assert(!hdfe_coef_partial_out(&S, want, d.N, K, HDFE_COEF_DENSE).status);
+        memcpy(got, X, bytes);
+        const HDFE_SolveResult r = hdfe_coef_partial_out(&S, got, d.N, K, HDFE_COEF_AUTO);
+        const double off = distance(&d, got, want, X, K);
+        if (r.status || !r.converged || !(off < 1e-8))
+            fprintf(stderr, "reduced case %d: status %d iterations %d distance %g\n", (int)c,
+                    (int)r.status, (int)r.iterations, off);
+        assert(!r.status && r.converged && r.iterations >= 1 && off < 1e-8);
+        /* the two steps, and a plan over new weights and a smaller batch */
+        hdfe_coef_prepared *prepared = hdfe_coef_prepare(&S, K, HDFE_COEF_AUTO);
+        assert(prepared);
+        memcpy(again, X, bytes);
+        const HDFE_SolveResult r2 = hdfe_coef_partial_out_prepared(&S, prepared, again, d.N, K);
+        hdfe_coef_prepared_free(prepared);
+        assert(!r2.status && r2.iterations == r.iterations && !memcmp(got, again, bytes));
+        if (d.w)
+        {
+            hdfe_coef_plan *plan = hdfe_coef_plan_create();
+            double *first = malloc((size_t)d.N * sizeof(double));
+            assert(plan && first);
+            memcpy(first, d.w, (size_t)d.N * sizeof(double));
+            for (int round = 0; round < 3; round++)
+            {
+                plan_agrees(&S, plan, &d, X, round == 2 ? 1 : K, HDFE_COEF_AUTO);
+                reweigh(&d, round == 1);
+            }
+            hdfe_coef_plan_free(plan);
+            memcpy(d.w, first, (size_t)d.N * sizeof(double));
+            free(first);
+        }
+        state_close(&S);
+        if (cases[c].layout == 6 && K <= 4)
+        {
+            /* every allocation fails in turn, every poll is a Break */
+            allocation_failures(&d, 2, HDFE_COEF_AUTO);
+            plan_allocation_failures(&d, 2, HDFE_COEF_AUTO);
+        }
+        if (K <= 3)
+            reduced_cancellation(&d, X, 2);
+        free(X);
+        free(want);
+        free(got);
+        free(again);
+        design_free(&d);
+    }
+    {
+        /* without memory for the factor of the firms' graph the diagonal
+         * goes on */
+        const int chain[] = {2000, 1100, 4};
+        design d;
+        design_make(&d, 20000, 3, chain, 5, 1);
+        HDFE_State S;
+        state_open(&S, &d, 2, 1e-10, 100000);
+        assert(reduced_taken(&S, 2));
+        state_close(&S);
+        design_free(&d);
+        escalation_allocation_failures(3, chain);
+    }
+}
+
 #ifdef _OPENMP
 /* Large enough for every parallel loop: the residuals of each method are the
  * same bits on one thread and on four, and agree with the iteration on the
@@ -1036,6 +1236,11 @@ static void thread_counts(void)
         {300000, 3, {150000, 140000, 30, 0}, 0, 0, 2, HDFE_COEF_PCG_LAP},
         {300000, 3, {30000, 3000, 20, 0}, 5, 1, 3, HDFE_COEF_AUTO},
         {300000, 3, {30000, 4, 3, 0}, 0, 1, 3, HDFE_COEF_PCG_LAP},
+        /* the reduced system of one large kept effect (firms that workers
+         * move between at random) and small ones, through its parallel
+         * loops: on the diagonal, and with more columns than a batch */
+        {300000, 3, {30000, 3000, 20, 0}, 6, 1, 3, HDFE_COEF_AUTO},
+        {300000, 4, {30000, 2500, 20, 6}, 6, 0, 18, HDFE_COEF_AUTO},
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++)
     {
@@ -1133,6 +1338,10 @@ static void thread_counts(void)
     design_make(&d, 300000, 3, binned, 3, 1);
     allocation_failures(&d, 2, HDFE_COEF_PCG);
     design_free(&d);
+    const int movers[] = {30000, 3000, 20};
+    design_make(&d, 300000, 3, movers, 6, 1);
+    allocation_failures(&d, 2, HDFE_COEF_AUTO);
+    design_free(&d);
 }
 #endif
 
@@ -1158,6 +1367,7 @@ int main(void)
         kept_plans();
         plan_cancellation();
         plan_allocation_sweeps();
+        reduced_systems();
     }
 #ifdef _OPENMP
     thread_counts();

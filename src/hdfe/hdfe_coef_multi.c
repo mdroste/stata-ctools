@@ -1705,6 +1705,26 @@ enum
     HCM_BUF_MARKS, /* and marks */
     HCM_BUF_DIAG,  /* hcm_diag()'s sums */
     HCM_BUF_PART,  /* hcm_rhs()'s sums of squares */
+    /* the reduced system (hdfe_coef_reduced.inc): the cells of B and the
+     * large effect (levels of each, weights, and which levels of B), S_Ls,
+     * the factor of S_ss with its fixed levels and their choice, the
+     * diagonal, the cells' levels of B and weights by level of L, the sweep
+     * of the two-effect system, the small effects' vectors and the reduced
+     * right-hand side */
+    HCM_BUF_R_CB,
+    HCM_BUF_R_CL,
+    HCM_BUF_R_CW,
+    HCM_BUF_R_MOVER,
+    HCM_BUF_R_SLS,
+    HCM_BUF_R_SSS,
+    HCM_BUF_R_DEAD,
+    HCM_BUF_R_PIN,
+    HCM_BUF_R_MINV,
+    HCM_BUF_R_CROW,
+    HCM_BUF_R_CVAL,
+    HCM_BUF_R_SWEEP,
+    HCM_BUF_R_SMALL,
+    HCM_BUF_R_RHS,
     HCM_BUF_SWEEP, /* hcm_sweep_open(): private sums, cursors, du, pairs, tables, kept
                       rows, cell tables, */
     HCM_BUF_BINS = HCM_BUF_SWEEP + 7, /* and the bins */
@@ -2742,6 +2762,8 @@ static hdfe_coef_method hcm_choose(hcm_system *M, ST_int K, hdfe_coef_method met
     return within > 0 ? HDFE_COEF_DENSE : HDFE_COEF_PCG;
 }
 
+#include "hdfe_coef_reduced.inc"
+
 /*
  * A projection in two steps, as in hdfe_coef.c: hcm_setup() does what the
  * levels and the weights decide and reads no column, hcm_solve() projects
@@ -2768,6 +2790,11 @@ typedef struct
      * system's; NULL until an iteration needs it */
     hcm_blocks *blocks;
     int own_blocks;
+    /* the reduced system (hdfe_coef_reduced.inc), when the iteration runs on
+     * one kept effect alone (reduced): made for this context's weights at
+     * every call, its arrays in buf */
+    hcm_reduced red;
+    int reduced;
 } hcm_context;
 
 static void hcm_context_free(hcm_context *X)
@@ -2776,6 +2803,7 @@ static void hcm_context_free(hcm_context *X)
         hcm_blocks_free(X->blocks);
     X->blocks = NULL;
     X->own_blocks = 0;
+    hcr_free(&X->red);
     if (!X->T)
     {
         /* a plan keeps its system, row plan and scratch */
@@ -2992,6 +3020,26 @@ static ST_retcode hcm_setup(hcm_context *X, const HDFE_State *S, hdfe_coef_plan 
 
     hdfe_coef_buf *buf = X->buf;
     int KB = K < HDFE_COEF_KMAX ? (int)K : HDFE_COEF_KMAX;
+    /* One large kept effect beside small ones: the iteration on that effect
+     * alone, when the automatic method iterates and the cells are few
+     * (hdfe_coef_reduced.inc). It needs neither the sweep over the rows nor
+     * the diagonal of S. */
+    if (method == HDFE_COEF_AUTO && chosen == HDFE_COEF_PCG && hcr_applies(home, K, &X->red))
+    {
+        if ((rc = hcr_build(&X->red, home, buf, &X->reduced)))
+            return rc;
+        if (!T)
+        {
+            /* the cells by level of L served the assembly only: a call
+             * without a plan does not hold them through the solve */
+            hdfe_coef_buf_free(&buf[HCM_BUF_R_CROW]);
+            hdfe_coef_buf_free(&buf[HCM_BUF_R_CVAL]);
+        }
+        if (ctools_cancel_requested())
+            return 1;
+    }
+    /* the sweep over the rows is not needed to solve */
+    const int rows_only = chosen == HDFE_COEF_DENSE || X->reduced;
     /* The right-hand side of the dense path is formed by passes over the
      * rows in their own order (hdfe_coef_rows_rhs), which keep a copy of
      * B's level sums per chunk when the rows do not arrive grouped. Where
@@ -3000,8 +3048,8 @@ static ST_retcode hcm_setup(hcm_context *X, const HDFE_State *S, hdfe_coef_plan 
      * sweep's chunks of the grouped rows (hcm_rhs): with 8 chunks for 12
      * threads the passes took a fifth longer, and with one column per
      * thread six times as long (benchmarks/benchmark_hdfe_coef.c, readme3
-     * at 25M rows and rd5 at 10M). */
-    X->grouped_rhs = chosen != HDFE_COEF_DENSE ||
+     * at 25M rows and rd5 at 10M). The reduced system does the same. */
+    X->grouped_rhs = !rows_only ||
                      (!home->D.sorted && (size_t)nB * (size_t)KB * sizeof(ST_double) >
                                              HDFE_COEF_BUFFER_BYTES / HCM_ROWS_RHS_CHUNKS);
     if (X->grouped_rhs)
@@ -3020,8 +3068,7 @@ static ST_retcode hcm_setup(hcm_context *X, const HDFE_State *S, hdfe_coef_plan 
         }
         if (!rc)
             rc = hcm_sweep_open(&X->W, home, KB, buf + HCM_BUF_SWEEP);
-        if (!rc && chosen != HDFE_COEF_DENSE &&
-            !(T && T->values_id && T->iterate_id == T->values_id))
+        if (!rc && !rows_only && !(T && T->values_id && T->iterate_id == T->values_id))
         {
             ST_double *dd = (ST_double *)hdfe_coef_buf_get(&buf[HCM_BUF_DIAG],
                                                            ((size_t)m * 2 + 1) * sizeof(ST_double));
@@ -3073,22 +3120,26 @@ static ST_retcode hcm_setup(hcm_context *X, const HDFE_State *S, hdfe_coef_plan 
         if (!X->part)
             return 920;
     }
+    if (rows_only && !X->grouped_rhs && (rc = hdfe_coef_rowplan_init(X->R, &M->D, KB)))
+        return rc;
     if (chosen == HDFE_COEF_DENSE)
     {
-        if (!X->grouped_rhs && (rc = hdfe_coef_rowplan_init(X->R, &M->D, KB)))
-            return rc;
         if ((rc = hcm_dense_factor(X)))
             return rc;
     }
     else
     {
-        X->pcg = (ST_double *)hdfe_coef_buf_get(&buf[HCM_BUF_PCG],
-                                                HDFE_COEF_PCG_WORK(m, KB) * sizeof(ST_double));
+        /* the iteration's vectors: of all kept levels, or of L's */
+        const ST_int unknowns = X->reduced ? X->red.nL : m;
+        X->pcg = (ST_double *)hdfe_coef_buf_get(
+            &buf[HCM_BUF_PCG], HDFE_COEF_PCG_WORK(unknowns, KB) * sizeof(ST_double));
         if (!X->pcg)
             return 920;
+        if (X->reduced && (rc = hcr_scratch(&X->red, KB, buf)))
+            return rc;
     }
-    HDFE_TRACE("hcm setup rest, method %d, tables %d, binned %d, chunks %d", (int)chosen, M->nct,
-               M->nbig, M->ench);
+    HDFE_TRACE("hcm setup rest, method %d%s, tables %d, binned %d, chunks %d", (int)chosen,
+               X->reduced ? " reduced" : "", M->nct, M->nbig, M->ench);
     return ctools_cancel_requested() ? 1 : 0;
 }
 
@@ -3130,7 +3181,16 @@ static HDFE_SolveResult hcm_solve(hcm_context *X, const HDFE_State *S, ST_double
                 rc = 1;
                 goto done;
             }
-            if (!X->direct)
+            if (X->reduced)
+            {
+                ST_retcode solve = 0;
+                if ((rc = hcr_solve(&X->red, &M->D, S, kb, g, beta, f0, scale, pcg, state,
+                                    &iterations, &solve)))
+                    goto done;
+                if (solve == 430)
+                    result.converged = 0;
+            }
+            else if (!X->direct)
             {
                 hdfe_coef_pcg_problem P = {m,       kb,           hcm_apply,  W, NULL, NULL,
                                            M->minv, S->tolerance, S->maxiter, 0, 0, 0, NULL, NULL,
