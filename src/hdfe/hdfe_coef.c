@@ -2621,9 +2621,7 @@ static HDFE_SolveResult hc2_partial_out(const HDFE_State *S, hdfe_coef_plan *pla
  * takes 0.49 to 3.5 s (workers who seldom move, 173 to 1,250 iterations);
  * a level costs 0.3 ms there, so the two would meet near 500 levels on the
  * first design and beyond 1,700 on the second. */
-#ifndef HC3_MAX_LEVELS
-#define HC3_MAX_LEVELS 256
-#endif
+#define HC3_MAX_LEVELS HDFE_COEF_COMPOSE_LEVELS
 
 /* The indicators are projected to this tolerance, or the call's when that
  * is tighter: G is then known to 1e-8 of the levels' weights whatever the
@@ -2718,11 +2716,15 @@ static long long hc3_levels(const HDFE_State *S, int *b_out, int *f_out)
 }
 
 /* S, whose factors the module solves for, is one the composition takes when
- * its weights span more than hdfe_coef_applies() accepts */
-static int hc3_applies(const HDFE_State *S)
+ * its weights span more than hdfe_coef_applies() accepts: up to `levels`
+ * levels of the other effects, and no more than the caller may ask for */
+static int hc3_applies(const HDFE_State *S, ST_int levels)
 {
     int b, f;
-    return S->G >= 3 && S->has_weights && S->weights && hc3_levels(S, &b, &f) <= HC3_MAX_LEVELS;
+    if (levels > HDFE_COEF_COMPOSE_LEVELS_MOST)
+        levels = HDFE_COEF_COMPOSE_LEVELS_MOST;
+    return S->G >= 3 && S->has_weights && S->weights && levels > 0 &&
+           hc3_levels(S, &b, &f) <= levels;
 }
 
 static void hc3_split_of(const HDFE_State *S, hc3_split *Y)
@@ -3577,15 +3579,21 @@ HDFE_SolveResult hdfe_coef_partial_out_plan(const HDFE_State *S, hdfe_coef_plan 
     return hdfe_coef_solve(S, S->weights ? plan : NULL, data, N, K, method, 0);
 }
 
-hdfe_coef_wide_route hdfe_coef_wide_route_of(const HDFE_State *S, hdfe_coef_plan *plan)
+hdfe_coef_wide_route hdfe_coef_wide_route_levels(const HDFE_State *S, hdfe_coef_plan *plan,
+                                                 ST_int levels)
 {
     if (!hdfe_coef_factors_apply(S))
         return HDFE_COEF_WIDE_ROWS;
     if (S->G == 2 || hdfe_coef_plan_weights_apply(S, plan))
         return HDFE_COEF_WIDE_SOLVED;
-    if (!hc3_applies(S) || hc3_known_left(S, plan))
+    if (!hc3_applies(S, levels) || hc3_known_left(S, plan))
         return HDFE_COEF_WIDE_ROWS;
     return HDFE_COEF_WIDE_COMPOSED;
+}
+
+hdfe_coef_wide_route hdfe_coef_wide_route_of(const HDFE_State *S, hdfe_coef_plan *plan)
+{
+    return hdfe_coef_wide_route_levels(S, plan, HC3_MAX_LEVELS);
 }
 
 int hdfe_coef_applies_wide(const HDFE_State *S)
@@ -3595,6 +3603,13 @@ int hdfe_coef_applies_wide(const HDFE_State *S)
 
 HDFE_SolveResult hdfe_coef_partial_out_wide(const HDFE_State *S, hdfe_coef_plan *plan,
                                             ST_double *data, ST_int N, ST_int K, int *declined)
+{
+    return hdfe_coef_partial_out_wide_levels(S, plan, data, N, K, HC3_MAX_LEVELS, declined);
+}
+
+HDFE_SolveResult hdfe_coef_partial_out_wide_levels(const HDFE_State *S, hdfe_coef_plan *plan,
+                                                   ST_double *data, ST_int N, ST_int K,
+                                                   ST_int levels, int *declined)
 {
     *declined = 0;
     if (!hdfe_coef_factors_apply(S))
@@ -3607,7 +3622,7 @@ HDFE_SolveResult hdfe_coef_partial_out_wide(const HDFE_State *S, hdfe_coef_plan 
         return hdfe_coef_solve(S, S->weights ? plan : NULL, data, N, K, HDFE_COEF_AUTO, 0);
     if (S->G != 2)
     {
-        if (hc3_applies(S))
+        if (hc3_applies(S, levels))
             return hc3_partial_out(S, plan, data, N, K, declined);
         *declined = 1;
         return (HDFE_SolveResult){0, 0, 0};

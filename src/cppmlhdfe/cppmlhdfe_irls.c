@@ -461,8 +461,13 @@ static ST_retcode ppml_refit_fixed_effects(const PPML_Options *options, HDFE_Sta
     if (!projection.status && ppml_weights_span_exceeds(S, kept, N, PPML_REFIT_SPAN)) {
         const ST_int saved_maxiter = S->maxiter;
         const hdfe_coef_wide_route route =
-            S->maxiter >= HDFE_COEF_MIN_MAXITER ? hdfe_coef_wide_route_of(S, kept ? kept->plan : NULL)
-                                                : HDFE_COEF_WIDE_ROWS;
+            S->maxiter >= HDFE_COEF_MIN_MAXITER
+                ? hdfe_coef_wide_route_levels(S, kept ? kept->plan : NULL,
+                                              ppml_compose_levels(S, kept))
+                : HDFE_COEF_WIDE_ROWS;
+        /* what the second pass takes says nothing of the next projection:
+         * its column is a remainder near rounding */
+        const ppml_projection before = kept ? *kept : (ppml_projection){0};
         if (route != HDFE_COEF_WIDE_SOLVED) {
             ST_int cap = 4 * projection.iterations;
             if (cap < 200) cap = 200;
@@ -475,6 +480,11 @@ static ST_retcode ppml_refit_fixed_effects(const PPML_Options *options, HDFE_Sta
         memcpy(xb, fe, (size_t)N * sizeof(ST_double));
         const HDFE_SolveResult again = ppml_partial_kept(options, S, kept, xb, N, 1, threads);
         S->maxiter = saved_maxiter;
+        if (kept) {
+            kept->went = before.went;
+            kept->went_iterations = before.went_iterations;
+            kept->rows_iterations = before.rows_iterations;
+        }
         if (again.status == 0 || again.status == 430) memcpy(fe, xb, (size_t)N * sizeof(ST_double));
         else if (again.status == 1 || again.status == 920) projection = again;
     }

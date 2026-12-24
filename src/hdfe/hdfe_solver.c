@@ -1046,12 +1046,19 @@ ST_retcode hdfe_ensure_cg_buffers(HDFE_State *S)
  * partial_out_columns_plan). */
 /* need_rows (G >= 2 only): what the iteration on the rows needs of S (counts,
  * buffers) that the solve for the coefficients does not; run before it */
+/* wide: weights of any range, with compose (0: none) levels beside the two
+ * largest effects composed (hdfe_coef_partial_out_wide_levels). *on_rows
+ * (may be NULL) is set when the iteration on the rows gave the residuals of
+ * two or more effects. */
 static HDFE_SolveResult partial_out_columns_impl(HDFE_State *S, ST_double *data, ST_int N, ST_int K,
                                                  int coefficients, int wide, hdfe_coef_plan *plan,
                                                  hdfe_coef_prepared *prepared,
                                                  void (*before_rows)(void *), void *before_ctx,
-                                                 int (*need_rows)(void *), void *need_ctx)
+                                                 int (*need_rows)(void *), void *need_ctx,
+                                                 ST_int compose, int *on_rows)
 {
+    if (on_rows)
+        *on_rows = 0;
     ST_int k;
     ST_int max_iters = 0;
     ST_int any_failed = 0;
@@ -1133,7 +1140,7 @@ static HDFE_SolveResult partial_out_columns_impl(HDFE_State *S, ST_double *data,
             /* wide: weights of any range (plan may be NULL) */
             declined = 0;
             const HDFE_SolveResult solved =
-                wide ? hdfe_coef_partial_out_wide(S, plan, data, N, K, &declined)
+                wide ? hdfe_coef_partial_out_wide_levels(S, plan, data, N, K, compose, &declined)
                      : hdfe_coef_partial_out_plan(S, plan, data, N, K, HDFE_COEF_AUTO, &declined);
             if (!declined && solved.status != 920)
                 return solved;
@@ -1166,6 +1173,8 @@ static HDFE_SolveResult partial_out_columns_impl(HDFE_State *S, ST_double *data,
         before_rows(before_ctx);
     if (hdfe_ensure_cg_buffers(S))
         return (HDFE_SolveResult){920, 0, 0};
+    if (on_rows)
+        *on_rows = 1;
 #ifdef HDFE_COEF_TRACE
     fprintf(stderr, "  trace            rows path: G=%d K=%d weights=%d oom=%d\n", (int)S->G, (int)K,
             (int)(S->has_weights && S->weights), oom_fallback);
@@ -1212,7 +1221,8 @@ HDFE_SolveResult partial_out_columns(HDFE_State *S, ST_double *data, ST_int N, S
                                      ST_int num_threads)
 {
     (void)num_threads; /* Use S->num_threads or OpenMP default */
-    return partial_out_columns_impl(S, data, N, K, 1, 0, NULL, NULL, NULL, NULL, NULL, NULL);
+    return partial_out_columns_impl(S, data, N, K, 1, 0, NULL, NULL, NULL, NULL, NULL, NULL, 0,
+                                    NULL);
 }
 
 hdfe_coef_prepared *partial_out_prepare(const HDFE_State *S, ST_int K)
@@ -1228,7 +1238,8 @@ HDFE_SolveResult partial_out_columns_prepared(HDFE_State *S, ST_double *data, ST
                                               ST_int num_threads, hdfe_coef_prepared *prepared)
 {
     (void)num_threads;
-    return partial_out_columns_impl(S, data, N, K, 1, 0, NULL, prepared, NULL, NULL, NULL, NULL);
+    return partial_out_columns_impl(S, data, N, K, 1, 0, NULL, prepared, NULL, NULL, NULL, NULL,
+                                    0, NULL);
 }
 
 HDFE_SolveResult partial_out_columns_lazy(HDFE_State *S, ST_double *data, ST_int N, ST_int K,
@@ -1236,7 +1247,7 @@ HDFE_SolveResult partial_out_columns_lazy(HDFE_State *S, ST_double *data, ST_int
                                           int (*need_rows)(void *ctx), void *ctx)
 {
     return partial_out_columns_impl(S, data, N, K, 1, 0, NULL, prepared, NULL, NULL, need_rows,
-                                    ctx);
+                                    ctx, 0, NULL);
 }
 
 void partial_out_prepared_free(hdfe_coef_prepared *prepared)
@@ -1249,7 +1260,8 @@ HDFE_SolveResult partial_out_columns_plan(HDFE_State *S, ST_double *data, ST_int
                                           void (*before_rows)(void *ctx), void *ctx)
 {
     (void)num_threads;
-    return partial_out_columns_impl(S, data, N, K, 1, 0, plan, NULL, before_rows, ctx, NULL, NULL);
+    return partial_out_columns_impl(S, data, N, K, 1, 0, plan, NULL, before_rows, ctx, NULL, NULL,
+                                    0, NULL);
 }
 
 HDFE_SolveResult partial_out_columns_wide(HDFE_State *S, ST_double *data, ST_int N, ST_int K,
@@ -1257,7 +1269,18 @@ HDFE_SolveResult partial_out_columns_wide(HDFE_State *S, ST_double *data, ST_int
                                           void (*before_rows)(void *ctx), void *ctx)
 {
     (void)num_threads;
-    return partial_out_columns_impl(S, data, N, K, 1, 1, plan, NULL, before_rows, ctx, NULL, NULL);
+    return partial_out_columns_impl(S, data, N, K, 1, 1, plan, NULL, before_rows, ctx, NULL, NULL,
+                                    HDFE_COEF_COMPOSE_LEVELS, NULL);
+}
+
+HDFE_SolveResult partial_out_columns_wide_levels(HDFE_State *S, ST_double *data, ST_int N, ST_int K,
+                                                 ST_int num_threads, hdfe_coef_plan *plan,
+                                                 void (*before_rows)(void *ctx), void *ctx,
+                                                 ST_int levels, int *on_rows)
+{
+    (void)num_threads;
+    return partial_out_columns_impl(S, data, N, K, 1, 1, plan, NULL, before_rows, ctx, NULL, NULL,
+                                    levels, on_rows);
 }
 
 /* hdfe's experimental random Kaczmarz: a symmetric sweep (forward, then
@@ -1358,7 +1381,8 @@ HDFE_SolveResult partial_out_columns_options(HDFE_State *S, double *data, int N,
         return (HDFE_SolveResult){0, 1, 0};
     /* reghdfe's default iteration, asked for by name */
     if (transform == 0 && acceleration == 1)
-        return partial_out_columns_impl(S, data, N, K, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL);
+        return partial_out_columns_impl(S, data, N, K, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL,
+                                        0, NULL);
     if (hdfe_ensure_cg_buffers(S))
         return (HDFE_SolveResult){920, 0, 0};
     int failed = 0, max_iterations = 0;

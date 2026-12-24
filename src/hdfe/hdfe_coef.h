@@ -281,7 +281,9 @@ HDFE_SolveResult hdfe_coef_partial_out_plan(const HDFE_State *S, hdfe_coef_plan 
  * less the year is held and the tie rows are off by 0.88, against 0.45 on
  * the rows; at 1e-5 that is a weighted distance of 8e-5, at 1e-6 of 3e-5,
  * both above the tolerance of 1e-8 and reported as converged (5e-5 and
- * 2e-5 on the rows).
+ * 2e-5 on the rows). No tie need be constructed for it: in the six-effect
+ * design wfyocs under weights 6, two of the 131 levels are held and the
+ * weighted distance is 5e-5 (6e-4 on the rows).
  *
  * *declined is set and status 0 returned (the caller iterates on the rows)
  * where hdfe_coef_partial_out_plan() declines for another reason than the
@@ -311,6 +313,31 @@ HDFE_SolveResult hdfe_coef_partial_out_plan(const HDFE_State *S, hdfe_coef_plan 
 HDFE_SolveResult hdfe_coef_partial_out_wide(const HDFE_State *S, hdfe_coef_plan *plan,
                                             ST_double *data, ST_int N, ST_int K, int *declined);
 
+/* The levels beside B and F, less one for each of their effects, up to which
+ * hdfe_coef_partial_out_wide() composes, and the most a caller may ask
+ * for: the factor of their system is dense, cubic in them and serial
+ * (0.17 s of a call of 0.45 s at 1,000 levels, where the iteration on the
+ * rows takes 4.7 s: benchmarks/benchmark_hdfe_coef.c, design wfyhl with
+ * BENCH_LEVELS=1000 and weights 6, 200,000 rows, built with
+ * -DHDFE_COEF_COMPOSE_LEVELS=1024). */
+#ifndef HDFE_COEF_COMPOSE_LEVELS
+#define HDFE_COEF_COMPOSE_LEVELS 256
+#endif
+#define HDFE_COEF_COMPOSE_LEVELS_MOST 1024
+
+/* hdfe_coef_partial_out_wide() with the caller's limit, `levels`, in place
+ * of HDFE_COEF_COMPOSE_LEVELS (0: three or more effects under such weights
+ * are declined at once; more than HDFE_COEF_COMPOSE_LEVELS_MOST counts as
+ * that). For a caller that knows what the first four indicators cannot
+ * tell: that its last projection on these effects took the rows hundreds of
+ * iterations, where a solve of B and F for every one of many levels still
+ * costs less, or that it took them a few, where even the first four are
+ * wasted. The limit is the call's own and nothing of it is kept: with a
+ * plan and without, the same call gives the same bits. */
+HDFE_SolveResult hdfe_coef_partial_out_wide_levels(const HDFE_State *S, hdfe_coef_plan *plan,
+                                                   ST_double *data, ST_int N, ST_int K,
+                                                   ST_int levels, int *declined);
+
 /* What hdfe_coef_partial_out_wide() does with S, under the weights as plan
  * (may be NULL) has them numbered */
 typedef enum
@@ -325,6 +352,9 @@ typedef enum
     HDFE_COEF_WIDE_COMPOSED = 2
 } hdfe_coef_wide_route;
 hdfe_coef_wide_route hdfe_coef_wide_route_of(const HDFE_State *S, hdfe_coef_plan *plan);
+/* the same of hdfe_coef_partial_out_wide_levels() */
+hdfe_coef_wide_route hdfe_coef_wide_route_levels(const HDFE_State *S, hdfe_coef_plan *plan,
+                                                 ST_int levels);
 
 /* 1 when hdfe_coef_partial_out_wide() does not decline S at once */
 int hdfe_coef_applies_wide(const HDFE_State *S);

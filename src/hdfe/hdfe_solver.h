@@ -102,6 +102,19 @@ HDFE_SolveResult partial_out_columns_wide(HDFE_State *S, ST_double *data, ST_int
                                           ST_int num_threads, struct hdfe_coef_plan *plan,
                                           void (*before_rows)(void *ctx), void *ctx);
 
+/* partial_out_columns_wide() for a caller that projects again and again and
+ * has seen how its last projection went. levels: how many levels beside the
+ * two largest effects, less one for each, three or more effects under
+ * weights of wide range may be composed with (hdfe_coef_partial_out_wide_levels
+ * in hdfe_coef.h; HDFE_COEF_COMPOSE_LEVELS is what partial_out_columns_wide()
+ * passes, 0 sends them to the rows at once). *on_rows (may be NULL) is set
+ * to 1 when the iteration on the rows gave the residuals of two or more
+ * effects, and to 0 otherwise. */
+HDFE_SolveResult partial_out_columns_wide_levels(HDFE_State *S, ST_double *data, ST_int N, ST_int K,
+                                                 ST_int num_threads, struct hdfe_coef_plan *plan,
+                                                 void (*before_rows)(void *ctx), void *ctx,
+                                                 ST_int levels, int *on_rows);
+
 /* partial_out_columns() in two steps, for a caller that has S before it has
  * the columns and builds them meanwhile. partial_out_prepare() does what
  * partial_out_columns() would do before reading a column (the structure the

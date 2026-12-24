@@ -228,7 +228,11 @@ The first two also need
   that solve for the two with the most levels and the indicators of the
   others' levels, when those are at most 256 beside one of each and the two
   are poorly connected; otherwise the rows iterate (`hdfe_coef.h` states the
-  rule and what the path does not solve).
+  rule and what the path does not solve). cppmlhdfe passes its own limit to
+  `partial_out_columns_wide_levels()` from what the fit's last projection
+  under such weights did (`ppml_compose_levels()`): none after a projection
+  on the rows of at most 16 iterations, so that the next one goes to the rows
+  unprobed, and up to 1,024 levels after one that took long.
 
 When a coefficient solver runs out of memory, or the slope solver's level sums
 would take too much of it, the row iteration takes over. What the first solver

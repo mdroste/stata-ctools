@@ -104,10 +104,11 @@ def test_hdfe_coef_composed_native(parallel):
     without weight and years that are all some firms'; firms that few rows tie are solved in
     the weighted norm. More levels than the composition takes, a slope, and workers who move
     between any two firms are left to the iteration on the rows, to its bits, and a plan
-    remembers the last of these for weights with a number. A plan over changing weights gives
-    the bits of a call without one; every allocation fails in turn without a leak; Break at
-    every poll returns 1; and, with OpenMP, large designs give the same bits on one thread and
-    four.
+    remembers the last of these for weights with a number. A caller's own limit on the levels
+    sends a state to the rows at once or lets one above the module's limit be composed, with
+    the same bits with a plan and without. A plan over changing weights gives the bits of a
+    call without one; every allocation fails in turn without a leak; Break at every poll
+    returns 1; and, with OpenMP, large designs give the same bits on one thread and four.
     """
     run_program('ctools-hdfe-coef-composed-', 'hdfe_coef_composed', parallel, timeout=240)
 

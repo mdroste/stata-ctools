@@ -480,6 +480,113 @@ static void left_to_rows(void)
     }
 }
 
+/* The caller's own limit on the levels (hdfe_coef_partial_out_wide_levels):
+ * none sends a state the composition takes to the rows at once, with the
+ * columns as they came; more than HC3_MAX_LEVELS lets it take a state it
+ * otherwise declines, with the same outcome and the same bits with a plan
+ * and without, and the limit of the call before leaves nothing behind */
+static void caller_levels(void)
+{
+    const int K = 2;
+    design d;
+    design_make(&d, 400, 60, 3, 6, 2, 3, 5, 0, 0);
+    size_t bytes = (size_t)d.N * K * sizeof(double);
+    double *X = columns_make(&d, K);
+    double *got = malloc(bytes), *two = malloc(bytes);
+    assert(got && two);
+    HDFE_State S;
+    state_open(&S, &d, K, 1e-11);
+    int base = live, declined = 0;
+    hdfe_coef_plan *plan = hdfe_coef_plan_create();
+    assert(plan);
+    assert(hdfe_coef_wide_route_levels(&S, NULL, HC3_MAX_LEVELS) == HDFE_COEF_WIDE_COMPOSED);
+    assert(hdfe_coef_wide_route_levels(&S, NULL, 4) == HDFE_COEF_WIDE_COMPOSED);
+    assert(hdfe_coef_wide_route_levels(&S, NULL, 3) == HDFE_COEF_WIDE_ROWS);
+    assert(hdfe_coef_wide_route_levels(&S, plan, 0) == HDFE_COEF_WIDE_ROWS);
+    for (int way = 0; way < 2; way++)
+    {
+        memcpy(got, X, bytes);
+        const HDFE_SolveResult r =
+            hdfe_coef_partial_out_wide_levels(&S, way ? plan : NULL, got, d.N, K, way ? 0 : 3,
+                                              &declined);
+        assert(declined && !r.status && !memcmp(got, X, bytes) && !plan->kept && !plan->wide);
+    }
+    /* the rows then, through the solver's entry, which says so */
+    memcpy(two, X, bytes);
+    const HDFE_SolveResult rows = partial_out_columns(&S, two, d.N, K, threads);
+    assert(!rows.status && rows.converged);
+    int on_rows = 0;
+    memcpy(got, X, bytes);
+    HDFE_SolveResult r =
+        partial_out_columns_wide_levels(&S, got, d.N, K, threads, plan, NULL, NULL, 0, &on_rows);
+    assert(on_rows == 1 && !r.status && r.iterations == rows.iterations &&
+           !memcmp(got, two, bytes));
+    /* and the composition from the same plan, as if nothing had been asked */
+    memcpy(got, X, bytes);
+    r = partial_out_columns_wide_levels(&S, got, d.N, K, threads, plan, NULL, NULL,
+                                        HDFE_COEF_COMPOSE_LEVELS, &on_rows);
+    assert(on_rows == 0 && !r.status && r.converged);
+    memcpy(two, X, bytes);
+    assert(!partial_out_columns_wide(&S, two, d.N, K, threads, NULL, NULL, NULL).status);
+    assert(!memcmp(got, two, bytes));
+    hdfe_coef_plan_free(plan);
+    assert(live == base);
+    state_close(&S);
+    free(X);
+    free(got);
+    free(two);
+    design_free(&d);
+
+    /* more years than HC3_MAX_LEVELS on firms in groups of four that few
+     * rows tie */
+    design_make(&d, 1500, 1200, 3, 4, 2, 3, HC3_MAX_LEVELS + 40, 0, 0);
+    bytes = (size_t)d.N * K * sizeof(double);
+    X = columns_make(&d, K);
+    got = malloc(bytes);
+    two = malloc(bytes);
+    assert(got && two);
+    state_open(&S, &d, K, 1e-9);
+    base = live;
+    plan = hdfe_coef_plan_create();
+    assert(plan);
+    assert(hdfe_coef_wide_route_of(&S, NULL) == HDFE_COEF_WIDE_ROWS);
+    assert(hdfe_coef_wide_route_levels(&S, NULL, HC3_MAX_LEVELS + 39) == HDFE_COEF_WIDE_COMPOSED);
+    assert(hdfe_coef_wide_route_levels(&S, NULL, HC3_MAX_LEVELS + 38) == HDFE_COEF_WIDE_ROWS);
+    /* asked for more than the most: the most */
+    assert(HC3_MAX_LEVELS + 39 <= HDFE_COEF_COMPOSE_LEVELS_MOST);
+    assert(hdfe_coef_wide_route_levels(&S, NULL, 1 << 30) == HDFE_COEF_WIDE_COMPOSED);
+    memcpy(got, X, bytes);
+    r = hdfe_coef_partial_out_wide(&S, plan, got, d.N, K, &declined);
+    assert(declined && !r.status && !memcmp(got, X, bytes) && !plan->wide);
+    r = hdfe_coef_partial_out_wide_levels(&S, plan, got, d.N, K, HDFE_COEF_COMPOSE_LEVELS_MOST,
+                                          &declined);
+    /* taken and right: the caller's limit is what let it through */
+    {
+        double weighted, row_worst;
+        distance(&d, got, X, K, &weighted, &row_worst);
+        if (declined || !(weighted < 1e-8))
+            fprintf(stderr, "caller_levels: declined %d, weighted distance %g\n", declined,
+                    weighted);
+        assert(!declined && !r.status && r.converged && weighted < 1e-8);
+    }
+    memcpy(two, X, bytes);
+    const HDFE_SolveResult bare = hdfe_coef_partial_out_wide_levels(
+        &S, NULL, two, d.N, K, HDFE_COEF_COMPOSE_LEVELS_MOST, &declined);
+    assert(!declined && !bare.status && bare.iterations == r.iterations &&
+           !memcmp(two, got, bytes));
+    /* the plan that composed is asked for the module's own limit again */
+    memcpy(two, X, bytes);
+    r = hdfe_coef_partial_out_wide(&S, plan, two, d.N, K, &declined);
+    assert(declined && !r.status && !memcmp(two, X, bytes));
+    hdfe_coef_plan_free(plan);
+    assert(live == base);
+    state_close(&S);
+    free(X);
+    free(got);
+    free(two);
+    design_free(&d);
+}
+
 /* One plan while the weights change, between ranges the other entries take
  * and ranges they decline, numbered or not: at every call what a call
  * without a plan does, to the bit */
@@ -804,6 +911,7 @@ int main(void)
 #endif
         composed_designs();
         left_to_rows();
+        caller_levels();
         plan_rounds();
         failures();
     }

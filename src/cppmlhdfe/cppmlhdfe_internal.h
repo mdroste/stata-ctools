@@ -55,7 +55,25 @@ typedef struct
      * range_id, as the weight update found them */
     unsigned long long range_id;
     ST_double lightest, heaviest;
+    /* How the fit's last projection on three or more effects under weights
+     * that span more than HDFE_COEF_WEIGHT_SPAN went (PPML_WENT_*) and in
+     * how many iterations, and the most iterations any of them has taken on
+     * the rows: what the next one goes by (ppml_compose_levels) */
+    int went;
+    ST_int went_iterations;
+    ST_int rows_iterations;
 } ppml_projection;
+enum
+{
+    PPML_WENT_NOWHERE = 0, /* none yet */
+    PPML_WENT_ROWS,        /* the iteration on the rows */
+    PPML_WENT_COMPOSED     /* the composition for weights of any range (hdfe_coef.h) */
+};
+/* The levels beside the two largest effects that the next projection of S
+ * through ppml_partial_kept() may compose under weights of wide range
+ * (partial_out_columns_wide_levels): 0 sends it to the rows at once. kept
+ * may be NULL. */
+ST_int ppml_compose_levels(const HDFE_State *S, const ppml_projection *kept);
 /* ppml_partial() with kept (may be NULL: then exactly ppml_partial) */
 HDFE_SolveResult ppml_partial_kept(const PPML_Options *options, HDFE_State *S,
                                    ppml_projection *kept, double *data, int N, int K,

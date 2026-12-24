@@ -737,6 +737,61 @@ HDFE_SolveResult ppml_partial(const PPML_Options *options, HDFE_State *S, double
     return ppml_partial_kept(options, S, NULL, data, N, K, threads);
 }
 
+/* Three or more effects under weights of wide range are composed from the
+ * solve of the two largest (hdfe_coef.h) or iterate on the rows, whichever
+ * is the faster. The solve can only tell by projecting four indicators
+ * first, and where the rows then do the work that is paid for nothing (2 to
+ * 8 ms more on a projection of 6 to 22 ms, 200,000 rows). A fit projects
+ * on the same effects again and again under weights that move little from
+ * one iteration to the next, so how its last projection under such weights
+ * went tells more:
+ *
+ *   - there was none, or it was composed: the composition is asked for;
+ *   - it ran on the rows and took more than PPML_ROWS_FAST iterations: the
+ *     composition is asked for;
+ *   - it ran on the rows and took no more: the rows, at once.
+ *
+ * PPML_ROWS_FAST. Under weights 5 and 6 of benchmarks/benchmark_hdfe_coef.c
+ * (200,000 rows, three columns, tolerances 1e-4 and 1e-8) the rows are the
+ * faster on the designs rry, fgy, pyg, readme3 to readme5 and binrows,
+ * where they take 3 to 15 iterations, and the composition is from 10
+ * iterations (u3, by a seventh) and 11 (wsy, four times) to 975 (wfyh, 240
+ * times). No count parts the two between 10 and 15. At 16 every design of
+ * the first group goes to the rows unasked, and what the rows do meanwhile
+ * of the second costs at most 16 of their iterations.
+ *
+ * A projection under weights within the span says nothing here: the solve
+ * for the coefficients takes one iteration where it factors a small system
+ * whole, however the effects are connected, and 15 on design occ, where the
+ * rows take 314.
+ *
+ * Where a projection on the rows under such weights has taken many
+ * iterations, the composition also pays with more levels beside the two
+ * largest effects than the 256 the solve takes unasked: a level costs a
+ * solve of the two largest effects, about what a ninth of an iteration on
+ * the rows does (the two meet at 470 levels where the rows take 52
+ * iterations, at 1,400 for 178, 1,700 for 173 and 12,000 for 1,250; the
+ * same script, designs wfyl and wfyhl with BENCH_LEVELS). The fit asks for
+ * PPML_LEVELS_PER_ITERATION levels for each of the most iterations the rows
+ * have taken, half of that, up to the most the solve accepts.
+ */
+#define PPML_ROWS_FAST 16
+#define PPML_LEVELS_PER_ITERATION 4
+
+ST_int ppml_compose_levels(const HDFE_State *S, const ppml_projection *kept)
+{
+    if (!kept || S->G < 3)
+        return HDFE_COEF_COMPOSE_LEVELS;
+    if (kept->went == PPML_WENT_ROWS && kept->went_iterations <= PPML_ROWS_FAST)
+        return 0;
+    ST_int levels = HDFE_COEF_COMPOSE_LEVELS;
+    if (kept->rows_iterations >= HDFE_COEF_COMPOSE_LEVELS_MOST / PPML_LEVELS_PER_ITERATION)
+        levels = HDFE_COEF_COMPOSE_LEVELS_MOST;
+    else if (PPML_LEVELS_PER_ITERATION * kept->rows_iterations > levels)
+        levels = PPML_LEVELS_PER_ITERATION * kept->rows_iterations;
+    return levels;
+}
+
 HDFE_SolveResult ppml_partial_kept(const PPML_Options *options, HDFE_State *S,
                                    ppml_projection *kept, double *data, int N, int K,
                                    int threads)
@@ -750,6 +805,19 @@ HDFE_SolveResult ppml_partial_kept(const PPML_Options *options, HDFE_State *S,
     ppml_rows_sync sync = {S, kept};
     if (kept)
         hdfe_coef_plan_weights_id(kept->plan, kept->weights_id);
+    /* what the fit's last projection says of this one (ppml_compose_levels),
+     * and what the solve makes of it */
+    const int hinted = kept && S->G >= 3 && S->maxiter >= HDFE_COEF_MIN_MAXITER;
+    const ST_int levels = ppml_compose_levels(S, kept);
+    const hdfe_coef_wide_route route =
+        hinted ? hdfe_coef_wide_route_levels(S, kept->plan, levels) : HDFE_COEF_WIDE_ROWS;
+    int rows = 0;
+#ifdef HDFE_COEF_TRACE
+    if (hinted)
+        fprintf(stderr, "  trace            ppml hint: went=%d in %d, rows %d: levels=%d route=%d\n",
+                kept->went, (int)kept->went_iterations, (int)kept->rows_iterations, (int)levels,
+                (int)route);
+#endif
     int pool = options->pool > 0 ? options->pool : K;
     HDFE_SolveResult out = {0, 1, 0};
     for (int k = 0; k < K; k += pool)
@@ -772,13 +840,24 @@ HDFE_SolveResult ppml_partial_kept(const PPML_Options *options, HDFE_State *S,
         /* With kept, the solve's structure stays in its plan between calls,
          * and the level counts, which only the iteration on the rows reads,
          * are brought up to date when that iteration is about to run. */
-        HDFE_SolveResult part = partial_out_columns_wide(
+        int on_rows = 0;
+        HDFE_SolveResult part = partial_out_columns_wide_levels(
             S, data + (size_t)k * N, N, K - k < pool ? K - k : pool, threads,
-            kept ? kept->plan : NULL, kept ? ppml_before_rows : NULL, kept ? &sync : NULL);
+            kept ? kept->plan : NULL, kept ? ppml_before_rows : NULL, kept ? &sync : NULL, levels,
+            &on_rows);
         if (part.status)
             return part;
         if (part.iterations > out.iterations)
             out.iterations = part.iterations;
+        rows |= on_rows;
+    }
+    /* weights within the span: nothing to go by (ppml_compose_levels) */
+    if (hinted && route != HDFE_COEF_WIDE_SOLVED)
+    {
+        kept->went = rows ? PPML_WENT_ROWS : PPML_WENT_COMPOSED;
+        kept->went_iterations = out.iterations;
+        if (rows && out.iterations > kept->rows_iterations)
+            kept->rows_iterations = out.iterations;
     }
     return out;
 }
