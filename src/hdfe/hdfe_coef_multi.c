@@ -36,9 +36,11 @@
  * The sweep over the rows reads the levels in the order of B and adds into
  * the kept levels in no order. A thread's additions go to a private copy of
  * the kept levels' sums, chunk by chunk, and the copies are added up in
- * chunk order. An effect with many levels (HCM_BIN_LEVELS) would make those
- * copies large: every addition then misses the cache and the copies have
- * to be cleared and added up at every sweep. Its terms are written instead
+ * chunk order. An effect with many levels (HCM_BIN_LEVELS; half as many
+ * when its levels change from row to row within a level of B,
+ * HCM_BIN_SCATTERED) would make those copies large: every addition then
+ * misses the cache and the copies have to be cleared and added up at every
+ * sweep. Its terms are written instead
  * to bins, one per block of 2^HCM_BIN_SHIFT consecutive levels and chunk,
  * in the order of the rows; each block is then added up by one thread from
  * its bins in chunk order (propagation blocking), the additions within the
@@ -98,6 +100,28 @@
 #ifndef HCM_BIN_LEVELS
 #define HCM_BIN_LEVELS ((ST_int)1 << 17)
 #endif
+/* And so do those with at least this many that are scattered: the rows of a
+ * level of B have, more often than not, a level each (a teacher by year
+ * within a student, a county by year within a worker), so every addition
+ * goes to another entry of the private sums and, from a megabyte or so of
+ * them per chunk, misses the cache. An effect that stays with the level of B
+ * (a worker's firm) adds to the entry it has just used and is as fast
+ * without bins until it has twice as many levels. Three columns, 12
+ * threads, benchmarks/benchmark_hdfe_coef.c with BENCH_SCRAMBLE=2, seconds
+ * without and with bins: students with teacher by year, grade and year
+ * (s_cgy) at 2,000,000 rows (129,687 levels) 0.083 and 0.056, at 1,500,000
+ * (97,291) 0.055 and 0.043, at 1,000,000 (64,844) 0.030 and 0.030, at
+ * 500,000 (32,407) 0.019 and 0.021; with a school and a neighbourhood as
+ * well (s_chgyn) 0.165 and 0.104, 0.121 and 0.085, 0.071 and 0.054, 0.033
+ * and 0.035. Workers with a firm of 97,460 levels, year and occupation
+ * (p_yo, BENCH_FIRMS=20, 2,000,000 rows) 0.133 and 0.141; with a firm of
+ * 100,000, year and 1,000 groups at 10,000,000 rows (p_yg, BENCH_FIRMS=100)
+ * 0.47 and 0.61. */
+#ifndef HCM_BIN_SCATTERED
+#define HCM_BIN_SCATTERED ((ST_int)1 << 16)
+#endif
+/* The rows read to tell (hcm_scattered), about */
+#define HCM_SCATTER_ROWS ((ST_int)1 << 17)
 /* Levels per block of a binned effect: 2^13 levels of 16 columns are a
  * megabyte, within the second-level cache */
 #define HCM_BIN_SHIFT 13
@@ -602,6 +626,42 @@ static ST_retcode hcm_cells_build(hcm_system *M)
     return 0;
 }
 
+/* Whether kept effect h is scattered: of the rows of a level of B, more
+ * than half bring a level of the effect that the level of B has not had.
+ * Counted exactly over one level of B in every few, about HCM_SCATTER_ROWS
+ * rows in all, so the answer depends on the levels alone. */
+static ST_retcode hcm_scattered(const hcm_system *M, int h, int *scattered)
+{
+    const ST_int *RESTRICT gk = M->gk[h];
+    const ST_int *RESTRICT rowptr = M->rowptr;
+    const ST_int nact = M->nact;
+    *scattered = 0;
+    if (nact < 1)
+        return 0;
+    /* seen[l]: the last level of B read (plus one) that had level l */
+    ST_int *seen = (ST_int *)calloc((size_t)M->nlev[h], sizeof(ST_int));
+    if (!seen)
+        return 920;
+    const ST_int mean = M->nnz_act / nact + 1;
+    const ST_int want = HCM_SCATTER_ROWS / mean + 64;
+    const ST_int step = nact / want + 1;
+    long long rows = 0, fresh = 0;
+    for (ST_int a = 0; a < nact; a += step)
+    {
+        const ST_int b = M->act[a];
+        for (ST_int e = rowptr[b]; e < rowptr[b + 1]; e++)
+        {
+            const ST_int l = gk[e] - 1;
+            fresh += seen[l] != a + 1;
+            seen[l] = a + 1;
+        }
+        rows += rowptr[b + 1] - rowptr[b];
+    }
+    free(seen);
+    *scattered = 2 * fresh > rows;
+    return 0;
+}
+
 /* Which kept effects are binned, the cell tables when none is, the chunks
  * of the sweep, and the plan of the bins: the bin of every row's term (block
  * by block, chunks in order within a block, rows in order within a chunk)
@@ -620,9 +680,9 @@ static ST_retcode hcm_bins_build(hcm_system *M)
         nch = HDFE_COEF_MULTI_CHUNKS;
     if (nch < 1)
         nch = 1;
-    /* Binned: the effects with HCM_BIN_LEVELS levels or more and then, the
-     * largest first, as many others as bring the rest within
-     * HCM_SMALL_LEVELS */
+    /* Binned: the effects with HCM_BIN_LEVELS levels or more, the scattered
+     * ones with HCM_BIN_SCATTERED or more and, the largest first, as many
+     * others as bring the rest within HCM_SMALL_LEVELS */
     ST_int msmall = M->m;
     int looked[HDFE_COEF_MAX_EFFECTS] = {0};
     M->nbig = 0;
@@ -637,8 +697,20 @@ static ST_retcode hcm_bins_build(hcm_system *M)
                 pick = h;
         }
         looked[pick] = 1;
-        if (M->nlev[pick] < HCM_BIN_LEVELS && msmall <= HCM_SMALL_LEVELS)
-            break;
+        if (msmall <= HCM_SMALL_LEVELS)
+        {
+            if (M->nlev[pick] < HCM_BIN_SCATTERED)
+                break;
+            if (M->nlev[pick] < HCM_BIN_LEVELS)
+            {
+                int scattered;
+                const ST_retcode rc = hcm_scattered(M, pick, &scattered);
+                if (rc)
+                    return rc;
+                if (!scattered)
+                    continue;
+            }
+        }
         M->big[pick] = M->nbig;
         M->bigh[M->nbig++] = pick;
         msmall -= M->nlev[pick];
