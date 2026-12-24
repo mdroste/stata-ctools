@@ -188,9 +188,12 @@ void hdfe_coef_plan_free(hdfe_coef_plan *plan);
  * The weights of the plan's next calls: while id (nonzero) stays the same,
  * and S->weights is the same array, the caller guarantees that the values are
  * unchanged since the plan last saw that id, and the calls take over what was
- * derived from them (level counts, cell weights, the dense factor) instead
- * of deriving it again. The residuals are the same to the bit. 0 (a new
- * plan) derives everything at every call. NULL plan: nothing.
+ * derived from them (level counts, cell weights, the dense factor, and the
+ * block preconditioner when a call comes to make one within the budget the
+ * kept one was made within) instead of deriving it again. A call still takes
+ * every step that it would take without the plan, so the residuals are the
+ * same to the bit. 0 (a new plan) derives everything at every call. NULL
+ * plan: nothing.
  */
 void hdfe_coef_plan_weights_id(hdfe_coef_plan *plan, unsigned long long id);
 

@@ -1851,8 +1851,11 @@ typedef struct
     unsigned long long values_id, iterate_id, factor_id;
     const ST_double *values_w;
     ST_double weakest; /* of the dense factor */
-    hcm_blocks *blocks; /* the block preconditioner of the weights blocks_id */
+    /* the block preconditioner of the weights blocks_id, made within
+     * blocks_budget entries */
+    hcm_blocks *blocks;
     unsigned long long blocks_id;
+    size_t blocks_budget;
 } hcm_kept;
 
 static void hcm_kept_free(void *kept)
@@ -2994,11 +2997,20 @@ static ST_retcode hcm_dense_factor(hcm_context *X)
 
 /* The block preconditioner of X's weights, its factors holding at most
  * budget entries (SIZE_MAX: no limit), kept in the kept system when there is
- * one (for as long as its weights stand) */
+ * one (for as long as its weights stand). The kept system's own is taken
+ * over when it was made for these weights within this budget: the budget
+ * decides which effects get a factor and how each is made, so only then is
+ * it the one that this call would make. */
 static ST_retcode hcm_escalate(hcm_context *X, size_t budget)
 {
     ST_retcode rc = 0;
     hcm_kept *T = X->T;
+    if (T && T->blocks && T->values_id && T->blocks_id == T->values_id &&
+        T->blocks_budget == budget)
+    {
+        X->blocks = T->blocks;
+        return 0;
+    }
     hcm_blocks *P = hcm_blocks_build(T ? &T->M : &X->M, budget, &rc);
     if (!P)
         return rc;
@@ -3007,6 +3019,7 @@ static ST_retcode hcm_escalate(hcm_context *X, size_t budget)
         hcm_blocks_free(T->blocks);
         T->blocks = P;
         T->blocks_id = T->values_id;
+        T->blocks_budget = budget;
     }
     else
         X->own_blocks = 1;
@@ -3215,7 +3228,11 @@ static ST_retcode hcm_setup(hcm_context *X, const HDFE_State *S, hdfe_coef_plan 
             hcm_blocks_free(T->blocks);
             T->blocks = NULL;
         }
-        X->blocks = T->blocks;
+        /* kept blocks wait in T for the point at which a call without a
+         * plan would make them (hcm_escalate): the iteration must take the
+         * same steps before it turns to them, or the residuals would not
+         * be that call's to the bit */
+        X->blocks = NULL;
     }
     X->W.M = M;
     if (chosen == HDFE_COEF_PCG_LAP && !X->blocks && (rc = hcm_escalate(X, SIZE_MAX)))
