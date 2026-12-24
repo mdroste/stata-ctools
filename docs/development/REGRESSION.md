@@ -244,19 +244,39 @@ of rows, and two or more with `partial_out_columns()`.
 `S` is factored (dense Cholesky) when the kept effects have at most 1,000 levels
 in all and the factor costs less than the iteration is expected to. Otherwise
 conjugate gradients solve for up to 16 columns at once, preconditioned by the
-diagonal of `S`.
+diagonal of `S`. What an iteration works on depends on the effects:
+
+- **Two effects:** `S` written out as a sparse matrix over the kept effect's
+  levels, when it has at most 2.5 entries per cell of the two effects;
+  otherwise the cells themselves.
+- **Three or more, one kept effect large and the others small** (worker, firm
+  and year): the large effect alone, through the cells it shares with the
+  eliminated one. The small effects are eliminated by a dense factor
+  (`hdfe_coef_reduced.inc`, which states its limits).
+- **Three or more otherwise:** all kept effects, with `S` applied by a sweep
+  over the rows. A thread adds a chunk's terms to sums of its own; an effect
+  with 131,072 levels or more, or with 65,536 when its level changes from row
+  to row within a level of the eliminated effect (a county by year within a
+  worker), has its terms written to bins and added up block by block, which
+  keeps the additions in the cache.
 
 The diagonal is slow when the kept effects are poorly connected through the
 eliminated one, as when workers rarely change firm. The solver therefore predicts
-the iterations left from the rate of the last steps:
+the iterations left from the rate of the last steps, after 14 iterations and
+again after 60, and later each time the iterations since have about doubled:
 
-- **Two effects:** after 20 and 60 iterations, then each time the iterations
-  since have doubled. When more than 60 are left, it continues with an
-  approximate Cholesky factor of the graph Laplacian.
-- **Three or more:** once, after 20 iterations. With at most 1,000 kept levels it
-  makes the dense factor of `S` if that costs less than what is left. Otherwise,
-  when more than 60 are left, each large kept effect's block of `S` gets such an
-  approximate factor (block Jacobi).
+- **Two effects, and the large effect of the reduced system:** when more than
+  60 are left, it continues with an approximate Cholesky factor of the graph
+  Laplacian, made and solved by parts where the graph splits into them.
+- **Three or more on the rows:** with at most 1,000 kept levels it makes the
+  dense factor of `S` if that costs less than what is left. Otherwise, when
+  more than 40 are left, every kept effect whose graph is sparse gets such an
+  approximate factor of its block of `S` (block Jacobi). Those are the effects
+  that stay with a level of the eliminated one for long, whatever their number
+  of levels: a worker's firm, occupation, county or state.
+
+The rate can run low on these graphs, so the iterations left count as at least
+those already taken.
 
 A factor must cost less than the iterations it saves. An effect crossed at
 random fills in, so its factor is refused and the iteration goes on with the
