@@ -268,22 +268,51 @@ HDFE_SolveResult hdfe_coef_partial_out_plan(const HDFE_State *S, hdfe_coef_plan 
  * tolerance of 1e-11 where the heavier rows tie every firm
  * (tests/c/hdfe/hdfe_coef_composed.c).
  *
+ * Levels in doubt. A level of another effect that B and F, with the levels
+ * taken before it, explain but for light rows has a small pivot in the
+ * levels' system, and that pivot is the difference of sums known only to
+ * the tolerance of the indicators' solves (1e-8, or the call's when
+ * tighter). The factor therefore takes no pivot at or below a hundred
+ * times that tolerance, as a share of the level's weight. A level it leaves
+ * is settled on its own: its indicator, less the combination of the levels
+ * taken that the sums give, is projected off B and F as a column is,
+ * checked against those levels and projected again while they explain more
+ * of it than the indicators' tolerance allows. What is left is a vector off
+ * B, F and the levels taken whose weighted square is the pivot, in error by
+ * the square of the solves' error and not by the error itself. The level
+ * is held at zero when no more than 1e-15 of its weight is left (also when
+ * its indicator alone leaves no more off B and F, which needs no second
+ * projection), and is otherwise solved for through that vector, in the
+ * columns' first solve and in the check of the result alike.
+ *
+ * With benchmarks/benchmark_hdfe_coef.c (200,000 rows, three columns,
+ * tolerance 1e-8, method wide, against the double-double reference):
+ * design wfyt, weights 5, a year tied to the others by rows that weigh
+ * BENCH_TIE of its own, is solved to a weighted distance of 1.2e-8 for
+ * every tie from 1e-2 to 1e-13 (pivots 1e-3 to 1e-14), the tie rows within
+ * 8e-7 at 1e-6 and 2e-3 at 1e-13, where the iteration on the rows leaves
+ * them off by 0.4 from 1e-4 down; design wfyu with BENCH_TIE=1e-6, a year
+ * placed only once another is taken, to 8e-9; the six-effect design wfyocs
+ * under weights 6, where two of 131 levels have pivots of 4e-9 and 1e-14,
+ * to 3e-9 (6e-4 on the rows). Combinations that B and F explain to the
+ * last digit leave 3e-22 to 6e-20 of their weight and are held (designs
+ * wfyu with BENCH_TIE=0 and wfyn, weights 5 and 6).
+ *
  * What the composition does not solve. B and F keep what is said above of
- * two effects. A level of another effect that B and F explain but for rows
- * lighter than about 1e-6 of its weight (a hundred times the tolerance of
- * the indicators' solves, 1e-8 or the call's when tighter) has a pivot
- * that those solves' error may hide: it is held at zero, as a level that B
- * and F explain to the last digit rightly is, the check of the result does
- * not see it, and the rows that place it keep its coefficient. In design
- * wfyt of benchmark_hdfe_coef.c, a year tied to the others by rows that
- * weigh 3e-5 or more of its own is solved, every row to 5e-7, where the
- * iteration on the rows leaves 0.4 from 1e-4 down. With ties of 1e-5 and
- * less the year is held and the tie rows are off by 0.88, against 0.45 on
- * the rows; at 1e-5 that is a weighted distance of 8e-5, at 1e-6 of 3e-5,
- * both above the tolerance of 1e-8 and reported as converged (5e-5 and
- * 2e-5 on the rows). No tie need be constructed for it: in the six-effect
- * design wfyocs under weights 6, two of the 131 levels are held and the
- * weighted distance is 5e-5 (6e-4 on the rows).
+ * two effects. A level that keeps 1e-15 of its weight or less is held
+ * although rows place it: in wfyt with BENCH_TIE=1e-14 the tie rows are off
+ * by 0.88 (0.45 on the rows). Such a level moves a column by at most the
+ * root of that share, 3e-8, times what the level weighs in the column
+ * (1.2e-8 in all in that design, as with the year solved), which a
+ * tolerance below 1e-8 does not cover, and the call reports convergence.
+ * The vectors of the levels solved for in this way are held together, as
+ * many as a batch of indicators at most; with more of them, or when a
+ * second projection is still not within the indicators' tolerance after
+ * four solves, the call declines (below), and the iteration on the rows
+ * then answers with its own accuracy under such weights. A level in doubt
+ * costs one to four more solves of B and F: 1 ms of 13 for the year of
+ * wfyt, 2 of 14 for the one level of wfyu, 1.5 of 17 to 20 for the four of
+ * wfyn, 8 of 68 for the two of wfyocs.
  *
  * *declined is set and status 0 returned (the caller iterates on the rows)
  * where hdfe_coef_partial_out_plan() declines for another reason than the
@@ -295,11 +324,12 @@ HDFE_SolveResult hdfe_coef_partial_out_plan(const HDFE_State *S, hdfe_coef_plan 
  *     or, without the factor that their iteration turns to where it would
  *     take long, fewer than a quarter of the number of levels: the two are
  *     well connected under these weights, and the rows need about as few;
+ *   - levels in doubt could not be settled (above);
  *   - a solve of B and F ran out of iterations, or the check still failed
  *     after three further solves.
  * data is left as it is but in the last case, where a combination of the
- * effects has been taken from the columns: the iteration on the rows gives
- * the same projection from them. With weights that have a number
+ * effects may have been taken from the columns: the iteration on the rows
+ * gives the same projection from them. With weights that have a number
  * (hdfe_coef_plan_weights_id) the plan remembers the second case, and
  * declines at once.
  *
@@ -308,7 +338,8 @@ HDFE_SolveResult hdfe_coef_partial_out_plan(const HDFE_State *S, hdfe_coef_plan 
  * entry where the path writes S out itself; its scratch holds 8 bytes a
  * cell and column of a batch. The composition holds 8 bytes a row for
  * every indicator of a batch, up to sixteen of them within 256 MiB and four
- * at least, and a plan keeps that between its calls.
+ * at least, and as much again at most for the vectors of levels in doubt
+ * once a call has projected one; a plan keeps both between its calls.
  */
 HDFE_SolveResult hdfe_coef_partial_out_wide(const HDFE_State *S, hdfe_coef_plan *plan,
                                             ST_double *data, ST_int N, ST_int K, int *declined);

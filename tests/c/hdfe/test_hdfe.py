@@ -102,7 +102,9 @@ def test_hdfe_coef_composed_native(parallel):
     explains have known residuals whatever the weights: designs whose heavier rows tie every
     firm are solved at every row, with years that some firms hold among themselves, years
     without weight and years that are all some firms'; firms that few rows tie are solved in
-    the weighted norm. More levels than the composition takes, a slope, and workers who move
+    the weighted norm. A year that the firms explain but for rows 5e-7 as heavy as it is solved
+    at every row, through its own projected indicator, while one of two years that add up to
+    some firms' is held. More levels than the composition takes, a slope, and workers who move
     between any two firms are left to the iteration on the rows, to its bits, and a plan
     remembers the last of these for weights with a number. A caller's own limit on the levels
     sends a state to the rows at once or lets one above the module's limit be composed, with

@@ -1,7 +1,8 @@
 /* Three or more effects under weights of any range (hdfe_coef.c, "Three or
  * more effects under weights of any range"): the residuals against exact
  * ones, with levels of the other effects that the two solved together
- * explain, wholly or in part, and levels without weight; the states that are
+ * explain, wholly, in part or but for light rows, and levels without weight;
+ * the states that are
  * left to the rows, at once or after the first indicators, and what a plan
  * remembers of that; the bits of a call without a plan, of the solver's
  * entry and of a plan over changing weights; every allocation failure; Break
@@ -387,6 +388,79 @@ static void composed_designs(void)
          * the two effects */
         design_make(&d, 400, 64, 3, 8, weights, 3, 0, 5, 0);
         solved(&d, 2, 1e-11, 1e-10, 1e-7);
+        design_free(&d);
+    }
+}
+
+/*
+ * Levels in doubt. Of the two years that eight firms hold among themselves,
+ * the first is given rows at other firms that weigh `share` of it in all:
+ * the firms explain its indicator but for those rows, and with a share
+ * below a hundred times the tolerance of the indicators' solves the factor
+ * of the levels does not take it. The second is halved at random into two
+ * levels, whose indicators add up to those firms': each is placed within
+ * the firms, and the two together are explained to the last digit.
+ */
+#define DOUBT_YEARS 5
+static void doubtful_make(design *d, int weights, double share)
+{
+    const int firms = 64, years = DOUBT_YEARS, nested = 2;
+    design_make(d, 400, firms, 3, 8, weights, 3, years, nested, 0);
+    const int held = firms / 8, half = years + nested;
+    double level_weight = 0;
+    int ties = 0;
+    for (int i = 0; i < d->N; i++)
+    {
+        if (d->lv[2][i] == years)
+            level_weight += d->w[i];
+        else if (d->e[i] == 0.0 && d->lv[1][i] >= held && i % 8 == 0)
+            ties++;
+        if (d->e[i] == 0.0 && d->lv[2][i] == years + 1 && below(2) == 0)
+            d->lv[2][i] = half;
+    }
+    assert(level_weight > 0 && ties > 20);
+    for (int i = 0; i < d->N; i++)
+    {
+        if (d->e[i] == 0.0 && d->lv[1][i] >= held && i % 8 == 0)
+        {
+            d->lv[2][i] = years;
+            d->w[i] = share * level_weight / ties * (0.5 + uniform());
+        }
+    }
+    d->nlev[2] = half + 1;
+}
+
+/* The first year is solved for, through the vector of its own that the
+ * projection of its indicator leaves, and one of the halves is held: the
+ * weighted distance is 2e-10 to 8e-10 and every row within 4e-7 at this
+ * tolerance of 1e-8. A call that held the first year, as a pivot of 5e-7
+ * taken for the error of the sums would have it, leaves 5e-5 to 2e-4, the
+ * tie rows off by 0.7 to 1.2, and may not report that as converged. */
+static void doubtful_levels(void)
+{
+    for (int weights = 2; weights <= 4; weights++)
+    {
+        design d;
+        const int K = 3;
+        doubtful_make(&d, weights, 5e-7);
+        solved(&d, K, 1e-8, 1e-7, 1e-5);
+
+        double *X = columns_make(&d, K);
+        HDFE_State S;
+        state_open(&S, &d, K, 1e-8);
+        hdfe_coef_plan *plan = hdfe_coef_plan_create();
+        assert(plan);
+        int declined = 0;
+        const HDFE_SolveResult r = hdfe_coef_partial_out_wide(&S, plan, X, d.N, K, &declined);
+        assert(!r.status && !declined && r.converged);
+        const hc3_kept *T = composed_of(plan);
+        if (T->own != 1 || T->held != 1 || T->taken != DOUBT_YEARS)
+            fprintf(stderr, "weights %d: taken %d, own %d, held %d\n", weights, (int)T->taken,
+                    (int)T->own, (int)T->held);
+        assert(T->taken == DOUBT_YEARS && T->own == 1 && T->held == 1);
+        hdfe_coef_plan_free(plan);
+        state_close(&S);
+        free(X);
         design_free(&d);
     }
 }
@@ -832,6 +906,12 @@ static void failures(void)
     allocation_failures(&d, 2);
     cancellation(&d, 2);
     design_free(&d);
+    /* a year in doubt at both tolerances that is kept through its own
+     * vector, and one that is held after its indicator was projected again */
+    doubtful_make(&d, 2, 2e-10);
+    allocation_failures(&d, 3);
+    cancellation(&d, 3);
+    design_free(&d);
 }
 
 #ifdef _OPENMP
@@ -910,6 +990,7 @@ int main(void)
         omp_set_num_threads(threads);
 #endif
         composed_designs();
+        doubtful_levels();
         left_to_rows();
         caller_levels();
         plan_rounds();
