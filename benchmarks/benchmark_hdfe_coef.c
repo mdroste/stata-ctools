@@ -16,7 +16,8 @@
  *          cells to a level of the larger effect, whose pairs are counted
  *          before S is written out); three: wfy wfyh wfyc wfym wfyx rry fgy pyg trade
  *          u3 readme3 binrows occ occr wsy (wfyx: worker, firm and year with
- *          the share of moves from BENCH_MOVE and the years from BENCH_YEARS;
+ *          the share of moves from BENCH_MOVE, the years from BENCH_YEARS
+ *          and the rows per firm from BENCH_FIRMROWS;
  *          readme3: the README design with 20
  *          years in blocks; binrows: units of 64 rows and a random effect
  *          large enough for the bins; few kept levels: firms that meet three
@@ -423,14 +424,17 @@ static int design_make(design *P, const char *name, int N)
     }
     else if (!strcmp(name, "wfyx"))
     {
-        /* worker-firm-year with the share of moves and the number of years
-         * taken from the environment (BENCH_MOVE, default 0.75; BENCH_YEARS,
-         * default 20, at least 10): where the reduced system of
+        /* worker-firm-year with the share of moves, the number of years and
+         * the rows per firm taken from the environment (BENCH_MOVE, default
+         * 0.75; BENCH_YEARS, default 20, at least 10; BENCH_FIRMROWS, default
+         * 200, at least 2): where the reduced system of
          * hdfe_coef_reduced.inc stops paying */
         const char *pm = getenv("BENCH_MOVE"), *py = getenv("BENCH_YEARS");
+        const char *pf = getenv("BENCH_FIRMROWS");
         const double pmove = pm ? atof(pm) : 0.75;
         const int years = py && atoi(py) >= 10 ? atoi(py) : 20;
-        workers_firms(P, 10, firms, pmove, 20, 0.01, 0);
+        const int per = pf && atoi(pf) >= 2 ? atoi(pf) : 200;
+        workers_firms(P, 10, N / per > 1 ? N / per : 2, pmove, 20, 0.01, 0);
         int s = 0;
         for (int i = 0; i < N; i++)
         {

@@ -69,12 +69,17 @@
 #define HCR_SMALL_LEVELS 1000
 #endif
 /* Rows of the data per entry of S_Ls at least. Every iteration reads S_Ls
- * twice, 0.13 ns per entry: with 100 years (an entry per two rows) an
- * iteration takes 1.55 ms against 1.1 ms with 20, and the design 0.23 s
- * against 0.34 s on the rows; with 300 years S_Ls is 120 MB and its
- * products take three times as long as the cells. */
+ * twice, 0.13 ns per entry, where a sweep of the rows takes about a
+ * nanosecond a row: with two entries per row the reduced system is still
+ * two to three times as fast as the rows (wfyx with a move in ten rows, 10M
+ * rows, three columns, 12 threads: 20 rows per firm and 20 years, an entry
+ * per row, 0.62 s on the rows and 0.20 s reduced; 10 rows per firm, two
+ * entries per row, 0.86 s and 0.30 s; 2M rows: 0.106 and 0.044 s, 0.130 and
+ * 0.063 s). S_Ls then takes 16 bytes per row of the data. With four entries
+ * per row (5 rows per firm) it is 1.5 times as fast and takes 32 bytes per
+ * row: that is left to the rows. */
 #ifndef HCR_COUPLING_ROWS
-#define HCR_COUPLING_ROWS 2
+#define HCR_COUPLING_ROWS 0.5
 #endif
 /* Rows of the data per entry of S_ss at least: the two solves with its
  * factor per iteration are one thread's, 0.7 ns per entry and column (0.39 ms
