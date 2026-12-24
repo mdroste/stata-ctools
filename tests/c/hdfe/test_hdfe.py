@@ -64,6 +64,20 @@ def test_hdfe_coef_native(parallel):
 
 
 @PARALLEL
+def test_hdfe_coef_merged_native(parallel):
+    """Two effects whose Schur complement is written out, against the sweep over the cells.
+
+    Worker-firm designs of one to four cells per worker (repeated cells, rows in any order,
+    zero weights): the stored entries are symmetric to the bit, sum to the diagonal and give
+    the sweep of the cells; the residuals agree with the dense factor; a plan over changing
+    weights and the two-step call give the bits of the one-shot call; every allocation fails
+    in turn without a leak; and, with OpenMP, designs large enough for every parallel loop
+    give the same bits on one thread and on four.
+    """
+    run_program('ctools-hdfe-coef-merged-', 'hdfe_coef_merged', parallel, timeout=240)
+
+
+@PARALLEL
 def test_hdfe_slopes_native(parallel):
     """The projection on effects with heterogeneous slopes, against its definition.
 

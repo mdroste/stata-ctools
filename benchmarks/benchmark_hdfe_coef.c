@@ -11,8 +11,10 @@
  *                       <weights> <methods> [maxiter]
  *
  * design   one effect: one onefirm onefew (rows grouped by it) onecyc onernd;
- *          two: readme fy panel wy rr sparse akmchain akmrand akmreg akmhard
- *          akmsmall school; three: wfy wfyh wfyc wfym wfyx rry fgy pyg trade
+ *          two: readme fy panel wy rr sparse sparse5 akmchain akmrand akmreg
+ *          akmhard akmsmall school school6 (sparse5, school6: five and six
+ *          cells to a level of the larger effect, whose pairs are counted
+ *          before S is written out); three: wfy wfyh wfyc wfym wfyx rry fgy pyg trade
  *          u3 readme3 binrows occ occr wsy (wfyx: worker, firm and year with
  *          the share of moves from BENCH_MOVE and the years from BENCH_YEARS;
  *          readme3: the README design with 20
@@ -299,6 +301,15 @@ static int design_make(design *P, const char *name, int N)
             b[i] = below(N / 3);
         }
     }
+    else if (!strcmp(name, "sparse5"))
+    {
+        /* three rows to a level of one effect, five to a level of the other */
+        for (int i = 0; i < N; i++)
+        {
+            a[i] = below(N / 5);
+            b[i] = below(N / 3);
+        }
+    }
     else if (!strcmp(name, "akmchain"))
         workers_firms(P, 10, firms, 0.15, 1, 0.0, 1);
     else if (!strcmp(name, "akmrand"))
@@ -309,17 +320,18 @@ static int design_make(design *P, const char *name, int N)
         workers_firms(P, 10, firms, 0.05, 20, 0.01, 0);
     else if (!strcmp(name, "akmsmall"))
         workers_firms(P, 10, N / 20 > 1 ? N / 20 : 2, 0.10, 50, 0.02, 0);
-    else if (!strcmp(name, "school"))
+    else if (!strcmp(name, "school") || !strcmp(name, "school6"))
     {
-        /* students with three rows, teachers in schools of 30 */
+        /* students with three rows (school6: six), teachers in schools of 30 */
+        const int rows = name[6] ? 6 : 3;
         const int nt = N / 60 > 30 ? N / 60 : 30;
         int school = 0;
         for (int i = 0; i < N; i++)
         {
-            if (i % 3 == 0)
+            if (i % rows == 0)
                 school = below(nt / 30);
             const int s = uniform() < 0.02 ? below(nt / 30) : school;
-            a[i] = i / 3;
+            a[i] = i / rows;
             b[i] = clamp(s * 30 + below(30), 0, nt - 1);
         }
     }

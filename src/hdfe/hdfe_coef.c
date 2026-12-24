@@ -55,6 +55,11 @@ void hc2_system_free(hc2_system *M)
     free(M->cptr);
     free(M->crow);
     free(M->cval);
+    free(M->sptr);
+    free(M->scol);
+    free(M->sval);
+    free(M->sdiag);
+    free(M->sblk);
 }
 
 /* ========================================================================
@@ -207,6 +212,96 @@ HDFE_COEF_KERNEL void hc2_cols_gather(const hc2_system *M, ST_int j0, ST_int j1,
     }
 }
 
+/* S written out: q[j] = diag[j] p[j] - sum over the entries of level j of
+ * sval p[scol], for the levels j0..j1-1; a level's entries in stored order.
+ * With M->sdiag_sweep the diagonal is M->sdiag, the sum of those sval. */
+HDFE_COEF_KERNEL void hc2_merged_gather(const hc2_system *M, ST_int j0, ST_int j1,
+                                        const ST_double *RESTRICT p, ST_double *RESTRICT q,
+                                        const int K)
+{
+    const ST_int *RESTRICT sptr = M->sptr, *RESTRICT scol = M->scol;
+    const ST_double *RESTRICT sval = M->sval;
+    const ST_double *RESTRICT diag = M->sdiag_sweep ? M->sdiag : M->diag;
+    ST_double s[HDFE_COEF_KMAX];
+    for (ST_int j = j0; j < j1; j++)
+    {
+        for (int k = 0; k < K; k++)
+            s[k] = 0.0;
+        for (ST_int e = sptr[j]; e < sptr[j + 1]; e++)
+        {
+            const ST_double *pi = p + (size_t)scol[e] * K;
+            const ST_double v = sval[e];
+            for (int k = 0; k < K; k++)
+                s[k] += v * pi[k];
+        }
+        const ST_double dj = diag[j];
+        const ST_double *pj = p + (size_t)j * K;
+        ST_double *qj = q + (size_t)j * K;
+        for (int k = 0; k < K; k++)
+            qj[k] = dj * pj[k] - s[k];
+    }
+}
+
+/* hc2_merged_gather() and acc[k] += p[j,k] q[j,k], the levels in order */
+HDFE_COEF_KERNEL void hc2_merged_gather_dot(const hc2_system *M, ST_int j0, ST_int j1,
+                                            const ST_double *RESTRICT p, ST_double *RESTRICT q,
+                                            ST_double *RESTRICT sums, const int K)
+{
+    const ST_int *RESTRICT sptr = M->sptr, *RESTRICT scol = M->scol;
+    const ST_double *RESTRICT sval = M->sval;
+    const ST_double *RESTRICT diag = M->sdiag_sweep ? M->sdiag : M->diag;
+    ST_double s[HDFE_COEF_KMAX], acc[HDFE_COEF_KMAX];
+    for (int k = 0; k < K; k++)
+        acc[k] = 0.0;
+    for (ST_int j = j0; j < j1; j++)
+    {
+        for (int k = 0; k < K; k++)
+            s[k] = 0.0;
+        for (ST_int e = sptr[j]; e < sptr[j + 1]; e++)
+        {
+            const ST_double *pi = p + (size_t)scol[e] * K;
+            const ST_double v = sval[e];
+            for (int k = 0; k < K; k++)
+                s[k] += v * pi[k];
+        }
+        const ST_double dj = diag[j];
+        const ST_double *pj = p + (size_t)j * K;
+        ST_double *qj = q + (size_t)j * K;
+        for (int k = 0; k < K; k++)
+        {
+            const ST_double v = dj * pj[k] - s[k];
+            qj[k] = v;
+            acc[k] += pj[k] * v;
+        }
+    }
+    for (int k = 0; k < K; k++)
+        sums[k] = acc[k];
+}
+
+/* Levels of S from which the sweep of S written out also takes the products
+ * of the iteration (hdfe_coef_pcg_problem.apply_dot): its blocks are then
+ * the iteration's, of HDFE_COEF_PCG_BLOCK levels, and below this there are
+ * too few of them to share out */
+#define HC2_MERGED_DOT_LEVELS (16 * HDFE_COEF_PCG_BLOCK)
+
+/* q = S p with S written out, and the blocks' sums of p'q */
+static void hc2_apply_dot(void *ctx, const ST_double *p, ST_double *q, ST_double *part)
+{
+    const hc2_sweep *W = (const hc2_sweep *)ctx;
+    const hc2_system *M = W->M;
+    const int K = W->K;
+    const ST_int nS = M->nS;
+    const ST_int nblk = (nS + HDFE_COEF_PCG_BLOCK - 1) / HDFE_COEF_PCG_BLOCK;
+#pragma omp parallel for schedule(dynamic, 1)
+    for (ST_int blk = 0; blk < nblk; blk++)
+    {
+        const ST_int j0 = blk * HDFE_COEF_PCG_BLOCK;
+        const ST_int j1 = nS - j0 > HDFE_COEF_PCG_BLOCK ? j0 + HDFE_COEF_PCG_BLOCK : nS;
+        HDFE_COEF_K_DISPATCH(
+            K, hc2_merged_gather_dot(M, j0, j1, p, q, part + (size_t)blk * (size_t)K, KK))
+    }
+}
+
 /* q = S p (both nS x K) */
 void hc2_apply(void *ctx, const ST_double *p, ST_double *q)
 {
@@ -214,6 +309,19 @@ void hc2_apply(void *ctx, const ST_double *p, ST_double *q)
     const hc2_system *M = W->M;
     const int K = W->K;
     const ST_int nS = M->nS, nB = M->nB;
+    if (M->merged)
+    {
+        const int nsblk = M->nsblk;
+        const ST_int *sblk = M->sblk;
+        const int mpar =
+            ((size_t)M->sptr[nS] + (size_t)nS) * (size_t)K > HDFE_COEF_PARALLEL_MIN && nsblk > 1;
+#pragma omp parallel for schedule(dynamic, 1) if (mpar)
+        for (int c = 0; c < nsblk; c++)
+        {
+            HDFE_COEF_K_DISPATCH(K, hc2_merged_gather(M, sblk[c], sblk[c + 1], p, q, KK))
+        }
+        return;
+    }
     const int par = (size_t)M->nnz_act * (size_t)K > HDFE_COEF_PARALLEL_MIN;
     if (!M->twopass)
     {
@@ -262,10 +370,11 @@ void hc2_apply(void *ctx, const ST_double *p, ST_double *q)
  * Building the system
  * ======================================================================== */
 
-/* Cells grouped by level of S, for the two-pass sweep: where they go. With
- * weights, *dest_out receives the position of each cell in that order (NULL
- * when they arrive in it) for hc2_by_column_values(); the caller frees it. */
-static ST_retcode hc2_by_column(hc2_system *M, int weighted, ST_int **dest_out)
+/* Cells grouped by level of S (rows of B ascending within a level), for the
+ * two-pass sweep and for writing S out: where they go. *dest_out receives
+ * the position of each cell in that order (NULL when they arrive in it), for
+ * hc2_by_column_values(); the caller frees it. */
+static ST_retcode hc2_by_column(hc2_system *M, ST_int **dest_out)
 {
     const hdfe_crosstab *C = &M->C;
     const ST_int nnz = C->nnz, nB = M->nB;
@@ -277,8 +386,7 @@ static ST_retcode hc2_by_column(hc2_system *M, int weighted, ST_int **dest_out)
     if (rc)
         return rc;
     M->crow = (ST_int *)malloc((size_t)nnz * sizeof(ST_int));
-    M->cval = weighted ? (ST_double *)malloc((size_t)nnz * sizeof(ST_double)) : NULL;
-    if (!M->crow || (weighted && !M->cval))
+    if (!M->crow)
     {
         free(dest);
         return 920;
@@ -290,10 +398,7 @@ static ST_retcode hc2_by_column(hc2_system *M, int weighted, ST_int **dest_out)
         for (ST_int e = C->rowptr[f]; e < C->rowptr[f + 1]; e++)
             crow[dest ? dest[e] : e] = f;
     }
-    if (weighted)
-        *dest_out = dest;
-    else
-        free(dest);
+    *dest_out = dest;
     return 0;
 }
 
@@ -307,6 +412,441 @@ static void hc2_by_column_values(hc2_system *M, const ST_int *dest)
 #pragma omp parallel for schedule(static) if (nnz > HDFE_COEF_PARALLEL_MIN)
     for (ST_int e = 0; e < nnz; e++)
         cval[dest ? dest[e] : e] = val[e];
+}
+
+/* ========================================================================
+ * S written out
+ *
+ * A row of B with the cells (j1 .. jc) of weights (v1 .. vc) and 1 / n its
+ * invB takes vx vy / n from the entry (jx, jy) of S for every pair of its
+ * cells. Summed over the rows of B, those are the entries of S off its
+ * diagonal: each is stored once per level, however many rows of B link the
+ * two levels, and the sweep is one gather per stored entry from the vector
+ * itself (nothing of the size of B is read or written).
+ *
+ * Level j owns its entries: the cells of column j, rows of B ascending,
+ * and for each of them the other cells of that row in their order. A level
+ * met for the first time opens an entry (so the entries of j are in the
+ * order their levels first appear) and every later meeting adds to it, in
+ * that same order. Nothing depends on the threads: a level is one thread's
+ * work from start to end. Every stored value is a sum of products of
+ * weights, none negative: nothing is subtracted in it, and the entries
+ * (j, i) and (i, j) are the same bits.
+ * ======================================================================== */
+
+/* S is written out when the pairs of cells of the rows of B, counted both
+ * ways (as many entries at most), are at most HC2_MERGED_KEEP times the
+ * cells of those rows. Up to HC2_MERGED_PAIRS times, it is written out when
+ * the pairs merge into that few entries (teachers of a school shared by
+ * hundreds of students), which a sixteenth of the levels is asked first.
+ *
+ * An entry costs one gather from a vector of the kept effect; a cell costs
+ * the sweeps two (and the two-pass sweep a vector of the eliminated effect).
+ * At 10M rows, 3 columns, 12 threads (benchmarks/benchmark_hdfe_coef.c): with
+ * 0.6 to 0.7 entries per cell (akmreg, school, school6) an iteration takes a
+ * fifth to a seventh of the time, with 2.3 (sparse: two and three rows to a
+ * level, at random) three quarters; writing S out costs what five to eight
+ * of the sweeps it replaces did, the cells by column included. With 3.2
+ * entries per cell (sparse5) the sweeps are no cheaper, and counting all the
+ * entries to find that out cost 7% of the projection: hence the sample.
+ *
+ * Kept, S takes 12 bytes an entry, at most 30 a row of the data; while it is
+ * built, 16 more an entry in the threads' blocks. */
+#ifndef HC2_MERGED_KEEP
+#define HC2_MERGED_KEEP 2.5
+#endif
+#ifndef HC2_MERGED_PAIRS
+#define HC2_MERGED_PAIRS 6.0
+#endif
+/* The levels asked: the first HC2_MERGED_SAMPLE_LEVELS of every
+ * HC2_MERGED_SAMPLE_EVERY */
+#define HC2_MERGED_SAMPLE_EVERY 256
+#define HC2_MERGED_SAMPLE_LEVELS 16
+/* S is written out for more kept levels than this (the dense path's limit:
+ * below it the automatic method may factor S, which works on the cells) */
+#ifndef HC2_MERGED_MIN_LEVELS
+#define HC2_MERGED_MIN_LEVELS HDFE_COEF_DENSE_MAX
+#endif
+/* Levels of S per stretch of the loops that build it */
+#define HC2_MERGED_STRETCH 256
+/* Entries and levels of S per block of the sweep */
+#define HC2_MERGED_BLOCK 4096
+/* The threads' arrays over the levels of S may use this much memory together
+ * while S is built */
+#define HC2_MERGED_SCRATCH_BYTES ((size_t)256 << 20)
+/* Entries of a block that a thread writes levels into, one after the other */
+#define HC2_MERGED_ARENA 65536
+
+/* Threads that may each hold an array over the levels of S, `each` bytes a level */
+static int hc2_merged_threads(ST_int nS, size_t each)
+{
+    int t = hdfe_coef_threads();
+    while (t > 1 && (size_t)nS * each * (size_t)t > HC2_MERGED_SCRATCH_BYTES)
+        t--;
+    return t;
+}
+
+/* The number of the calling thread in its team */
+static inline int hc2_merged_thread(void)
+{
+#ifdef _OPENMP
+    return omp_get_thread_num();
+#else
+    return 0;
+#endif
+}
+
+/* 1 / n of row f of B and the weight of its cell of level j, from its cells
+ * x0..x1-1: n added up as hc2_system_values() adds it, so *ib is M->invB[f]
+ * to the bit before that is set */
+HDFE_COEF_KERNEL void hc2_merged_row(const ST_int *RESTRICT col, const ST_double *RESTRICT val,
+                                     ST_int x0, ST_int x1, ST_int j, ST_double *ib, ST_double *vj)
+{
+    if (!val)
+    {
+        *vj = 1.0;
+        *ib = 1.0 / (ST_double)(x1 - x0);
+        return;
+    }
+    ST_double total = 0.0, mine = 0.0;
+    for (ST_int x = x0; x < x1; x++)
+    {
+        total += val[x];
+        mine = col[x] - 1 == j ? val[x] : mine;
+    }
+    *vj = mine;
+    *ib = total > 0.0 ? 1.0 / total : 0.0;
+}
+
+/* An entry while S is written out, and what a level of S was last met for:
+ * the level it was met for (the low half) and the place of the entry (the
+ * high half), in one word */
+typedef struct
+{
+    ST_double val;
+    ST_int col;
+} hc2_entry;
+#define HC2_MARK(tag, slot) (((uint64_t)(uint32_t)(slot) << 32) | (uint64_t)(uint32_t)(tag))
+
+/* The levels other than j that the rows of B of level j's cells meet: their
+ * number. tag marks level j (no other level's, and not a mark's starting
+ * value). With out != NULL the entries are written there in the order their
+ * levels first appear, with their values when valued. */
+HDFE_COEF_KERNEL ST_int hc2_merged_level(const hc2_system *M, ST_int j, uint64_t *RESTRICT mark,
+                                         const uint32_t tag, hc2_entry *RESTRICT out,
+                                         const int valued, const int weighted)
+{
+    const ST_int *RESTRICT rowptr = M->C.rowptr, *RESTRICT col = M->C.col;
+    const ST_double *RESTRICT val = weighted ? M->C.val : NULL;
+    const ST_int *RESTRICT cptr = M->cptr, *RESTRICT crow = M->crow;
+    ST_int n = 0;
+    for (ST_int e = cptr[j]; e < cptr[j + 1]; e++)
+    {
+        const ST_int f = crow[e], x0 = rowptr[f], x1 = rowptr[f + 1];
+        if (x1 - x0 < 2)
+            continue;
+        ST_double ib = 0.0, vj = 0.0;
+        if (valued)
+            hc2_merged_row(col, val, x0, x1, j, &ib, &vj);
+        for (ST_int x = x0; x < x1; x++)
+        {
+            const ST_int i = col[x] - 1;
+            if (i == j)
+                continue;
+            const uint64_t was = mark[i];
+            const int fresh = (uint32_t)was != tag;
+            const ST_int at = fresh ? n : (ST_int)(uint32_t)(was >> 32);
+            mark[i] = HC2_MARK(tag, at);
+            n += fresh;
+            if (!out)
+                continue;
+            out[at].col = i;
+            if (valued)
+            {
+                const ST_double add = val ? val[x] * vj * ib : ib;
+                out[at].val = (fresh ? 0.0 : out[at].val) + add;
+            }
+        }
+    }
+    return n;
+}
+
+/* The values of the entries of level j, already listed: every pair of cells'
+ * vx vy / n added in the order of hc2_merged_level(). pos (nS) is scratch of
+ * the calling thread. */
+HDFE_COEF_KERNEL void hc2_merged_level_values(const hc2_system *M, ST_int j, ST_int *RESTRICT pos)
+{
+    const ST_int *RESTRICT rowptr = M->C.rowptr, *RESTRICT col = M->C.col;
+    const ST_double *RESTRICT val = M->C.val;
+    const ST_int *RESTRICT cptr = M->cptr, *RESTRICT crow = M->crow;
+    const ST_int *RESTRICT scol = M->scol;
+    ST_double *RESTRICT sval = M->sval;
+    for (ST_int e = M->sptr[j]; e < M->sptr[j + 1]; e++)
+    {
+        pos[scol[e]] = e;
+        sval[e] = 0.0;
+    }
+    for (ST_int e = cptr[j]; e < cptr[j + 1]; e++)
+    {
+        const ST_int f = crow[e], x0 = rowptr[f], x1 = rowptr[f + 1];
+        if (x1 - x0 < 2)
+            continue;
+        ST_double ib, vj;
+        hc2_merged_row(col, val, x0, x1, j, &ib, &vj);
+        for (ST_int x = x0; x < x1; x++)
+        {
+            const ST_int i = col[x] - 1;
+            if (i != j)
+                sval[pos[i]] += val ? val[x] * vj * ib : ib;
+        }
+    }
+}
+
+/* sdiag[j] = the sum of level j's stored values, in stored order */
+HDFE_COEF_KERNEL void hc2_merged_level_sum(const hc2_system *M, ST_int j)
+{
+    ST_double total = 0.0;
+    for (ST_int e = M->sptr[j]; e < M->sptr[j + 1]; e++)
+        total += M->sval[e];
+    M->sdiag[j] = total;
+}
+
+/* A thread's entries while S is written out: blocks, the newest first, each
+ * a header and then its entries */
+typedef union hc2_block
+{
+    union hc2_block *next;
+    hc2_entry align_; /* the entries that follow are aligned as this one */
+} hc2_block;
+typedef struct
+{
+    hc2_block *blocks;
+    hc2_entry *at; /* where the next level's entries go */
+    ST_int left;   /* entries the newest block still takes */
+    char pad_[HDFE_COEF_PAD * sizeof(ST_double)];
+} hc2_arena;
+
+/* Room for n more entries in a row: 0 when memory runs out */
+static int hc2_arena_room(hc2_arena *a, ST_int n)
+{
+    if (n <= a->left)
+        return 1;
+    const ST_int cap = n > HC2_MERGED_ARENA ? n : HC2_MERGED_ARENA;
+    hc2_block *b = (hc2_block *)malloc(sizeof(hc2_block) + (size_t)cap * sizeof(hc2_entry));
+    if (!b)
+        return 0;
+    b->next = a->blocks;
+    a->blocks = b;
+    a->at = (hc2_entry *)(b + 1);
+    a->left = cap;
+    return 1;
+}
+
+/*
+ * The entries of S off its diagonal, from the cells by column (M->cptr,
+ * M->crow); with valued, their values from the cell weights (M->C.val, the
+ * weights hc2_system_values() will be given). M->merged is set when S is
+ * kept: it is given up (nothing of it stays allocated, 0 is returned) when
+ * it has more than `most` entries. `pairs` is the number of pairs of cells
+ * of the rows of B, both ways: with no more of them than `most` there cannot
+ * be too many entries, and otherwise the sampled levels say first whether
+ * the pairs merge into few enough (if they mislead, S is given up once it
+ * is listed). Returns 0 or 920.
+ *
+ * One pass lists a level's entries, in a block of the thread that works on
+ * it (a level's entries are at most the other cells of its rows of B, which
+ * the pass counts first: that also brings those rows into the cache); the
+ * levels' entries are then copied to their places.
+ */
+static ST_retcode hc2_merged_build(hc2_system *M, long long pairs, long long most, int valued)
+{
+    const ST_int nS = M->nS, nnz = M->C.nnz;
+    const ST_int *rowptr = M->C.rowptr, *cptr = M->cptr, *crow = M->crow;
+    const int weighted = valued && M->C.val != NULL;
+    const int tuse = nnz > HDFE_COEF_PARALLEL_MIN ? hc2_merged_threads(nS, sizeof(uint64_t)) : 1;
+    ST_retcode rc = 0;
+    long long total = 0;
+    int failed = 0;
+    ST_int *sptr = (ST_int *)malloc(((size_t)nS + 1) * sizeof(ST_int));
+    hc2_entry **where = NULL;
+    hc2_arena *arena = NULL;
+    if (!sptr)
+    {
+        rc = 920;
+        goto done;
+    }
+
+    /* every thread marks the levels in an array of its own */
+    if (pairs > most)
+    {
+        /* entries and pairs of the sampled levels */
+        long long seen = 0, of = 0;
+        const ST_int nsample = (nS - 1) / HC2_MERGED_SAMPLE_EVERY + 1;
+#pragma omp parallel num_threads(tuse) reduction(+ : seen, of) reduction(| : failed) if (tuse > 1)
+        {
+            uint64_t *mark = (uint64_t *)malloc((size_t)nS * sizeof(uint64_t));
+            if (!mark)
+                failed = 1;
+            else
+                memset(mark, 0xFF, (size_t)nS * sizeof(uint64_t));
+#pragma omp for schedule(dynamic, 16)
+            for (ST_int s = 0; s < nsample; s++)
+            {
+                const ST_int j0 = s * HC2_MERGED_SAMPLE_EVERY;
+                const ST_int j1 = nS - j0 > HC2_MERGED_SAMPLE_LEVELS ? j0 + HC2_MERGED_SAMPLE_LEVELS : nS;
+                for (ST_int j = j0; mark && j < j1; j++)
+                {
+                    seen += hc2_merged_level(M, j, mark, (uint32_t)j, NULL, 0, 0);
+                    for (ST_int e = cptr[j]; e < cptr[j + 1]; e++)
+                        of += rowptr[crow[e] + 1] - rowptr[crow[e]] - 1;
+                }
+            }
+            free(mark);
+        }
+        if (failed)
+        {
+            rc = 920;
+            goto done;
+        }
+        /* as many entries a pair in every level as in the sampled ones: too many? */
+        if ((ST_double)seen * (ST_double)pairs > (ST_double)most * (ST_double)of)
+            goto done;
+    }
+
+    where = (hc2_entry **)malloc((size_t)nS * sizeof(*where));
+    arena = (hc2_arena *)calloc((size_t)tuse, sizeof(*arena));
+    if (!where || !arena)
+    {
+        rc = 920;
+        goto done;
+    }
+#pragma omp parallel num_threads(tuse) reduction(+ : total) reduction(| : failed) if (tuse > 1)
+    {
+        hc2_arena *a = &arena[hc2_merged_thread()];
+        uint64_t *mark = (uint64_t *)malloc((size_t)nS * sizeof(uint64_t));
+        if (!mark)
+            failed = 1;
+        else
+            memset(mark, 0xFF, (size_t)nS * sizeof(uint64_t));
+#pragma omp for schedule(dynamic, HC2_MERGED_STRETCH)
+        for (ST_int j = 0; j < nS; j++)
+        {
+            if (failed)
+                continue;
+            long long bound = 0;
+            for (ST_int e = cptr[j]; e < cptr[j + 1]; e++)
+            {
+                if (e + HDFE_COEF_PREFETCH < nnz)
+                    HDFE_COEF_PREFETCH_READ(rowptr + crow[e + HDFE_COEF_PREFETCH]);
+                const ST_int x0 = rowptr[crow[e]];
+                HDFE_COEF_PREFETCH_READ(M->C.col + x0);
+                if (weighted)
+                    HDFE_COEF_PREFETCH_READ(M->C.val + x0);
+                bound += rowptr[crow[e] + 1] - x0 - 1;
+            }
+            if (bound > nS - 1)
+                bound = nS - 1;
+            if (!hc2_arena_room(a, (ST_int)bound))
+            {
+                failed = 1;
+                continue;
+            }
+            const ST_int n = weighted ? hc2_merged_level(M, j, mark, (uint32_t)j, a->at, valued, 1)
+                                      : hc2_merged_level(M, j, mark, (uint32_t)j, a->at, valued, 0);
+            where[j] = a->at;
+            sptr[j + 1] = n;
+            if (n > 0)
+            {
+                a->at += n;
+                a->left -= n;
+            }
+            total += n;
+        }
+        free(mark);
+    }
+    if (failed || total > most || total > 2147483647LL)
+    {
+        rc = failed ? 920 : 0;
+        goto done;
+    }
+    sptr[0] = 0;
+    for (ST_int j = 0; j < nS; j++)
+        sptr[j + 1] += sptr[j];
+    M->scol = (ST_int *)malloc((size_t)(total > 0 ? total : 1) * sizeof(ST_int));
+    M->sval = (ST_double *)malloc((size_t)(total > 0 ? total : 1) * sizeof(ST_double));
+    M->sdiag = (ST_double *)malloc((size_t)nS * sizeof(ST_double));
+    int nsblk = (int)((total + nS) / HC2_MERGED_BLOCK);
+    if (nsblk < 1)
+        nsblk = 1;
+    M->nsblk = nsblk;
+    M->sblk = hdfe_coef_chunks(sptr, NULL, nS, nsblk);
+    if (!M->scol || !M->sval || !M->sdiag || !M->sblk)
+    {
+        rc = 920;
+        goto done;
+    }
+    M->sptr = sptr;
+    sptr = NULL;
+    {
+        ST_int *RESTRICT scol = M->scol;
+        ST_double *RESTRICT sval = M->sval;
+        const ST_int *RESTRICT ptr = M->sptr;
+#pragma omp parallel for schedule(dynamic, HC2_MERGED_STRETCH) if (tuse > 1)
+        for (ST_int j = 0; j < nS; j++)
+        {
+            const hc2_entry *RESTRICT from = where[j];
+            const ST_int s0 = ptr[j], n = ptr[j + 1] - s0;
+            for (ST_int x = 0; x < n; x++)
+                scol[s0 + x] = from[x].col;
+            if (valued)
+            {
+                for (ST_int x = 0; x < n; x++)
+                    sval[s0 + x] = from[x].val;
+                hc2_merged_level_sum(M, j);
+            }
+        }
+    }
+    M->merged = 1;
+    M->svalued = valued;
+
+done:
+    for (int t = 0; arena && t < tuse; t++)
+    {
+        while (arena[t].blocks)
+        {
+            hc2_block *b = arena[t].blocks;
+            arena[t].blocks = b->next;
+            free(b);
+        }
+    }
+    free(arena);
+    free(where);
+    free(sptr);
+    return rc;
+}
+
+/* The values of the entries, and their sums, from the cell weights. Returns
+ * 0 or 920. */
+static ST_retcode hc2_merged_values(hc2_system *M)
+{
+    const ST_int nS = M->nS;
+    const int tuse = M->C.nnz > HDFE_COEF_PARALLEL_MIN ? hc2_merged_threads(nS, sizeof(ST_int)) : 1;
+    /* every level writes the positions it reads: no starting values */
+    ST_int *slots = (ST_int *)malloc((size_t)tuse * (size_t)nS * sizeof(ST_int));
+    if (!slots)
+        return 920;
+#pragma omp parallel num_threads(tuse) if (tuse > 1)
+    {
+        ST_int *pos = slots + (size_t)hc2_merged_thread() * (size_t)nS;
+#pragma omp for schedule(dynamic, HC2_MERGED_STRETCH)
+        for (ST_int j = 0; j < nS; j++)
+        {
+            hc2_merged_level_values(M, j, pos);
+            hc2_merged_level_sum(M, j);
+        }
+    }
+    free(slots);
+    return 0;
 }
 
 /* The effect that is eliminated (the one with more levels) and the one kept */
@@ -324,8 +864,10 @@ static void hc2_system_open(hc2_system *M, const HDFE_State *S)
 
 /* What the cells of M->C decide whatever their weights: the storage of the
  * weights' part, the rows of B that link levels, the plan of the sweeps.
- * weighted: the cells will carry weights. *cdest is hc2_by_column()'s. */
-static ST_retcode hc2_system_structure(hc2_system *M, int allow_twopass, int weighted,
+ * weighted: the cells will carry weights; kept: they do not carry them yet
+ * (a plan's structure, whose weights come with every call). *cdest is
+ * hc2_by_column()'s. */
+static ST_retcode hc2_system_structure(hc2_system *M, int allow_twopass, int weighted, int kept,
                                        ST_int **cdest)
 {
     const ST_int N = M->N, nB = M->nB, nS = M->nS;
@@ -342,6 +884,7 @@ static ST_retcode hc2_system_structure(hc2_system *M, int allow_twopass, int wei
         return 920;
 
     ST_int nact = 0, nnz_act = 0;
+    long long pairs = 0; /* of cells in a row of B, both ways */
     for (ST_int f = 0; f < nB; f++)
     {
         const ST_int cells = rowptr[f + 1] - rowptr[f];
@@ -349,6 +892,7 @@ static ST_retcode hc2_system_structure(hc2_system *M, int allow_twopass, int wei
         {
             M->act[nact++] = f;
             nnz_act += cells;
+            pairs += (long long)cells * (cells - 1);
         }
     }
     M->nact = nact;
@@ -382,9 +926,50 @@ static ST_retcode hc2_system_structure(hc2_system *M, int allow_twopass, int wei
     M->D.off[0] = 0;
     M->D.off[1] = nS;
     M->D.invB = M->invB;
-    if (M->twopass)
-        return hc2_by_column(M, weighted, cdest);
-    return 0;
+
+    /* S written out, when the pairs of cells are few enough to list (stars
+     * of two to four cells: workers and their firms, students and their
+     * teachers) and merge into few enough entries. The dense path keeps the
+     * cells (allow_twopass is 0 for it, and the automatic method takes it
+     * only up to HDFE_COEF_DENSE_MAX levels). */
+    const int candidate = allow_twopass && nS > HC2_MERGED_MIN_LEVELS && nact > 0 &&
+                          (ST_double)pairs <= HC2_MERGED_PAIRS * (ST_double)nnz_act &&
+                          pairs <= 2147483647LL;
+    if (!M->twopass && !candidate)
+        return 0;
+    ST_int *dest = NULL;
+    HDFE_TRACE_T0();
+    ST_retcode rc = hc2_by_column(M, &dest);
+    HDFE_TRACE("hc2 cells by column");
+    if (!rc && candidate)
+    {
+        const long long most = (long long)(HC2_MERGED_KEEP * (ST_double)nnz_act);
+        rc = hc2_merged_build(M, pairs, most, !kept);
+        HDFE_TRACE("hc2 merged: pairs=%lld kept=%d entries=%d", pairs, M->merged,
+                   M->merged ? (int)M->sptr[nS] : 0);
+    }
+    if (!rc && M->merged)
+        M->twopass = 0;
+    else if (!rc && M->twopass)
+    {
+        if (weighted)
+        {
+            M->cval = (ST_double *)malloc((size_t)C->nnz * sizeof(ST_double));
+            if (!M->cval)
+                rc = 920;
+            *cdest = dest;
+            dest = NULL;
+        }
+    }
+    else if (!rc)
+    {
+        /* the fused sweep after all */
+        free(M->cptr);
+        free(M->crow);
+        M->cptr = M->crow = NULL;
+    }
+    free(dest);
+    return rc;
 }
 
 /* What follows the weights, from the cell weights M->C.val (NULL: every cell
@@ -469,6 +1054,13 @@ static ST_retcode hc2_system_values(hc2_system *M, const ST_double *w, const ST_
     }
     if (M->twopass && M->cval)
         hc2_by_column_values(M, cdest);
+    if (M->merged && !M->svalued)
+    {
+        HDFE_TRACE_T0();
+        const ST_retcode rc = hc2_merged_values(M);
+        HDFE_TRACE("hc2 merged values");
+        return rc;
+    }
     return 0;
 }
 
@@ -487,16 +1079,25 @@ ST_retcode hc2_system_build_levels(hc2_system *M, ST_int N, const ST_int *lvB, S
         return rc;
     ST_int *cdest = NULL;
     hdfe_coef_buf scratch = {NULL, 0};
-    rc = hc2_system_structure(M, allow_twopass, M->C.val != NULL, &cdest);
+    rc = hc2_system_structure(M, allow_twopass, M->C.val != NULL, 0, &cdest);
     if (!rc)
         rc = hc2_system_values(M, w, cdest, &scratch);
     free(cdest);
     hdfe_coef_buf_free(&scratch);
+    if (M->merged)
+    {
+        /* the cells by column have served: nothing derives values again */
+        free(M->cptr);
+        free(M->crow);
+        M->cptr = M->crow = NULL;
+    }
     return rc;
 }
 
 size_t hc2_sweep_doubles(const hc2_system *M, int K)
 {
+    if (M->merged)
+        return (size_t)K;
     return (M->twopass ? (size_t)M->nB : (size_t)M->nch * (size_t)M->nS) * (size_t)K;
 }
 
@@ -574,7 +1175,7 @@ static hc2_kept *hc2_kept_build(const HDFE_State *S, int allow_twopass, ST_retco
     if (!*rc)
     {
         M->C = T->X.C;
-        *rc = hc2_system_structure(M, allow_twopass, 1, &T->cdest);
+        *rc = hc2_system_structure(M, allow_twopass, 1, 1, &T->cdest);
     }
     if (*rc)
     {
@@ -1121,8 +1722,9 @@ static ST_retcode hc2_setup(hc2_context *X, const HDFE_State *S, hdfe_coef_plan 
     if (rc)
         return rc;
     const ST_int nB = M->nB, nS = M->nS;
-    HDFE_TRACE("hc2 system nB=%d nS=%d cells=%d active=%d cells_act=%d twopass=%d nch=%d", (int)nB,
-               (int)nS, (int)M->C.nnz, (int)M->nact, (int)M->nnz_act, M->twopass, M->nch);
+    HDFE_TRACE("hc2 system nB=%d nS=%d cells=%d active=%d cells_act=%d twopass=%d merged=%d nch=%d",
+               (int)nB, (int)nS, (int)M->C.nnz, (int)M->nact, (int)M->nnz_act, M->twopass,
+               M->merged, M->nch);
     hdfe_coef_method chosen = hc2_choose(M, K, method);
     if (chosen == HDFE_COEF_DENSE && M->twopass)
         chosen = HDFE_COEF_PCG;
@@ -1168,8 +1770,7 @@ static ST_retcode hc2_setup(hc2_context *X, const HDFE_State *S, hdfe_coef_plan 
     else
     {
         ST_double *sweep = (ST_double *)hdfe_coef_buf_get(
-            &buf[HC2_BUF_SWEEP], (M->twopass ? (size_t)nB : (size_t)M->nch * (size_t)nS) *
-                                     (size_t)KB * sizeof(ST_double));
+            &buf[HC2_BUF_SWEEP], hc2_sweep_doubles(M, KB) * sizeof(ST_double));
         if (M->twopass)
             X->W.tB = sweep;
         else
@@ -1184,7 +1785,7 @@ static ST_retcode hc2_setup(hc2_context *X, const HDFE_State *S, hdfe_coef_plan 
          * differ widely across levels, and the diagonal needs 25 to 40%
          * fewer iterations (benchmark_hdfe_coef.c, worker-firm graphs). A
          * level whose diagonal is rounding is not linked to any other. */
-        const ST_double *scale = M->twopass ? M->nSw : M->dS;
+        const ST_double *scale = (M->twopass || M->merged) ? M->nSw : M->dS;
         ST_double *minv = X->minv;
         for (ST_int j = 0; j < nS; j++)
             minv[j] = (M->diag[j] > 1e-12 * scale[j] && M->diag[j] > 0.0) ? 1.0 / M->diag[j] : 0.0;
@@ -1250,7 +1851,9 @@ static HDFE_SolveResult hc2_solve(hc2_context *X, const HDFE_State *S, ST_double
                 hc2_lap_ctx lap_ctx = {X->lap, nS, kb};
                 hdfe_coef_pcg_problem P = {nS,   kb,           hc2_apply,  W, NULL, NULL,
                                            minv, S->tolerance, S->maxiter, 0, 0, 0, NULL, NULL,
-                                           0};
+                                           0,    NULL};
+                if (M->merged && nS >= HC2_MERGED_DOT_LEVELS)
+                    P.apply_dot = hc2_apply_dot;
                 ST_retcode solve = 430;
                 ST_int used = 0;
                 int resume = X->lap != NULL;

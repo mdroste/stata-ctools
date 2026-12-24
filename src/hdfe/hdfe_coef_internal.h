@@ -486,6 +486,12 @@ typedef struct
      * earlier call found nothing better within its means, gets further
      * chances, at a cost that stays a fraction of the iterations done. */
     ST_int review;
+    /* NULL, or apply together with the products the iteration takes next:
+     * out = S in and part[blk * K + k] = the sum over the block's levels j,
+     * in their order, of in[j,k] * out[j,k], for the blocks of
+     * HDFE_COEF_PCG_BLOCK levels (what the iteration would sum itself in a
+     * pass of its own over both vectors, to the bit) */
+    void (*apply_dot)(void *ctx, const ST_double *in, ST_double *out, ST_double *part);
 } hdfe_coef_pcg_problem;
 
 /* Steps over which predict measures a column's rate of convergence */
@@ -497,7 +503,9 @@ typedef struct
 #define HDFE_COEF_NEAR 1e4
 
 /* Doubles of scratch hdfe_coef_pcg() needs */
+#ifndef HDFE_COEF_PCG_BLOCK
 #define HDFE_COEF_PCG_BLOCK 8192
+#endif
 #define HDFE_COEF_PCG_WORK(n, K)                                                                   \
     ((size_t)4 * (size_t)(n) * (size_t)(K) +                                                       \
      (((size_t)(n) + HDFE_COEF_PCG_BLOCK - 1) / HDFE_COEF_PCG_BLOCK) * (size_t)(K))
@@ -629,6 +637,21 @@ typedef struct
     ST_int *cptr, *crow; /* two-pass: cells grouped by level of S */
     ST_double *cval;
     hdfe_coef_rows D; /* the data rows, for the accumulating passes */
+    /* S written out (hdfe_coef.c): the sweep is one gather per stored entry,
+     * q[j] = diag[j] p[j] - sum of sval[e] p[scol[e]] over the entries of j */
+    int merged;      /* the sweep uses it (twopass is then 0) */
+    int svalued;     /* sval was written with the entries (not for a plan's structure) */
+    ST_int *sptr;    /* nS + 1 */
+    ST_int *scol;    /* 0-based level of S of each entry off the diagonal */
+    ST_double *sval; /* minus the entry: c c' / n summed over the rows of B that meet both
+                        (products of weights, none negative, added up: no subtraction) */
+    ST_double *sdiag; /* nS: the sum of each level's sval in stored order, the diagonal
+                         that makes every row of the stored S sum to zero */
+    int sdiag_sweep;  /* nonzero: the sweep takes sdiag for the diagonal, not diag (which
+                         is count - single - square and cancels when one cell holds nearly
+                         all of a level of B); 0 unless a caller sets it */
+    ST_int *sblk;    /* nsblk + 1: levels of S, about equal numbers of entries between them */
+    int nsblk;
 } hc2_system;
 
 typedef struct
@@ -656,7 +679,8 @@ ST_retcode hc2_system_build_levels(hc2_system *M, ST_int N, const ST_int *lvB, S
                                    const ST_int *lvS, ST_int nS, const ST_double *w,
                                    int allow_twopass);
 void hc2_system_free(hc2_system *M);
-/* Doubles of scratch a hc2_sweep of K columns needs (tB or buf, as M->twopass) */
+/* Doubles of scratch a hc2_sweep of K columns needs (tB or buf, as M->twopass;
+ * K that are not used when S is written out) */
 size_t hc2_sweep_doubles(const hc2_system *M, int K);
 /* q = S p (both nS x K interleaved); ctx is a hc2_sweep */
 void hc2_apply(void *ctx, const ST_double *p, ST_double *q);

@@ -125,8 +125,8 @@
  * products with S_Ls */
 #define HCR_PROBE_NEED 60
 #define HCR_LAP_ITERATIONS 20
-#define HCR_LAP_ENTRY_RATE 0.008
-#define HCR_LAP_ENTRIES_PER_ROW 4.0
+#define HCR_LAP_ENTRY_RATE 0.032
+#define HCR_LAP_ENTRIES_PER_ROW 16.0
 
 typedef struct
 {

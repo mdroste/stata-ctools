@@ -1122,13 +1122,33 @@ void hdfe_crossplan_values(hdfe_crossplan *P, const ST_double *w)
  * Preconditioned conjugate gradients for several right-hand sides
  * ======================================================================== */
 
+/* The passes over the vectors take their blocks in turn: the cores are not
+ * equally fast, and an equal share for each makes every pass wait for the
+ * slowest (HDFE_COEF_PCG_SCHEDULE: benchmarks/benchmark_hdfe_coef.c). What a
+ * block computes does not depend on who computes it. */
+#ifndef HDFE_COEF_PCG_SCHEDULE
+#define HDFE_COEF_PCG_SCHEDULE dynamic, 1
+#endif
+
+/* s[k] = the sums part (nblk x K) of the blocks, added in order */
+static void hcc_dots_total(const ST_double *part, ST_int nblk, int K, ST_double *s)
+{
+    for (int k = 0; k < K; k++)
+    {
+        ST_double total = 0.0;
+        for (ST_int blk = 0; blk < nblk; blk++)
+            total += part[(size_t)blk * K + k];
+        s[k] = total;
+    }
+}
+
 /* s[k] = sum over j of a[j,k] * b[j,k] (* m[j] when m != NULL): fixed blocks
  * summed in order, so the result does not depend on the thread count */
 static void hcc_dots(const ST_double *a, const ST_double *b, const ST_double *m, ST_int n, int K,
                      ST_double *part, ST_double *s, int par)
 {
     const ST_int nblk = (n + HDFE_COEF_PCG_BLOCK - 1) / HDFE_COEF_PCG_BLOCK;
-#pragma omp parallel for schedule(static) if (par)
+#pragma omp parallel for schedule(HDFE_COEF_PCG_SCHEDULE) if (par)
     for (ST_int blk = 0; blk < nblk; blk++)
     {
         const ST_int j0 = blk * HDFE_COEF_PCG_BLOCK;
@@ -1146,13 +1166,7 @@ static void hcc_dots(const ST_double *a, const ST_double *b, const ST_double *m,
         for (int k = 0; k < K; k++)
             part[(size_t)blk * K + k] = acc[k];
     }
-    for (int k = 0; k < K; k++)
-    {
-        ST_double total = 0.0;
-        for (ST_int blk = 0; blk < nblk; blk++)
-            total += part[(size_t)blk * K + k];
-        s[k] = total;
-    }
+    hcc_dots_total(part, nblk, K, s);
 }
 
 /* x += alpha p, r -= alpha q, and in the same pass s[k] =
@@ -1164,7 +1178,7 @@ static void hcc_step_dots(ST_double *RESTRICT x, ST_double *RESTRICT r,
                           ST_double *part, ST_double *s, int par)
 {
     const ST_int nblk = (n + HDFE_COEF_PCG_BLOCK - 1) / HDFE_COEF_PCG_BLOCK;
-#pragma omp parallel for schedule(static) if (par)
+#pragma omp parallel for schedule(HDFE_COEF_PCG_SCHEDULE) if (par)
     for (ST_int blk = 0; blk < nblk; blk++)
     {
         const ST_int j0 = blk * HDFE_COEF_PCG_BLOCK;
@@ -1186,13 +1200,7 @@ static void hcc_step_dots(ST_double *RESTRICT x, ST_double *RESTRICT r,
         for (int k = 0; k < K; k++)
             part[(size_t)blk * K + k] = acc[k];
     }
-    for (int k = 0; k < K; k++)
-    {
-        ST_double total = 0.0;
-        for (ST_int blk = 0; blk < nblk; blk++)
-            total += part[(size_t)blk * K + k];
-        s[k] = total;
-    }
+    hcc_dots_total(part, nblk, K, s);
 }
 
 /* Whether a column whose solve ended at rounding level should be solved once
@@ -1245,6 +1253,7 @@ ST_retcode hdfe_coef_pcg(const hdfe_coef_pcg_problem *P, const ST_double *g, ST_
     const ST_double *minv = P->minv;
     const ST_double tol2 = P->tolerance * P->tolerance;
     const int par = len > HDFE_COEF_PARALLEL_MIN;
+    const ST_int nblk = (n + HDFE_COEF_PCG_BLOCK - 1) / HDFE_COEF_PCG_BLOCK;
     ST_double rz[HDFE_COEF_KMAX], pq[HDFE_COEF_KMAX], alpha[HDFE_COEF_KMAX], beta[HDFE_COEF_KMAX];
     ST_double pot[HDFE_COEF_KMAX], next[HDFE_COEF_KMAX], noise[HDFE_COEF_KMAX];
     int done[HDFE_COEF_KMAX];
@@ -1353,22 +1362,35 @@ ST_retcode hdfe_coef_pcg(const hdfe_coef_pcg_problem *P, const ST_double *g, ST_
         ST_double worst = 0.0;
         if (judge)
             closing = 1;
-        P->apply(P->apply_ctx, p, q);
-        hcc_dots(p, q, NULL, n, K, part, pq, par);
+        if (P->apply_dot)
+        {
+            P->apply_dot(P->apply_ctx, p, q, part);
+            hcc_dots_total(part, nblk, K, pq);
+        }
+        else
+        {
+            P->apply(P->apply_ctx, p, q);
+            hcc_dots(p, q, NULL, n, K, part, pq, par);
+        }
         for (int k = 0; k < K; k++)
             alpha[k] = (!done[k] && pq[k] > 0.0) ? rz[k] / pq[k] : 0.0;
 
         /* x += alpha p, r -= alpha q */
         if (P->precond)
         {
-#pragma omp parallel for schedule(static) if (par)
-            for (ST_int j = 0; j < n; j++)
+#pragma omp parallel for schedule(HDFE_COEF_PCG_SCHEDULE) if (par)
+            for (ST_int blk = 0; blk < nblk; blk++)
             {
-                for (int k = 0; k < K; k++)
+                const ST_int j0 = blk * HDFE_COEF_PCG_BLOCK;
+                const ST_int j1 = n - j0 > HDFE_COEF_PCG_BLOCK ? j0 + HDFE_COEF_PCG_BLOCK : n;
+                for (ST_int j = j0; j < j1; j++)
                 {
-                    const size_t ix = (size_t)j * K + k;
-                    x[ix] += alpha[k] * p[ix];
-                    r[ix] -= alpha[k] * q[ix];
+                    for (int k = 0; k < K; k++)
+                    {
+                        const size_t ix = (size_t)j * K + k;
+                        x[ix] += alpha[k] * p[ix];
+                        r[ix] -= alpha[k] * q[ix];
+                    }
                 }
             }
             P->precond(P->precond_ctx, r, z);
@@ -1430,15 +1452,20 @@ ST_retcode hdfe_coef_pcg(const hdfe_coef_pcg_problem *P, const ST_double *g, ST_
             closing = 1;
 
         /* p = z + beta p; a finished column's direction is zeroed */
-#pragma omp parallel for schedule(static) if (par)
-        for (ST_int j = 0; j < n; j++)
+#pragma omp parallel for schedule(HDFE_COEF_PCG_SCHEDULE) if (par)
+        for (ST_int blk = 0; blk < nblk; blk++)
         {
-            const ST_double mj = minv ? minv[j] : 1.0;
-            for (int k = 0; k < K; k++)
+            const ST_int j0 = blk * HDFE_COEF_PCG_BLOCK;
+            const ST_int j1 = n - j0 > HDFE_COEF_PCG_BLOCK ? j0 + HDFE_COEF_PCG_BLOCK : n;
+            for (ST_int j = j0; j < j1; j++)
             {
-                const size_t ix = (size_t)j * K + k;
-                const ST_double zz = P->precond ? z[ix] : mj * r[ix];
-                p[ix] = done[k] ? 0.0 : zz + beta[k] * p[ix];
+                const ST_double mj = minv ? minv[j] : 1.0;
+                for (int k = 0; k < K; k++)
+                {
+                    const size_t ix = (size_t)j * K + k;
+                    const ST_double zz = P->precond ? z[ix] : mj * r[ix];
+                    p[ix] = done[k] ? 0.0 : zz + beta[k] * p[ix];
+                }
             }
         }
     }
