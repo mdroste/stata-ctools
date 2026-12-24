@@ -462,13 +462,17 @@ static void ordinary(void)
         }
 }
 
-/* Three effects under such weights are declined as before: the iteration on
- * the rows, to the bit */
+/* Three effects under such weights, each of more levels than the path for
+ * them takes beside the two largest (hdfe_coef_composed.c), are declined:
+ * the iteration on the rows, to the bit */
 static void three_effects(void)
 {
     const int K = 2;
     design d;
-    design_make(&d, 300, 40, 3, 8, 2, 0, 0, 3);
+    design_make(&d, 1200, 300, 3, 8, 2, 0, 0, 3);
+    d.nlev[2] = 300;
+    for (int i = 0; i < d.N; i++)
+        d.lv[2][i] = below(300);
     const size_t bytes = (size_t)d.N * K * sizeof(double);
     double *X = columns_make(&d, K);
     double *want = malloc(bytes), *got = malloc(bytes);

@@ -2581,6 +2581,876 @@ static HDFE_SolveResult hc2_partial_out(const HDFE_State *S, hdfe_coef_plan *pla
 }
 
 /* ========================================================================
+ * Three or more effects under weights of any range
+ *
+ * B and F are the two effects with the most levels, M the weighted
+ * projection off both (the path above for two effects), and D the
+ * indicators of the levels of the other effects, one level of each left
+ * out. By Frisch-Waugh-Lovell the residual of a column x on all the effects
+ * is
+ *
+ *     r = M (x - D g),    (D' W M D) g = D' W M x
+ *
+ *   1. the indicators are projected off B and F, a batch at a time, and
+ *      while a batch is in hand its sums are taken: G = D' W (M D), the
+ *      squared norms |M d|^2 for G's diagonal, and c = (M D)' W x;
+ *   2. (G + G') / 2, scaled by the levels' own weights, is factored with
+ *      its largest pivot first; a level whose pivot is at the level of the
+ *      error of step 1 is held at zero;
+ *   3. x <- x - D g and one solve for B and F give r;
+ *   4. D' W r is taken from the rows and solved for the step dg it asks
+ *      for. A column is done when that step would lower its weighted
+ *      residual sum of squares by no more than tolerance^2 of it, the rule
+ *      of the iteration (hdfe_coef.h) with the whole of what the other
+ *      effects could still explain in place of one step's decrease.
+ *      Otherwise x <- r - D dg is solved for B and F again.
+ *
+ * G of step 1 is of the projected indicators as the iteration left them:
+ * its entries are off by the tolerance of those solves, relative to the
+ * levels' weights, and its squared norms by the square of that. Step 4
+ * measures r itself and removes what that error left.
+ * ======================================================================== */
+
+/* Levels of the other effects, less one for each of them, up to which the
+ * composition is taken: its cost is one solve of B and F for every level,
+ * beside two or three for the columns. Timed up to this many
+ * (benchmarks/benchmark_hdfe_coef.c, designs wfyl and wfyhl with
+ * BENCH_LEVELS, 200,000 rows, three columns, twelve threads): at 256 levels
+ * the composition takes 0.08 s where the iteration on the rows takes 0.16
+ * to 0.49 s (workers who move, 54 to 178 iterations) and 0.07 s where it
+ * takes 0.49 to 3.5 s (workers who seldom move, 173 to 1,250 iterations);
+ * a level costs 0.3 ms there, so the two would meet near 500 levels on the
+ * first design and beyond 1,700 on the second. */
+#ifndef HC3_MAX_LEVELS
+#define HC3_MAX_LEVELS 256
+#endif
+
+/* The indicators are projected to this tolerance, or the call's when that
+ * is tighter: G is then known to 1e-8 of the levels' weights whatever the
+ * call asks of its columns. */
+#define HC3_TOLERANCE 1e-8
+
+/* A pivot that is at most this multiple of the indicators' tolerance, as a
+ * share of its level's weight, is not known to be positive: its level is
+ * held at zero. Combinations of levels that B and F explain to the last
+ * digit leave pivots of 4e-16 to 3e-11 in either sign at a tolerance of
+ * 1e-8; a level placed by rows 3e-6 as heavy as its own has one of 3e-6 and
+ * is solved (benchmark_hdfe_coef.c, designs wfyn, wfyu and wfyt). */
+#define HC3_PIVOT 100.0
+
+/* Solves of the columns after the first, each to HC3_TIGHTER of the
+ * tolerance of the one before, though no tighter than HC3_TIGHTEST */
+#define HC3_ROUNDS 3
+#define HC3_TIGHTER 0.1
+#define HC3_TIGHTEST 1e-13
+
+/* Below this share of a column's weighted sum of squares what is left of it
+ * is its rounding, and nothing is asked of it (the iteration's floor,
+ * hdfe_coef_core.c) */
+#define HC3_FLOOR 1e-14
+
+/* The first HC3_PROBE indicators are projected alone, and tell whether the
+ * composition pays. B and F that take no more than HC3_EASY iterations for
+ * them are well connected under these weights: the iteration on the rows
+ * then needs about as few (4 to 9 against 4 to 8, designs rry, fgy, pyg,
+ * readme3 to readme5 of benchmark_hdfe_coef.c), and a solve for every level
+ * costs 3 to 40 times what it does (16 to 256 levels, design rrl). Where
+ * the iteration of B and F did not turn to its factor (hc2_probe_escalate),
+ * the rows take about as many iterations as it does, or a few times as
+ * many (15 against 14, design binrows; 54 against 37, wfy), and more levels
+ * than HC3_LEVELS_PER_ITERATION for each of those iterations are left to
+ * them as well: 99 levels at 14 iterations take the composition 0.19 s and
+ * the rows 0.016 s (binrows), 256 at 37 take 0.08 s and 0.16 s (wfyl).
+ * Where it did turn to the factor, the rows take hundreds of iterations
+ * and every number of levels up to HC3_MAX_LEVELS is composed. */
+#ifndef HC3_PROBE
+#define HC3_PROBE 4
+#endif
+#ifndef HC3_EASY
+#define HC3_EASY 8
+#endif
+#ifndef HC3_LEVELS_PER_ITERATION
+#define HC3_LEVELS_PER_ITERATION 4
+#endif
+
+/* A batch of projected indicators: as many as the iteration of B and F
+ * takes at once (HDFE_COEF_KMAX), within this much memory, or
+ * HC3_BATCH_FLOOR of them when they take more */
+#define HC3_BATCH_BYTES ((size_t)256 << 20)
+#define HC3_BATCH_FLOOR 4
+
+/* Rows whose products are formed at once */
+#define HC3_BLOCK 1024
+
+/* Which effects are solved together and which by their indicators */
+typedef struct
+{
+    int b, f; /* S->factors of the two effects with the most levels, b < f */
+    int nr;   /* the others, in their order */
+    const ST_int *lev[HDFE_COEF_MAX_EFFECTS];
+    ST_int off[HDFE_COEF_MAX_EFFECTS + 1]; /* where each one's levels start among all of them */
+} hc3_split;
+
+/* The levels of the other effects in all, less one for each */
+static long long hc3_levels(const HDFE_State *S, int *b_out, int *f_out)
+{
+    int b = 0;
+    for (int g = 1; g < (int)S->G; g++)
+    {
+        if (S->factors[g].num_levels > S->factors[b].num_levels)
+            b = g;
+    }
+    int f = b ? 0 : 1;
+    for (int g = 0; g < (int)S->G; g++)
+    {
+        if (g != b && S->factors[g].num_levels > S->factors[f].num_levels)
+            f = g;
+    }
+    long long levels = 0;
+    for (int g = 0; g < (int)S->G; g++)
+    {
+        if (g != b && g != f)
+            levels += (long long)S->factors[g].num_levels - 1;
+    }
+    *b_out = b < f ? b : f;
+    *f_out = b < f ? f : b;
+    return levels;
+}
+
+/* S, whose factors the module solves for, is one the composition takes when
+ * its weights span more than hdfe_coef_applies() accepts */
+static int hc3_applies(const HDFE_State *S)
+{
+    int b, f;
+    return S->G >= 3 && S->has_weights && S->weights && hc3_levels(S, &b, &f) <= HC3_MAX_LEVELS;
+}
+
+static void hc3_split_of(const HDFE_State *S, hc3_split *Y)
+{
+    (void)hc3_levels(S, &Y->b, &Y->f);
+    Y->nr = 0;
+    Y->off[0] = 0;
+    for (int g = 0; g < (int)S->G; g++)
+    {
+        if (g == Y->b || g == Y->f)
+            continue;
+        Y->lev[Y->nr] = S->factors[g].levels;
+        Y->off[Y->nr + 1] = Y->off[Y->nr] + S->factors[g].num_levels;
+        Y->nr++;
+    }
+}
+
+enum
+{
+    HC3_BUF_BATCH, /* the projected indicators of a batch */
+    HC3_BUF_SUMS,  /* the chunks' private sums */
+    HC3_BUF_SMALL, /* G, its factor and the vectors by level */
+    HC3_BUF_INDEX, /* the levels' columns and their order */
+    HC3_BUFS
+};
+
+/* What a plan keeps of the composition: the plan of the two effects solved
+ * together, with the factors it is of, and the scratch */
+typedef struct
+{
+    hdfe_coef_plan sub;
+    ST_int N;
+    int G;
+    const ST_int *levels[HDFE_COEF_MAX_EFFECTS];
+    ST_int nlev[HDFE_COEF_MAX_EFFECTS];
+    hdfe_coef_buf buf[HC3_BUFS];
+    /* the weights, by their number, under which the first indicators,
+     * projected to left_tol, left the state to the rows; 0: none */
+    unsigned long long left_id;
+    const ST_double *left_w;
+    ST_double left_tol;
+} hc3_kept;
+
+static void hc3_kept_clear(hc3_kept *T)
+{
+    if (T->sub.kept && T->sub.kept_free)
+        T->sub.kept_free(T->sub.kept);
+    for (int i = 0; i < HC3_BUFS; i++)
+        hdfe_coef_buf_free(&T->buf[i]);
+    memset(T, 0, sizeof(*T));
+}
+
+static void hc3_kept_free(void *kept)
+{
+    if (!kept)
+        return;
+    hc3_kept_clear((hc3_kept *)kept);
+    free(kept);
+}
+
+/* The tolerance of the indicators' solves in a call for S */
+static ST_double hc3_tolerance(const HDFE_State *S)
+{
+    return S->tolerance < HC3_TOLERANCE ? S->tolerance : HC3_TOLERANCE;
+}
+
+/* The plan (may be NULL) has seen the first indicators of S leave it to the
+ * rows under the weights as it has them numbered: they would again */
+static int hc3_known_left(const HDFE_State *S, const hdfe_coef_plan *plan)
+{
+    const hc3_kept *T = plan ? (const hc3_kept *)plan->wide : NULL;
+    if (!T || !plan->weights_id || T->left_id != plan->weights_id || T->left_w != S->weights ||
+        T->N != S->N || T->G != (int)S->G || T->left_tol != hc3_tolerance(S))
+        return 0;
+    for (int g = 0; g < (int)S->G; g++)
+    {
+        if (T->levels[g] != S->factors[g].levels || T->nlev[g] != S->factors[g].num_levels)
+            return 0;
+    }
+    return 1;
+}
+
+/* The rows in fixed chunks, each with sums of its own that are added in the
+ * order of the chunks: the same totals whatever the threads */
+typedef struct
+{
+    const hc3_split *Y;
+    ST_int N, nl;
+    const ST_double *w;
+    int nchunk, par;
+    ST_int bound[HDFE_COEF_ROW_CHUNKS + 1];
+} hc3_rows;
+
+static void hc3_rows_open(hc3_rows *R, const hc3_split *Y, const HDFE_State *S)
+{
+    const ST_int N = S->N;
+    int nchunk = (int)(N / HDFE_COEF_ROW_CHUNK_ROWS);
+    if (nchunk > HDFE_COEF_ROW_CHUNKS)
+        nchunk = HDFE_COEF_ROW_CHUNKS;
+    if (nchunk < 1)
+        nchunk = 1;
+    R->Y = Y;
+    R->N = N;
+    R->nl = Y->off[Y->nr];
+    R->w = S->weights;
+    R->nchunk = nchunk;
+    R->par = N > HDFE_COEF_PARALLEL_MIN;
+    for (int c = 0; c <= nchunk; c++)
+        R->bound[c] = (ST_int)((long long)N * c / nchunk);
+}
+
+/* we[j] = w[j] * v[j] for j < n; returns the sum of we[j] * v[j] */
+HDFE_COEF_KERNEL ST_double hc3_weigh(const ST_double *RESTRICT w, const ST_double *RESTRICT v,
+                                     ST_double *RESTRICT we, const ST_int n)
+{
+    ST_double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+    ST_int j = 0;
+    for (; j + 4 <= n; j += 4)
+    {
+        const ST_double a0 = w[j] * v[j], a1 = w[j + 1] * v[j + 1];
+        const ST_double a2 = w[j + 2] * v[j + 2], a3 = w[j + 3] * v[j + 3];
+        we[j] = a0;
+        we[j + 1] = a1;
+        we[j + 2] = a2;
+        we[j + 3] = a3;
+        s0 += a0 * v[j];
+        s1 += a1 * v[j + 1];
+        s2 += a2 * v[j + 2];
+        s3 += a3 * v[j + 3];
+    }
+    for (; j < n; j++)
+    {
+        const ST_double a = w[j] * v[j];
+        we[j] = a;
+        s0 += a * v[j];
+    }
+    return (s0 + s1) + (s2 + s3);
+}
+
+/* The sum of a[j] * b[j] for j < n */
+HDFE_COEF_KERNEL ST_double hc3_dot(const ST_double *RESTRICT a, const ST_double *RESTRICT b,
+                                   const ST_int n)
+{
+    ST_double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+    ST_int j = 0;
+    for (; j + 4 <= n; j += 4)
+    {
+        s0 += a[j] * b[j];
+        s1 += a[j + 1] * b[j + 1];
+        s2 += a[j + 2] * b[j + 2];
+        s3 += a[j + 3] * b[j + 3];
+    }
+    for (; j < n; j++)
+        s0 += a[j] * b[j];
+    return (s0 + s1) + (s2 + s3);
+}
+
+/* The weight of every level of the other effects: Wt (nl) */
+static void hc3_level_weights(const hc3_rows *R, ST_double *sums, ST_double *Wt)
+{
+    const hc3_split *Y = R->Y;
+    const ST_int nl = R->nl;
+    const ST_double *RESTRICT w = R->w;
+#pragma omp parallel for schedule(dynamic, 1) if (R->par)
+    for (int c = 0; c < R->nchunk; c++)
+    {
+        ST_double *RESTRICT p = sums + (size_t)c * (size_t)nl;
+        memset(p, 0, (size_t)nl * sizeof(ST_double));
+        for (int r = 0; r < Y->nr; r++)
+        {
+            ST_double *RESTRICT acc = p + Y->off[r];
+            const ST_int *RESTRICT lev = Y->lev[r];
+            for (ST_int i = R->bound[c]; i < R->bound[c + 1]; i++)
+                acc[lev[i] - 1] += w[i];
+        }
+    }
+    memset(Wt, 0, (size_t)nl * sizeof(ST_double));
+    for (int c = 0; c < R->nchunk; c++)
+    {
+        const ST_double *p = sums + (size_t)c * (size_t)nl;
+        for (ST_int t = 0; t < nl; t++)
+            Wt[t] += p[t];
+    }
+}
+
+/*
+ * Of the nv columns V (N each): the weighted sums by level of the other
+ * effects, A[v * nl + t] (A may be NULL), the weighted products with the nx
+ * columns X, P[v * nx + x], and the weighted sums of squares, ss[v].
+ * sums: nchunk * nv * (nl + nx + 1) doubles.
+ */
+static void hc3_sums(const hc3_rows *R, const ST_double *V, ST_int nv, const ST_double *X,
+                     ST_int nx, ST_double *sums, ST_double *A, ST_double *P, ST_double *ss)
+{
+    const hc3_split *Y = R->Y;
+    const ST_int N = R->N, nl = R->nl;
+    const size_t each = (size_t)nl + (size_t)nx + 1, per = (size_t)nv * each;
+    const ST_double *RESTRICT w = R->w;
+#pragma omp parallel for schedule(dynamic, 1) if (R->par)
+    for (int c = 0; c < R->nchunk; c++)
+    {
+        ST_double *p = sums + (size_t)c * per;
+        ST_double we[HC3_BLOCK];
+        memset(p, 0, per * sizeof(ST_double));
+        for (ST_int i0 = R->bound[c]; i0 < R->bound[c + 1]; i0 += HC3_BLOCK)
+        {
+            const ST_int len =
+                R->bound[c + 1] - i0 < HC3_BLOCK ? R->bound[c + 1] - i0 : (ST_int)HC3_BLOCK;
+            for (ST_int v = 0; v < nv; v++)
+            {
+                ST_double *RESTRICT pv = p + (size_t)v * each;
+                pv[nl + nx] += hc3_weigh(w + i0, V + (size_t)v * (size_t)N + i0, we, len);
+                for (ST_int x = 0; x < nx; x++)
+                    pv[nl + x] += hc3_dot(we, X + (size_t)x * (size_t)N + i0, len);
+                if (!A)
+                    continue;
+                for (int r = 0; r < Y->nr; r++)
+                {
+                    ST_double *RESTRICT acc = pv + Y->off[r];
+                    const ST_int *RESTRICT lev = Y->lev[r] + i0;
+                    for (ST_int j = 0; j < len; j++)
+                        acc[lev[j] - 1] += we[j];
+                }
+            }
+        }
+    }
+    if (A)
+        memset(A, 0, (size_t)nv * (size_t)nl * sizeof(ST_double));
+    if (nx)
+        memset(P, 0, (size_t)nv * (size_t)nx * sizeof(ST_double));
+    memset(ss, 0, (size_t)nv * sizeof(ST_double));
+    for (int c = 0; c < R->nchunk; c++)
+    {
+        const ST_double *p = sums + (size_t)c * per;
+        for (ST_int v = 0; v < nv; v++)
+        {
+            const ST_double *pv = p + (size_t)v * each;
+            if (A)
+            {
+                for (ST_int t = 0; t < nl; t++)
+                    A[(size_t)v * nl + t] += pv[t];
+            }
+            for (ST_int x = 0; x < nx; x++)
+                P[(size_t)v * nx + x] += pv[nl + x];
+            ss[v] += pv[nl + nx];
+        }
+    }
+}
+
+/* E (N x cnt): the indicators of the levels whose columns are u0..u0+cnt-1
+ * (column[t]: the column of level t, or -1) */
+static void hc3_indicators(const hc3_rows *R, const ST_int *column, ST_int u0, ST_int cnt,
+                           ST_double *E)
+{
+    const hc3_split *Y = R->Y;
+    const ST_int N = R->N;
+    const ST_int nblk = (N + 4 * HC3_BLOCK - 1) / (4 * HC3_BLOCK);
+#pragma omp parallel for schedule(static) if (R->par)
+    for (ST_int blk = 0; blk < nblk; blk++)
+    {
+        const ST_int i0 = blk * (4 * HC3_BLOCK);
+        const ST_int i1 = N - i0 > 4 * HC3_BLOCK ? i0 + 4 * HC3_BLOCK : N;
+        for (ST_int u = 0; u < cnt; u++)
+            memset(E + (size_t)u * (size_t)N + i0, 0, (size_t)(i1 - i0) * sizeof(ST_double));
+        for (int r = 0; r < Y->nr; r++)
+        {
+            const ST_int *RESTRICT col = column + Y->off[r];
+            const ST_int *RESTRICT lev = Y->lev[r];
+            for (ST_int i = i0; i < i1; i++)
+            {
+                const ST_int u = col[lev[i] - 1] - u0;
+                if (u >= 0 && u < cnt)
+                    E[(size_t)u * (size_t)N + i] = 1.0;
+            }
+        }
+    }
+}
+
+/* The K columns less the coefficients gl[k * nl + t] of their rows' levels */
+static void hc3_subtract(const hc3_rows *R, ST_double *cols, ST_int K, const ST_double *gl)
+{
+    const hc3_split *Y = R->Y;
+    const ST_int N = R->N, nl = R->nl;
+    const ST_int nblk = (N + 4 * HC3_BLOCK - 1) / (4 * HC3_BLOCK);
+#pragma omp parallel for schedule(static) if (R->par)
+    for (ST_int blk = 0; blk < nblk; blk++)
+    {
+        const ST_int i0 = blk * (4 * HC3_BLOCK);
+        const ST_int i1 = N - i0 > 4 * HC3_BLOCK ? i0 + 4 * HC3_BLOCK : N;
+        for (ST_int k = 0; k < K; k++)
+        {
+            ST_double *RESTRICT x = cols + (size_t)k * (size_t)N;
+            for (int r = 0; r < Y->nr; r++)
+            {
+                const ST_double *RESTRICT tab = gl + (size_t)k * nl + Y->off[r];
+                const ST_int *RESTRICT lev = Y->lev[r];
+                for (ST_int i = i0; i < i1; i++)
+                    x[i] -= tab[lev[i] - 1];
+            }
+        }
+    }
+}
+
+/*
+ * The Cholesky factor of A (L x L, symmetric, both triangles; overwritten),
+ * the largest pivot first and the lower level on a tie. F[i * L + j] is the
+ * entry of level i in the column of step j, and order[j] the level of step
+ * j. Stops at the first pivot that is not above floor: the levels left are
+ * held at zero. Returns the number of steps; *weakest is the last pivot
+ * taken (1 when none) and *dropped the first one refused (0 when none).
+ */
+static ST_int hc3_factor(ST_double *A, ST_int L, ST_double floor, ST_double *F, ST_int *order,
+                         ST_double *weakest, ST_double *dropped)
+{
+    for (ST_int j = 0; j < L; j++)
+        order[j] = j;
+    memset(F, 0, (size_t)L * (size_t)L * sizeof(ST_double));
+    *weakest = 1.0;
+    *dropped = 0.0;
+    ST_int rank = 0;
+    for (ST_int j = 0; j < L; j++)
+    {
+        ST_int best = j;
+        for (ST_int p = j + 1; p < L; p++)
+        {
+            const ST_double dp = A[(size_t)order[p] * L + order[p]];
+            const ST_double db = A[(size_t)order[best] * L + order[best]];
+            if (dp > db || (dp == db && order[p] < order[best]))
+                best = p;
+        }
+        const ST_int q = order[best];
+        const ST_double pivot = A[(size_t)q * L + q];
+        if (!(pivot > floor))
+        {
+            *dropped = pivot;
+            break;
+        }
+        order[best] = order[j];
+        order[j] = q;
+        *weakest = pivot;
+        const ST_double root = sqrt(pivot);
+        F[(size_t)q * L + j] = root;
+        for (ST_int p = j + 1; p < L; p++)
+        {
+            const ST_int i = order[p];
+            F[(size_t)i * L + j] = A[(size_t)i * L + q] / root;
+        }
+        for (ST_int p = j + 1; p < L; p++)
+        {
+            const ST_int i = order[p];
+            const ST_double li = F[(size_t)i * L + j];
+            for (ST_int s = j + 1; s < L; s++)
+            {
+                const ST_int m = order[s];
+                A[(size_t)i * L + m] -= li * F[(size_t)m * L + j];
+            }
+        }
+        rank = j + 1;
+    }
+    return rank;
+}
+
+/* v = the solution of the factored system for y, zero at the levels held
+ * (z: L doubles of scratch); returns y'v, what the step v would explain */
+static ST_double hc3_solve(const ST_double *F, ST_int L, ST_int rank, const ST_int *order,
+                           const ST_double *y, ST_double *z, ST_double *v)
+{
+    ST_double explained = 0.0;
+    for (ST_int j = 0; j < rank; j++)
+    {
+        const ST_int q = order[j];
+        ST_double s = y[q];
+        for (ST_int t = 0; t < j; t++)
+            s -= F[(size_t)q * L + t] * z[t];
+        z[j] = s / F[(size_t)q * L + j];
+        explained += z[j] * z[j];
+    }
+    for (ST_int i = 0; i < L; i++)
+        v[i] = 0.0;
+    for (ST_int j = rank; j-- > 0;)
+    {
+        const ST_int q = order[j];
+        ST_double s = z[j];
+        for (ST_int t = j + 1; t < rank; t++)
+            s -= F[(size_t)order[t] * L + j] * v[order[t]];
+        v[q] = s / F[(size_t)q * L + j];
+    }
+    return explained;
+}
+
+/*
+ * S passed hc3_applies() and its weights span more than hdfe_coef_applies()
+ * accepts; plan may be NULL. *declined is set, with status 0, when the
+ * composition is left to the iteration on the rows: by the first indicators
+ * (HC3_PROBE), with the columns as they came; or because it did not finish,
+ * a solve of B and F that ran out of iterations or columns that step 4
+ * still does not accept after HC3_ROUNDS further solves. What was
+ * subtracted from the columns by then lies in the span of the effects, so
+ * that the iteration on the rows starts from them as well as from the
+ * columns as they came.
+ */
+static HDFE_SolveResult hc3_partial_out(const HDFE_State *S, hdfe_coef_plan *plan,
+                                        ST_double *data, ST_int N, ST_int K, int *declined)
+{
+    HDFE_SolveResult result = {0, 0, 0};
+    if (!data || N != S->N || K < 1 || S->maxiter < 1 || !isfinite(S->tolerance) ||
+        S->tolerance <= 0)
+        return (HDFE_SolveResult){198, 0, 0};
+    if (hc3_known_left(S, plan))
+    {
+        *declined = 1;
+        return result;
+    }
+    HDFE_TRACE_T0();
+    hc3_split Y;
+    hc3_split_of(S, &Y);
+    const ST_int nl = Y.off[Y.nr], most = nl - Y.nr;
+
+    /* what the plan keeps; without one, the same for this call alone */
+    hc3_kept once, *T = &once;
+    memset(&once, 0, sizeof(once));
+    if (plan)
+    {
+        T = (hc3_kept *)plan->wide;
+        if (!T)
+        {
+            T = (hc3_kept *)calloc(1, sizeof(*T));
+            if (!T)
+                return (HDFE_SolveResult){920, 0, 0};
+            plan->wide = T;
+            plan->wide_free = hc3_kept_free;
+        }
+    }
+    int same = T->sub.kept != NULL && T->N == S->N && T->G == (int)S->G;
+    for (int g = 0; same && g < (int)S->G; g++)
+        same = T->levels[g] == S->factors[g].levels && T->nlev[g] == S->factors[g].num_levels;
+    if (!same)
+    {
+        /* other factors than the ones the kept structure describes */
+        hc3_kept_clear(T);
+        T->N = S->N;
+        T->G = (int)S->G;
+        for (int g = 0; g < (int)S->G; g++)
+        {
+            T->levels[g] = S->factors[g].levels;
+            T->nlev[g] = S->factors[g].num_levels;
+        }
+    }
+    T->sub.weights_id = plan ? plan->weights_id : 0;
+
+    /* B and F as a state of two effects: the columns to the call's
+     * tolerance, the indicators to their own */
+    FE_Factor two[2] = {S->factors[Y.b], S->factors[Y.f]};
+    HDFE_State S2 = *S;
+    S2.G = 2;
+    S2.factors = two;
+    HDFE_State S2d = S2;
+    S2d.tolerance = hc3_tolerance(S);
+    const ST_double tol2 = S->tolerance * S->tolerance;
+
+    hc2_context X;
+    memset(&X, 0, sizeof(X));
+    ST_retcode rc = 0;
+    int unfinished = 0;
+    ST_int iterations = 0;
+
+    hc3_rows R;
+    hc3_rows_open(&R, &Y, S);
+    /* a batch of indicators */
+    size_t fit = HC3_BATCH_BYTES / ((size_t)N * sizeof(ST_double));
+    if (fit > HDFE_COEF_KMAX)
+        fit = HDFE_COEF_KMAX;
+    if (fit < HC3_BATCH_FLOOR)
+        fit = HC3_BATCH_FLOOR;
+    const ST_int nb = most < 1 ? 1 : fit < (size_t)most ? (ST_int)fit : most;
+    {
+        size_t each = (size_t)nb * ((size_t)nl + (size_t)K + 1);
+        if (each < (size_t)K * ((size_t)nl + 1))
+            each = (size_t)K * ((size_t)nl + 1);
+        if (each < (size_t)nl)
+            each = (size_t)nl;
+        if (!hdfe_coef_buf_get(&T->buf[HC3_BUF_SUMS], (size_t)R.nchunk * each * sizeof(ST_double)))
+            rc = 920;
+    }
+    ST_double *sums = (ST_double *)T->buf[HC3_BUF_SUMS].p;
+    const size_t Lm = (size_t)(most > 0 ? most : 1), Kz = (size_t)K, nlz = (size_t)nl;
+    /* by level: the weights, the columns' sums and their coefficients; by
+     * column of G: the scale, the sums of step 1, G and its factor, the
+     * vectors of a solve; by column of the data: the sums of squares */
+    const size_t small =
+        nlz + 2 * Kz * nlz + 3 * Kz + Lm * (nlz + Kz + 5) + 2 * Lm * Lm;
+    ST_double *Wt = rc ? NULL
+                       : (ST_double *)hdfe_coef_buf_get(&T->buf[HC3_BUF_SMALL],
+                                                        small * sizeof(ST_double));
+    ST_int *column = rc ? NULL
+                        : (ST_int *)hdfe_coef_buf_get(&T->buf[HC3_BUF_INDEX],
+                                                      (nlz + 2 * Lm) * sizeof(ST_int));
+    if (!Wt || !column)
+    {
+        rc = 920;
+        goto done;
+    }
+    ST_double *cl = Wt + nlz, *gl = cl + Kz * nlz, *s0 = gl + Kz * nlz, *pot = s0 + Kz;
+    ST_double *scale = pot + 2 * Kz, *A = scale + Lm, *c0 = A + Lm * nlz, *d2 = c0 + Lm * Kz;
+    ST_double *y = d2 + Lm, *z = y + Lm, *v = z + Lm, *Gs = v + Lm, *F = Gs + Lm * Lm;
+    ST_int *level = column + nlz, *order = level + Lm;
+
+    /* The columns of G: every level that has weight but the heaviest of
+     * its effect (the lower one on a tie), which is the one left out */
+    hc3_level_weights(&R, sums, Wt);
+    ST_int L = 0;
+    for (int r = 0; r < Y.nr; r++)
+    {
+        ST_int ref = Y.off[r];
+        for (ST_int t = Y.off[r] + 1; t < Y.off[r + 1]; t++)
+        {
+            if (Wt[t] > Wt[ref])
+                ref = t;
+        }
+        for (ST_int t = Y.off[r]; t < Y.off[r + 1]; t++)
+        {
+            column[t] = -1;
+            if (t != ref && Wt[t] >= DBL_MIN)
+            {
+                column[t] = L;
+                level[L] = t;
+                scale[L] = 1.0 / sqrt(Wt[t]);
+                L++;
+            }
+        }
+    }
+    HDFE_TRACE("hc3 open: G=%d K=%d levels=%d columns=%d batch=%d", (int)S->G, (int)K, (int)nl,
+               (int)L, (int)nb);
+    if (ctools_cancel_requested())
+    {
+        rc = 1;
+        goto done;
+    }
+
+    /* the two effects' system of these weights, for every solve of the call */
+    {
+        const ST_int widest = K > nb ? K : nb;
+        if ((rc = hc2_setup(&X, &S2, &T->sub, widest, HDFE_COEF_AUTO, 1)))
+            goto done;
+    }
+
+    /* 1. the indicators off B and F, and their sums */
+    if (L > 0)
+    {
+        ST_double *E = (ST_double *)hdfe_coef_buf_get(
+            &T->buf[HC3_BUF_BATCH],
+            (size_t)(L < nb ? L : nb) * (size_t)N * sizeof(ST_double));
+        if (!E)
+        {
+            rc = 920;
+            goto done;
+        }
+        for (ST_int u0 = 0, cnt = 0; u0 < L; u0 += cnt)
+        {
+            /* the first few on their own: they tell how B and F iterate */
+            cnt = L - u0 < nb ? L - u0 : nb;
+            if (!u0 && cnt > HC3_PROBE)
+                cnt = HC3_PROBE;
+            hc3_indicators(&R, column, u0, cnt, E);
+            const HDFE_SolveResult part = hc2_solve(&X, &S2d, E, N, cnt);
+            HDFE_TRACE("hc3 indicators %d..%d: %d iterations, status %d", (int)u0,
+                       (int)(u0 + cnt - 1), (int)part.iterations, (int)part.status);
+            if (!part.status && !u0 &&
+                (part.iterations <= HC3_EASY ||
+                 (!X.lap &&
+                  (double)L > (double)HC3_LEVELS_PER_ITERATION * (double)part.iterations)))
+            {
+                /* the same weights give the same iterations: once is enough */
+                if (plan && plan->weights_id)
+                {
+                    T->left_id = plan->weights_id;
+                    T->left_w = S->weights;
+                    T->left_tol = S2d.tolerance;
+                }
+                unfinished = 1;
+                goto done;
+            }
+            if (part.status == 430)
+            {
+                unfinished = 1;
+                goto done;
+            }
+            if (part.status)
+            {
+                rc = part.status;
+                goto done;
+            }
+            if (part.iterations > iterations)
+                iterations = part.iterations;
+            hc3_sums(&R, E, cnt, data, K, sums, A + (size_t)u0 * nlz, c0 + (size_t)u0 * Kz,
+                     d2 + u0);
+            if (ctools_cancel_requested())
+            {
+                rc = 1;
+                goto done;
+            }
+        }
+    }
+
+    /* the columns' weighted sums of squares as they came */
+    hc3_sums(&R, data, K, NULL, 0, sums, NULL, NULL, s0);
+
+    /* 2. G in units of its levels' weights, and its factor */
+    for (ST_int u = 0; u < L; u++)
+    {
+        for (ST_int m = 0; m < u; m++)
+        {
+            const ST_double sym =
+                0.5 * (A[(size_t)u * nlz + level[m]] + A[(size_t)m * nlz + level[u]]) * scale[u] *
+                scale[m];
+            Gs[(size_t)u * L + m] = sym;
+            Gs[(size_t)m * L + u] = sym;
+        }
+        Gs[(size_t)u * L + u] = d2[u] * scale[u] * scale[u];
+    }
+    ST_double weakest = 1.0, dropped = 0.0;
+    const ST_int rank = hc3_factor(Gs, L, HC3_PIVOT * S2d.tolerance, F, order, &weakest, &dropped);
+    HDFE_TRACE("hc3 factor: %d of %d columns, weakest pivot %.3e, first held %.3e", (int)rank,
+               (int)L, weakest, dropped);
+
+    /* 3. the columns less D g, off B and F; 4. what D still explains of
+     * the result, and again while that is above the rule */
+    memset(gl, 0, Kz * nlz * sizeof(ST_double));
+    for (ST_int k = 0; k < K; k++)
+    {
+        for (ST_int u = 0; u < L; u++)
+            y[u] = c0[(size_t)u * Kz + k] * scale[u];
+        (void)hc3_solve(F, L, rank, order, y, z, v);
+        for (ST_int u = 0; u < L; u++)
+            gl[(size_t)k * nlz + level[u]] = v[u] * scale[u];
+    }
+    {
+        ST_int first = 0, count = K, total = 0;
+        for (int round = 0;; round++)
+        {
+            if (L > 0)
+                hc3_subtract(&R, data + (size_t)first * (size_t)N, count, gl);
+            /* What a solve of B and F leaves of its own error along D is
+             * weighed by the inverse of G's pivots in step 4: every further
+             * solve is ten times as tight as the one before */
+            if (round)
+                S2.tolerance = S2.tolerance * HC3_TIGHTER > HC3_TIGHTEST ? S2.tolerance * HC3_TIGHTER
+                               : S2.tolerance < HC3_TIGHTEST             ? S2.tolerance
+                                                                         : HC3_TIGHTEST;
+            const HDFE_SolveResult part =
+                hc2_solve(&X, &S2, data + (size_t)first * (size_t)N, N, count);
+            if (part.status == 430)
+            {
+                unfinished = 1;
+                goto done;
+            }
+            if (part.status)
+            {
+                rc = part.status;
+                goto done;
+            }
+            total += part.iterations;
+            hc3_sums(&R, data + (size_t)first * (size_t)N, count, NULL, 0, sums, cl, NULL, pot);
+            if (ctools_cancel_requested())
+            {
+                rc = 1;
+                goto done;
+            }
+            ST_int lo = count, hi = -1;
+            ST_double worst = 0.0;
+            for (ST_int k = 0; k < count; k++)
+            {
+                for (ST_int u = 0; u < L; u++)
+                    y[u] = cl[(size_t)k * nlz + level[u]] * scale[u];
+                const ST_double explained = hc3_solve(F, L, rank, order, y, z, v);
+                memset(gl + (size_t)k * nlz, 0, nlz * sizeof(ST_double));
+                for (ST_int u = 0; u < L; u++)
+                    gl[(size_t)k * nlz + level[u]] = v[u] * scale[u];
+                const ST_double least = HC3_FLOOR * s0[first + k];
+                const ST_double left = pot[k] > least ? pot[k] : least;
+                if (explained > tol2 * left)
+                {
+                    if (k < lo)
+                        lo = k;
+                    hi = k;
+                }
+                if (left > 0.0 && explained / left > worst)
+                    worst = explained / left;
+            }
+            HDFE_TRACE("hc3 round %d: %d columns, %d iterations, %d left, explained %.3e of the "
+                       "rest (asked %.3e)",
+                       round, (int)count, (int)part.iterations, hi < 0 ? 0 : (int)(hi - lo + 1),
+                       worst, tol2);
+            if (hi < 0)
+                break;
+            if (round == HC3_ROUNDS)
+            {
+                unfinished = 1;
+                goto done;
+            }
+            /* the columns from the first to the last that is not done */
+            if (lo > 0)
+                memmove(gl, gl + (size_t)lo * nlz, (size_t)(hi - lo + 1) * nlz * sizeof(ST_double));
+            first += lo;
+            count = hi - lo + 1;
+        }
+        if (total > iterations)
+            iterations = total;
+    }
+    result.converged = 1;
+    result.iterations = iterations;
+
+done:
+    hc2_context_free(&X);
+    if (T == &once)
+        hc3_kept_clear(&once);
+    if (rc)
+        return (HDFE_SolveResult){rc, 0, 0};
+    if (unfinished)
+    {
+        HDFE_TRACE("hc3 unfinished: left to the rows");
+        *declined = 1;
+        return (HDFE_SolveResult){0, 0, 0};
+    }
+    return result;
+}
+
+/* ========================================================================
  * Entry point
  * ======================================================================== */
 
@@ -2707,9 +3577,20 @@ HDFE_SolveResult hdfe_coef_partial_out_plan(const HDFE_State *S, hdfe_coef_plan 
     return hdfe_coef_solve(S, S->weights ? plan : NULL, data, N, K, method, 0);
 }
 
+hdfe_coef_wide_route hdfe_coef_wide_route_of(const HDFE_State *S, hdfe_coef_plan *plan)
+{
+    if (!hdfe_coef_factors_apply(S))
+        return HDFE_COEF_WIDE_ROWS;
+    if (S->G == 2 || hdfe_coef_plan_weights_apply(S, plan))
+        return HDFE_COEF_WIDE_SOLVED;
+    if (!hc3_applies(S) || hc3_known_left(S, plan))
+        return HDFE_COEF_WIDE_ROWS;
+    return HDFE_COEF_WIDE_COMPOSED;
+}
+
 int hdfe_coef_applies_wide(const HDFE_State *S)
 {
-    return hdfe_coef_factors_apply(S) && (S->G == 2 || hdfe_coef_weights_apply(S));
+    return hdfe_coef_wide_route_of(S, NULL) != HDFE_COEF_WIDE_ROWS;
 }
 
 HDFE_SolveResult hdfe_coef_partial_out_wide(const HDFE_State *S, hdfe_coef_plan *plan,
@@ -2726,6 +3607,8 @@ HDFE_SolveResult hdfe_coef_partial_out_wide(const HDFE_State *S, hdfe_coef_plan 
         return hdfe_coef_solve(S, S->weights ? plan : NULL, data, N, K, HDFE_COEF_AUTO, 0);
     if (S->G != 2)
     {
+        if (hc3_applies(S))
+            return hc3_partial_out(S, plan, data, N, K, declined);
         *declined = 1;
         return (HDFE_SolveResult){0, 0, 0};
     }
@@ -2806,11 +3689,15 @@ void hdfe_coef_plan_bind(hdfe_coef_plan *plan, const HDFE_State *S, void *kept,
     const unsigned long long weights_id = plan->weights_id, range_id = plan->range_id;
     const ST_double *range_w = plan->range_w;
     const int range_ok = plan->range_ok;
+    void *wide = plan->wide;
+    void (*wide_free)(void *) = plan->wide_free;
     memset(plan, 0, sizeof(*plan));
     plan->weights_id = weights_id;
     plan->range_id = range_id;
     plan->range_w = range_w;
     plan->range_ok = range_ok;
+    plan->wide = wide;
+    plan->wide_free = wide_free;
     plan->kept = kept;
     plan->kept_free = kept_free;
     if (!kept)
@@ -2846,6 +3733,8 @@ void hdfe_coef_plan_free(hdfe_coef_plan *plan)
         return;
     if (plan->kept && plan->kept_free)
         plan->kept_free(plan->kept);
+    if (plan->wide && plan->wide_free)
+        plan->wide_free(plan->wide);
     free(plan);
 }
 

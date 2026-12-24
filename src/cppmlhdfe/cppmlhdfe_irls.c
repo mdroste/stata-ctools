@@ -460,9 +460,16 @@ static ST_retcode ppml_refit_fixed_effects(const PPML_Options *options, HDFE_Sta
      * first pass. */
     if (!projection.status && ppml_weights_span_exceeds(S, kept, N, PPML_REFIT_SPAN)) {
         const ST_int saved_maxiter = S->maxiter;
-        if (!(S->maxiter >= HDFE_COEF_MIN_MAXITER && hdfe_coef_applies_wide(S))) {
+        const hdfe_coef_wide_route route =
+            S->maxiter >= HDFE_COEF_MIN_MAXITER ? hdfe_coef_wide_route_of(S, kept ? kept->plan : NULL)
+                                                : HDFE_COEF_WIDE_ROWS;
+        if (route != HDFE_COEF_WIDE_SOLVED) {
             ST_int cap = 4 * projection.iterations;
             if (cap < 200) cap = 200;
+            /* composed effects are solved for only with this many iterations
+             * to their name, and may be left to the rows after all */
+            if (route == HDFE_COEF_WIDE_COMPOSED && cap < HDFE_COEF_MIN_MAXITER)
+                cap = HDFE_COEF_MIN_MAXITER;
             if (cap < S->maxiter) S->maxiter = cap;
         }
         memcpy(xb, fe, (size_t)N * sizeof(ST_double));

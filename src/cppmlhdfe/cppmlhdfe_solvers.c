@@ -765,8 +765,10 @@ HDFE_SolveResult ppml_partial_kept(const PPML_Options *options, HDFE_State *S,
          * two-way panels at tolerance(1e-12), tests/stata/commands/cppmlhdfe/).
          * partial_out_columns_wide() therefore: weights that span more than
          * HDFE_COEF_WEIGHT_SPAN are solved for two effects from sums that
-         * keep that pivot's digits, and iterated on the rows, which never
-         * divide by it, for three or more. */
+         * keep that pivot's digits, and for three or more by that solve and
+         * the indicators of the smaller effects' levels (hdfe_coef.h) or,
+         * where that does not pay, by the iteration on the rows, which
+         * never divides by it. */
         /* With kept, the solve's structure stays in its plan between calls,
          * and the level counts, which only the iteration on the rows reads,
          * are brought up to date when that iteration is about to run. */

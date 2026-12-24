@@ -379,8 +379,13 @@ struct hdfe_coef_plan
     unsigned long long range_id;
     const ST_double *range_w;
     int range_ok;
+    /* three or more effects under weights of any range (hdfe_coef.c): what
+     * that path keeps, beside kept and whatever becomes of it. It names the
+     * factors it is of itself. */
+    void *wide;
+    void (*wide_free)(void *wide);
 };
-/* Records S's factors as the ones plan->kept describes */
+/* Records S's factors as the ones plan->kept describes; plan->wide stays */
 void hdfe_coef_plan_bind(hdfe_coef_plan *plan, const HDFE_State *S, void *kept,
                          void (*kept_free)(void *kept));
 

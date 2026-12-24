@@ -95,8 +95,9 @@ HDFE_SolveResult partial_out_columns_plan(HDFE_State *S, ST_double *data, ST_int
  * the same residuals here, to the last bit. Two categorical effects whose
  * positive weights span more than HDFE_COEF_WEIGHT_SPAN, on which the others
  * iterate on the rows, are solved for their coefficients by
- * hdfe_coef_partial_out_wide() (hdfe_coef.h); three or more effects with
- * such weights iterate on the rows as before. */
+ * hdfe_coef_partial_out_wide() (hdfe_coef.h), and so are three or more
+ * whose effects beside the two with the most levels have few levels, unless
+ * those two are well connected; the others iterate on the rows. */
 HDFE_SolveResult partial_out_columns_wide(HDFE_State *S, ST_double *data, ST_int N, ST_int K,
                                           ST_int num_threads, struct hdfe_coef_plan *plan,
                                           void (*before_rows)(void *ctx), void *ctx);

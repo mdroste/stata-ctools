@@ -18,16 +18,29 @@
  *          own workers each have one row at another firm that weighs
  *          BENCH_TIE, default 1e-13, of their other rows; tiedc: three such
  *          firms that share their workers); three: wfy wfyh wfyc wfym wfyx rry fgy pyg trade
- *          u3 readme3 binrows occ occr wsy (wfyx: worker, firm and year with
+ *          u3 readme3 binrows occ occr wsy wfyt wfyu wfyl wfyhl rrl
+ *          (wfyx: worker, firm and year with
  *          the share of moves from BENCH_MOVE and the years from BENCH_YEARS;
+ *          wfyt: wfy and a year held by workers of that year alone, with
+ *          one row that weighs BENCH_TIE, default 1e-13, of the others for
+ *          every fiftieth other worker; wfyu: wfy and two years that the
+ *          rows of five firms share between them, BENCH_TIE, default 0,
+ *          giving the first of the two rows of that weight elsewhere; wfyl,
+ *          wfyhl and rrl: the workers and firms of wfy, wfyh and rry with
+ *          BENCH_LEVELS, default 50, random levels in place of the years;
  *          readme3: the README design with 20
  *          years in blocks; binrows: units of 64 rows and a random effect
  *          large enough for the bins; few kept levels: firms that meet three
  *          of 500 occupations, workers in sectors they rarely leave); four:
- *          u4 wfyg wfyhg wfyr readme4 rd<rows> (readme4: readme3 with 500
+ *          u4 wfyg wfyhg wfyr wfyq wfyn readme4 rd<rows> (wfyq: wfy and
+ *          twelve random levels; wfyn: wfy and the years in fours, whose
+ *          indicators the years' add up to; readme4: readme3 with 500
  *          random industries, rd<rows>: the same with firms of that many
- *          rows); five: u5 u5r u5b wfygg readme5 (readme4 with 50 random
- *          states; u: units of ten
+ *          rows); five: u5 u5r u5b wfygg wfyoc readme5; six: wfyocs
+ *          (readme5: readme4 with 50 random states; wfyoc: wfyh with 40
+ *          occupations that a worker seldom changes and 60 counties, the
+ *          firm's for nine workers in ten; wfyocs: the same and 15 random
+ *          levels; u: units of ten
  *          periods, N/250 random groups, 1000 and 100 random groups; u5r
  *          with the rows in random order, u5b with N/25 groups; wfyh:
  *          workers who rarely change firm, wfyc: firms linked in a chain,
@@ -62,16 +75,22 @@
  *          the same residuals as default; a second line gives the fastest
  *          time of each step), auto dense pcg lap (hdfe_coef_method; two or
  *          more effects), wide (partial_out_columns_wide: weights of any
- *          range for two effects), wideplan (the same with a plan kept
- *          over the repeats), map2 and wide2 (map and wide, and then once
- *          more from their residuals, as a caller that starts warm projects)
+ *          range for two effects, and for more where the effects beside
+ *          the two largest have few levels), wideplan (the same with a plan
+ *          kept over the repeats), map2 and wide2 (map and wide, and then
+ *          once more from their residuals, as a caller that starts warm
+ *          projects)
  *
- * Two effects with weights 5 or 6, or a tied design: the reference is a
- * solve in double-double arithmetic (unless BENCH_NOREF), the iteration on
- * the rows takes its rounding floor as converged (floor_any_weight_span, as
- * cppmlhdfe sets it), and a second line per method gives the largest and
- * the root mean square error of the residuals of the light rows (those
- * below 1e-6 of the heaviest) and the largest error of the others.
+ * Two or more effects with weights 5 or 6, or a tied design: the reference
+ * is a solve in double-double arithmetic (unless BENCH_NOREF; with three or
+ * more effects, the two largest solved together and up to REFERENCE_LEVELS
+ * levels of the others through their indicators, whose system is factored
+ * in double-double as well: held counts the levels it found explained by
+ * the rest), the iteration on the rows takes its rounding floor as
+ * converged (floor_any_weight_span, as cppmlhdfe sets it), and a second
+ * line per method gives the largest and the root mean square error of the
+ * residuals of the light rows (those below 1e-6 of the heaviest) and the
+ * largest error of the others.
  *
  * Every third column has level means a thousand times its noise. Each line
  * reports the status, the fastest and the median time, the iterations, the
@@ -501,6 +520,123 @@ static int design_make(design *P, const char *name, int N)
         }
         P->G = 3;
     }
+    else if (!strcmp(name, "wfyq") || !strcmp(name, "wfyn") || !strcmp(name, "wfyl") ||
+             !strcmp(name, "wfyhl"))
+    {
+        /* worker-firm-year (wfy's moves; wfyhl: wfyh's) and one more small
+         * effect: twelve random levels (wfyq), the years in fours (wfyn: its
+         * indicators are sums of the years'), or, in place of the years,
+         * BENCH_LEVELS random levels (wfyl, wfyhl; default 50) */
+        const char *pl = getenv("BENCH_LEVELS");
+        const int levels = pl && atoi(pl) >= 2 ? atoi(pl) : 50;
+        if (name[3] == 'h')
+            workers_firms(P, 10, firms, 0.05, 20, 0.01, 0);
+        else
+            workers_firms(P, 10, firms, 0.10, 20, 0.05, 0);
+        int s = 0;
+        for (int i = 0; i < N; i++)
+        {
+            if (i % 10 == 0)
+                s = below(11);
+            c[i] = s + i % 10;
+            if (name[3] == 'q')
+                P->id[3][i] = below(12);
+            else if (name[3] == 'n')
+                P->id[3][i] = c[i] / 4;
+            else
+                c[i] = below(levels);
+        }
+        P->G = name[3] == 'q' || name[3] == 'n' ? 4 : 3;
+    }
+    else if (!strcmp(name, "wfyoc") || !strcmp(name, "wfyocs"))
+    {
+        /* five and six effects of a panel whose workers rarely change firm
+         * (wfyh's moves): the years, 40 occupations (a worker's own, changed
+         * in one row of twenty), 60 counties (the firm's, another for a tenth
+         * of the workers) and, in wfyocs, 15 random levels */
+        workers_firms(P, 10, firms, 0.05, 20, 0.01, 0);
+        int s = 0, occupation = 0, away = -1;
+        for (int i = 0; i < N; i++)
+        {
+            if (i % 10 == 0)
+            {
+                s = below(11);
+                occupation = below(40);
+                away = below(10) == 0 ? below(60) : -1;
+            }
+            else if (below(20) == 0)
+                occupation = below(40);
+            c[i] = s + i % 10;
+            P->id[3][i] = occupation;
+            P->id[4][i] = away >= 0 ? away : b[i] % 60;
+            if (name[5])
+                P->id[5][i] = below(15);
+        }
+        P->G = name[5] ? 6 : 5;
+    }
+    else if (!strcmp(name, "wfyt"))
+    {
+        /* wfy with a year of its own for the last fiftieth of the workers,
+         * who have no row in another year, and one row in that year, which
+         * weighs BENCH_TIE (default 1e-13) of the others, for every fiftieth
+         * of the other workers: the year is told from the others through
+         * those light rows alone */
+        const char *pt = getenv("BENCH_TIE");
+        const double tie = pt ? atof(pt) : 1e-13;
+        workers_firms(P, 10, firms, 0.10, 20, 0.05, 0);
+        P->w = (double *)malloc((size_t)N * sizeof(double));
+        const int W = N / 10, own = W / 50 > 2 ? W / 50 : 2;
+        int s = 0;
+        for (int i = 0; i < N; i++)
+        {
+            if (i % 10 == 0)
+                s = below(11);
+            const int wk = i / 10;
+            c[i] = s + i % 10;
+            P->w[i] = 1.0;
+            if (wk >= W - own)
+                c[i] = 20;
+            else if (wk % 50 == 7 && i % 10 == 4)
+            {
+                c[i] = 20;
+                P->w[i] = tie;
+            }
+        }
+        P->G = 3;
+    }
+    else if (!strcmp(name, "wfyu"))
+    {
+        /* wfy with two years of their own in which every twenty-fifth worker
+         * has a row each at one of five firms that have no other rows: the
+         * two years' indicators add up to those firms', so that one of them
+         * is told from the other but not both from the firms. With BENCH_TIE
+         * (default 0: none) every fiftieth of the other workers has a row of
+         * that weight in the first of the two years at its own firm. */
+        const char *pt = getenv("BENCH_TIE");
+        const double tie = pt ? atof(pt) : 0.0;
+        workers_firms(P, 10, firms, 0.10, 20, 0.05, 0);
+        P->w = (double *)malloc((size_t)N * sizeof(double));
+        int s = 0;
+        for (int i = 0; i < N; i++)
+        {
+            if (i % 10 == 0)
+                s = below(11);
+            const int wk = i / 10, r = i % 10;
+            c[i] = s + r;
+            P->w[i] = 1.0;
+            if (wk % 25 == 3 && (r == 4 || r == 5))
+            {
+                b[i] = firms + wk % 5;
+                c[i] = 20 + (r == 5);
+            }
+            else if (tie > 0.0 && wk % 50 == 7 && r == 4)
+            {
+                c[i] = 20;
+                P->w[i] = tie;
+            }
+        }
+        P->G = 3;
+    }
     else if (!strcmp(name, "wfy"))
     {
         workers_firms(P, 10, firms, 0.10, 20, 0.05, 0);
@@ -520,6 +656,19 @@ static int design_make(design *P, const char *name, int N)
             a[i] = below(firms);
             b[i] = below(firms);
             c[i] = below(20);
+        }
+        P->G = 3;
+    }
+    else if (!strcmp(name, "rrl"))
+    {
+        /* rry with BENCH_LEVELS random levels (default 50) for the years */
+        const char *pl = getenv("BENCH_LEVELS");
+        const int levels = pl && atoi(pl) >= 2 ? atoi(pl) : 50;
+        for (int i = 0; i < N; i++)
+        {
+            a[i] = below(firms);
+            b[i] = below(firms);
+            c[i] = below(levels);
         }
         P->G = 3;
     }
@@ -1143,18 +1292,19 @@ static void ref_precond(int nS, const hdfe_lap *L, const dd *diag, const dd *r, 
         z[s] = diag[s].hi > 0 ? dd_div(r[s], diag[s]) : dd_from(0.0);
 }
 
-/* R = the residuals of X0 (N x K) for the two effects of P with weights w
- * (NULL: ones). *iters: the most iterations a column took; *defect: the
- * largest, over the levels and columns, of what is left of a level's
- * equation over its diagonal, relative to the largest coefficient. Returns
- * 0, or 1 when memory runs out. */
-static int reference_dd(const design *P, const double *w, const double *X0, int K, double *R,
-                        int *iters, double *defect)
+/* R = the residuals of X0 (N x K) for the effects e0 and e1 of P with weights
+ * w (NULL: ones); with Rlo, R holds their leading parts and Rlo the rest.
+ * *iters: the most iterations a column took; *defect: the largest, over the
+ * levels and columns, of what is left of a level's equation over its
+ * diagonal, relative to the largest coefficient. Returns 0, or 1 when memory
+ * runs out. */
+static int reference_dd(const design *P, int e0, int e1, const double *w, const double *X0, int K,
+                        double *R, double *Rlo, int *iters, double *defect)
 {
     const int N = P->N;
-    const int eb = P->nlev[1] > P->nlev[0] ? 1 : 0;
-    const int *lb = P->id[eb], *ls = P->id[1 - eb];
-    const int nB = P->nlev[eb], nS = P->nlev[1 - eb];
+    const int eb = P->nlev[e1] > P->nlev[e0] ? e1 : e0, es = eb == e0 ? e1 : e0;
+    const int *lb = P->id[eb], *ls = P->id[es];
+    const int nB = P->nlev[eb], nS = P->nlev[es];
     *iters = 0;
     *defect = 0.0;
 
@@ -1444,7 +1594,13 @@ static int reference_dd(const design *P, const double *w, const double *X0, int 
                 const int i = rows[xr];
                 const dd left = dd_sub(dd_sub(dd_from(X0[(size_t)k * N + i]), a),
                                        beta[(size_t)ls[i] * K + k]);
-                R[(size_t)k * N + i] = left.hi + left.lo;
+                if (Rlo)
+                {
+                    R[(size_t)k * N + i] = left.hi;
+                    Rlo[(size_t)k * N + i] = left.lo;
+                }
+                else
+                    R[(size_t)k * N + i] = left.hi + left.lo;
             }
         }
     }
@@ -1468,6 +1624,216 @@ static int reference_dd(const design *P, const double *w, const double *X0, int 
     free(z);
     free(x);
     free(zd);
+    return 0;
+}
+
+/* The levels of the effects other than the two with the most levels may
+ * number this many for the reference of three or more effects */
+#define REFERENCE_LEVELS 300
+
+/*
+ * R = the residuals of X0 (N x K) for all the effects of P, three or more,
+ * with weights w (NULL: ones), in double-double: the indicators of the
+ * levels of every effect but the two with the most levels (one level of each
+ * left out) and the columns are projected off those two by reference_dd(),
+ * and the coefficients g of the indicators solve (D' W M D) g = D' W M x,
+ * factored with its largest pivot first; a pivot below 1e-20 of its level's
+ * weight is held at zero (*held counts them). Returns 0, 1 when memory runs
+ * out, or 2 when the other effects have more than REFERENCE_LEVELS levels.
+ */
+static int reference_dd_more(const design *P, const double *w, const double *X0, int K, double *R,
+                             int *iters, double *defect, int *held)
+{
+    const int N = P->N;
+    int b = 0;
+    for (int g = 1; g < P->G; g++)
+    {
+        if (P->nlev[g] > P->nlev[b])
+            b = g;
+    }
+    int f = b ? 0 : 1;
+    for (int g = 0; g < P->G; g++)
+    {
+        if (g != b && P->nlev[g] > P->nlev[f])
+            f = g;
+    }
+    int eff[8], off[9], nr = 0;
+    off[0] = 0;
+    for (int g = 0; g < P->G; g++)
+    {
+        if (g != b && g != f)
+        {
+            eff[nr] = g;
+            off[nr + 1] = off[nr] + P->nlev[g];
+            nr++;
+        }
+    }
+    const int nl = off[nr];
+    *held = 0;
+    if (nl - nr > REFERENCE_LEVELS)
+        return 2;
+    dd *Wt = (dd *)calloc((size_t)nl + 1, sizeof(dd));
+    int *column = (int *)malloc(((size_t)nl + 1) * sizeof(int));
+    if (!Wt || !column)
+        return 1;
+    for (int r = 0; r < nr; r++)
+    {
+        for (int i = 0; i < N; i++)
+            Wt[off[r] + P->id[eff[r]][i]] =
+                dd_add(Wt[off[r] + P->id[eff[r]][i]], dd_from(w ? w[i] : 1.0));
+    }
+    int L = 0;
+    for (int r = 0; r < nr; r++)
+    {
+        int ref = off[r];
+        for (int t = off[r] + 1; t < off[r + 1]; t++)
+        {
+            if (Wt[t].hi > Wt[ref].hi)
+                ref = t;
+        }
+        for (int t = off[r]; t < off[r + 1]; t++)
+            column[t] = t != ref && Wt[t].hi > 0 ? L++ : -1;
+    }
+    const int C = L + K;
+    const size_t all = (size_t)N * C;
+    double *Z = (double *)calloc(all, sizeof(double));
+    double *Zh = (double *)malloc(all * sizeof(double)), *Zl = (double *)malloc(all * sizeof(double));
+    dd *Gm = (dd *)calloc((size_t)L * L + 1, sizeof(dd)), *c = (dd *)calloc((size_t)L * K + 1, sizeof(dd));
+    dd *l = (dd *)calloc((size_t)L * L + 1, sizeof(dd)), *d = (dd *)calloc((size_t)L + 1, sizeof(dd));
+    dd *g = (dd *)calloc((size_t)L * K + 1, sizeof(dd)), *z = (dd *)calloc((size_t)L + 1, sizeof(dd));
+    double *scale = (double *)malloc(((size_t)L + 1) * sizeof(double));
+    int *order = (int *)malloc(((size_t)L + 1) * sizeof(int));
+    if (!Z || !Zh || !Zl || !Gm || !c || !l || !d || !g || !z || !scale || !order)
+        return 1;
+    for (int r = 0; r < nr; r++)
+    {
+        for (int i = 0; i < N; i++)
+        {
+            const int u = column[off[r] + P->id[eff[r]][i]];
+            if (u >= 0)
+                Z[(size_t)u * N + i] = 1.0;
+        }
+    }
+    memcpy(Z + (size_t)L * N, X0, (size_t)N * K * sizeof(double));
+    if (reference_dd(P, b, f, w, Z, C, Zh, Zl, iters, defect))
+        return 1;
+    free(Z);
+
+    /* G[u][v] = the weighted sum of the projected indicator v over the rows
+     * of level u, and the same of the projected columns */
+    for (int r = 0; r < nr; r++)
+    {
+#pragma omp parallel for schedule(static)
+        for (int v = 0; v < C; v++)
+        {
+            for (int i = 0; i < N; i++)
+            {
+                const int u = column[off[r] + P->id[eff[r]][i]];
+                if (u < 0)
+                    continue;
+                const dd term = dd_mul(dd_from(w ? w[i] : 1.0),
+                                       (dd){Zh[(size_t)v * N + i], Zl[(size_t)v * N + i]});
+                dd *at = v < L ? &Gm[(size_t)u * L + v] : &c[(size_t)u * K + (v - L)];
+                *at = dd_add(*at, term);
+            }
+        }
+    }
+    for (int t = 0; t < nl; t++)
+    {
+        if (column[t] >= 0)
+            scale[column[t]] = 1.0 / sqrt(Wt[t].hi);
+    }
+    for (int u = 0; u < L; u++)
+    {
+        for (int v = 0; v <= u; v++)
+        {
+            dd sym = dd_add(Gm[(size_t)u * L + v], Gm[(size_t)v * L + u]);
+            sym = dd_mul(sym, dd_from(0.5 * scale[u]));
+            sym = dd_mul(sym, dd_from(scale[v]));
+            Gm[(size_t)u * L + v] = Gm[(size_t)v * L + u] = sym;
+        }
+        order[u] = u;
+    }
+    int rank = 0;
+    for (int j = 0; j < L; j++)
+    {
+        int best = j;
+        for (int p = j + 1; p < L; p++)
+        {
+            if (Gm[(size_t)order[p] * L + order[p]].hi > Gm[(size_t)order[best] * L + order[best]].hi)
+                best = p;
+        }
+        const int q = order[best];
+        if (!(Gm[(size_t)q * L + q].hi > 1e-20))
+            break;
+        order[best] = order[j];
+        order[j] = q;
+        d[j] = Gm[(size_t)q * L + q];
+        for (int p = j + 1; p < L; p++)
+            l[(size_t)order[p] * L + j] = dd_div(Gm[(size_t)order[p] * L + q], d[j]);
+        for (int p = j + 1; p < L; p++)
+        {
+            const int i = order[p];
+            for (int s = j + 1; s < L; s++)
+            {
+                const int m = order[s];
+                Gm[(size_t)i * L + m] =
+                    dd_sub(Gm[(size_t)i * L + m], dd_mul(l[(size_t)i * L + j], Gm[(size_t)m * L + q]));
+            }
+        }
+        rank = j + 1;
+    }
+    *held = L - rank;
+    for (int k = 0; k < K; k++)
+    {
+        for (int j = 0; j < rank; j++)
+        {
+            const int q = order[j];
+            dd acc = dd_mul(c[(size_t)q * K + k], dd_from(scale[q]));
+            for (int t = 0; t < j; t++)
+                acc = dd_sub(acc, dd_mul(l[(size_t)q * L + t], z[t]));
+            z[j] = acc;
+        }
+        for (int j = rank; j-- > 0;)
+        {
+            const int q = order[j];
+            dd acc = dd_div(z[j], d[j]);
+            for (int t = j + 1; t < rank; t++)
+                acc = dd_sub(acc, dd_mul(l[(size_t)order[t] * L + j], g[(size_t)order[t] * K + k]));
+            g[(size_t)q * K + k] = acc;
+        }
+        for (int j = 0; j < rank; j++)
+            g[(size_t)order[j] * K + k] = dd_mul(g[(size_t)order[j] * K + k], dd_from(scale[order[j]]));
+    }
+
+    /* r = M x - (M D) g */
+#pragma omp parallel for schedule(static)
+    for (int i = 0; i < N; i++)
+    {
+        for (int k = 0; k < K; k++)
+        {
+            dd acc = {Zh[(size_t)(L + k) * N + i], Zl[(size_t)(L + k) * N + i]};
+            for (int j = 0; j < rank; j++)
+            {
+                const int u = order[j];
+                acc = dd_sub(acc, dd_mul((dd){Zh[(size_t)u * N + i], Zl[(size_t)u * N + i]},
+                                         g[(size_t)u * K + k]));
+            }
+            R[(size_t)k * N + i] = acc.hi + acc.lo;
+        }
+    }
+    free(Wt);
+    free(column);
+    free(Zh);
+    free(Zl);
+    free(Gm);
+    free(c);
+    free(l);
+    free(d);
+    free(g);
+    free(z);
+    free(scale);
+    free(order);
     return 0;
 }
 
@@ -1508,7 +1874,8 @@ int main(int argc, char **argv)
     N = P.N;
     double *w = NULL;
     /* weights of any range: the double-double reference and the light rows' errors */
-    const int wide = P.G == 2 && (weights >= 5 || P.w != NULL);
+    const int wide = P.G >= 2 && (weights >= 5 || P.w != NULL);
+    int reference = 1; /* R holds one */
     if (weights || P.w)
     {
         const char *pl = getenv("BENCH_LIGHT");
@@ -1620,18 +1987,31 @@ int main(int argc, char **argv)
         printf("# reference: level means, orth=%.2e\n", orthogonality(&P, R, K, w));
     }
     else if (getenv("BENCH_NOREF"))
+    {
         memcpy(R, X0, len * sizeof(double));
+        reference = 0;
+    }
     else if (wide)
     {
-        int iters = 0;
+        int iters = 0, held = 0;
         double defect = 0.0;
-        if (reference_dd(&P, w, X0, K, R, &iters, &defect))
+        const int failed = P.G == 2 ? reference_dd(&P, 0, 1, w, X0, K, R, NULL, &iters, &defect)
+                                    : reference_dd_more(&P, w, X0, K, R, &iters, &defect, &held);
+        if (failed == 1)
         {
             fprintf(stderr, "out of memory (reference)\n");
             return 1;
         }
-        printf("# reference: double-double, iters=%d defect=%.1e orth=%.2e\n", iters, defect,
-               orthogonality(&P, R, K, w));
+        if (failed)
+        {
+            /* too many levels for the composition in double-double */
+            memcpy(R, X0, len * sizeof(double));
+            reference = 0;
+            printf("# reference: none\n");
+        }
+        else
+            printf("# reference: double-double, iters=%d defect=%.1e held=%d orth=%.2e\n", iters,
+                   defect, held, orthogonality(&P, R, K, w));
     }
     else
     {
@@ -1731,7 +2111,7 @@ int main(int argc, char **argv)
                (unsigned long long)hash);
         if (ahead < 1e30)
             printf("        ahead=%8.4f columns=%8.4f\n", ahead, columns);
-        if (wide && !getenv("BENCH_NOREF"))
+        if (wide && reference)
         {
             /* the rows below 1e-6 of the heaviest, and the others */
             double heaviest = 0.0, worst = 0.0, sq = 0.0, size = 0.0, others = 0.0;

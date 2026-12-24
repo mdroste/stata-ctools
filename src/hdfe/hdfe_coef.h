@@ -49,7 +49,10 @@
  * partial_out_columns() then iterates on the rows. A caller with such
  * weights asks for hdfe_coef_partial_out_wide() (partial_out_columns_wide()),
  * which solves two effects from sums that lose nothing to a heavy cell
- * (hdfe_coef.c, "Weights of any range"); three or more are still declined.
+ * (hdfe_coef.c, "Weights of any range"), and three or more by that solve of
+ * the two with the most levels and the indicators of the others' levels
+ * ("Three or more effects under weights of any range") where those levels
+ * are few and the two are not well connected; the rest it declines.
  * Weights of exactly zero take their rows out and are fine everywhere.
  */
 
@@ -248,20 +251,82 @@ HDFE_SolveResult hdfe_coef_partial_out_plan(const HDFE_State *S, hdfe_coef_plan 
  * weight that underflow (weights near 1e-154 of the heaviest) leave their
  * cells unlinked.
  *
- * *declined is set, data left as it is and status 0 returned (the caller
- * iterates on the rows) only where hdfe_coef_partial_out_plan() declines
- * for another reason than the span of two effects' weights: three or more
- * effects under such weights, or factors the module does not solve for.
- * Beside the plan's structure that path keeps 12 bytes a cell, 16 where the
- * plan's system does not hold S written out, and 12 an entry where the path
- * writes S out itself; its scratch holds 8 bytes a cell and column of a
- * batch.
+ * Three or more effects under such weights are composed. B and F, the two
+ * effects with the most levels, are solved together by the path above; the
+ * others enter through the indicators D of their levels, one level of each
+ * left out. By Frisch-Waugh-Lovell the residual is M (x - D g), with M the
+ * projection off B and F and (D' W M D) g = D' W M x: the indicators are
+ * projected off B and F, the system of what is left of them is factored,
+ * the columns less D g are projected, and the result is checked against
+ * the levels of D and projected again while they still explain more of it
+ * than the stopping rule allows. Against a solve in double-double
+ * arithmetic on 200,000 rows of workers, firms and years, at a tolerance of
+ * 1e-8, the weighted distance is 1e-9 to 1e-8 and the light rows are off by
+ * 5e-8 to 2e-5, where the iteration on the rows leaves 5e-6 to 6
+ * (benchmarks/benchmark_hdfe_coef.c, designs wfy, wfyh and wfyc, weights 5
+ * and 6); against residuals known exactly, every row is right to 2e-9 at a
+ * tolerance of 1e-11 where the heavier rows tie every firm
+ * (tests/c/hdfe/hdfe_coef_composed.c).
+ *
+ * What the composition does not solve. B and F keep what is said above of
+ * two effects. A level of another effect that B and F explain but for rows
+ * lighter than about 1e-6 of its weight (a hundred times the tolerance of
+ * the indicators' solves, 1e-8 or the call's when tighter) has a pivot
+ * that those solves' error may hide: it is held at zero, as a level that B
+ * and F explain to the last digit rightly is, the check of the result does
+ * not see it, and the rows that place it keep its coefficient. In design
+ * wfyt of benchmark_hdfe_coef.c, a year tied to the others by rows that
+ * weigh 3e-5 or more of its own is solved, every row to 5e-7, where the
+ * iteration on the rows leaves 0.4 from 1e-4 down. With ties of 1e-5 and
+ * less the year is held and the tie rows are off by 0.88, against 0.45 on
+ * the rows; at 1e-5 that is a weighted distance of 8e-5, at 1e-6 of 3e-5,
+ * both above the tolerance of 1e-8 and reported as converged (5e-5 and
+ * 2e-5 on the rows).
+ *
+ * *declined is set and status 0 returned (the caller iterates on the rows)
+ * where hdfe_coef_partial_out_plan() declines for another reason than the
+ * span of the weights (factors the module does not solve for), and for
+ * three or more effects under such weights when
+ *   - the effects beside B and F have more than 256 levels apart from one
+ *     of each: a solve of B and F for every level costs more than the rows;
+ *   - the first four indicators take B and F no more than 8 iterations,
+ *     or, without the factor that their iteration turns to where it would
+ *     take long, fewer than a quarter of the number of levels: the two are
+ *     well connected under these weights, and the rows need about as few;
+ *   - a solve of B and F ran out of iterations, or the check still failed
+ *     after three further solves.
+ * data is left as it is but in the last case, where a combination of the
+ * effects has been taken from the columns: the iteration on the rows gives
+ * the same projection from them. With weights that have a number
+ * (hdfe_coef_plan_weights_id) the plan remembers the second case, and
+ * declines at once.
+ *
+ * Beside the plan's structure the path for two effects keeps 12 bytes a
+ * cell, 16 where the plan's system does not hold S written out, and 12 an
+ * entry where the path writes S out itself; its scratch holds 8 bytes a
+ * cell and column of a batch. The composition holds 8 bytes a row for
+ * every indicator of a batch, up to sixteen of them within 256 MiB and four
+ * at least, and a plan keeps that between its calls.
  */
 HDFE_SolveResult hdfe_coef_partial_out_wide(const HDFE_State *S, hdfe_coef_plan *plan,
                                             ST_double *data, ST_int N, ST_int K, int *declined);
 
-/* 1 when hdfe_coef_partial_out_wide() solves S: the states of
- * hdfe_coef_applies(), and two effects whatever their weights */
+/* What hdfe_coef_partial_out_wide() does with S, under the weights as plan
+ * (may be NULL) has them numbered */
+typedef enum
+{
+    /* declines it at once: the caller iterates on the rows */
+    HDFE_COEF_WIDE_ROWS = 0,
+    /* solves it: the states of hdfe_coef_applies(), and two effects whatever
+     * their weights */
+    HDFE_COEF_WIDE_SOLVED = 1,
+    /* composes it (three or more effects whose weights span more than
+     * HDFE_COEF_WEIGHT_SPAN): solved, or left to the rows after all */
+    HDFE_COEF_WIDE_COMPOSED = 2
+} hdfe_coef_wide_route;
+hdfe_coef_wide_route hdfe_coef_wide_route_of(const HDFE_State *S, hdfe_coef_plan *plan);
+
+/* 1 when hdfe_coef_partial_out_wide() does not decline S at once */
 int hdfe_coef_applies_wide(const HDFE_State *S);
 
 /*

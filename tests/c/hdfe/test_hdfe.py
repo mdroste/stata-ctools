@@ -94,6 +94,25 @@ def test_hdfe_coef_wide_native(parallel):
 
 
 @PARALLEL
+def test_hdfe_coef_composed_native(parallel):
+    """Three and four effects whose weights span any range, against exact residuals.
+
+    The two effects with the most levels are solved together and the others through their
+    indicators (hdfe_coef.c). Columns made of level effects plus four-row cycles that no effect
+    explains have known residuals whatever the weights: designs whose heavier rows tie every
+    firm are solved at every row, with years that some firms hold among themselves, years
+    without weight and years that are all some firms'; firms that few rows tie are solved in
+    the weighted norm. More levels than the composition takes, a slope, and workers who move
+    between any two firms are left to the iteration on the rows, to its bits, and a plan
+    remembers the last of these for weights with a number. A plan over changing weights gives
+    the bits of a call without one; every allocation fails in turn without a leak; Break at
+    every poll returns 1; and, with OpenMP, large designs give the same bits on one thread and
+    four.
+    """
+    run_program('ctools-hdfe-coef-composed-', 'hdfe_coef_composed', parallel, timeout=240)
+
+
+@PARALLEL
 def test_hdfe_slopes_native(parallel):
     """The projection on effects with heterogeneous slopes, against its definition.
 
