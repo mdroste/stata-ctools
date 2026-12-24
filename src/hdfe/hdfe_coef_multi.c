@@ -1270,18 +1270,28 @@ static ST_retcode hcm_diag(hcm_system *M, hcm_sweep *W, ST_double *dd)
  * block exactly is what the iteration on the diagonal does slowly when the
  * graph is poorly connected (workers who rarely change firm, firms in a
  * chain), and it is the system the two-effect solver preconditions with an
- * approximate Cholesky factor (hdfe_coef_lap.c). Each kept effect with
- * many levels gets that factor of its block, built from the same sampled
+ * approximate Cholesky factor (hdfe_coef_lap.c). Each kept effect whose
+ * graph is sparse gets that factor of its block, built from the same sampled
  * stars as for two effects, and the blocks are applied side by side (block
- * Jacobi); an effect with few levels (year, industry), or whose graph or
- * factor would be too large (an effect crossed at random fills in: its
- * factor would cost seconds and gain nothing over the diagonal), keeps the
- * diagonal. Exact dense factors of the
- * small effects' blocks took as many iterations and up to twice the time
- * (benchmarks/benchmark_hdfe_coef.c, worker-firm-year designs). A constant
- * over a connected component of one effect's graph is absorbed by B (every
- * level of B meets one component only), so the level the factor holds at
- * zero in each component costs the iteration nothing.
+ * Jacobi); an effect whose graph or factor would be too large keeps the
+ * diagonal (one that changes within most levels of B, like the year of a
+ * worker's rows or a group drawn for every row: B absorbs little of it, the
+ * diagonal serves it well, and its factor would fill in and cost seconds).
+ * How many levels the effect has does not tell the two apart. An occupation
+ * of 300 levels that 3% of a worker's rows change, to a neighbouring one,
+ * has a graph of 2,200 edges that takes 0.1 ms to factor, and on the
+ * diagonal it holds the whole solve back: worker, firm, year and occupation
+ * at 2M rows take 110 iterations and 0.28 s with the firms' block factored
+ * alone, 27 and 0.09 s with the occupations' as well; with a county, 112
+ * and 0.45 s against 28 and 0.15 s; a state of 50 levels beside them, 59
+ * against 30 (benchmarks/benchmark_hdfe_coef.c, designs p_yo, p_yoc and
+ * p_yose with BENCH_FIRMS=100 BENCH_SCRAMBLE=2, three columns, 12 threads).
+ * Exact dense factors of the blocks of effects that vary within B (year)
+ * took as many iterations as the diagonal and up to twice the time
+ * (worker-firm-year designs). A constant over a connected component of one
+ * effect's graph is absorbed by B (every level of B meets one component
+ * only), so the level the factor holds at zero in each component costs the
+ * iteration nothing.
  * ======================================================================== */
 
 enum
@@ -1290,16 +1300,20 @@ enum
     HCM_BLOCK_LAP
 };
 
-/* Effects with at most this many levels keep the diagonal */
+/* Effects with at most this many levels keep the diagonal: two levels are
+ * one edge, which the diagonal solves. An effect of five levels (education,
+ * 1% of the rows move up one) still saves two iterations of thirty when
+ * factored (design p_yose) and its factor costs nothing to make or apply. */
 #ifndef HCM_BLOCK_MIN_LEVELS
-#define HCM_BLOCK_MIN_LEVELS 2048
+#define HCM_BLOCK_MIN_LEVELS 2
 #endif
 /* The automatic method iterates on the diagonal for HCM_PROBE_ITERATIONS
- * and then judges once, from each column's rate over its last steps
+ * and then judges, from each column's rate over its last steps
  * (hdfe_coef_pcg_problem.predict), whether it finishes within
  * HCM_PROBE_NEED more. If so, or if no factor fits the budget below, it goes
- * on to the end as the diagonal alone would (the same arithmetic, so the
- * same result); otherwise it goes on from there with the blocks. The rate
+ * on as the diagonal alone would (the same arithmetic, so the same result),
+ * to be judged again later (HCM_PROBE_REVIEW); otherwise it goes on from
+ * there with the blocks. The rate
  * overstates what is left (conjugate gradients speed up). After 14
  * iterations the worker-firm-year designs of benchmarks/benchmark_hdfe_coef.c
  * (2M and 10M rows) that finish in 36 to 42 are expected to need 25 to 30
@@ -1315,6 +1329,18 @@ enum
 #endif
 #ifndef HCM_PROBE_NEED
 #define HCM_PROBE_NEED 40
+#endif
+/* A run that the probe let go on is judged again after this many more
+ * iterations, and then after twice as many more each time (at 60, 152, 336,
+ * ... as for two effects, hdfe_coef.h), by the same rule and with the
+ * iterations it has taken as the least it is expected to take again. The
+ * rate over a few early steps says little on poorly connected data: judged
+ * once, after 8 iterations instead of 14, the low-mobility designs q_yoc and
+ * wfyhg of benchmarks/benchmark_hdfe_coef.c (2M rows, BENCH_FIRMS=100
+ * BENCH_SCRAMBLE=2) were expected to finish in time and ran 904 and 717
+ * iterations on the diagonal, where the blocks need 41 and 37. */
+#ifndef HCM_PROBE_REVIEW
+#define HCM_PROBE_REVIEW 46
 #endif
 /* With few kept levels (HDFE_COEF_MULTI_DENSE_MAX) what the iteration may be
  * left for is the factor of S itself, which often costs a few sweeps: the
@@ -2959,6 +2985,14 @@ static int hcm_probe_escalate(void *ctx, ST_double need)
     HDFE_TRACE("hcm probe: need %.0f, budget %.0f entries", need, most);
     if (!(most >= 1.0))
         return 0;
+    /* a review after a call that found no factor within its means: that
+     * call's blocks, which hold none, make way for this one's */
+    if (E->X->blocks && !E->X->T)
+    {
+        hcm_blocks_free(E->X->blocks);
+        E->X->blocks = NULL;
+        E->X->own_blocks = 0;
+    }
     /* the blocks are an accelerator: without memory for them the diagonal
      * goes on rather than stop a solvable model with r(920) */
     ST_retcode erc = hcm_escalate(E->X, (size_t)most);
@@ -3225,6 +3259,7 @@ static HDFE_SolveResult hcm_solve(hcm_context *X, const HDFE_State *S, ST_double
                     if (probe)
                     {
                         P.maxiter = HCM_PROBE_ITERATIONS;
+                        P.review = HCM_PROBE_REVIEW;
                         P.extend = S->maxiter - HCM_PROBE_ITERATIONS;
                         P.predict = few ? HCM_PROBE_NEED_DENSE : HCM_PROBE_NEED;
                         P.escalate = hcm_probe_escalate;
@@ -3233,8 +3268,9 @@ static HDFE_SolveResult hcm_solve(hcm_context *X, const HDFE_State *S, ST_double
                     solve = hdfe_coef_pcg(&P, g, beta, f0, scale, pcg, state, &used);
                     iterations = used;
                     HDFE_TRACE("hcm pcg plain: %d iterations (rc %d, blocks %s)", (int)used,
-                               (int)solve, X->blocks ? "made" : "none");
+                               (int)solve, X->blocks && X->blocks->nlap ? "made" : "none");
                     P.extend = 0;
+                    P.review = 0;
                     P.predict = 0;
                     P.escalate = NULL;
                     if (E.rc)
@@ -3264,9 +3300,10 @@ static HDFE_SolveResult hcm_solve(hcm_context *X, const HDFE_State *S, ST_double
                         else
                             solve = 0;
                     }
-                    /* stopped at the end of the probe for blocks with a factor */
-                    else if (solve == 430 && probe && used == HCM_PROBE_ITERATIONS && X->blocks &&
-                             X->blocks->nlap)
+                    /* stopped at a judgement of the probe for blocks with a
+                     * factor (blocks made there and found without one let
+                     * the run go on) */
+                    else if (solve == 430 && probe && X->blocks && X->blocks->nlap)
                     {
                         P.warm = 1;
                         resume = 1;

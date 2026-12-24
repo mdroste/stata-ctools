@@ -34,7 +34,17 @@
  *          wfym: half of the workers move each year, mostly within regions
  *          (the dearest firm factor for the fewest iterations saved), wfyr:
  *          firms in regions with N/10 random groups, whose factor would fill
- *          in)
+ *          in); any number up to eight, one effect per letter after the
+ *          underscore: p_<letters> and q_<letters> (worker and firm, moves as
+ *          in wfy and wfyh, and attributes that stay with the worker for
+ *          years: y year, o occupation, c county, z zip code, i industry by
+ *          year, a age, s state, e education, g random groups; p_yoc is
+ *          worker, firm, year, occupation and county), s_<letters> (students
+ *          of eight yearly rows: t teacher, h school, g grade, y year, d
+ *          district by year, n neighbourhood, c teacher by year) and
+ *          t_<letters> (trade flows drawn at random: x exporter-year, m
+ *          importer-year, p pair, k product-year, a exporter-product, b
+ *          importer-product, q pair-product, e exporter, i importer)
  *
  * BENCH_NOREF set in the environment skips the tight-tolerance reference
  * solve (err is then the distance from the input)
@@ -577,6 +587,244 @@ static int design_make(design *P, const char *name, int N)
             c[i] = s + i % 10;
         }
         P->G = 3;
+    }
+    else if ((name[0] == 'p' || name[0] == 'q') && name[1] == '_' && name[2])
+    {
+        /* worker and firm (p_: a move in ten rows, 5% of them out of the
+         * region; q_: a move in twenty, 1%) and one more effect per letter
+         * after the underscore, up to six more. Attributes that stay with
+         * the worker for years, as in matched employer-employee data, so the
+         * eliminated effect absorbs most of each: y year (spells of ten of
+         * twenty years), o occupation (300; 3% of the rows change it, to one
+         * within five), c county (3,000; changes with 30% of the firm
+         * moves), z zip code (N/200; 5% of the rows change it), i the firm's
+         * industry (50) by year, a age, s state (50; changes with 10% of the
+         * firm moves, to one within two), e education (5 levels; 1% of the
+         * rows move up one), g 1,000 groups drawn for every row */
+        const int hard = name[0] == 'q';
+        const int nz = N / 200 > 2 ? N / 200 : 2;
+        workers_firms(P, 10, firms, hard ? 0.05 : 0.10, 20, hard ? 0.01 : 0.05, 0);
+        int *year = (int *)malloc((size_t)N * sizeof(int));
+        if (!year)
+            return -1;
+        for (int i = 0, s0 = 0; i < N; i++)
+        {
+            if (i % 10 == 0)
+                s0 = below(11);
+            year[i] = s0 + i % 10;
+        }
+        int G = 2;
+        for (const char *s = name + 2; *s; s++, G++)
+        {
+            if (G >= 8 || !strchr("yoczaigse", *s))
+            {
+                free(year);
+                return -1;
+            }
+            int *v = P->id[G];
+            int cur = 0;
+            for (int i = 0; i < N; i++)
+            {
+                const int first = i % 10 == 0;
+                switch (*s)
+                {
+                case 'y':
+                    v[i] = year[i];
+                    break;
+                case 'o':
+                    if (first)
+                        cur = below(300);
+                    else if (uniform() < 0.03)
+                        cur = clamp(cur + below(11) - 5, 0, 299);
+                    v[i] = cur;
+                    break;
+                case 'c':
+                    if (first)
+                        cur = below(3000);
+                    else if (b[i] != b[i - 1] && uniform() < 0.3)
+                        cur = below(3000);
+                    v[i] = cur;
+                    break;
+                case 'z':
+                    if (first || uniform() < 0.05)
+                        cur = below(nz);
+                    v[i] = cur;
+                    break;
+                case 'i':
+                    v[i] = (int)((long long)b[i] * 7 % 50) * 100 + year[i];
+                    break;
+                case 's':
+                    if (first)
+                        cur = below(50);
+                    else if (b[i] != b[i - 1] && uniform() < 0.1)
+                        cur = clamp(cur + below(5) - 2, 0, 49);
+                    v[i] = cur;
+                    break;
+                case 'e':
+                    if (first)
+                        cur = below(5);
+                    else if (uniform() < 0.01 && cur < 4)
+                        cur++;
+                    v[i] = cur;
+                    break;
+                case 'a':
+                    if (first)
+                        cur = 20 + below(35);
+                    v[i] = cur + i % 10;
+                    break;
+                default:
+                    v[i] = below(1000);
+                }
+            }
+        }
+        free(year);
+        P->G = G;
+    }
+    else if (name[0] == 's' && name[1] == '_' && name[2])
+    {
+        /* students of eight yearly rows and one more effect per letter, up
+         * to seven: t teacher (20 to a school; a row in ten has one from
+         * elsewhere in the district of ten schools), h school (500 students
+         * each; 5% of the rows move the student within the district), g
+         * grade, y year, d district by year, n neighbourhood (50 students
+         * each; 3% of the rows change it), c teacher by year */
+        const int students = N / 8 > 1 ? N / 8 : 1;
+        const int schools = students / 500 > 10 ? students / 500 : 10;
+        const int hoods = students / 50 > 2 ? students / 50 : 2;
+        int *school = (int *)malloc((size_t)N * sizeof(int));
+        int *teacher = (int *)malloc((size_t)N * sizeof(int));
+        int *year = (int *)malloc((size_t)N * sizeof(int));
+        int *grade = (int *)malloc((size_t)N * sizeof(int));
+        if (!school || !teacher || !year || !grade)
+            return -1;
+        for (int i = 0, sc = 0, y0 = 0, g0 = 0; i < N; i++)
+        {
+            if (i % 8 == 0)
+            {
+                sc = below(schools);
+                y0 = below(6);
+                g0 = below(5);
+            }
+            else if (uniform() < 0.05)
+                sc = clamp(sc / 10 * 10 + below(10), 0, schools - 1);
+            a[i] = i / 8;
+            school[i] = sc;
+            teacher[i] = uniform() < 0.1 ? clamp(sc / 10 * 10 + below(10), 0, schools - 1) * 20 + below(20)
+                                         : sc * 20 + below(20);
+            year[i] = y0 + i % 8;
+            grade[i] = g0 + i % 8;
+        }
+        int G = 1;
+        for (const char *s = name + 2; *s; s++, G++)
+        {
+            if (G >= 8 || !strchr("thgydnc", *s))
+                return -1;
+            int *v = P->id[G];
+            int cur = 0;
+            for (int i = 0; i < N; i++)
+            {
+                switch (*s)
+                {
+                case 't':
+                    v[i] = teacher[i];
+                    break;
+                case 'h':
+                    v[i] = school[i];
+                    break;
+                case 'g':
+                    v[i] = grade[i];
+                    break;
+                case 'y':
+                    v[i] = year[i];
+                    break;
+                case 'd':
+                    v[i] = school[i] / 10 * 13 + year[i];
+                    break;
+                case 'n':
+                    if (i % 8 == 0 || uniform() < 0.03)
+                        cur = below(hoods);
+                    v[i] = cur;
+                    break;
+                default:
+                    v[i] = teacher[i] * 13 + year[i];
+                }
+            }
+        }
+        free(school);
+        free(teacher);
+        free(year);
+        free(grade);
+        P->G = G;
+    }
+    else if (name[0] == 't' && name[1] == '_' && name[2])
+    {
+        /* trade flows by exporter, importer, product and year, drawn at
+         * random, and one effect per letter, up to eight: x exporter-year,
+         * m importer-year, p pair, k product-year, a exporter-product, b
+         * importer-product, q pair-product, e exporter, i importer */
+        const int T = 20, Pn = 50;
+        int C = (int)(60.0 * sqrt((double)N / 2e6) + 0.5);
+        if (C < 8)
+            C = 8;
+        int *ex = (int *)malloc((size_t)N * sizeof(int));
+        int *im = (int *)malloc((size_t)N * sizeof(int));
+        int *pr = (int *)malloc((size_t)N * sizeof(int));
+        int *yr = (int *)malloc((size_t)N * sizeof(int));
+        if (!ex || !im || !pr || !yr)
+            return -1;
+        for (int i = 0; i < N; i++)
+        {
+            ex[i] = below(C);
+            im[i] = (ex[i] + 1 + below(C - 1)) % C;
+            pr[i] = below(Pn);
+            yr[i] = below(T);
+        }
+        int G = 0;
+        for (const char *s = name + 2; *s; s++, G++)
+        {
+            if (G >= 8 || !strchr("xmpkabqei", *s))
+                return -1;
+            int *v = P->id[G];
+            for (int i = 0; i < N; i++)
+            {
+                switch (*s)
+                {
+                case 'x':
+                    v[i] = ex[i] * T + yr[i];
+                    break;
+                case 'm':
+                    v[i] = im[i] * T + yr[i];
+                    break;
+                case 'p':
+                    v[i] = ex[i] * C + im[i];
+                    break;
+                case 'k':
+                    v[i] = pr[i] * T + yr[i];
+                    break;
+                case 'a':
+                    v[i] = ex[i] * Pn + pr[i];
+                    break;
+                case 'b':
+                    v[i] = im[i] * Pn + pr[i];
+                    break;
+                case 'q':
+                    v[i] = (ex[i] * C + im[i]) * Pn + pr[i];
+                    break;
+                case 'e':
+                    v[i] = ex[i];
+                    break;
+                default:
+                    v[i] = im[i];
+                }
+            }
+        }
+        free(ex);
+        free(im);
+        free(pr);
+        free(yr);
+        if (G < 2)
+            return -1;
+        P->G = G;
     }
     else if (!strcmp(name, "binrows"))
     {
